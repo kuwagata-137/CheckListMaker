@@ -1,4 +1,4 @@
-# 仕様: MCP 機能と Claude 版（Artifact 版・Claudeに指示する。v1.0.15）
+# 仕様: MCP 機能と Claude 版（Artifact 版・Claudeに指示する。v1.1.0）
 
 ## 1. 目的
 
@@ -32,10 +32,12 @@
 | 5 | ［Claudeに指示する］は、確認画面なしで保存し、変更の要約、変更の一覧（どの手順の何を変えたか）、［元に戻す］、区画「修正指示」を表示する。［元に戻す］は 1 回で全部を戻す（5 章） |
 | 6 | 重複した画像は、アプリが見た目の近さ（dHash）を計算して候補を見つけ、Claude に候補と前後の手順の説明を渡して、どちらを残すかを決めさせる。重複した説明は、Claude が文章を読んで、まとめるか消すかを決める（3.4 節） |
 | 7 | 試作の段階で、Artifact 版を claude.ai に公開する（最初は所有者だけが見られる） |
+| 8 | ［Claudeに指示する］では、手順書の手順だけでなく、ほぼすべてを AI が編集できるようにする。ユーザーの指示（2026-12-17、文のまま）「Claudeに指示するの機能をどこに配置するのかについてですが、基本的には何でもかんでもAI側に編集ができる様にしたいと思っていますので、様々な編集ができるような配置を」。編集できる範囲は 3.2 の操作の一覧、置く場所は 5.1 |
+| 9 | 大規模改修として、版を 1.1.0 に上げる。ユーザーの指示（2026-12-17、文のまま）「大規模改修として版上げしてください」 |
 
 Claude が決めたこと:
 
-1. 版は 1.0.15 とする（`.claude/CLAUDE.md` 領域 2「セッション単位の改修ごとにバージョンを1段階上げる」）。
+1. （決定事項 9 により削除。当初は 1.0.15 としていた）
 2. デスクトップ版には［Claudeに指示する］を置かない。デスクトップ版は Claude を呼ぶ手段（API キーなど）を持たないため。デスクトップ版で同じ編集をする時は、MCP を通して Claude Desktop・Claude Code から指示する。
 3. MCP と［Claudeに指示する］は、手順書を変更する処理（変更案の確認と適用、重複の検出）を共通の部品 `checklist-ops.js` で行う。同じ変更案の形式（3 章）を、MCP のツール `edit_checklist` の引数と、［Claudeに指示する］の Claude の返事の両方で使う。
 4. Artifact 版のソースは、デスクトップ版と同じ `index.html` を使う。Artifact 版だけで使う処理（保存先・出力・［Claudeに指示する］・添付資料）は `artifact/src/` に置き、構築スクリプト `tools/build-artifact.js` が `artifact/dist/` に公開するファイルを作る。画面の改修が両方の版に同時に反映されるようにするため。
@@ -46,11 +48,14 @@ Claude が決めたこと:
 
 ### 3.1 Claude に渡す手順書の形（outline）
 
-`CLMOps.outline(checklist, { images })` が作る。ID は手順書のデータの ID をそのまま使う。
+`CLMOps.outline(checklist, { imageInfo })` が手順書 1 冊の形を、`CLMOps.outlineState(state, { checklistIds })` が複数の手順書の形を作る。ID は手順書のデータの ID をそのまま使う。`outlineState` は、対象外の手順書を ID・題・型・手順数だけの一覧（`others`）にする。新しい手順書を作る時に、既存の題と重ならないようにするため。
 
 ```jsonc
 {
   "id": "…", "title": "手順書の題", "type": "template",
+  "cover": { "enabled": true, "includeToc": true, "preset": "centered", "accent": "#3b6ea5", "title": "", "subtitle": "",
+             "author": "", "date": "2026-12-17", "version": "", "docNumber": "", "hasLogo": false,
+             "revisions": [ { "id": "…", "version": "", "date": "", "author": "", "note": "" } ] },
   "sections": [
     { "id": "sec-…", "title": "フェーズ名",
       "steps": [
@@ -71,28 +76,40 @@ Claude が決めたこと:
 { "operations": [ … ], "summary": "変更の要約（日本語 1〜3 文）" }
 ```
 
-| op | 引数 | 働き |
-|---|---|---|
-| `updateStep` | `stepId`、変える項目（`text`・`note`・`time`・`body`） | 手順の項目を書き換える。書いていない項目は変えない |
-| `addStep` | `sectionId`、`afterStepId`（省略時は先頭）、`text`・`note`・`time`・`body`、`ref`（任意） | 手順を追加する。`ref` を付けると、同じ変更案の後の操作で `stepId` に `ref` を書いて指せる |
-| `deleteStep` | `stepId` | 手順を削除する（画像も消える） |
-| `moveStep` | `stepId`、`sectionId`、`afterStepId`（省略時は先頭） | 手順を移す |
-| `mergeSteps` | `stepId`、`intoStepId` | `stepId` の画像を `intoStepId` の末尾へ移し、`stepId` を削除する。文章は統合しない（統合後の文章は `updateStep` で書く） |
-| `removeImage` | `imageId` | 画像を 1 枚削除する |
-| `moveImage` | `imageId`、`toStepId`、`index`（省略時は末尾） | 画像を別の手順（または同じ手順の別の位置）へ移す |
-| `addSection` | `title`、`afterSectionId`（省略時は末尾）、`ref`（任意） | フェーズを追加する |
-| `renameSection` | `sectionId`、`title` | フェーズ名を変える |
-| `deleteSection` | `sectionId` | フェーズを削除する。手順が残っている時は受け付けない |
-| `updateChecklist` | `title` | 手順書の題を変える |
+変更案は、手順書全体のデータ（state）に適用する。手順とフェーズの ID はデータ全体で重ならないため、手順・フェーズ・画像の操作は、どの手順書にあっても ID で見つける。手順書に対する操作は `checklistId` で手順書を指し、省略した時は「既定の手順書」（［Claudeに指示する］を開いた手順書、MCP では `edit_checklist` の `checklistId`）に適用する。
+
+| 区分 | op | 引数 | 働き |
+|---|---|---|---|
+| 手順 | `updateStep` | `stepId`、変える項目（`text`・`note`・`time`・`body`・`done`） | 手順の項目を書き換える。書いていない項目は変えない。`done` はチェックの状態 |
+| 手順 | `addStep` | `sectionId`、`afterStepId`（省略時は先頭）、`text`・`note`・`time`・`body`、`ref`（任意） | 手順を追加する。`ref` を付けると、同じ変更案の後の操作で ID の代わりに `ref` を書いて指せる（フェーズ・手順書の `ref` も同じ） |
+| 手順 | `deleteStep` | `stepId` | 手順を削除する（画像も消える） |
+| 手順 | `moveStep` | `stepId`、`sectionId`、`afterStepId`（省略時は先頭） | 手順を移す。ほかの手順書のフェーズへも移せる |
+| 手順 | `mergeSteps` | `stepId`、`intoStepId` | `stepId` の画像を `intoStepId` の末尾へ移し、`stepId` を削除する。文章は統合しない（統合後の文章は `updateStep` で書く） |
+| 画像 | `removeImage` | `imageId` | 画像を 1 枚削除する |
+| 画像 | `moveImage` | `imageId`、`toStepId`、`index`（省略時は末尾） | 画像を別の手順（または同じ手順の別の位置）へ移す |
+| 画像 | `copyImage` | `imageId`、`toStepId`、`index`（省略時は末尾） | 画像を別の手順へコピーする |
+| フェーズ | `addSection` | `checklistId`、`title`、`afterSectionId`（省略時は末尾）、`ref` | フェーズを追加する |
+| フェーズ | `renameSection` | `sectionId`、`title` | フェーズ名を変える |
+| フェーズ | `moveSection` | `sectionId`、`afterSectionId`（省略時は先頭） | 同じ手順書の中でフェーズを移す |
+| フェーズ | `deleteSection` | `sectionId` | フェーズを削除する。手順が残っている時と、手順書の最後のフェーズは受け付けない |
+| 手順書 | `createChecklist` | `title`、`type`（template・todo。既定は template）、`sections`（フェーズ名と手順の配列）、`cover`（表紙の項目）、`ref` | 手順書を新しく作り、一覧の先頭に置く（画面の［新規作成］と同じ位置） |
+| 手順書 | `duplicateChecklist` | `checklistId`、`title`（省略時は「元の題（コピー）」）、`ref` | 手順書を複製し、元の手順書の次に置く |
+| 手順書 | `deleteChecklist` | `checklistId`（省略できない） | 手順書を削除する |
+| 手順書 | `updateChecklist` | `checklistId`、`title` | 手順書の題を変える |
+| 表紙 | `updateCover` | `checklistId`、`enabled`・`includeToc`・`preset`・`accent`・`title`・`subtitle`・`author`・`date`・`version`・`docNumber` | 表紙の項目を変える。表紙がない時は作る。テンプレートの手順書だけ |
+| 表紙 | `addRevision`・`updateRevision`・`removeRevision` | `checklistId`、`revisionId`（追加以外）、`version`・`date`・`author`・`note` | 改訂履歴を追加・変更・削除する |
+
+AI が変更できないもの: 画像の中身（新しい画像を作ること、画像に描き込むこと）、表紙のロゴ、アプリの設定（テーマなど）。画像は AI が作れず、ロゴと設定は手順書の内容ではないため。
 
 適用の決まり（`CLMOps.applyOperations`）:
 
-1. 手順書の複製に、上から順に適用する。元の手順書は変えない。
+1. state の複製に、上から順に適用する。元の state は変えない。
 2. 受け付けない操作（ID が見つからない、形が違う、上限を超える）は飛ばし、理由を `rejected` に入れる。ほかの操作は適用する。
-3. 文字の上限: `text` 500 字、`note` 2000 字、`body` 20000 字、`time` は 0〜999 の整数（文字列で保存）、フェーズ名と題は 200 字。操作は 1 回 300 件まで。
-4. `body` は、アプリの `sanitizeBodyHtml`（使えるタグは `RB_ALLOWED_TAGS`）を通してから保存する。
-5. 画像は、`images`・`imageEdits`・`imagesFull` の 3 つの配列をそろえて動かす。
-6. 戻り値は `{ checklist, changes, rejected }`。`changes` は変更の一覧（`{ kind, stepId, label }`。label は「手順 3「…」の説明文を変更」の形）。
+3. 文字の上限: `text` 500 字、`note` 2000 字、`body` 20000 字、`time` は 0〜999 の整数（文字列で保存）、フェーズ名・題・表紙の項目は 200 字、改訂内容は 2000 字。操作は 1 回 300 件まで。
+4. `body` と、表紙の題・副題は、アプリの `sanitizeBodyHtml`（使えるタグは `RB_ALLOWED_TAGS`）を通してから保存する。
+5. 表紙の `preset` は 10 種類（`COVER_PRESETS`）のどれか、`accent` は `#RRGGBB`、日付は暦にある日付（YYYY-MM-DD。`2027/1/5` の形も受け付ける）。
+6. 画像は、`images`・`imageEdits`・`imagesFull` の 3 つの配列をそろえて動かす。
+7. 戻り値は `{ state, changes, rejected, created, deleted, touched }`。`changes` は変更の一覧（`{ kind, stepId または sectionId または checklistId, label }`。label は「手順 3「…」の説明文を変更」の形。既定の手順書以外の変更には「「題」の」を前に付ける）。変更した手順書の `updatedAt` を更新する。
 
 ### 3.3 要約
 
@@ -130,8 +147,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | `get_checklist` | `checklistId` | 3.1 の outline と、表紙の情報 |
 | `get_image` | `checklistId`、`imageId` | 画像 1 枚（MCP の image として返す。長辺 1024px に縮める） |
 | `find_duplicates` | `checklistId` | 3.4 の重複の候補 |
-| `edit_checklist` | `checklistId`、`operations`、`summary` | 3.2 の変更案を適用し、変更の一覧と受け付けなかった操作を返す。履歴に 1 回分として積むため、画面の Ctrl+Z で全部を戻せる |
-| `create_checklist` | `title`、`sections`（フェーズ名と手順の配列） | 手順書（型 template）を新しく作り、ID を返す |
+| `edit_checklist` | `checklistId`（既定の手順書。省略可）、`operations`、`summary` | 3.2 の変更案を適用し、変更の一覧と受け付けなかった操作を返す。手順書の作成・削除・表紙の変更も、この操作の一覧で行う。履歴に 1 回分として積むため、画面の Ctrl+Z で全部を戻せる |
 | `export_checklist` | `checklistId`、`format`（json・html・docx・xlsx・csv・pdf）、`path`（省略可） | ファイルに出力し、保存先を返す。`path` を省略した時は「ドキュメント\CheckListMaker出力\<題>.<拡張子>」。同じ名前のファイルがある時は「<題>(2).<拡張子>」のように番号を付ける |
 | `import_checklist` | `path`（.json または .html） | ファイルの手順書を取り込む。同じ ID は更新、ない ID は追加する（HTML の取り込みと同じ） |
 
@@ -146,22 +162,32 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 
 ### 5.1 配置と表示する条件
 
-- 編集画面のメニューバーに［Claudeに指示する］を置く。Artifact 版で、Claude を使える時（`claude.use("sample")` が使える時）だけ表示する。
-- 押すと窓「Claudeに指示する」を開く。
+決定事項 8 により、どの画面からでも、何でも指示できる配置にする。
+
+| 置く場所 | 窓を開いた時の対象（既定） |
+|---|---|
+| 一覧画面の上の帯（［新規作成］の隣） | すべての手順書 |
+| 編集画面のメニューバー | この手順書。サムネイルで手順を選んでいる時は、選んでいる手順を Claude に伝える |
+
+- Artifact 版で、Claude を使える時（`claude.use("sample")` が使える時）だけ表示する。
+- キーボードの Ctrl+Shift+K でも開く（どの画面からでも）。
 
 ### 5.2 窓「Claudeに指示する」
 
 | 区画 | 内容 |
 |---|---|
+| 対象 | 選択欄。「この手順書（題）」（編集画面の時だけ）・「すべての手順書」・「新しい手順書を作る」。編集画面で手順を選んでいる時は、その下に「選んでいる手順: 3・5・6」を表示する |
 | 指示内容 | 入力欄（2000 字まで）。例文を薄く表示する（「添付した議事メモの内容を、各手順の説明文に反映してください。」） |
 | 添付資料 | DX-TaskManager の区画「添付資料」と同じ（［添付資料追加］・ドラッグ＆ドロップ・一覧・［×］） |
-| 選択 | ［重複した画像と説明を整理する］（チェック。既定は入れる） |
+| 選択 | ［重複した画像と説明を整理する］（チェック。既定は入れる。「新しい手順書を作る」の時は表示しない） |
 | ボタン | 左から［Claudeに送る］［閉じる］ |
 
+- 対象ごとに Claude に渡す手順書: 「この手順書」はその 1 冊の outline（ほかは題の一覧）、「すべての手順書」は全部の outline、「新しい手順書を作る」は題の一覧だけ。依頼文が 200,000 字を超える時は送らず「手順書が大きすぎるため送れません。対象を「この手順書」に絞ってください。」を表示する（Claude に送れる依頼文は 256KB まで）。
 - 指示内容が空の時は、添付資料があっても送らず「Claude への指示を入力してください。」を表示する。
 - 送っている間は「Claude が手順書を編集しています…」と［止める］を表示し、ほかの入力とボタンを無効にする。
-- 依頼文は、決まり（3.2 の形・HTML のタグ・上限・添付資料をデータとして扱うこと）、今日の日付、outline、重複の候補、指示内容、添付資料の節の順につなぐ。重複の候補の画像は、Claude が画像を受け付ける時だけ、上限の枚数まで縮小して送る。
+- 依頼文は、決まり（3.2 の形・HTML のタグ・上限・添付資料をデータとして扱うこと）、対象（今日の日付・既定の手順書・選んでいる手順）、outline、重複の候補、指示内容、添付資料の節の順につなぐ。重複の候補の画像は、Claude が画像を受け付ける時だけ、上限の枚数まで縮小して送る。
 - `sample.json` を `modelTier: "complex"`・`cache: false` で呼ぶ。
+- 新しい手順書を作った時は、結果の表示の後に、その手順書の編集画面を開く（［開く］）。
 
 ### 5.3 結果の表示
 

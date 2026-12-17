@@ -1,0 +1,797 @@
+// checklist-ops.js — 手順書を変更する共通の処理（v1.0.15。docs/spec-claude-edition-mcp.md 3 章）
+//
+// MCP（ツール edit_checklist など）と、Artifact 版の［Claudeに指示する］の両方で使う。
+// 画面（DOM）に依存しない。ブラウザでは window.CLMOps、Node では module.exports。
+//
+// 関数一覧
+//   outline(checklist, { imageInfo, cover })   Claude に渡す手順書の形（3.1）
+//   outlineState(state, { checklistIds, ... }) 複数の手順書の outline と、そのほかの手順書の題の一覧
+//   applyOperations(state, ops, opts)          変更案（3.2）を state の複製に適用し
+//                                              { state, changes, rejected, created, deleted, touched } を返す
+//   summaryText(changes)                       「Claude が N 件を変更しました。」
+//   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
+//   hamming(a, b)                              2 つの dHash のハミング距離
+//   findDuplicateImages(entries, opts)         画像の重複の候補（3.4）
+//   findDuplicateTexts(checklist, opts)        説明の重複の候補（3.4）
+//   htmlToText(html)                           説明文（HTML）からタグを除いた文字
+//   editPrompt({ ... })                        ［Claudeに指示する］の依頼文
+//   normalizeAnswer(answer)                    Claude の返事から { operations, summary, reviseReport } を取り出す
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.CLMOps = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const LIMITS = Object.freeze({
+    ops: 300, text: 500, note: 2000, body: 20000, title: 200, time: 999, summary: 600,
+  });
+  const STEP_FIELDS = ['text', 'note', 'time', 'body'];
+  const FIELD_LABEL = { text: '手順名', note: 'メモ', time: '標準時間', body: '説明文' };
+
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+  const defaultId = () => 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+  // ---- 説明文の文字 ----------------------------------------------------------
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' };
+  function htmlToText(html) {
+    return str(html)
+      .replace(/<\s*br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|tr|h\d)>/gi, '\n')
+      .replace(/<\/t[dh]>/gi, '\t')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, k) => ENTITIES[k])
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  // ---- outline（3.1） --------------------------------------------------------
+  function coverOutline(cp) {
+    if (!cp) return null;
+    return {
+      enabled: !!cp.enabled, includeToc: cp.includeToc !== false, preset: str(cp.preset) || 'centered', accent: str(cp.accent),
+      title: str(cp.title), subtitle: str(cp.subtitle), author: str(cp.author), date: str(cp.date),
+      version: str(cp.version), docNumber: str(cp.docNumber), hasLogo: !!cp.logo,
+      revisions: (Array.isArray(cp.revisions) ? cp.revisions : []).filter(isObj).map((r) => ({
+        id: r.id, version: str(r.version), date: str(r.date), author: str(r.author), note: str(r.note) })),
+    };
+  }
+  function outline(checklist, opts = {}) {
+    const info = typeof opts.imageInfo === 'function' ? opts.imageInfo : () => null;
+    let no = 0;
+    const o = {
+      id: checklist.id,
+      title: str(checklist.title),
+      type: checklist.type === 'todo' ? 'todo' : 'template',
+    };
+    if (o.type === 'template' && opts.cover !== false) o.cover = coverOutline(checklist.coverPage);
+    o.sections = (checklist.sections || []).map((s) => ({
+      id: s.id,
+      title: str(s.title),
+      steps: (s.items || []).map((it) => {
+        no += 1;
+        const images = (Array.isArray(it.images) ? it.images : []).map((src, i) => {
+          const meta = info(it, i, src) || {};
+          const im = { id: it.id + '#' + i };
+          if (meta.width) im.width = meta.width;
+          if (meta.height) im.height = meta.height;
+          return im;
+        });
+        const step = { id: it.id, no, text: str(it.text), note: str(it.note), time: str(it.time), body: str(it.body), images };
+        if (o.type === 'todo') step.done = !!it.done;
+        return step;
+      }),
+    }));
+    return o;
+  }
+  // checklistIds を省略すると全部。対象外の手順書は、ID・題・型・手順数だけを others に入れる
+  //（新しい手順書を作る時に、既存の題と重ならないようにするため）。
+  function outlineState(state, opts = {}) {
+    const all = (state && Array.isArray(state.checklists)) ? state.checklists : [];
+    const ids = Array.isArray(opts.checklistIds) ? new Set(opts.checklistIds) : null;
+    const checklists = [];
+    const others = [];
+    for (const c of all) {
+      if (!ids || ids.has(c.id)) checklists.push(outline(c, opts));
+      else others.push({ id: c.id, title: str(c.title), type: c.type === 'todo' ? 'todo' : 'template',
+        steps: (c.sections || []).reduce((a, s) => a + (s.items || []).length, 0) });
+    }
+    return { checklists, others };
+  }
+
+  // ---- 変更案の適用（3.2） ---------------------------------------------------
+  // 変更案は state 全体（複数の手順書）に適用する。手順・フェーズの ID は全体で重ならないため、
+  // 手順とフェーズの操作は、どの手順書にあっても見つける。手順書の操作は checklistId（省略時は opts.checklistId）。
+  // 画像は { id, src, edit, full } の記録にしてから動かし、最後に 3 つの並行配列へ戻す。
+  function toRecords(item) {
+    const imgs = Array.isArray(item.images) ? item.images : [];
+    const edits = Array.isArray(item.imageEdits) ? item.imageEdits : [];
+    const fulls = Array.isArray(item.imagesFull) ? item.imagesFull : [];
+    return imgs.map((src, i) => ({
+      id: item.id + '#' + i, src, edit: edits[i] === undefined ? null : edits[i], full: fulls[i] === undefined ? null : fulls[i],
+    }));
+  }
+  function fromRecords(item, recs, hadEdits, hadFulls) {
+    item.images = recs.map((r) => r.src);
+    const anyEdit = recs.some((r) => r.edit != null);
+    const anyFull = recs.some((r) => r.full != null);
+    if (hadEdits || anyEdit) item.imageEdits = recs.map((r) => (r.edit === undefined ? null : r.edit));
+    else delete item.imageEdits;
+    if (hadFulls || anyFull) item.imagesFull = recs.map((r) => (r.full === undefined ? null : r.full));
+    else delete item.imagesFull;
+  }
+
+  function checkText(v, max, name) {
+    if (typeof v !== 'string') return `${name}が文字ではありません`;
+    if (v.length > max) return `${name}が ${max} 字を超えています`;
+    return '';
+  }
+  function checkTime(v) {
+    const s = str(v).trim();
+    if (s === '') return { value: '' };
+    if (!/^\d{1,3}$/.test(s) || Number(s) > LIMITS.time) return { error: `標準時間「${s}」は 0〜${LIMITS.time} の整数で指定してください` };
+    return { value: String(Number(s)) };
+  }
+  const COVER_PRESETS = ['centered', 'left-top', 'top-band', 'side-band', 'framed', 'hero', 'logo-top', 'split', 'minimal', 'doc-header'];
+  const COVER_TEXT = { title: '表紙の題', subtitle: '副題', author: '作成者', version: '版数', docNumber: '文書番号' };
+  const REV_TEXT = { version: '版数', author: '作成者', note: '改訂内容' };
+  function toIsoDate(v) {
+    const s = str(v).trim();
+    if (s === '') return '';
+    let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) m = /^(\d{4})[/.](\d{1,2})[/.](\d{1,2})$/.exec(s);
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3];
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return `${m[1]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  function defaultCover(today) {
+    return { enabled: true, includeToc: true, preset: 'centered', accent: '#3b6ea5', title: '', subtitle: '', author: '',
+      date: str(today), version: '', docNumber: '', logo: '', revisions: [] };
+  }
+
+  function applyOperations(sourceState, operations, opts = {}) {
+    const sanitize = typeof opts.sanitizeBody === 'function' ? opts.sanitizeBody : (h) => h;
+    const newId = typeof opts.newId === 'function' ? opts.newId : defaultId;
+    const now = typeof opts.now === 'number' ? opts.now : Date.now();
+    const state = clone(sourceState && Array.isArray(sourceState.checklists) ? sourceState : { checklists: [] });
+    const changes = [];
+    const rejected = [];
+    const touched = new Set();
+    const created = [];
+    const deleted = [];
+
+    const recs = new Map(); // 手順の ID → 画像の記録
+    const had = new Map(); // 手順の ID → 元に imageEdits・imagesFull があったか
+    function track(c) {
+      if (!Array.isArray(c.sections)) c.sections = [];
+      for (const s of c.sections) {
+        if (!Array.isArray(s.items)) s.items = [];
+        for (const it of s.items) {
+          recs.set(it.id, toRecords(it));
+          had.set(it.id, { edits: Array.isArray(it.imageEdits), fulls: Array.isArray(it.imagesFull) });
+        }
+      }
+    }
+    state.checklists.forEach(track);
+
+    const refs = new Map(); // 変更案の中で付けた ref → 実際の ID
+    const real = (id) => (refs.has(id) ? refs.get(id) : id);
+    const findChecklist = (id) => state.checklists.find((c) => c.id === real(id)) || null;
+    function findSection(id) {
+      const rid = real(id);
+      for (const c of state.checklists) {
+        const s = c.sections.find((x) => x.id === rid);
+        if (s) return { checklist: c, section: s };
+      }
+      return null;
+    }
+    function findStep(id) {
+      const rid = real(id);
+      for (const c of state.checklists) {
+        for (const s of c.sections) {
+          const i = s.items.findIndex((x) => x.id === rid);
+          if (i >= 0) return { checklist: c, section: s, index: i, item: s.items[i] };
+        }
+      }
+      return null;
+    }
+    function findImage(imageId) {
+      for (const [stepId, list] of recs) {
+        const i = list.findIndex((r) => r.id === imageId);
+        if (i >= 0) return { stepId, list, index: i };
+      }
+      return null;
+    }
+    const target = (op) => findChecklist(op.checklistId != null && op.checklistId !== '' ? op.checklistId : opts.checklistId);
+    const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
+    // ほかの手順書の変更には、手順書の題を付ける（どの手順書の変更か分かるように）
+    const where = (c) => (c && c.id !== opts.checklistId ? `「${short(c.title)}」の` : '');
+    function stepNo(c, id) {
+      let n = 0;
+      for (const s of c.sections) for (const it of s.items) { n += 1; if (it.id === id) return n; }
+      return 0;
+    }
+    const stepLabel = (c, it) => `${where(c)}手順 ${stepNo(c, it.id)}「${short(it.text)}」`;
+    const reject = (i, op, why) => rejected.push(`${i + 1} 件目（${(op && op.op) || '不明'}）: ${why}`);
+    const add = (c, change) => { if (c) touched.add(c.id); changes.push(change); };
+
+    function stepFields(op, base) {
+      const out = {};
+      for (const f of STEP_FIELDS) {
+        if (!(f in op) || op[f] === undefined || op[f] === null) continue;
+        if (f === 'time') {
+          const t = checkTime(op.time);
+          if (t.error) return { error: t.error };
+          out.time = t.value;
+          continue;
+        }
+        const max = f === 'text' ? LIMITS.text : f === 'note' ? LIMITS.note : LIMITS.body;
+        const e = checkText(op[f], max, FIELD_LABEL[f]);
+        if (e) return { error: e };
+        out[f] = f === 'body' ? sanitize(op[f]) : op[f];
+      }
+      if ('done' in op && op.done !== undefined && op.done !== null) {
+        if (typeof op.done !== 'boolean') return { error: 'done は true か false で指定してください' };
+        out.done = op.done;
+      }
+      if (base) for (const f of Object.keys(out)) if (f === 'done' ? !!base.done === out.done : str(base[f]) === str(out[f])) delete out[f];
+      return { fields: out };
+    }
+    function insertAt(section, afterStepId, item) {
+      if (afterStepId == null || afterStepId === '') { section.items.unshift(item); return true; }
+      const i = section.items.findIndex((x) => x.id === real(afterStepId));
+      if (i < 0) return false;
+      section.items.splice(i + 1, 0, item);
+      return true;
+    }
+    const newStep = (fields) => Object.assign({ id: newId(), text: '', done: false, note: '', time: '', images: [], body: '' }, fields);
+
+    // 表紙の項目（updateCover・createChecklist の cover）。誤りは { error }。
+    function coverFields(op) {
+      const out = {};
+      for (const k of Object.keys(COVER_TEXT)) {
+        if (op[k] === undefined || op[k] === null) continue;
+        const e = checkText(op[k], LIMITS.title, COVER_TEXT[k]);
+        if (e) return { error: e };
+        out[k] = k === 'title' || k === 'subtitle' ? sanitize(op[k]) : op[k];
+      }
+      if (op.enabled !== undefined && op.enabled !== null) {
+        if (typeof op.enabled !== 'boolean') return { error: 'enabled は true か false で指定してください' };
+        out.enabled = op.enabled;
+      }
+      if (op.includeToc !== undefined && op.includeToc !== null) {
+        if (typeof op.includeToc !== 'boolean') return { error: 'includeToc は true か false で指定してください' };
+        out.includeToc = op.includeToc;
+      }
+      if (op.preset !== undefined && op.preset !== null) {
+        if (!COVER_PRESETS.includes(op.preset)) return { error: `表紙のデザイン「${str(op.preset)}」はありません（${COVER_PRESETS.join('・')}）` };
+        out.preset = op.preset;
+      }
+      if (op.accent !== undefined && op.accent !== null) {
+        if (!/^#[0-9a-fA-F]{6}$/.test(str(op.accent))) return { error: `差し色「${str(op.accent)}」は #RRGGBB の形で指定してください` };
+        out.accent = op.accent;
+      }
+      if (op.date !== undefined && op.date !== null) {
+        const d = toIsoDate(op.date);
+        if (d === null) return { error: `日付「${str(op.date)}」は YYYY-MM-DD の形の、暦にある日付で指定してください` };
+        out.date = d;
+      }
+      return { fields: out };
+    }
+    function revisionFields(op) {
+      const out = {};
+      for (const k of Object.keys(REV_TEXT)) {
+        if (op[k] === undefined || op[k] === null) continue;
+        const e = checkText(op[k], k === 'note' ? LIMITS.note : LIMITS.title, REV_TEXT[k]);
+        if (e) return { error: e };
+        out[k] = op[k];
+      }
+      if (op.date !== undefined && op.date !== null) {
+        const d = toIsoDate(op.date);
+        if (d === null) return { error: `日付「${str(op.date)}」は YYYY-MM-DD の形の、暦にある日付で指定してください` };
+        out.date = d;
+      }
+      return { fields: out };
+    }
+    // 手順書の中身（フェーズと手順）を spec から作る（createChecklist）。誤りは例外。
+    function sectionsFromSpec(list) {
+      const src = Array.isArray(list) && list.length ? list : [{ title: '', steps: [] }];
+      return src.map((s) => {
+        const st = str(s && s.title);
+        if (st.length > LIMITS.title) throw new Error(`フェーズ名が ${LIMITS.title} 字を超えています`);
+        const sec = { id: newId(), title: st, items: [] };
+        if (s && typeof s.ref === 'string' && s.ref) refs.set(s.ref, sec.id);
+        for (const p of Array.isArray(s && s.steps) ? s.steps : []) {
+          const r = stepFields(isObj(p) ? p : {}, null);
+          if (r.error) throw new Error(r.error);
+          const item = newStep(r.fields);
+          if (isObj(p) && typeof p.ref === 'string' && p.ref) refs.set(p.ref, item.id);
+          sec.items.push(item);
+        }
+        return sec;
+      });
+    }
+
+    const list = Array.isArray(operations) ? operations : [];
+    if (list.length > LIMITS.ops) rejected.push(`操作が ${LIMITS.ops} 件を超えたため、${LIMITS.ops + 1} 件目以降は適用しませんでした`);
+    list.slice(0, LIMITS.ops).forEach((op, i) => {
+      if (!isObj(op) || typeof op.op !== 'string') { reject(i, op, '操作の形が正しくありません'); return; }
+      switch (op.op) {
+        // ---- 手順 ----
+        case 'updateStep': {
+          const f = findStep(op.stepId);
+          if (!f) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
+          const r = stepFields(op, f.item);
+          if (r.error) { reject(i, op, r.error); return; }
+          const keys = Object.keys(r.fields);
+          if (!keys.length) return; // 変更なし
+          Object.assign(f.item, r.fields);
+          const names = keys.map((k) => (k === 'done' ? 'チェック' : FIELD_LABEL[k]));
+          add(f.checklist, { kind: 'updateStep', stepId: f.item.id, label: `${stepLabel(f.checklist, f.item)}の${names.join('・')}を変更` });
+          return;
+        }
+        case 'addStep': {
+          const f = findSection(op.sectionId);
+          if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
+          const r = stepFields(op, null);
+          if (r.error) { reject(i, op, r.error); return; }
+          const item = newStep(r.fields);
+          if (!insertAt(f.section, op.afterStepId, item)) { reject(i, op, `手順「${str(op.afterStepId)}」がフェーズの中に見つかりません`); return; }
+          if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, item.id);
+          recs.set(item.id, []);
+          had.set(item.id, { edits: false, fulls: false });
+          add(f.checklist, { kind: 'addStep', stepId: item.id, label: `${stepLabel(f.checklist, item)}を追加` });
+          return;
+        }
+        case 'deleteStep': {
+          const f = findStep(op.stepId);
+          if (!f) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
+          const label = stepLabel(f.checklist, f.item);
+          const n = (recs.get(f.item.id) || []).length;
+          f.section.items.splice(f.index, 1);
+          recs.delete(f.item.id);
+          add(f.checklist, { kind: 'deleteStep', stepId: f.item.id, label: `${label}を削除${n ? `（画像 ${n} 枚を含む）` : ''}` });
+          return;
+        }
+        case 'moveStep': {
+          const f = findStep(op.stepId);
+          const s = findSection(op.sectionId);
+          if (!f) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
+          if (!s) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
+          if (op.afterStepId != null && op.afterStepId !== '' && real(op.afterStepId) === f.item.id) { reject(i, op, '手順を自分の後ろへは移せません'); return; }
+          f.section.items.splice(f.index, 1);
+          if (!insertAt(s.section, op.afterStepId, f.item)) {
+            f.section.items.splice(f.index, 0, f.item); // 戻す
+            reject(i, op, `手順「${str(op.afterStepId)}」が移動先のフェーズに見つかりません`);
+            return;
+          }
+          touched.add(f.checklist.id);
+          add(s.checklist, { kind: 'moveStep', stepId: f.item.id, label: `${stepLabel(s.checklist, f.item)}を移動` });
+          return;
+        }
+        case 'mergeSteps': {
+          const a = findStep(op.stepId);
+          const b = findStep(op.intoStepId);
+          if (!a || !b) { reject(i, op, '統合する手順が見つかりません'); return; }
+          if (a.item.id === b.item.id) { reject(i, op, '同じ手順どうしは統合できません'); return; }
+          const label = `${stepLabel(a.checklist, a.item)}を${stepLabel(b.checklist, b.item)}へ統合`;
+          const moved = recs.get(a.item.id) || [];
+          recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
+          const t = had.get(b.item.id), u = had.get(a.item.id) || {};
+          had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });
+          a.section.items.splice(a.index, 1);
+          recs.delete(a.item.id);
+          touched.add(a.checklist.id);
+          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, label: label + (moved.length ? `（画像 ${moved.length} 枚を移動）` : '') });
+          return;
+        }
+        // ---- 画像 ----
+        case 'removeImage': {
+          const f = findImage(str(op.imageId));
+          if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
+          f.list.splice(f.index, 1);
+          const st = findStep(f.stepId);
+          add(st && st.checklist, { kind: 'removeImage', stepId: f.stepId, label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を 1 枚削除` });
+          return;
+        }
+        case 'moveImage':
+        case 'copyImage': {
+          const f = findImage(str(op.imageId));
+          const to = findStep(op.toStepId);
+          if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
+          if (!to) { reject(i, op, `手順「${str(op.toStepId)}」が見つかりません`); return; }
+          const copy = op.op === 'copyImage';
+          const rec = copy ? Object.assign(clone(f.list[f.index]), { id: f.list[f.index].id + '+' + newId() }) : f.list.splice(f.index, 1)[0];
+          const dest = recs.get(to.item.id);
+          const idx = Number.isInteger(op.index) ? Math.max(0, Math.min(dest.length, op.index)) : dest.length;
+          dest.splice(idx, 0, rec);
+          const from = findStep(f.stepId);
+          const h = had.get(to.item.id);
+          if (rec.edit != null) h.edits = true;
+          if (rec.full != null) h.fulls = true;
+          if (from) touched.add(from.checklist.id);
+          const verb = copy ? 'コピー' : '移動';
+          add(to.checklist, { kind: op.op, stepId: to.item.id, label: !copy && f.stepId === to.item.id
+            ? `${stepLabel(to.checklist, to.item)}の画像の順番を変更`
+            : `${from ? stepLabel(from.checklist, from.item) : '手順'}の画像を${stepLabel(to.checklist, to.item)}へ${verb}` });
+          return;
+        }
+        // ---- フェーズ ----
+        case 'addSection': {
+          const c = target(op);
+          if (!c) { reject(i, op, '手順書が見つかりません（checklistId を指定してください）'); return; }
+          const e = checkText(op.title == null ? '' : op.title, LIMITS.title, 'フェーズ名');
+          if (e) { reject(i, op, e); return; }
+          const sec = { id: newId(), title: str(op.title), items: [] };
+          if (op.afterSectionId != null && op.afterSectionId !== '') {
+            const at = c.sections.findIndex((s) => s.id === real(op.afterSectionId));
+            if (at < 0) { reject(i, op, `フェーズ「${str(op.afterSectionId)}」がこの手順書に見つかりません`); return; }
+            c.sections.splice(at + 1, 0, sec);
+          } else c.sections.push(sec);
+          if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, sec.id);
+          add(c, { kind: 'addSection', sectionId: sec.id, label: `${where(c)}フェーズ「${short(sec.title)}」を追加` });
+          return;
+        }
+        case 'renameSection': {
+          const f = findSection(op.sectionId);
+          if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
+          const e = checkText(op.title, LIMITS.title, 'フェーズ名');
+          if (e) { reject(i, op, e); return; }
+          if (f.section.title === op.title) return;
+          const before = f.section.title;
+          f.section.title = op.title;
+          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ名「${short(before)}」を「${short(op.title)}」に変更` });
+          return;
+        }
+        case 'moveSection': {
+          const f = findSection(op.sectionId);
+          if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
+          const secs = f.checklist.sections;
+          const from = secs.indexOf(f.section);
+          secs.splice(from, 1);
+          let at = 0;
+          if (op.afterSectionId != null && op.afterSectionId !== '') {
+            const j = secs.findIndex((s) => s.id === real(op.afterSectionId));
+            if (j < 0) { secs.splice(from, 0, f.section); reject(i, op, `フェーズ「${str(op.afterSectionId)}」が同じ手順書に見つかりません`); return; }
+            at = j + 1;
+          }
+          secs.splice(at, 0, f.section);
+          if (at === from) return;
+          add(f.checklist, { kind: 'moveSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ「${short(f.section.title)}」を移動` });
+          return;
+        }
+        case 'deleteSection': {
+          const f = findSection(op.sectionId);
+          if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
+          if (f.section.items.length) { reject(i, op, `フェーズ「${short(f.section.title)}」に手順が残っているため削除できません（先に手順を削除・移動してください）`); return; }
+          if (f.checklist.sections.length <= 1) { reject(i, op, '手順書の最後のフェーズは削除できません'); return; }
+          f.checklist.sections.splice(f.checklist.sections.indexOf(f.section), 1);
+          add(f.checklist, { kind: 'deleteSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ「${short(f.section.title)}」を削除` });
+          return;
+        }
+        // ---- 手順書 ----
+        case 'createChecklist': {
+          const title = str(op.title).trim();
+          if (!title) { reject(i, op, '題（title）がありません'); return; }
+          if (title.length > LIMITS.title) { reject(i, op, `題が ${LIMITS.title} 字を超えています`); return; }
+          const type = op.type === 'todo' ? 'todo' : 'template';
+          let sections;
+          try { sections = sectionsFromSpec(op.sections); } catch (e) { reject(i, op, e.message); return; }
+          const c = { id: newId(), title, type, sections, createdAt: now, updatedAt: now };
+          if (isObj(op.cover) && type === 'template') {
+            const r = coverFields(op.cover);
+            if (r.error) { reject(i, op, r.error); return; }
+            c.coverPage = Object.assign(defaultCover(opts.today), r.fields);
+          }
+          if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, c.id);
+          state.checklists.unshift(c);
+          track(c);
+          created.push(c.id);
+          const n = sections.reduce((a, s) => a + s.items.length, 0);
+          add(c, { kind: 'createChecklist', checklistId: c.id, label: `手順書「${short(title)}」を作成（フェーズ ${sections.length}、手順 ${n}）` });
+          return;
+        }
+        case 'duplicateChecklist': {
+          const src = target(op);
+          if (!src) { reject(i, op, '複製する手順書が見つかりません'); return; }
+          const copy = clone(src);
+          copy.id = newId();
+          const t = op.title == null ? `${src.title}（コピー）` : str(op.title).trim();
+          if (!t || t.length > LIMITS.title) { reject(i, op, `題は 1〜${LIMITS.title} 字で指定してください`); return; }
+          copy.title = t;
+          copy.createdAt = copy.updatedAt = now;
+          // 画像の記録も、元の手順の記録から写す（この変更案で動かした画像を含めるため）
+          for (const s of copy.sections) {
+            s.id = newId();
+            for (const it of s.items) {
+              const old = it.id;
+              it.id = newId();
+              recs.set(it.id, (recs.get(old) || []).map((r, k) => Object.assign({}, r, { id: it.id + '#' + k })));
+              had.set(it.id, Object.assign({}, had.get(old) || { edits: false, fulls: false }));
+            }
+          }
+          const at = state.checklists.indexOf(src);
+          state.checklists.splice(at + 1, 0, copy);
+          if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, copy.id);
+          created.push(copy.id);
+          add(copy, { kind: 'duplicateChecklist', checklistId: copy.id, label: `手順書「${short(src.title)}」を複製して「${short(t)}」を作成` });
+          return;
+        }
+        case 'deleteChecklist': {
+          if (op.checklistId == null || op.checklistId === '') { reject(i, op, '削除する手順書の checklistId を指定してください'); return; }
+          const c = findChecklist(op.checklistId);
+          if (!c) { reject(i, op, `手順書「${str(op.checklistId)}」が見つかりません`); return; }
+          state.checklists.splice(state.checklists.indexOf(c), 1);
+          for (const s of c.sections) for (const it of s.items) recs.delete(it.id);
+          touched.delete(c.id);
+          deleted.push(c.id);
+          changes.push({ kind: 'deleteChecklist', checklistId: c.id, label: `手順書「${short(c.title)}」を削除` });
+          return;
+        }
+        case 'updateChecklist': {
+          const c = target(op);
+          if (!c) { reject(i, op, '手順書が見つかりません'); return; }
+          const e = checkText(op.title, LIMITS.title, '題');
+          if (e) { reject(i, op, e); return; }
+          if (!op.title.trim()) { reject(i, op, '題が空です'); return; }
+          if (c.title === op.title) return;
+          const before = c.title;
+          c.title = op.title;
+          add(c, { kind: 'updateChecklist', checklistId: c.id, label: `手順書の題「${short(before)}」を「${short(op.title)}」に変更` });
+          return;
+        }
+        case 'updateCover': {
+          const c = target(op);
+          if (!c) { reject(i, op, '手順書が見つかりません'); return; }
+          if (c.type !== 'template') { reject(i, op, '表紙はテンプレートの手順書にだけあります'); return; }
+          const r = coverFields(op);
+          if (r.error) { reject(i, op, r.error); return; }
+          const cov = c.coverPage || defaultCover(opts.today);
+          const keys = Object.keys(r.fields).filter((k) => cov[k] !== r.fields[k]);
+          if (!keys.length && c.coverPage) return;
+          c.coverPage = Object.assign(cov, r.fields);
+          add(c, { kind: 'updateCover', checklistId: c.id, label: `${where(c)}表紙を変更（${keys.length ? keys.join('・') : 'enabled'}）` });
+          return;
+        }
+        case 'addRevision':
+        case 'updateRevision':
+        case 'removeRevision': {
+          const c = target(op);
+          if (!c) { reject(i, op, '手順書が見つかりません'); return; }
+          if (c.type !== 'template') { reject(i, op, '改訂履歴はテンプレートの手順書にだけあります'); return; }
+          if (!c.coverPage) c.coverPage = Object.assign(defaultCover(opts.today), { enabled: false });
+          const revs = Array.isArray(c.coverPage.revisions) ? c.coverPage.revisions : (c.coverPage.revisions = []);
+          if (op.op === 'addRevision') {
+            const r = revisionFields(op);
+            if (r.error) { reject(i, op, r.error); return; }
+            const rev = Object.assign({ id: newId(), version: '', date: '', author: '', note: '' }, r.fields);
+            revs.push(rev);
+            add(c, { kind: 'addRevision', checklistId: c.id, label: `${where(c)}改訂履歴に「${short(rev.version || rev.note)}」を追加` });
+            return;
+          }
+          const at = revs.findIndex((x) => x && x.id === op.revisionId);
+          if (at < 0) { reject(i, op, `改訂履歴「${str(op.revisionId)}」が見つかりません`); return; }
+          if (op.op === 'removeRevision') {
+            const [rev] = revs.splice(at, 1);
+            add(c, { kind: 'removeRevision', checklistId: c.id, label: `${where(c)}改訂履歴「${short(rev.version || rev.note)}」を削除` });
+            return;
+          }
+          const r = revisionFields(op);
+          if (r.error) { reject(i, op, r.error); return; }
+          const keys = Object.keys(r.fields).filter((k) => revs[at][k] !== r.fields[k]);
+          if (!keys.length) return;
+          Object.assign(revs[at], r.fields);
+          add(c, { kind: 'updateRevision', checklistId: c.id, label: `${where(c)}改訂履歴「${short(revs[at].version || revs[at].note)}」を変更` });
+          return;
+        }
+        default:
+          reject(i, op, `「${op.op}」という操作はありません`);
+      }
+    });
+
+    // 画像の記録を並行配列へ戻す
+    for (const c of state.checklists) {
+      for (const s of c.sections) {
+        for (const it of s.items) {
+          const h = had.get(it.id) || { edits: false, fulls: false };
+          fromRecords(it, recs.get(it.id) || [], h.edits, h.fulls);
+        }
+      }
+    }
+    for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
+    return { state, changes, rejected, created, deleted, touched: [...touched] };
+  }
+
+  function summaryText(changes) {
+    const n = Array.isArray(changes) ? changes.length : 0;
+    return n ? `Claude が ${n} 件を変更しました。` : 'Claude の返事に、適用できる変更はありませんでした。';
+  }
+
+  // ---- 重複の検出（3.4） -----------------------------------------------------
+  // gray: 9 列 × 8 行の灰色の値（行ごと、左から）。隣の画素より明るい時に 1。
+  function dhashFromGray(gray) {
+    if (!gray || gray.length < 72) throw new Error('dHash には 9×8 の画素が必要です');
+    let hex = '';
+    for (let y = 0; y < 8; y++) {
+      let nibble = 0, bits = 0;
+      for (let x = 0; x < 8; x++) {
+        const bit = gray[y * 9 + x] > gray[y * 9 + x + 1] ? 1 : 0;
+        nibble = (nibble << 1) | bit;
+        bits += 1;
+        if (bits === 4) { hex += nibble.toString(16); nibble = 0; bits = 0; }
+      }
+    }
+    return hex;
+  }
+  function hamming(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return Infinity;
+    let d = 0;
+    for (let i = 0; i < a.length; i++) {
+      let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
+      while (x) { d += x & 1; x >>= 1; }
+    }
+    return d;
+  }
+  // entries: [{ id, stepId, hash, key }]。key は同じ画像の判定に使う文字（参照の文字列など。省略可）。
+  function findDuplicateImages(entries, opts = {}) {
+    const max = Number.isFinite(opts.maxDistance) ? opts.maxDistance : 6;
+    const list = (entries || []).filter((e) => e && e.id && (e.hash || e.key));
+    const parent = list.map((_, i) => i);
+    const top = (i) => (parent[i] === i ? i : (parent[i] = top(parent[i])));
+    const dist = new Map();
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const same = list[i].key && list[i].key === list[j].key;
+        const d = same ? 0 : hamming(list[i].hash, list[j].hash);
+        if (d <= max) {
+          parent[top(j)] = top(i);
+          dist.set(i + ':' + j, d);
+        }
+      }
+    }
+    const groups = new Map();
+    list.forEach((e, i) => {
+      const r = top(i);
+      if (!groups.has(r)) groups.set(r, []);
+      groups.get(r).push(i);
+    });
+    const out = [];
+    for (const idx of groups.values()) {
+      if (idx.length < 2) continue;
+      let worst = 0;
+      for (let a = 0; a < idx.length; a++) for (let b = a + 1; b < idx.length; b++) {
+        const k = idx[a] + ':' + idx[b];
+        if (dist.has(k)) worst = Math.max(worst, dist.get(k));
+      }
+      out.push({ imageIds: idx.map((i) => list[i].id), stepIds: [...new Set(idx.map((i) => list[i].stepId).filter(Boolean))], distance: worst });
+    }
+    return out;
+  }
+  function bigrams(s) {
+    const t = s.replace(/\s+/g, '');
+    const set = new Set();
+    for (let i = 0; i < t.length - 1; i++) set.add(t.slice(i, i + 2));
+    return set;
+  }
+  function jaccard(a, b) {
+    if (!a.size || !b.size) return 0;
+    let inter = 0;
+    for (const x of a) if (b.has(x)) inter += 1;
+    return inter / (a.size + b.size - inter);
+  }
+  function findDuplicateTexts(checklist, opts = {}) {
+    const threshold = Number.isFinite(opts.threshold) ? opts.threshold : 0.8;
+    const minChars = Number.isFinite(opts.minChars) ? opts.minChars : 6;
+    const steps = [];
+    let no = 0;
+    for (const s of checklist.sections || []) {
+      for (const it of s.items || []) {
+        no += 1;
+        const text = [str(it.text), str(it.note), htmlToText(it.body)].filter(Boolean).join('\n');
+        if (text.replace(/\s+/g, '').length >= minChars) steps.push({ id: it.id, no, grams: bigrams(text) });
+      }
+    }
+    const pairs = [];
+    for (let i = 0; i < steps.length; i++) {
+      for (let j = i + 1; j < steps.length; j++) {
+        const sim = jaccard(steps[i].grams, steps[j].grams);
+        if (sim >= threshold) pairs.push({ stepIds: [steps[i].id, steps[j].id], nos: [steps[i].no, steps[j].no], similarity: Math.round(sim * 100) / 100 });
+      }
+    }
+    return pairs;
+  }
+
+  // ---- ［Claudeに指示する］の依頼文 -------------------------------------------
+  const RULES = [
+    'あなたは、手順書作成アプリ CheckListMaker のデータを編集する担当者です。',
+    '利用者の指示と添付資料に従って、下の「手順書」を変更する操作の一覧（変更案）を JSON で返してください。',
+    '手順書の作成・削除・複製、表紙、改訂履歴、フェーズ、手順、画像の配置まで、操作の一覧にあるものはすべて変更できます。',
+    '',
+    '# 返事の形',
+    '{"operations":[ 操作, ... ],"summary":"何をどう変えたかの要約（日本語、1〜3 文）"}',
+    'ID は「手順書」に書かれた ID をそのまま使ってください。checklistId を省略した操作は「既定の手順書」に適用します。',
+    '新しく作る手順書・フェーズ・手順に ref（任意の名前）を付けると、同じ返事の後の操作で ID の代わりに ref を書いて指せます。',
+    '',
+    '## 手順',
+    '- {"op":"updateStep","stepId":"手順の ID","text":"手順名","note":"メモ","time":"標準時間（分。整数の文字）","body":"説明文（HTML）","done":true/false}  変える項目だけを書く。done はチェックの状態',
+    '- {"op":"addStep","sectionId":"フェーズの ID","afterStepId":"この手順の後ろに追加（省略時はフェーズの先頭）","text":"...","note":"...","time":"...","body":"...","ref":"..."}',
+    '- {"op":"deleteStep","stepId":"..."}',
+    '- {"op":"moveStep","stepId":"...","sectionId":"移動先のフェーズの ID","afterStepId":"この手順の後ろへ（省略時は先頭）"}',
+    '- {"op":"mergeSteps","stepId":"統合して消す手順","intoStepId":"残す手順"}  画像だけを移す。残す手順の文章は updateStep で書き直す',
+    '## 画像',
+    '- {"op":"removeImage","imageId":"画像の ID"}',
+    '- {"op":"moveImage","imageId":"画像の ID","toStepId":"移動先の手順","index":移動先での位置（省略時は末尾）}',
+    '- {"op":"copyImage","imageId":"画像の ID","toStepId":"コピー先の手順","index":位置（省略時は末尾）}',
+    '## フェーズ',
+    '- {"op":"addSection","checklistId":"...","title":"フェーズ名","afterSectionId":"このフェーズの後ろ（省略時は末尾）","ref":"..."}',
+    '- {"op":"renameSection","sectionId":"...","title":"..."}',
+    '- {"op":"moveSection","sectionId":"...","afterSectionId":"このフェーズの後ろへ（省略時は先頭）"}',
+    '- {"op":"deleteSection","sectionId":"..."}  手順が残っているフェーズは削除できない',
+    '## 手順書',
+    '- {"op":"createChecklist","title":"題","type":"template","ref":"...","sections":[{"title":"フェーズ名","ref":"...","steps":[{"text":"...","note":"...","time":"...","body":"...","ref":"..."}]}],"cover":{表紙の項目}}',
+    '- {"op":"duplicateChecklist","checklistId":"複製元","title":"新しい題（省略時は「元の題（コピー）」）","ref":"..."}',
+    '- {"op":"deleteChecklist","checklistId":"..."}  checklistId は省略できない',
+    '- {"op":"updateChecklist","checklistId":"...","title":"手順書の題"}',
+    '- {"op":"updateCover","checklistId":"...","enabled":true/false,"includeToc":true/false,"preset":"デザイン","accent":"#RRGGBB","title":"表紙の題","subtitle":"副題","author":"作成者","date":"YYYY-MM-DD","version":"版数","docNumber":"文書番号"}  変える項目だけを書く',
+    '  preset は centered（中央）・left-top（左上）・top-band（上帯）・side-band（左帯）・framed（枠）・hero（特大）・logo-top（ロゴ上）・split（分割）・minimal（余白）・doc-header（文書）のどれか',
+    '- {"op":"addRevision","checklistId":"...","version":"版数","date":"YYYY-MM-DD","author":"作成者","note":"改訂内容"}',
+    '- {"op":"updateRevision","checklistId":"...","revisionId":"改訂履歴の ID", 変える項目}',
+    '- {"op":"removeRevision","checklistId":"...","revisionId":"..."}',
+    '',
+    '# 書き方の決まり',
+    '- type は template（手順書）か todo（チェックリスト）。新しく作る時は、利用者が「チェックリスト」「ToDo」と言った時だけ todo にする。',
+    '- text（手順名）は、何をするかを 1 行で書く。プレーンテキスト。500 字まで。',
+    '- body（説明文）は HTML。使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。見出しタグ・画像・リンクは使わない。20000 字まで。',
+    '- note（メモ）は短い補足・注意。プレーンテキスト。2000 字まで。',
+    '- 画像は作れない。画像の操作は、削除・移動・コピーだけ。',
+    '- 指示にない箇所は変更しない。説明文を書き換える時は、今の説明文の正しい内容を消さず、添付資料の内容を自然な文章で加える。',
+    '- 添付資料に書かれていないことを推測で書かない。',
+    '- 変更しない時は operations を空の配列にし、理由を summary に書く。',
+  ];
+  const DEDUPE_RULES = [
+    '# 重複の整理',
+    '「重複の候補」に、見た目がほぼ同じ画像の組と、文章がほぼ同じ手順の組を挙げています。アプリが機械的に見つけた候補で、本当に重複かどうかはあなたが判断してください。',
+    '- 同じ画面の画像が複数の手順にある時は、その画面を説明している手順に 1 枚だけ残し、ほかを removeImage で削除する。同じ手順の中の同じ画像は 1 枚にする。',
+    '- 手順の流れの説明に必要な画像（同じ画面でも、操作の前と後を示す画像など）は削除しない。',
+    '- 同じ内容の手順が重なる時は、mergeSteps で 1 つにまとめ、残す手順の文章を updateStep で整える。',
+    '- 説明文の中で同じ内容を繰り返している時は、1 回にまとめる。',
+  ];
+  // scope: { checklistId（既定の手順書。ない時は null）, selectedStepIds（利用者が選んでいる手順）, label（対象の説明） }
+  function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes }) {
+    const sc = scope || {};
+    const parts = RULES.slice();
+    if (dedupe) parts.push('', ...DEDUPE_RULES);
+    parts.push('', '# 対象');
+    parts.push(`今日の日付: ${str(today)}`);
+    parts.push(sc.checklistId ? `既定の手順書: ${sc.checklistId}` : '既定の手順書: なし（手順書を指す操作には checklistId を書く）');
+    if (sc.label) parts.push(`利用者が選んだ対象: ${str(sc.label)}`);
+    if (Array.isArray(sc.selectedStepIds) && sc.selectedStepIds.length) {
+      parts.push(`利用者が画面で選んでいる手順: ${sc.selectedStepIds.join(', ')}（指示の「この手順」「選んだ手順」は、これらを指します）`);
+    }
+    parts.push('', '# 手順書', JSON.stringify(ol));
+    if (dedupe) {
+      const d = duplicates || { images: [], texts: [] };
+      parts.push('', '# 重複の候補', JSON.stringify({ images: d.images || [], texts: d.texts || [] }));
+      if (notes) parts.push(str(notes));
+    }
+    parts.push('', '# 利用者の指示', str(instruction).trim());
+    if (attachments) parts.push('', str(attachments));
+    return parts.join('\n');
+  }
+  function normalizeAnswer(answer) {
+    const a = isObj(answer) ? answer : {};
+    const operations = Array.isArray(a.operations) ? a.operations : [];
+    const summary = str(a.summary).trim().slice(0, LIMITS.summary);
+    return { operations, summary, reviseReport: Array.isArray(a.reviseReport) ? a.reviseReport : undefined };
+  }
+
+  return {
+    LIMITS, COVER_PRESETS, outline, outlineState, applyOperations, summaryText,
+    dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
+    editPrompt, normalizeAnswer, RULES, DEDUPE_RULES,
+  };
+});

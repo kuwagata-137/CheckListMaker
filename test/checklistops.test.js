@@ -1,0 +1,266 @@
+'use strict';
+// checklist-ops.js（変更案の確認と適用・outline・重複の検出・依頼文）の試験。
+// 仕様: docs/spec-claude-edition-mcp.md 3 章。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const O = require('../checklist-ops.js');
+
+let seq = 0;
+const newId = () => 'n' + (++seq);
+const opts = (extra = {}) => Object.assign({ newId, now: 1000, today: '2026-12-17', checklistId: 'c1' }, extra);
+
+function sample() {
+  return {
+    checklists: [
+      {
+        id: 'c1', title: '経費精算', type: 'template', updatedAt: 1,
+        sections: [
+          { id: 's1', title: '準備', items: [
+            { id: 'a', text: '領収書をそろえる', done: false, note: '', time: '5', images: ['img:A.jpg', 'img:B.jpg'], imageEdits: [null, { base: 'img:Be.png' }], body: '<p>説明</p>' },
+            { id: 'b', text: 'システムを開く', done: false, note: '', time: '', images: ['img:C.jpg'], body: '' },
+          ] },
+          { id: 's2', title: '申請', items: [
+            { id: 'c', text: '申請する', done: false, note: 'メモ', time: '10', images: [], body: '' },
+          ] },
+        ],
+      },
+      { id: 'c2', title: '出張', type: 'todo', updatedAt: 1, sections: [{ id: 's9', title: '', items: [{ id: 'z', text: '切符', done: false, images: [] }] }] },
+    ],
+    settings: { theme: 'auto' },
+  };
+}
+const c1 = (st) => st.checklists.find((c) => c.id === 'c1');
+const step = (st, id) => { for (const c of st.checklists) for (const s of c.sections) for (const it of s.items) if (it.id === id) return it; return null; };
+
+test('outline: ID・番号・画像の ID・表紙を持つ', () => {
+  const o = O.outline(c1(sample()), { imageInfo: (it, i) => (it.id === 'a' && i === 0 ? { width: 10, height: 20 } : null) });
+  assert.equal(o.sections[0].steps[0].no, 1);
+  assert.equal(o.sections[1].steps[0].no, 3);
+  assert.deepEqual(o.sections[0].steps[0].images, [{ id: 'a#0', width: 10, height: 20 }, { id: 'a#1' }]);
+  assert.equal(o.cover, null);
+  const t = O.outline(sample().checklists[1]);
+  assert.equal(t.sections[0].steps[0].done, false);
+  assert.equal('cover' in t, false);
+});
+
+test('outlineState: 対象外の手順書は題と手順数だけ', () => {
+  const o = O.outlineState(sample(), { checklistIds: ['c1'] });
+  assert.equal(o.checklists.length, 1);
+  assert.deepEqual(o.others, [{ id: 'c2', title: '出張', type: 'todo', steps: 1 }]);
+});
+
+test('updateStep: 指定した項目だけ変え、元の state は変えない', () => {
+  const src = sample();
+  const r = O.applyOperations(src, [{ op: 'updateStep', stepId: 'a', body: '<p>新しい説明</p>', time: '07' }], opts({ sanitizeBody: (h) => h.replace('新しい', '直した') }));
+  assert.equal(step(r.state, 'a').body, '<p>直した説明</p>');
+  assert.equal(step(r.state, 'a').time, '7');
+  assert.equal(step(r.state, 'a').text, '領収書をそろえる');
+  assert.equal(step(src, 'a').body, '<p>説明</p>');
+  assert.equal(r.changes.length, 1);
+  assert.match(r.changes[0].label, /手順 1「領収書をそろえる」の標準時間・説明文を変更/);
+  assert.equal(c1(r.state).updatedAt, 1000);
+  assert.equal(r.state.checklists[1].updatedAt, 1);
+});
+
+test('updateStep: 同じ値は変更に数えない。誤りは rejected に入れ、ほかは適用する', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'updateStep', stepId: 'a', text: '領収書をそろえる' },
+    { op: 'updateStep', stepId: 'nope', text: 'x' },
+    { op: 'updateStep', stepId: 'b', time: '1000' },
+    { op: 'updateStep', stepId: 'b', text: 'x'.repeat(501) },
+    { op: 'nothing' },
+    'bad',
+    { op: 'updateStep', stepId: 'c', note: '直した' },
+  ], opts());
+  assert.equal(r.changes.length, 1);
+  assert.equal(r.rejected.length, 5);
+  assert.match(r.rejected[0], /2 件目（updateStep）: 手順「nope」が見つかりません/);
+  assert.match(r.rejected[1], /0〜999/);
+  assert.match(r.rejected[2], /500 字/);
+  assert.equal(step(r.state, 'c').note, '直した');
+});
+
+test('addStep・ref・moveStep・deleteStep', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'addStep', sectionId: 's2', afterStepId: 'c', text: '承認を待つ', ref: 'new1' },
+    { op: 'updateStep', stepId: 'new1', note: '3 日以内' },
+    { op: 'moveStep', stepId: 'b', sectionId: 's2' },
+    { op: 'deleteStep', stepId: 'a' },
+  ], opts());
+  assert.deepEqual(r.rejected, []);
+  const s2 = c1(r.state).sections[1].items.map((x) => x.text);
+  assert.deepEqual(s2, ['システムを開く', '申請する', '承認を待つ']);
+  assert.equal(c1(r.state).sections[0].items.length, 0);
+  const added = c1(r.state).sections[1].items[2];
+  assert.equal(added.note, '3 日以内');
+  assert.deepEqual(added.images, []);
+  assert.match(r.changes[3].label, /画像 2 枚を含む/);
+});
+
+test('画像: removeImage・moveImage・copyImage で 3 つの並行配列がそろう', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'moveImage', imageId: 'a#1', toStepId: 'b', index: 0 },
+    { op: 'copyImage', imageId: 'b#0', toStepId: 'c' },
+    { op: 'removeImage', imageId: 'a#0' },
+  ], opts());
+  assert.deepEqual(r.rejected, []);
+  const a = step(r.state, 'a'), b = step(r.state, 'b'), c = step(r.state, 'c');
+  assert.deepEqual(a.images, []);
+  assert.deepEqual(a.imageEdits, []);
+  assert.deepEqual(b.images, ['img:B.jpg', 'img:C.jpg']);
+  assert.deepEqual(b.imageEdits, [{ base: 'img:Be.png' }, null]);
+  assert.deepEqual(c.images, ['img:C.jpg']);
+  assert.equal(c.imageEdits, undefined);
+});
+
+test('mergeSteps: 画像を残す手順の末尾へ移し、消す手順を削除する', () => {
+  const r = O.applyOperations(sample(), [{ op: 'mergeSteps', stepId: 'b', intoStepId: 'a' }], opts());
+  assert.deepEqual(step(r.state, 'a').images, ['img:A.jpg', 'img:B.jpg', 'img:C.jpg']);
+  assert.deepEqual(step(r.state, 'a').imageEdits, [null, { base: 'img:Be.png' }, null]);
+  assert.equal(step(r.state, 'b'), null);
+  assert.match(r.changes[0].label, /画像 1 枚を移動/);
+});
+
+test('フェーズ: addSection（ref）・renameSection・moveSection・deleteSection', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'addSection', title: '確認', afterSectionId: 's1', ref: 'S' },
+    { op: 'addStep', sectionId: 'S', text: '金額を確かめる' },
+    { op: 'renameSection', sectionId: 's2', title: '提出' },
+    { op: 'moveSection', sectionId: 's2' },
+    { op: 'deleteSection', sectionId: 's1' },
+    { op: 'deleteSection', sectionId: 's9' },
+  ], opts());
+  assert.equal(r.rejected.length, 2);
+  assert.match(r.rejected[0], /手順が残っている/);
+  assert.match(r.rejected[1], /手順が残っている/);
+  assert.deepEqual(c1(r.state).sections.map((s) => s.title), ['提出', '準備', '確認']);
+  assert.equal(c1(r.state).sections[2].items[0].text, '金額を確かめる');
+});
+
+test('手順書: createChecklist（表紙つき）・duplicateChecklist・deleteChecklist・updateChecklist', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'createChecklist', title: '新人研修', ref: 'N', sections: [{ title: '初日', steps: [{ text: '挨拶', time: '5' }, { text: 'PC 設定', ref: 'p' }] }], cover: { preset: 'doc-header', author: '総務課' } },
+    { op: 'updateStep', stepId: 'p', body: '<p>手順</p>' },
+    { op: 'duplicateChecklist', checklistId: 'c1', title: '経費精算（改訂版）' },
+    { op: 'deleteChecklist', checklistId: 'c2' },
+    { op: 'updateChecklist', title: '経費精算の手順' },
+    { op: 'deleteChecklist' },
+  ], opts());
+  assert.equal(r.rejected.length, 1);
+  assert.match(r.rejected[0], /checklistId を指定/);
+  const titles = r.state.checklists.map((c) => c.title);
+  assert.deepEqual(titles, ['新人研修', '経費精算の手順', '経費精算（改訂版）']);
+  const n = r.state.checklists[0];
+  assert.equal(n.type, 'template');
+  assert.equal(n.coverPage.preset, 'doc-header');
+  assert.equal(n.coverPage.author, '総務課');
+  assert.equal(n.coverPage.date, '2026-12-17');
+  assert.equal(n.sections[0].items[1].body, '<p>手順</p>');
+  const dup = r.state.checklists[2];
+  assert.notEqual(dup.sections[0].items[0].id, 'a');
+  assert.deepEqual(dup.sections[0].items[0].images, ['img:A.jpg', 'img:B.jpg']);
+  assert.equal(r.created.length, 2);
+  assert.deepEqual(r.deleted, ['c2']);
+});
+
+test('表紙と改訂履歴: updateCover・addRevision・updateRevision・removeRevision', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'updateCover', enabled: true, preset: 'framed', accent: '#112233', date: '2027/1/5', version: '第 2 版' },
+    { op: 'updateCover', preset: 'unknown' },
+    { op: 'updateCover', date: '2027-02-31' },
+    { op: 'updateCover', accent: 'red' },
+    { op: 'addRevision', version: '2', date: '2027-01-05', note: '議事メモを反映' },
+    { op: 'updateCover', checklistId: 'c2', title: 'x' },
+  ], opts());
+  assert.equal(r.rejected.length, 4);
+  const cp = c1(r.state).coverPage;
+  assert.equal(cp.preset, 'framed');
+  assert.equal(cp.date, '2027-01-05');
+  assert.equal(cp.revisions.length, 1);
+  const revId = cp.revisions[0].id;
+  const r2 = O.applyOperations(r.state, [
+    { op: 'updateRevision', revisionId: revId, author: '総務' },
+    { op: 'removeRevision', revisionId: revId },
+    { op: 'removeRevision', revisionId: 'none' },
+  ], opts());
+  assert.equal(r2.changes.length, 2);
+  assert.equal(c1(r2.state).coverPage.revisions.length, 0);
+});
+
+test('deleteSection: 手順書の最後のフェーズは削除できない', () => {
+  const st = sample();
+  st.checklists[1].sections[0].items = [];
+  const r = O.applyOperations(st, [{ op: 'deleteSection', sectionId: 's9' }], opts());
+  assert.match(r.rejected[0], /最後のフェーズ/);
+});
+
+test('updateStep の done（チェックの状態）', () => {
+  const r = O.applyOperations(sample(), [{ op: 'updateStep', stepId: 'z', done: true }, { op: 'updateStep', stepId: 'z', done: 'yes' }], opts());
+  assert.equal(step(r.state, 'z').done, true);
+  assert.equal(r.rejected.length, 1);
+  assert.match(r.changes[0].label, /「出張」の手順 1「切符」のチェックを変更/);
+});
+
+test('操作の上限', () => {
+  const ops = Array.from({ length: O.LIMITS.ops + 2 }, () => ({ op: 'updateStep', stepId: 'a', note: 'x' }));
+  const r = O.applyOperations(sample(), ops, opts());
+  assert.match(r.rejected[0], /300 件を超えた/);
+});
+
+test('summaryText', () => {
+  assert.equal(O.summaryText([{}, {}]), 'Claude が 2 件を変更しました。');
+  assert.equal(O.summaryText([]), 'Claude の返事に、適用できる変更はありませんでした。');
+});
+
+test('dHash とハミング距離・画像の重複の候補', () => {
+  const g = Array.from({ length: 72 }, (_, i) => (i % 9) * 10); // 右ほど明るい → 全部 0
+  assert.equal(O.dhashFromGray(g), '0000000000000000');
+  const r = Array.from({ length: 72 }, (_, i) => 100 - (i % 9) * 10); // 右ほど暗い → 全部 1
+  assert.equal(O.dhashFromGray(r), 'ffffffffffffffff');
+  assert.equal(O.hamming('0f', '00'), 4);
+  assert.equal(O.hamming('0f', '000'), Infinity);
+  const groups = O.findDuplicateImages([
+    { id: 'a#0', stepId: 'a', hash: '0000000000000000' },
+    { id: 'b#0', stepId: 'b', hash: '0000000000000003' },
+    { id: 'c#0', stepId: 'c', hash: 'ffffffffffffffff' },
+    { id: 'c#1', stepId: 'c', key: 'img:X', hash: '0f0f0f0f0f0f0f0f' },
+    { id: 'c#2', stepId: 'c', key: 'img:X', hash: 'f0f0f0f0f0f0f0f0' },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0], { imageIds: ['a#0', 'b#0'], stepIds: ['a', 'b'], distance: 2 });
+  assert.deepEqual(groups[1].imageIds, ['c#1', 'c#2']);
+});
+
+test('説明の重複の候補（バイグラムの Jaccard 係数）', () => {
+  const st = { sections: [{ items: [
+    { id: 'p', text: '経費精算システムにログインする', body: '<p>社員番号とパスワードを入力する</p>' },
+    { id: 'q', text: '経費精算システムにログインする', body: '<p>社員番号とパスワードを入力する。</p>' },
+    { id: 'r', text: '領収書を貼る' },
+    { id: 's', text: 'a' },
+  ] }] };
+  const pairs = O.findDuplicateTexts(st);
+  assert.equal(pairs.length, 1);
+  assert.deepEqual(pairs[0].stepIds, ['p', 'q']);
+  assert.deepEqual(pairs[0].nos, [1, 2]);
+});
+
+test('htmlToText', () => {
+  assert.equal(O.htmlToText('<p>a&amp;b</p><table><tr><td>1</td><td>2</td></tr></table>'), 'a&b\n1\t2');
+});
+
+test('editPrompt: 決まり・対象・手順書・重複の候補・指示・添付資料の順', () => {
+  const p = O.editPrompt({
+    outline: { checklists: [] }, scope: { checklistId: 'c1', selectedStepIds: ['a'], label: 'この手順書' },
+    instruction: '  議事メモを反映して  ', dedupe: true, duplicates: { images: [{ imageIds: ['a#0', 'b#0'] }], texts: [] },
+    today: '2026-12-17', attachments: '# 添付資料\n...',
+  });
+  const order = ['\n# 返事の形\n', '\n# 重複の整理\n', '\n# 対象\n', '既定の手順書: c1', '利用者が画面で選んでいる手順: a', '\n# 手順書\n', '\n# 重複の候補\n', '\n# 利用者の指示\n', '議事メモを反映して', '\n# 添付資料'];
+  let at = -1;
+  for (const k of order) { const j = p.indexOf(k); assert.ok(j > at, k); at = j; }
+  assert.ok(!O.editPrompt({ outline: {}, instruction: 'x', dedupe: false }).includes('# 重複の整理'));
+});
+
+test('normalizeAnswer', () => {
+  assert.deepEqual(O.normalizeAnswer({ operations: [{ op: 'x' }], summary: ' 要約 ' }), { operations: [{ op: 'x' }], summary: '要約', reviseReport: undefined });
+  assert.deepEqual(O.normalizeAnswer(null), { operations: [], summary: '', reviseReport: undefined });
+});
