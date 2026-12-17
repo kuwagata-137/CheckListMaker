@@ -36,6 +36,8 @@ const { normalizeUia, stepText, dblClickText, inputText, keyStepText, dragText }
 const { classifyKeydown, isSnapKey, SNAP_KEY } = require('./keys');
 const { planShot } = require('./zoomcrop');
 const { manualDir, prepareManual } = require('./manualfile');
+const mcpBridge = require('./mcp-bridge'); // MCP サーバーとの窓口（v1.1.0。docs/spec-claude-edition-mcp.md 4 章）
+let mcpHandle = null;
 
 let mainWin = null;
 let gadgetWin = null;
@@ -216,6 +218,7 @@ function buildAppMenu() {
       label: 'ヘルプ',
       submenu: [
         { label: '操作マニュアル', click: () => openManual() },
+        { label: 'MCP連携設定…', click: () => showMcpSettings() },
         { type: 'separator' },
         { label: 'バージョン情報', click: () => showVersion() },
       ],
@@ -252,6 +255,32 @@ function showVersion() {
     type: 'info', title: 'バージョン情報', message: `${app.name} v${app.getVersion()}`,
     detail: '操作マニュアルは「ヘルプ」→「操作マニュアル」で開けます。', buttons: ['OK'],
   });
+}
+
+// Claude Desktop・Claude Code に登録する内容を、この PC のパスを入れて表示する（仕様 4.3）。
+// 設定ファイルはアプリが書き換えない。［コピー］でクリップボードに写す。
+async function showMcpSettings() {
+  const { clipboard } = require('electron');
+  const win = BrowserWindow.getFocusedWindow() || mainWin || undefined;
+  const scriptPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'mcp-server.js')
+    : path.join(__dirname, 'mcp-server.js');
+  const cfg = mcpBridge.clientConfig({ execPath: process.execPath, scriptPath, userData: app.getPath('userData') });
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'info',
+    title: 'MCP連携設定',
+    message: 'Claude Desktop・Claude Code から CheckListMaker の手順書を読み書きできます（CheckListMaker の起動中だけ）。',
+    detail:
+      '■ Claude Desktop: 設定 → 開発者 → 設定を編集 で開く claude_desktop_config.json の "mcpServers" に、次の "checklistmaker" を加えて、Claude Desktop を起動し直してください。\n\n' +
+      cfg.desktop + '\n\n' +
+      '■ Claude Code: 次のコマンドを実行してください。\n\n' + cfg.code,
+    buttons: ['Claude Desktop の設定をコピー', 'Claude Code のコマンドをコピー', '閉じる'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (response === 0) clipboard.writeText(cfg.desktop);
+  if (response === 1) clipboard.writeText(cfg.code);
 }
 
 // ── ウィンドウ生成 ──────────────────────────────────────────
@@ -1494,12 +1523,52 @@ function onMouseUp(e) {
 // ── .docx 出力 ──────────────────────────────────────────────
 // レンダラー(index.html)から受け取った静的HTMLを .docx に変換し、
 // ネイティブ保存ダイアログで書き出す。html-to-docx はネイティブ依存なしの純JS。
-async function saveDocx(event, payload) {
-  const { title, html, meta } = payload || {};
-  if (!html) return { error: 'HTML が空です。' };
+// .docx の中身を作る（保存先は決めない）。saveDocx と MCP の export_checklist（mcp-bridge.js）で使う。
+// 失敗した時は例外（壊れた docx を作らない）。
+async function buildDocxBuffer(html, meta) {
   let HTMLtoDOCX;
   try {
     HTMLtoDOCX = require('html-to-docx');
+  } catch (e) {
+    throw new Error('html-to-docx が見つかりません。プロジェクトで npm install を実行してください。');
+  }
+  // ページ設定は Word の手順書テンプレートに合わせて明示する
+  // （html-to-docx の既定は US レター・余白 上下1440/左右1800 twip）。
+  // 単位は TWIP（1mm ≈ 56.69twip）: A4 = 210×297mm、余白は上下 15mm・左右 25mm。
+  // 上下を 15mm に詰めているのは、1工程が1ページに収まりやすくするため（印刷/PDF も同じ）。
+  const MM = 56.6929; // twip / mm
+  const buffer = await HTMLtoDOCX(html, null, {
+    orientation: 'portrait',
+    pageSize: { width: Math.round(210 * MM), height: Math.round(297 * MM) },
+    margins: {
+      top: Math.round(15 * MM),
+      right: Math.round(25 * MM),
+      bottom: Math.round(15 * MM),
+      left: Math.round(25 * MM),
+      header: 720,
+      footer: 720,
+      gutter: 0,
+    },
+    table: { row: { cantSplit: true } },
+    // フッター（中身は後処理で「PAGE / NUMPAGES」に差し替え）と
+    // 既定フォント（和文=游ゴシック・10.5pt・日本語）。docDefaults の eastAsia も後処理で游ゴシックに固定する。
+    footer: true,
+    pageNumber: true,
+    font: '游ゴシック',
+    fontSize: 21,
+    complexScriptFontSize: 21,
+    lang: 'ja-JP',
+  });
+  // 様式デザインへの後処理（見出しスタイル差し替え・表題/目次の注入・フッター等）。
+  const { postProcessDocx } = require('./docx-postprocess');
+  return postProcessDocx(buffer, meta || {});
+}
+
+async function saveDocx(event, payload) {
+  const { title, html, meta } = payload || {};
+  if (!html) return { error: 'HTML が空です。' };
+  try {
+    require.resolve('html-to-docx');
   } catch (e) {
     return { error: 'html-to-docx が見つかりません。プロジェクトで npm install を実行してください。' };
   }
@@ -1515,37 +1584,8 @@ async function saveDocx(event, payload) {
   });
   if (canceled || !filePath) return { saved: false, canceled: true };
   try {
-    // ページ設定は Word の手順書テンプレートに合わせて明示する
-    // （html-to-docx の既定は US レター・余白 上下1440/左右1800 twip）。
-    // 単位は TWIP（1mm ≈ 56.69twip）: A4 = 210×297mm、余白は上下 15mm・左右 25mm。
-    // 上下を 15mm に詰めているのは、1工程が1ページに収まりやすくするため（印刷/PDF も同じ）。
-    const MM = 56.6929; // twip / mm
-    const buffer = await HTMLtoDOCX(html, null, {
-      orientation: 'portrait',
-      pageSize: { width: Math.round(210 * MM), height: Math.round(297 * MM) },
-      margins: {
-        top: Math.round(15 * MM),
-        right: Math.round(25 * MM),
-        bottom: Math.round(15 * MM),
-        left: Math.round(25 * MM),
-        header: 720,
-        footer: 720,
-        gutter: 0,
-      },
-      table: { row: { cantSplit: true } },
-      // フッター（中身は後処理で「PAGE / NUMPAGES」に差し替え）と
-      // 既定フォント（和文=游ゴシック・10.5pt・日本語）。docDefaults の eastAsia も後処理で游ゴシックに固定する。
-      footer: true,
-      pageNumber: true,
-      font: '游ゴシック',
-      fontSize: 21,
-      complexScriptFontSize: 21,
-      lang: 'ja-JP',
-    });
-    // 様式デザインへの後処理（見出しスタイル差し替え・表題/目次の注入・フッター等）。
     // 失敗したらファイルを書かずにエラーを返す（壊れた docx を残さない）。
-    const { postProcessDocx } = require('./docx-postprocess');
-    const processed = await postProcessDocx(buffer, meta || {});
+    const processed = await buildDocxBuffer(html, meta);
     fs.writeFileSync(filePath, processed);
     return { saved: true, filePath };
   } catch (e) {
@@ -1584,12 +1624,24 @@ async function saveHtmlFile(event, payload) {
 // xlsx-export.js がワークブックを構築する。CSV はレンダラーが完成文字列
 //（BOM 込み）まで作るため、ここではダイアログ＋書き込みだけ行う。
 // 仕様は docs/spec-3-A-xlsx-csv.md 参照。
-async function saveXlsx(event, payload) {
-  const { title, data } = payload || {};
-  if (!data || !Array.isArray(data.rows)) return { error: '出力データが空です。' };
+// .xlsx の中身を作る（保存先は決めない）。saveXlsx と MCP の export_checklist で使う。
+async function buildXlsxBuffer(data) {
   let ExcelJS;
   try {
     ExcelJS = require('exceljs');
+  } catch (e) {
+    throw new Error('exceljs が見つかりません。プロジェクトで npm install を実行してください。');
+  }
+  const { buildXlsxWorkbook } = require('./xlsx-export');
+  const wb = buildXlsxWorkbook(ExcelJS, data);
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+async function saveXlsx(event, payload) {
+  const { title, data } = payload || {};
+  if (!data || !Array.isArray(data.rows)) return { error: '出力データが空です。' };
+  try {
+    require.resolve('exceljs');
   } catch (e) {
     return { error: 'exceljs が見つかりません。プロジェクトで npm install を実行してください。' };
   }
@@ -1605,11 +1657,8 @@ async function saveXlsx(event, payload) {
   });
   if (canceled || !filePath) return { saved: false, canceled: true };
   try {
-    const { buildXlsxWorkbook } = require('./xlsx-export');
-    const wb = buildXlsxWorkbook(ExcelJS, data);
-    const buf = await wb.xlsx.writeBuffer();
     // 失敗したらファイルを書かない（壊れた xlsx を残さない）
-    fs.writeFileSync(filePath, Buffer.from(buf));
+    fs.writeFileSync(filePath, await buildXlsxBuffer(data));
     return { saved: true, filePath };
   } catch (e) {
     return { error: e.message };
@@ -1820,6 +1869,15 @@ app.whenReady().then(() => {
   ipcMain.handle('xlsx:save', (e, payload) => saveXlsx(e, payload));
   ipcMain.handle('csv:save', (e, payload) => saveCsv(e, payload));
   ipcMain.handle('print:pdf', (e, payload) => savePdfFile(e, payload));
+  // MCP の窓口（v1.1.0）。export_checklist の Word・Excel・PDF は、画面の出力と同じ処理で作る
+  mcpHandle = mcpBridge.initMcpBridge({
+    app, ipcMain, getWindow: () => mainWin,
+    builders: {
+      docx: (html, meta) => buildDocxBuffer(html, meta),
+      xlsx: (data) => buildXlsxBuffer(data),
+      pdf: (sender) => sender.printToPDF({ printBackground: true, preferCSSPageSize: true, scale: 1 }),
+    },
+  });
   // ファイル保存基盤（storage:* / image:*）。実装は storage.js（1-1）。
   initStorage(app, ipcMain);
   // エラーのローカルログ（log:write）。実装は errorlog.js（1-3）。
@@ -1841,6 +1899,7 @@ app.on('window-all-closed', () => {
 // （通常は finishSession 経由で確定済み。ここは二重呼び出しでも無害）。
 app.on('before-quit', () => {
   quitting = true; // ガジェットの ✕ の確認を出さずに閉じさせる
+  if (mcpHandle) mcpHandle.close(); // mcp-endpoint.json を消す
   try {
     globalShortcut.unregisterAll();
   } catch (_) {

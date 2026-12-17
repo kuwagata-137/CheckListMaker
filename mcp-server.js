@@ -1,0 +1,263 @@
+#!/usr/bin/env node
+// mcp-server.js — CheckListMaker の MCP サーバー（stdio。v1.1.0）
+//
+// 仕様: docs/spec-claude-edition-mcp.md 4 章。
+// Claude Desktop・Claude Code が、このファイルを別のプロセスとして起動する。
+// 起動中の CheckListMaker（mcp-bridge.js）へ 127.0.0.1 の HTTP でつなぎ、ツールの呼び出しを渡す。
+// 外部のパッケージは使わない（Electron の実行ファイルを ELECTRON_RUN_AS_NODE=1 で起動して動かすため）。
+//
+// 登録の例（メニュー「ヘルプ」→「MCP連携設定…」で、この PC のパスを入れたものを表示する）:
+//   command: <CheckListMaker.exe>  args: [<resources\app.asar.unpacked\mcp-server.js>]
+//   env: { ELECTRON_RUN_AS_NODE: "1", CLM_USER_DATA: <%APPDATA%\CheckListMaker> }
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+
+const SERVER_NAME = 'checklistmaker';
+const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
+let VERSION = '1.1.0';
+try { VERSION = require('./package.json').version || VERSION; } catch (_) { /* asar の外に置いた時など */ }
+
+const INSTRUCTIONS = [
+  'CheckListMaker（手順書・チェックリストを作るデスクトップアプリ）の手順書を、起動中のアプリを通して読み書きします。',
+  '進め方: list_checklists で手順書の ID を調べる → get_checklist で中身（フェーズ・手順・画像の ID）を読む →',
+  'edit_checklist で変更案（operations）を適用する。手順書の作成・削除・複製、表紙、改訂履歴、フェーズ、手順、画像の削除・移動も edit_checklist で行う。',
+  '変更はアプリの画面にすぐ反映され、利用者は Ctrl+Z で 1 回分として戻せる。',
+  '議事メモなどの資料を説明文に反映する時は、資料を読んでから、該当する手順の body（説明文。HTML）を updateStep で書き直す。',
+  '重複した画像・説明は find_duplicates で候補を調べ、必要なら get_image で画像を見て、removeImage・mergeSteps で整理する。',
+  'ファイルにする時は export_checklist（json・html・docx・xlsx・csv・pdf）。',
+].join('\n');
+
+const OP_SCHEMA = {
+  type: 'object',
+  description: '操作 1 件。op の値ごとの引数は edit_checklist の説明を参照。',
+  properties: { op: { type: 'string', enum: [
+    'updateStep', 'addStep', 'deleteStep', 'moveStep', 'mergeSteps',
+    'removeImage', 'moveImage', 'copyImage',
+    'addSection', 'renameSection', 'moveSection', 'deleteSection',
+    'createChecklist', 'duplicateChecklist', 'deleteChecklist', 'updateChecklist',
+    'updateCover', 'addRevision', 'updateRevision', 'removeRevision',
+  ] } },
+  required: ['op'],
+  additionalProperties: true,
+};
+
+const EDIT_DESCRIPTION = [
+  '変更案（操作の配列）を CheckListMaker の手順書に適用します。1 回の呼び出しが、画面の「元に戻す」1 回分になります。',
+  'ID は get_checklist の ID をそのまま使います。checklistId を省略した手順書の操作は、引数 checklistId の手順書に適用します。',
+  '新しく作る手順書・フェーズ・手順に ref を付けると、同じ呼び出しの後の操作で ID の代わりに ref を書けます。',
+  '受け付けなかった操作は rejected に理由が返り、ほかの操作は適用されます。',
+  '',
+  '手順: updateStep{stepId,text?,note?,time?,body?,done?} / addStep{sectionId,afterStepId?,text,note?,time?,body?,ref?} / deleteStep{stepId} /',
+  '  moveStep{stepId,sectionId,afterStepId?} / mergeSteps{stepId,intoStepId}（画像だけを移し stepId を削除。文章は updateStep で整える）',
+  '画像: removeImage{imageId} / moveImage{imageId,toStepId,index?} / copyImage{imageId,toStepId,index?}（画像の ID は get_checklist のまま。移動後も変わらない）',
+  'フェーズ: addSection{checklistId?,title,afterSectionId?,ref?} / renameSection{sectionId,title} / moveSection{sectionId,afterSectionId?} / deleteSection{sectionId}（空のフェーズだけ）',
+  '手順書: createChecklist{title,type?(template|todo),sections:[{title,steps:[{text,note?,time?,body?}]}],cover?,ref?} / duplicateChecklist{checklistId,title?} /',
+  '  deleteChecklist{checklistId} / updateChecklist{checklistId?,title}',
+  '表紙: updateCover{checklistId?,enabled?,includeToc?,preset?,accent?(#RRGGBB),title?,subtitle?,author?,date?(YYYY-MM-DD),version?,docNumber?}',
+  '  preset: centered|left-top|top-band|side-band|framed|hero|logo-top|split|minimal|doc-header',
+  '改訂履歴: addRevision{checklistId?,version,date,author,note} / updateRevision{checklistId?,revisionId,...} / removeRevision{checklistId?,revisionId}',
+  '',
+  '書き方: text は 1 行（500 字まで）。body は HTML で、使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ（20000 字まで）。',
+  'note はプレーンテキスト（2000 字まで）。time は分（0〜999 の整数の文字）。画像は作れません。',
+].join('\n');
+
+const TOOLS = [
+  {
+    name: 'list_checklists',
+    description: '手順書の一覧（ID・題・型・フェーズ数・手順数・画像の数・更新日時）と、画面で開いている手順書の ID を返します。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'get_checklist',
+    description: '手順書 1 冊の中身を返します。表紙・改訂履歴・フェーズ・手順（手順名 text・メモ note・標準時間 time・説明文 body〔HTML〕）と、画像の ID の一覧です。',
+    inputSchema: { type: 'object', properties: { checklistId: { type: 'string' } }, required: ['checklistId'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'get_image',
+    description: '手順の画像 1 枚を返します（長辺 maxEdge px に縮小。既定 1024）。imageId は get_checklist の画像の ID です。',
+    inputSchema: { type: 'object', properties: { imageId: { type: 'string' }, maxEdge: { type: 'integer', minimum: 64, maximum: 2048 } }, required: ['imageId'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'find_duplicates',
+    description: '重複の候補を返します。images: 見た目がほぼ同じ画像の組（dHash のハミング距離 6 以下）、texts: 文章がほぼ同じ手順の組（類似度 0.8 以上）。機械的な候補なので、削除・統合するかは内容を見て判断してください。checklistId を省略すると全部の手順書を調べます。',
+    inputSchema: { type: 'object', properties: { checklistId: { type: 'string' } }, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'edit_checklist',
+    description: EDIT_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        checklistId: { type: 'string', description: '既定の手順書（手順書を指す操作で checklistId を省略した時の対象）' },
+        operations: { type: 'array', items: OP_SCHEMA, maxItems: 300 },
+        summary: { type: 'string', description: '変更の要約（任意）' },
+      },
+      required: ['operations'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: true },
+  },
+  {
+    name: 'export_checklist',
+    description: '手順書をファイルに出力し、保存先を返します。format: json（画像を含み、CheckListMaker に取り込める）・html（1 ファイルで開ける手順書）・docx・xlsx・csv・pdf。path を省略すると「ドキュメント\\CheckListMaker出力\\<題>.<拡張子>」に保存します（同じ名前がある時は番号を付けます）。path にフォルダを指定すると、そのフォルダに保存します。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        checklistId: { type: 'string' },
+        format: { type: 'string', enum: ['json', 'html', 'docx', 'xlsx', 'csv', 'pdf'] },
+        path: { type: 'string', description: '保存先の絶対パス（ファイルまたはフォルダ。省略可）' },
+      },
+      required: ['checklistId', 'format'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'import_checklist',
+    description: 'CheckListMaker の JSON（.json）または HTML（.html）ファイルを取り込みます。同じ ID の手順書は更新、ない ID は追加します。',
+    inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'ファイルの絶対パス' } }, required: ['path'], additionalProperties: false },
+  },
+  {
+    name: 'open_checklist',
+    description: 'CheckListMaker の画面で、手順書の編集画面を開きます（利用者に変更箇所を見せる時に使います）。',
+    inputSchema: { type: 'object', properties: { checklistId: { type: 'string' } }, required: ['checklistId'], additionalProperties: false },
+  },
+];
+
+// ---- 接続先 -------------------------------------------------------------------
+function userDataDir(env = process.env, platform = process.platform, home = os.homedir()) {
+  if (env.CLM_USER_DATA) return env.CLM_USER_DATA;
+  if (platform === 'win32') return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'CheckListMaker');
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'CheckListMaker');
+  return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'CheckListMaker');
+}
+const NOT_RUNNING = 'CheckListMaker を起動してください。CheckListMaker が起動している時だけ、手順書を読み書きできます。';
+function readEndpoint(dir) {
+  let ep;
+  try { ep = JSON.parse(fs.readFileSync(path.join(dir, 'mcp-endpoint.json'), 'utf8')); } catch (_) { throw new Error(NOT_RUNNING); }
+  if (!ep || !ep.port || !ep.token) throw new Error(NOT_RUNNING);
+  if (ep.pid) {
+    try { process.kill(ep.pid, 0); } catch (e) { if (e.code === 'ESRCH') throw new Error(NOT_RUNNING); }
+  }
+  return ep;
+}
+function callApp(ep, tool, args) {
+  const body = Buffer.from(JSON.stringify({ tool, args }), 'utf8');
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: ep.port, path: '/call', method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, 'X-CLM-Token': ep.token },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        let msg;
+        try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { reject(new Error('CheckListMaker の返事を読めませんでした。')); return; }
+        if (res.statusCode === 403) { reject(new Error('CheckListMaker との接続情報が古くなっています。CheckListMaker を起動し直してください。')); return; }
+        if (!msg.ok) { reject(new Error(msg.error || '失敗しました。')); return; }
+        resolve(msg.result);
+      });
+    });
+    req.on('error', (e) => reject(e.code === 'ECONNREFUSED' ? new Error(NOT_RUNNING) : e));
+    req.end(body);
+  });
+}
+
+// ---- ツールの実行 -------------------------------------------------------------
+function textResult(value) {
+  return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 1) }] };
+}
+async function runTool(name, args, { dir = userDataDir(), call = callApp } = {}) {
+  if (!TOOLS.some((t) => t.name === name)) throw new Error(`ツール「${name}」はありません。`);
+  const a = args && typeof args === 'object' ? args : {};
+  const ep = readEndpoint(dir);
+  if (name === 'import_checklist') {
+    const p = String(a.path || '');
+    if (!path.isAbsolute(p)) throw new Error('path は絶対パスで指定してください。');
+    if (!/\.(json|html?)$/i.test(p)) throw new Error('取り込めるのは .json と .html のファイルだけです。');
+    const st = fs.statSync(p);
+    if (st.size > MAX_IMPORT_BYTES) throw new Error('ファイルが大きすぎます（200 MB まで）。');
+    const text = fs.readFileSync(p, 'utf8');
+    return textResult(await call(ep, name, { name: path.basename(p), text }));
+  }
+  const result = await call(ep, name, a);
+  if (name === 'get_image') {
+    return { content: [
+      { type: 'image', data: result.data, mimeType: result.mimeType },
+      { type: 'text', text: `画像 ${a.imageId}（元の大きさ ${result.width || '?'}×${result.height || '?'} px）` },
+    ] };
+  }
+  return textResult(result);
+}
+
+// ---- JSON-RPC（改行区切り） -----------------------------------------------------
+function createHandler(opts = {}) {
+  return async function handle(msg) {
+    if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      return msg && msg.id !== undefined ? { jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: 'Invalid Request' } } : null;
+    }
+    const isRequest = msg.id !== undefined && msg.id !== null;
+    const reply = (result) => (isRequest ? { jsonrpc: '2.0', id: msg.id, result } : null);
+    switch (msg.method) {
+      case 'initialize': {
+        const asked = msg.params && msg.params.protocolVersion;
+        return reply({
+          protocolVersion: SUPPORTED_PROTOCOLS.includes(asked) ? asked : SUPPORTED_PROTOCOLS[0],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: SERVER_NAME, title: 'CheckListMaker', version: VERSION },
+          instructions: INSTRUCTIONS,
+        });
+      }
+      case 'ping':
+        return reply({});
+      case 'tools/list':
+        return reply({ tools: TOOLS });
+      case 'tools/call': {
+        const p = msg.params || {};
+        try {
+          return reply(await runTool(p.name, p.arguments, opts));
+        } catch (e) {
+          return reply({ content: [{ type: 'text', text: String((e && e.message) || e) }], isError: true });
+        }
+      }
+      default:
+        if (msg.method.startsWith('notifications/')) return null;
+        return isRequest ? { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } } : null;
+    }
+  };
+}
+
+function serveStdio(input = process.stdin, output = process.stdout, opts = {}) {
+  const handle = createHandler(opts);
+  let buf = '';
+  input.setEncoding('utf8');
+  input.on('data', (chunk) => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch (_) {
+        output.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }) + '\n');
+        continue;
+      }
+      Promise.resolve(handle(msg)).then((res) => { if (res) output.write(JSON.stringify(res) + '\n'); })
+        .catch((e) => process.stderr.write(`[checklistmaker-mcp] ${e && e.stack ? e.stack : e}\n`));
+    }
+  });
+  input.on('end', () => { /* クライアントが閉じた */ });
+}
+
+if (require.main === module) serveStdio();
+
+module.exports = { TOOLS, INSTRUCTIONS, userDataDir, readEndpoint, callApp, runTool, createHandler, serveStdio, NOT_RUNNING };

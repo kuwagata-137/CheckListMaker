@@ -1,7 +1,7 @@
 {
   "name": "checklistmaker",
   "productName": "CheckListMaker",
-  "version": "1.0.14",
+  "version": "1.1.0",
   "description": "CheckListMaker — チェックリスト／手順テンプレート管理アプリ（録画＝クリック連動スクリーンショット対応のデスクトップ版）",
   "main": "main.js",
   "scripts": {
@@ -24,11 +24,20 @@
     "uiohook-napi": "^1.5.4"
   },
   "devDependencies": {
-    "docx": "^9.5.1",
     "@electron/rebuild": "^3.6.0",
+    "buffer": "^6.0.3",
+    "docx": "^9.5.1",
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3",
-    "jsdom": "^24.1.0"
+    "esbuild": "^0.24.0",
+    "events": "^3.3.0",
+    "jsdom": "^24.1.0",
+    "path-browserify": "^1.0.1",
+    "process": "^0.11.10",
+    "punycode": "^2.3.1",
+    "stream-browserify": "^3.0.0",
+    "url": "^0.11.4",
+    "util": "^0.12.5"
   },
   "build": {
     "appId": "com.kuwagata.checklistmaker",
@@ -57,6 +66,9 @@
       "gadget.html",
       "guide.html",
       "manualfile.js",
+      "checklist-ops.js",
+      "mcp-bridge.js",
+      "mcp-server.js",
       "package.json"
     ],
     "extraResources": [
@@ -71,7 +83,8 @@
     "asarUnpack": [
       "**/node_modules/uiohook-napi/**",
       "**/node_modules/screenshot-desktop/**",
-      "**/node_modules/koffi/**"
+      "**/node_modules/koffi/**",
+      "mcp-server.js"
     ],
     "win": {
       "target": [

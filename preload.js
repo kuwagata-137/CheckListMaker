@@ -177,3 +177,16 @@ contextBridge.exposeInMainWorld('printAPI', {
   // payload = { title, scale, pageRanges }。戻り値 = { saved } / { canceled } / { error }。
   savePdf: (payload) => ipcRenderer.invoke('print:pdf', payload),
 });
+
+// AI 連携（MCP。v1.1.0・docs/spec-claude-edition-mcp.md 4 章）。main.js の mcp-bridge.js が
+// MCP サーバーから受けたツールの呼び出しを ai:request で画面（index.html の aiBridge）へ渡し、
+// 画面は ai:response で答える。ファイル出力の書き込みは ai:writeExport で main に頼む。
+contextBridge.exposeInMainWorld('aiBridgeAPI', {
+  available: true,
+  // fn({ id, tool, args }) を登録する（1 回だけ）
+  onRequest: (fn) => ipcRenderer.on('ai:request', (_e, req) => fn(req)),
+  // { id, ok, result } / { id, ok:false, error }
+  respond: (r) => ipcRenderer.send('ai:response', r),
+  // payload = { format, title, path?, text? | html,meta? | data? }。戻り値 = { saved, filePath } / { saved:false, error }
+  writeExport: (payload) => ipcRenderer.invoke('ai:writeExport', payload),
+});
