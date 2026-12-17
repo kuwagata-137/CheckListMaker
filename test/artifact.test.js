@@ -181,8 +181,8 @@ const click = (el) => el.dispatchEvent(new el.ownerDocument.defaultView.MouseEve
 const setValue = (el, v) => { el.value = v; el.dispatchEvent(new el.ownerDocument.defaultView.Event('input', { bubbles: true })); };
 // 依頼文の「# 手順書」の JSON（outline）
 const outlineOf = (prompt) => JSON.parse(/\n# 手順書\n(.+)\n/.exec(prompt)[1]);
-// 重複の整理の依頼文（12.7）の「# 文章が似ている手順の組」の組（1 行 1 組の JSON）
-const dedupeGroupsOf = (prompt) => prompt.split('\n# 文章が似ている手順の組\n')[1].split('\n').map((line) => JSON.parse(line));
+// 重複の整理の依頼文（12.7.3）の「# 続いて並ぶ、文章が重なる手順の組」の組（1 行 1 組の JSON）
+const dedupeGroupsOf = (prompt) => prompt.split('\n# 続いて並ぶ、文章が重なる手順の組\n')[1].split('\n').map((line) => JSON.parse(line));
 const ELAPSED = /^処理時間 \d+\.\d 秒$/;
 // 開いている手順書の最初のフェーズの手順の ID（窓の中の配列は、試験の側の配列に写して比べる）
 const idsOf = (A) => [...A.currentChecklist().sections[0].items].map((x) => x.id);
@@ -224,7 +224,7 @@ test('claude-panel: 送る → 重複の整理 → 指示の処理 → 確認画
   click(panel.querySelector('.btn.primary'));
   await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
   assert.equal(fake.prompts.length, 2);
-  // 重複の整理: 文章が似ている手順の組だけを、標準のモデルで聞く。画像は添付せず、手順書全体も送らない
+  // 重複の整理: 続いて並び、文章が重なる手順の組だけを、標準のモデルで聞く。画像は添付せず、手順書全体も送らない
   const dd = fake.prompts[0];
   assert.equal(dd.opts.modelTier, 'default');
   assert.equal(dd.opts.cache, false);
@@ -325,10 +325,8 @@ test('claude-panel: 重複の整理にチェックがあれば、指示内容が
   const groups = dedupeGroupsOf(p.prompt);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].g, 1);
-  assert.deepEqual(groups[0].steps.map((s) => [s.id, s.step, s.prev, s.next]), [
-    [steps[0], '1. 請求書を集める', '', '2. 請求書を集める'],
-    [steps[1], '2. 請求書を集める', '1. 請求書を集める', '3. 金額を確かめる'],
-  ], '前後の手順も見せる');
+  assert.deepEqual(groups[0].steps.map((s) => [s.id, s.step]), [[steps[0], '1. 請求書を集める'], [steps[1], '2. 請求書を集める']]);
+  assert.deepEqual([groups[0].before, groups[0].after], ['', '3. 金額を確かめる'], '組の前後の手順も見せる');
   assert.deepEqual(idsOf(A), [steps[0], steps[2]]);
   assert.equal(panel.querySelector('.cp-notice').textContent, '重複の整理で 1 件を変更しました。');
   assert.equal(panel.querySelector('.cp-summary').textContent, '重複の整理: 候補 1 組を確かめ、画像を 0 枚削除し、手順を 1 件統合しました。');

@@ -18,7 +18,7 @@
 //   tocText(full, maxBytes)                 手順書の目次
 //   bytes(text)                             UTF-8 のバイト数
 //   compareImages(a, b)                     続いて並ぶ 2 枚の画像が重複かを、原寸の画素で決める（12.7.2）
-//   textGroups(dups, info)・dedupePrompt(groups)・parseDecisions(text)   説明文の重複を Claude に聞く（12.7）
+//   textGroups(info)・dedupePrompt(groups)・parseDecisions(text)   続いて並ぶ手順の説明文の重複を Claude に聞く（12.7.3）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMJob = factory();
@@ -203,8 +203,8 @@
   // 画像: 手順書の中で続いて並ぶ 2 枚を、原寸の画素で比べる（Claude には聞かない）。
   //   違う所がない、または違う所がクリックした位置の印（録画で描いた赤い枠・赤い輪）の線の上だけなら重複とし、
   //   前の画像を残して後ろの画像を削除する。それ以外の違いが 1 画素でもあれば残す（12.7.2）。
-  // 説明文: 文章が似ている手順の組だけを Claude に文章で見せ、同じ手順を重ねて書いたものかを組ごとに 1 行で答えさせる。
-  //   同じなら、後ろの手順を前の手順へ統合する。
+  // 説明文: 続いて並ぶ手順のうち、後ろの文章が前の文章に含まれ、後ろに画像が残らない組だけを Claude に全文で見せ、
+  //   同じ作業を誤って重ねて書いたものかを組ごとに 1 行で答えさせる。同じなら、後ろの手順を前の手順へ統合する（12.7.3）。
   const COMPARE = {
     diff: 8, // 違う画素とみなす差（R・G・B のうち最大の差）。原寸の画像は、変わっていない所の差が 0 になる
     color: [239, 68, 68], // 録画で描くクリックした位置の印の色（#ef4444）
@@ -348,38 +348,42 @@
     return { same: true, reason: 'marker', changed: [] };
   }
 
-  const EXCERPT = 200; // 手順の説明の先頭から送る字数
   const DEDUPE_BATCH = 150; // 1 回に送る組の数の目安（返事が長くなりすぎないように）
   const DEDUPE_PARALLEL = 4; // 同時に送る回数
   const DEDUPE_TIER = 'default';
   const DEDUPE_TEXT_RULES = [
-    'あなたは、手順書の重複を見分ける担当者です。アプリが、文章が似ている手順の組を挙げています。組ごとに、同じ手順を重ねて書いたものかどうかを、1 行の JSON で返してください。前置きや説明は書かないでください。',
+    'あなたは、手順書の重複を見分ける担当者です。アプリが、続いて並ぶ 2 つの手順のうち、後ろの手順の文章が前の手順の文章と同じか、その中に含まれる組を挙げています。組ごとに、同じ作業を誤って重ねて書いたものかどうかを、1 行の JSON で返してください。前置きや説明は書かないでください。',
     '',
     '# 判断の決まり',
-    '- 同じ作業を 2 回書いている（続けて書いている・書き写した）時は、同じ（"same":true）。',
-    '- 流れの別の場面で、同じ操作をもう一度行う手順（前後の手順が違う）は、別（"same":false）。',
-    '- 入力する値・選ぶ項目・押すボタンなど、中身が 1 か所でも違う時は、別（"same":false）。',
+    '- 同じ作業を誤って重ねて書いた（続けて 2 回書いた・書き写した）時は、同じ（"same":true）。アプリが後ろの手順を削除します。',
+    '- 回数に意味がある操作（キーを押す・▲を押す・［次へ］を押す・スクロールするなど、同じ操作を続けて行う手順）は、別（"same":false）。',
     '- 迷う時は、別（"same":false）。',
+    '',
+    '# 組の形',
+    '{"g":組の番号,"before":組の前の手順名,"steps":[前の手順,後ろの手順],"after":組の後の手順名}。手順は {"id","step"（番号付きの手順名）,"note"（メモ）,"body"（説明文）}。',
     '',
     '# 返事の形',
     '1 行に 1 組を書く。例: {"g":1,"same":true}',
     'すべての組を書いた後、最後の行に {"done":true} を書く。',
   ];
-  // 対象の手順を、手順書の順に並べた情報。戻り値: Map（手順の ID → { checklistId, order, no, name, body, prev, next, images（画像の ID） }）
+  const htmlText = (s) => str(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  // 比べる前に、全角と半角をそろえ、続く空白を 1 つにする。記号は除かない（「1.5」と「15」を同じにしないため）
+  const normText = (t) => str(t).normalize('NFKC').replace(/\s+/g, ' ').trim();
+  // 対象の手順を、手順書の順に並べた情報。
+  // 戻り値: Map（手順の ID → { checklistId, sectionId, order, no, name（番号付き）, text, note, body（タグを除いた文字）, time, prev, next, images（画像の ID） }）
   function stepInfo(full) {
     const map = new Map();
-    const htmlText = (s) => str(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
-    const cut = (t) => (t.length > EXCERPT ? t.slice(0, EXCERPT) + '…' : t);
     let order = 0;
     for (const c of (full && full.checklists) || []) {
       const steps = [];
-      for (const sec of c.sections || []) for (const st of sec.steps || []) steps.push(st);
-      steps.forEach((st, i) => {
+      for (const sec of c.sections || []) for (const st of sec.steps || []) steps.push({ st, sectionId: sec.id });
+      const name = (x) => (x ? `${x.st.no}. ${str(x.st.text).trim()}` : '');
+      steps.forEach((x, i) => {
+        const st = x.st;
         order += 1;
-        const name = (x) => (x ? `${x.no}. ${str(x.text).trim()}` : '');
         map.set(st.id, {
-          checklistId: c.id, order, no: st.no, name: name(st),
-          body: cut([str(st.note).trim(), htmlText(st.body)].filter(Boolean).join(' ')),
+          checklistId: c.id, sectionId: x.sectionId, order, no: st.no, name: name(x),
+          text: str(st.text).trim(), note: str(st.note).trim(), body: htmlText(st.body), time: str(st.time).trim(),
           prev: name(steps[i - 1]), next: name(steps[i + 1]),
           images: (st.images || []).map((im) => (im && typeof im === 'object' ? im.id : im)).filter(Boolean),
         });
@@ -387,20 +391,28 @@
     }
     return map;
   }
-  // 文章が似ている手順の組（Claude に聞く組）。戻り値: [{ g, stepIds（前から）, line }]
-  function textGroups(dups, info) {
+  // 説明文の候補の組（12.7.3）。同じフェーズの中で続いて並ぶ 2 つの手順のうち、後ろの手順の文章（手順名・メモ・説明文）が
+  // 前の手順と同じか、その中に含まれ、標準時間が空か同じ組。後ろの手順を削除しても、失われる文章がない組だけである。
+  // 戻り値: [{ g, stepIds（[前, 後ろ]）, line（Claude に送る 1 行） }]
+  function textGroups(info) {
+    const list = [...info].sort((x, y) => x[1].order - y[1].order);
     const out = [];
-    for (const d of (dups && dups.texts) || []) {
-      const ids = (d.stepIds || []).filter((id) => info.has(id)).sort((x, y) => info.get(x).order - info.get(y).order);
-      if (ids.length < 2) continue;
+    for (let i = 1; i < list.length; i++) {
+      const [aId, a] = list[i - 1];
+      const [bId, b] = list[i];
+      if (a.checklistId !== b.checklistId || a.sectionId !== b.sectionId) continue;
+      const name = normText(b.text);
+      if (!name || !normText(a.text).includes(name)) continue;
+      if (!normText(a.note).includes(normText(b.note)) || !normText(a.body).includes(normText(b.body))) continue;
+      if (normText(b.time) && normText(b.time) !== normText(a.time)) continue;
       const g = out.length + 1;
-      const steps = ids.map((id) => { const s = info.get(id); return { id, step: s.name, body: s.body, prev: s.prev, next: s.next }; });
-      out.push({ g, stepIds: ids, line: JSON.stringify({ g, steps }) });
+      const steps = [[aId, a], [bId, b]].map(([id, x]) => ({ id, step: x.name, note: x.note, body: x.body }));
+      out.push({ g, stepIds: [aId, bId], line: JSON.stringify({ g, before: a.prev, steps, after: b.next }) });
     }
     return out;
   }
   function dedupePrompt(groups) {
-    return DEDUPE_TEXT_RULES.concat(['', '# 文章が似ている手順の組'], groups.map((x) => x.line)).join('\n');
+    return DEDUPE_TEXT_RULES.concat(['', '# 続いて並ぶ、文章が重なる手順の組'], groups.map((x) => x.line)).join('\n');
   }
   function parseDecisions(text) {
     const out = new Map();
@@ -472,9 +484,9 @@
     const full = await o.bridge.getMany(scopeIds());
     const info = stepInfo(full);
     const imageGroups = ((dups && dups.images) || []).length;
-    const tGroups = textGroups(dups, info);
-    if (!imageGroups && !tGroups.length) return { none: true };
-    const out = { none: false, groups: imageGroups + tGroups.length, changes: [], rejected: [], deleted: [], undoId: null, removedImages: 0, mergedSteps: 0, missing: 0, failed: 0, stopped: false, error: null };
+    const tAll = textGroups(info);
+    if (!imageGroups && !tAll.length) return { none: true };
+    const out = { none: false, groups: imageGroups + tAll.length, changes: [], rejected: [], deleted: [], undoId: null, removedImages: 0, mergedSteps: 0, missing: 0, tooLong: 0, failed: 0, stopped: false, error: null };
     // 画像（Claude には聞かない）
     let removeIds = [];
     if (imageGroups && typeof o.loadPixels === 'function') {
@@ -485,11 +497,15 @@
       out.failed = r.failed;
       if (r.stopped) { out.stopped = true; out.error = cancelError(); }
     }
-    // 説明文（文章が似ている組だけを Claude に聞く。同時に DEDUPE_PARALLEL 回まで）
+    // 説明文（12.7.3）。後ろの手順に画像が残る組は、画像が違うため、聞かずに残す。同時に DEDUPE_PARALLEL 回まで聞く
+    const removed = new Set(removeIds);
+    const budget = (o.maxPromptBytes || DEFAULT_MAX) - MARGIN;
+    const head = bytes(dedupePrompt([]));
+    const fits = (grp) => head + bytes(grp.line) + 1 <= budget;
+    const tGroups = tAll.filter((grp) => (info.get(grp.stepIds[1]).images || []).every((id) => removed.has(id)));
+    out.tooLong = tGroups.filter((grp) => !fits(grp)).length; // 1 組だけで 1 回に送れる量を超える組は、送らずに残す
     const decisions = new Map();
     if (tGroups.length && !out.error) {
-      const budget = (o.maxPromptBytes || DEFAULT_MAX) - MARGIN;
-      const head = bytes(dedupePrompt([]));
       const batchesOf = (list) => {
         const res = [];
         let cur = [];
@@ -505,10 +521,10 @@
       };
       // 返事が途中で切れて判断が抜けた組は、もう 1 回だけ送り直す
       for (let pass = 0; pass < 2 && !out.error; pass++) {
-        const todo = tGroups.filter((x) => !decisions.has(x.g));
+        const todo = tGroups.filter((x) => fits(x) && !decisions.has(x.g));
         if (!todo.length) break;
         const queue = batchesOf(todo);
-        if (o.onProgress) o.onProgress({ label: `説明文が似ている手順 ${todo.length} 組を Claude が確認しています`, changed: 0 });
+        if (o.onProgress) o.onProgress({ label: `文章が重なる手順 ${todo.length} 組を Claude が確認しています`, changed: 0 });
         const worker = async () => {
           while (queue.length && !out.error) {
             const batch = queue.shift();
@@ -524,7 +540,7 @@
         await Promise.all(Array.from({ length: Math.min(DEDUPE_PARALLEL, queue.length) }, worker));
       }
     }
-    out.missing = tGroups.filter((x) => !decisions.has(x.g)).length;
+    out.missing = tGroups.filter((x) => fits(x) && !decisions.has(x.g)).length;
     // 操作を作る。画像の削除を先に、手順の統合を後に行う（画像の ID は、統合しても変わらない）
     const operations = removeIds.map((id) => ({ op: 'removeImage', imageId: id }));
     const alias = new Map(); // 統合した手順 → 統合先
@@ -560,7 +576,8 @@
     dedupeDone: (d) => (d.stopped
       ? `重複の整理: 途中で止めたため、止めるまでに決めた分だけ、画像を ${d.removedImages} 枚削除し、手順を ${d.mergedSteps} 件統合しました。`
       : `重複の整理: 候補 ${d.groups} 組を確かめ、画像を ${d.removedImages} 枚削除し、手順を ${d.mergedSteps} 件統合しました。`
-        + (d.missing ? `説明文の ${d.missing} 組は、Claude の判断を受け取れなかったため、そのまま残しています。` : ''))
+        + (d.missing ? `説明文の ${d.missing} 組は、Claude の判断を受け取れなかったため、そのまま残しています。` : '')
+        + (d.tooLong ? `説明文の ${d.tooLong} 組は、長すぎて Claude に送れなかったため、そのまま残しています。` : ''))
       + (d.failed ? `画像 ${d.failed} 枚は読み込めなかったため、残しています。` : ''),
   };
 
