@@ -37,6 +37,15 @@ test('JSON-RPC: initialize・tools/list・ping・知らないメソッド・通�
   assert.equal(await h({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
 });
 
+test('edit_checklist の op の一覧が、checklist-ops.js で扱える操作と一致する（editImage の書き漏れを防ぐ）', () => {
+  const edit = S.TOOLS.find((t) => t.name === 'edit_checklist');
+  const listed = edit.inputSchema.properties.operations.items.properties.op.enum.slice().sort();
+  const src = fs.readFileSync(path.join(ROOT, 'checklist-ops.js'), 'utf8');
+  const handled = [...new Set([...src.matchAll(/case '([a-zA-Z]+)':/g)].map((m) => m[1]))]
+    .filter((n) => /^(update|add|delete|move|merge|remove|copy|edit|create|duplicate|rename)[A-Z]/.test(n)).sort();
+  assert.deepEqual(listed, handled);
+});
+
 test('tools/call: CheckListMaker が起動していない時は isError で起動を頼む', async () => {
   const dir = tmpDir();
   const h = S.createHandler({ dir });

@@ -38,7 +38,7 @@ const OP_SCHEMA = {
   description: '操作 1 件。op の値ごとの引数は edit_checklist の説明を参照。',
   properties: { op: { type: 'string', enum: [
     'updateStep', 'addStep', 'deleteStep', 'moveStep', 'mergeSteps',
-    'removeImage', 'moveImage', 'copyImage',
+    'removeImage', 'moveImage', 'copyImage', 'editImage',
     'addSection', 'renameSection', 'moveSection', 'deleteSection',
     'createChecklist', 'duplicateChecklist', 'deleteChecklist', 'updateChecklist',
     'updateCover', 'addRevision', 'updateRevision', 'removeRevision',
