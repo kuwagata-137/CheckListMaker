@@ -256,7 +256,7 @@
   // 画像の編集の変更の一覧の文（「矢印を 2 つ追加・モザイク 1 か所・トリミング」）
   function imageEditLabel(edit) {
     const parts = [];
-    if (edit.clear) parts.push('図形と手書きの線をすべて削除');
+    if (edit.clear) parts.push('図形とペン・マーカーの線をすべて削除');
     const count = {};
     for (const a of edit.add) count[a.type] = (count[a.type] || 0) + 1;
     const added = Object.keys(count).map((t) => `${SHAPE_LABEL[t]} ${count[t]} つ`);
@@ -928,7 +928,7 @@
     '  テキスト {"type":"text","x":..,"y":..,"text":"文字","fontSize":14,"textColor":"#RRGGBB","bold":true}（x, y は文字の左上）',
     '  吹き出し {"type":"callout","x":..,"y":..,"text":"文字","tipX":..,"tipY":..,"fontSize":14}（x, y は本体の左上、tipX, tipY は尻尾の先）',
     '- 既定は、線の色 #ff3b30（赤）・太さ 2・塗りなし・文字 14・文字の色 赤。吹き出しの塗りは白。利用者に指定がなければ既定のまま書かない。',
-    '- 既にある図形は、images の shapes に ID と位置が書いてある。直す時は update、消す時は remove に ID を書く。clear:true は図形と手書きの線をすべて消す。',
+    '- 既にある図形は、images の shapes に ID と位置が書いてある。直す時は update、消す時は remove に ID を書く。clear:true は図形とペン・マーカーの線をすべて消す。',
     '- mosaic はその範囲にモザイクをかける（元に戻せないため、個人名・メールアドレス・パスワードなど、隠すよう指示された所だけにかける）。crop は画像をその範囲だけにする。',
     '- 1 つの editImage の中では clear → remove → update → add → mosaic → crop の順に行う。位置はどれも、この操作をする前の画像での位置で書く。',
     '- 同じ画像の editImage は 1 つにまとめる。画像の中身が見えていない画像（添付されていない画像）には、図形を描かない。',
