@@ -25,6 +25,12 @@
   取り込み時のアプリ側の検証は `Array.isArray(data.checklists)` の1行だけ。
   実物大の例が `docs/templates/exe作成手順.checklist.json`（5フェーズ・18手順・1.5MB）。
 
+> **2026-12-17 追記（v1.1.0）:** 上の前提のうち「MCP サーバーではない」は、v1.1.0 で
+> デスクトップ版に MCP サーバー `checklistmaker` を加えたため当てはまらなくなった
+> （`docs/spec-claude-edition-mcp.md`）。スキルは、MCP のツールがあるセッションではツールで直接編集し、
+> 無いセッションでは従来どおり JSON と取り込み用 HTML を書く、という分け方に改めた。
+> CLI とライブラリ API が無いことは変わらない。
+
 ## 決定事項
 
 ### 決定1: AI 向けインターフェースは state JSON ＋ 取り込み用 HTML

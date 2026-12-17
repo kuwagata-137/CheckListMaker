@@ -22,13 +22,17 @@
 - **Word（.docx）出力** — デスクトップ版（Electron）でのみ、印刷ビューを .docx として保存。
 - **URLリンク共有** — チェックリストをリンクに埋め込んで共有（サーバー不要）。
 - **ダーク/ライトテーマ** — OS設定に追従、または手動切替（🌓ボタン）。
+- **Claude と連携（v1.1.0）** — Claude Desktop・Claude Code から、起動中のアプリの手順書を
+  読み書きできる（MCP連携）。claude.ai の中で使う **Claude 版** には［Claudeに指示する］があり、
+  議事メモなどの資料を説明文に反映する・重複した画像と説明を整理する・画像に枠や矢印を描き込む、
+  といった編集を Claude に頼める（→「Claude と連携する」）。
 - **レスポンシブ & 印刷対応**。
 
 ## 操作マニュアル
 
 画面の図と手順で使い方を説明した **操作マニュアル（Word）** があります。インストーラにも入っていて、
 アプリのメニューの **「ヘルプ」→「操作マニュアル」** で開けます:
-[`マニュアル/CheckListMaker_操作マニュアル_v1.0.14.docx`](マニュアル/CheckListMaker_操作マニュアル_v1.0.14.docx)
+[`マニュアル/CheckListMaker_操作マニュアル_v1.1.0.docx`](マニュアル/CheckListMaker_操作マニュアル_v1.1.0.docx)
 
 マニュアルは本体と同じ版番号で管理しています。画面や操作を変えたとき・版を上げたときは、
 リポジトリのルートで次の順に実行して作り直します（作り方は [`docs/spec-manual.md`](docs/spec-manual.md)）。
@@ -144,15 +148,41 @@ npm run dist         # dist/ に CheckListMaker のインストーラ(.exe)を�
 - **中身**: JSON スキーマの全仕様・手順書としての書き方・見本テンプレート2種・
   依存ゼロのバリデータ（`validate-checklist.mjs`）と取り込み用 HTML 生成（`json-to-html.mjs`）
 
-AI ができるのは **データを書くところまで**です（CheckListMaker は MCP サーバーでも CLI でも
-ないため、AI がアプリを起動したり `.docx` を直接生成したりはできません）。生成物を
-ホーム画面の「インポート」で取り込み、画像を貼り、Word / PDF / Excel に出すのは利用者の操作です。
+MCP連携（次の節）を設定していないセッションでは、AI ができるのは **データを書くところまで**です
+（CLI もライブラリ API も無いため、AI がアプリを起動したり `.docx` を直接生成したりはできません）。
+生成物をホーム画面の「インポート」で取り込み、画像を貼り、Word / PDF / Excel に出すのは利用者の操作です。
+MCP連携を設定していれば、スキルは JSON を書かずに MCP のツールで直接編集します。
 設計判断は [`docs/spec-ai-usage-skill.md`](docs/spec-ai-usage-skill.md) に残しています。
 
 > 受け渡しは **HTML** が既定です。HTML の取り込みは「同じ ID なら更新・無ければ追加」の
 > マージなので、既存データは消えません。JSON を取り込むときは、ダイアログで
 > 「追加・更新する」か「すべて置き換える」かを選べます
 > （[`docs/spec-json-merge-import.md`](docs/spec-json-merge-import.md)）。
+
+## Claude と連携する（v1.1.0）
+
+仕様と決定事項は [`docs/spec-claude-edition-mcp.md`](docs/spec-claude-edition-mcp.md) にまとめています。
+
+### MCP連携（デスクトップ版）
+
+アプリのメニューの **「ヘルプ」→「MCP連携設定…」** で、Claude Desktop の設定と Claude Code のコマンドを
+コピーできます。CheckListMaker を起動している間、Claude から次のことができます。
+
+- 手順書の一覧・中身・画像を読む（`list_checklists`・`get_checklist`・`get_image`）
+- 手順名・説明文・メモ・表紙・フェーズなどを直す、画像に図形・モザイク・トリミングを加える（`edit_checklist`）
+- 重複した画像と説明の候補を探す（`find_duplicates`）
+- Word・Excel・PDF・HTML・JSON に出力する、JSON を取り込む、手順書を画面に開く
+  （`export_checklist`・`import_checklist`・`open_checklist`）
+
+Claude の 1 回の編集は、アプリの「元に戻す」1 回でまとめて戻せます。サーバー本体は `mcp-server.js`
+（標準入出力）で、アプリとはローカルの HTTP（`mcp-bridge.js`、トークン付き）でつながります。
+
+### Claude 版（claude.ai の Artifact）
+
+`npm run artifact` で `artifact/dist/` に Claude 版を作ります。`index.html` に、保存先（claude.ai の
+データベース）・出力・［Claudeに指示する］の窓を加えたものです。データは本人専用の保存先に保存し、
+ほかの人には見えません。出力は JSON・HTML・Word・Excel・CSV で、PDF は Claude のデスクトップアプリで
+アプリとしてインストールしたときの印刷から作ります。キャプチャ撮影は使えません。
 
 ## 構成
 
@@ -177,6 +207,10 @@ images    スクリーンショットの貼り付け・圧縮保存・ペイン�
 package.json   Electron アプリ定義・依存・スクリプト
 main.js        メインプロセス（録画制御・マウス監視・画面キャプチャ・保存・ガジェット）
 preload.js     contextBridge で window.recorderAPI を安全に公開
+checklist-ops.js  Claude の変更案の検査と適用（MCP連携と Claude 版で共通）
+mcp-server.js  MCP サーバー（標準入出力）
+mcp-bridge.js  アプリ側のローカル HTTP 窓口（MCP サーバーからの要求を画面へ渡す）
+artifact/      Claude 版の部品（src/）と、tools/build-artifact.js で作る dist/
 gadget.html    録画中オーバーレイ（経過時間・枚数・プレビュー・停止）
 ```
 
