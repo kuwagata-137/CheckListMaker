@@ -1077,15 +1077,16 @@ CH.m11 = async () => {
   await openList('交通費を精算する手順');
   await ev(() => {
     window.__mnlAnswers = [];
-    const sample = {
-      json: async () => { await new Promise((r) => setTimeout(r, 300)); return window.__mnlAnswers.shift(); },
-      limits: async () => ({ images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } }),
-    };
+    // Claude 版は sample(依頼文) を呼び、返事の文字（1 行に 1 件の操作か、3.2 の形の JSON）を読む（仕様 12.3）
+    const sample = async () => { await new Promise((r) => setTimeout(r, 300)); return { text: JSON.stringify(window.__mnlAnswers.shift()), truncated: false }; };
+    sample.json = async () => window.__mnlAnswers.shift();
+    sample.limits = async () => ({ maxPromptBytes: 262144, images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } });
     window.claude = { use: async (name) => (name === 'sample' ? sample : null) };
   });
   const SRC = path.join(ROOT, 'artifact', 'src');
   const { DXTM } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
   for (const f of DXTM) await page.addScriptTag({ path: path.join(SRC, 'dxtm', f) });
+  await page.addScriptTag({ path: path.join(SRC, 'claude-job.js') });
   await page.addScriptTag({ path: path.join(SRC, 'claude-panel.js') });
   await page.waitForFunction(() => { const b = document.getElementById('tb-claude'); return b && !b.hidden; });
   await shot('btn_claude', { clip: '#tb-claude', pad: 3 });

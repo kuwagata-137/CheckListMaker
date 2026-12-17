@@ -15,6 +15,7 @@ const { buildHtml, DXTM } = require('../tools/build-artifact');
 const SRC = path.join(ROOT, 'artifact', 'src');
 const read = (p) => fs.readFileSync(p, 'utf8');
 const BOOT = read(path.join(SRC, 'artifact-boot.js'));
+const JOB = read(path.join(SRC, 'claude-job.js'));
 const PANEL = read(path.join(SRC, 'claude-panel.js'));
 const DXTM_SRC = DXTM.map((f) => read(path.join(SRC, 'dxtm', f)));
 const LIMIT = 256 * 1024;
@@ -50,18 +51,26 @@ function fakeDb() {
   return db;
 }
 
-function fakeClaude({ db = fakeDb(), answers = [] } = {}) {
+// answers の 1 件: Error（失敗）、関数（依頼文を受け取って、下のどれかを返す）、文字（返事の文字そのもの）、{ text, truncated }（そのまま返す）、
+// それ以外のオブジェクト（3.2 の形の返事。JSON の文字にして返す）
+function fakeClaude({ db = fakeDb(), answers = [], maxPromptBytes = 262144, maxCount = 5 } = {}) {
   const prompts = [];
   const saved = [];
-  const sample = {
-    async json(prompt, opts) {
-      prompts.push({ prompt, opts });
-      const a = answers.shift();
-      if (a instanceof Error) throw a;
-      return a;
-    },
-    async limits() { return { images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } }; },
+  const next = () => {
+    const a = answers.shift();
+    if (a instanceof Error) throw a;
+    return a;
   };
+  const sample = async (prompt, opts) => {
+    prompts.push({ prompt, opts });
+    let a = next();
+    if (typeof a === 'function') a = await a(prompt, opts);
+    if (typeof a === 'string') return { text: a, truncated: false };
+    if (a && typeof a.text === 'string') return a;
+    return { text: JSON.stringify(a), truncated: false };
+  };
+  sample.json = async (prompt, opts) => { prompts.push({ prompt, opts }); return next(); };
+  sample.limits = async () => ({ maxPromptBytes, images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount, maxInputBytes: 5000000 } });
   const downloads = {
     async save({ filename, data }) {
       if (filename === 'declined.csv') throw Object.assign(new Error('declined'), { code: 'declined' });
@@ -80,6 +89,7 @@ function bootArtifact(fake) {
       w.claude = fake.runtime;
       w.eval(BOOT);
       for (const src of DXTM_SRC) w.eval(src);
+      w.eval(JOB);
       w.eval(PANEL);
     },
   });
@@ -97,7 +107,7 @@ test('build-artifact: 題・検索用の説明・部品の読み込み順', () =
   assert.ok(boot > 0 && boot < ops, 'artifact-boot.js は checklist-ops.js より前');
   const tail = html.slice(html.lastIndexOf('</body>') - 2000);
   let at = -1;
-  for (const f of DXTM.map((x) => `dxtm/${x}`).concat('claude-panel.js')) {
+  for (const f of DXTM.map((x) => `dxtm/${x}`).concat('claude-job.js', 'claude-panel.js')) {
     const i = tail.indexOf(`<script src="${f}"></script>`);
     assert.ok(i > at, `${f} の順序`);
     at = i;
@@ -209,23 +219,25 @@ test('claude-panel: 送る → 確認画面なしで保存 → 結果・変更�
   assert.equal(A.currentChecklist().sections[0].items.length, 1);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '毎月5日まで');
 
-  // 修正指示: 前回の変更を戻してから、修正後の案を適用する
+  // 修正指示（12.5）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る
   fake.answers.push({ summary: '修正しました。', operations: [
-    { op: 'mergeSteps', stepId: steps[1], intoStepId: steps[0] },
     { op: 'updateStep', stepId: steps[0], note: '毎月5日（土日は前日）まで' },
   ], reviseReport: [{ request: '土日の扱いを入れる', result: 'done', detail: 'メモを変更' }] });
   setValue(panel.querySelector('.cp-revise textarea'), 'メモに土日の扱いを入れてください。');
   click(panel.querySelector('.cp-revise .btn'));
   await waitFor(() => panel.querySelector('.cp-report'), { label: '修正指示の結果' });
-  assert.match(fake.prompts[1].prompt, /# 修正指示/);
+  assert.match(fake.prompts[1].prompt, /# 前回の依頼\n[^]*重複を整理して、メモに締め日を書いてください。/);
+  assert.match(fake.prompts[1].prompt, /# 利用者の指示\nメモに土日の扱いを入れてください。/);
+  assert.match(fake.prompts[1].prompt, /reviseReport/);
   assert.match(panel.querySelector('.cp-report').textContent, /対応済み/);
   assert.equal(A.currentChecklist().sections[0].items.length, 1);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '毎月5日（土日は前日）まで');
 
-  // 元に戻す
+  // 元に戻す: 前回の依頼と修正指示の変更を、まとめて戻す
   const undo = [...panel.querySelectorAll('.cp-result-actions .btn')].find((b) => b.textContent === '元に戻す');
   click(undo);
   assert.equal(A.currentChecklist().sections[0].items.length, 2);
+  assert.equal(A.currentChecklist().sections[0].items[0].note, '');
   assert.equal(panel.querySelector('.cp-msg').textContent, 'Claude の変更の前に戻しました。');
 
   // Claude の呼び出しに失敗した時は、理由を表示する
@@ -259,6 +271,69 @@ test('claude-panel: 新しい手順書を作る時は重複の整理を表示せ
   click(open);
   assert.equal(A.currentChecklist().title, '新しい手順書');
   assert.equal(d.querySelector('.cp-panel'), null, '開いた後は窓を閉じる');
+  app.close();
+});
+
+test('claude-panel: 長い手順書は分けて送り、途中で止めても適用した変更は［元に戻す］で戻せる（12 章）', async () => {
+  const fake = fakeClaude({ maxPromptBytes: 40000 });
+  const app = bootArtifact(fake);
+  await app.api();
+  const d = app.document;
+  const A = app.window.__clmApp;
+  const steps = Array.from({ length: 60 }, (_, i) => ({ text: `手順${i + 1}`, body: '説明'.repeat(100) }));
+  const r0 = await A.aiBridge.apply([{ op: 'createChecklist', title: '長い手順書', sections: [{ title: '準備', steps }] }]);
+  A.goEditor(r0.created[0]);
+  const before = JSON.stringify(A.currentChecklist().sections);
+  const btn = await waitFor(() => { const b = d.getElementById('tb-claude'); return b && !b.hidden && b; }, { label: 'ボタン' });
+  click(btn);
+  const panel = d.querySelector('.cp-panel');
+  panel.querySelector('#cp-dedupe').checked = false;
+  assert.equal(d.getElementById('cp-instr').hasAttribute('maxlength'), false, '指示内容の字数の上限はない');
+  const firstStep = (prompt) => JSON.parse(/\n# 手順書\n(.+)\n/.exec(prompt)[1]).checklists[0].sections[0].steps[0].id;
+  let status = '';
+  // 1 回目: 返事が途中で切れる → 2 回目: 続き → 3 回目: 止める
+  fake.answers.push(
+    (p) => ({ text: `{"op":"updateStep","stepId":"${firstStep(p)}","note":"1回目"}\n{"op":"upd`, truncated: true }),
+    (p) => { status = panel.querySelector('.cp-status').textContent; return { text: `{"op":"updateStep","stepId":"${firstStep(p)}","time":"5"}\n{"done":true,"summary":"1 つ目の区切りを直しました。"}` }; },
+    Object.assign(new Error('stop'), { code: 'cancelled' }));
+  setValue(d.getElementById('cp-instr'), '説明文を見直してください。'.repeat(200)); // 2,000 字を超える指示
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
+  assert.equal(fake.prompts.length, 3);
+  assert.match(fake.prompts[0].prompt, /# 分けて送っていること\n手順書が長いため、依頼を \d+ 回に分けて送っています。これは 1 回目です。/);
+  assert.match(fake.prompts[1].prompt, /# 前の返事で適用した変更/);
+  assert.match(fake.prompts[2].prompt, /これは 2 回目です。/);
+  assert.match(status, /Claude が手順書を編集しています…（1\/\d+ 回目。ここまでに 1 件を変更）/);
+  assert.equal(fake.prompts[0].opts.modelTier, 'complex');
+  assert.equal(fake.prompts[0].opts.cache, false);
+  assert.equal(panel.querySelector('.cp-notice').textContent, 'Claude が 2 件を変更しました。');
+  assert.equal(panel.querySelector('.cp-summary').textContent, '1 つ目の区切りを直しました。');
+  assert.equal(panel.querySelector('.cp-msg').textContent, '止めました。ここまでに適用した変更は、［元に戻す］で戻せます。');
+  assert.equal(A.currentChecklist().sections[0].items[0].note, '1回目');
+  const undo = [...panel.querySelectorAll('.cp-result-actions .btn')].find((b) => b.textContent === '元に戻す');
+  click(undo);
+  assert.equal(JSON.stringify(A.currentChecklist().sections), before, '2 回分の変更を、まとめて戻す');
+  app.close();
+});
+
+test('claude-panel: 1 件も適用せずに止めた時は、手順書を変更していないことを表示する', async () => {
+  const fake = fakeClaude();
+  const app = bootArtifact(fake);
+  await app.api();
+  const d = app.document;
+  const btn = await waitFor(() => { const b = d.getElementById('tb-claude'); return b && !b.hidden && b; }, { label: 'ボタン' });
+  click(btn);
+  const panel = d.querySelector('.cp-panel');
+  fake.answers.push({ text: '{"op":"upd', truncated: true });
+  setValue(d.getElementById('cp-instr'), '手順書を作ってください。');
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => panel.querySelector('.cp-msg.is-error'), { label: '表示' });
+  assert.equal(panel.querySelector('.cp-msg').textContent, 'Claude の返事が途中で切れ、続きを受け取れませんでした。');
+  assert.equal(panel.querySelector('.cp-result').hidden, true);
+  fake.answers.push(Object.assign(new Error('stop'), { code: 'cancelled' }));
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => panel.querySelector('.cp-msg').textContent.startsWith('止めました'), { label: '止めた表示' });
+  assert.equal(panel.querySelector('.cp-msg').textContent, '止めました。手順書は変更していません。');
   app.close();
 });
 

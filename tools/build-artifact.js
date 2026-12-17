@@ -45,7 +45,7 @@ function buildHtml() {
     `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
     '<script src="recorder.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
-  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-panel.js"></script>').join('\n');
+  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-job.js"></script>', '  <script src="claude-panel.js"></script>').join('\n');
   // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
   const at = html.lastIndexOf('</body>');
   if (at < 0) throw new Error('index.html に </body> がありません。');
@@ -99,7 +99,7 @@ async function main() {
   fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
   fs.writeFileSync(path.join(OUT, 'index.html'), buildHtml());
   fs.copyFileSync(path.join(ROOT, 'checklist-ops.js'), path.join(OUT, 'checklist-ops.js'));
-  for (const f of ['artifact-boot.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
+  for (const f of ['artifact-boot.js', 'claude-job.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
   await buildExportLib();
   await buildRecorder();

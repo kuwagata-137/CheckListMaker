@@ -27,9 +27,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  // 上限。手順書の長さに関わる件数と字数は、決定事項 15 で上限をなくした（Infinity）。画像 1 枚の編集の上限と time は残す（仕様 12.1）
   const LIMITS = Object.freeze({
-    ops: 300, text: 500, note: 2000, body: 20000, title: 200, time: 999, summary: 600,
-    shapes: 50, shapeText: 300, points: 50, mosaic: 20, adds: 20,
+    ops: Infinity, text: Infinity, note: Infinity, body: Infinity, title: Infinity, time: 999, summary: Infinity,
+    shapes: 50, shapeText: 300, points: 50, mosaic: 20, adds: Infinity,
   });
   // 追加できる画像の形式（addImage。3.6）。MCP の path は mcp-server.js がこの形の data URL に変える
   const IMAGE_DATA_RE = /^data:image\/(png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/;
@@ -100,6 +101,46 @@
       }),
     }));
     return o;
+  }
+  // MCP の get_checklist で、大きい手順書を分けて返す（仕様 12.6）。outline の JSON が maxChars 字（既定 20,000）以下の時はそのまま返す。
+  // 超える時は手順の区切りで分け、part（1 から）の部分に、表紙・改訂履歴・目次（toc）と part・parts・note を付けて返す。
+  // 目次は、フェーズと手順の ID と名前。目次が maxChars の 4 分の 1 を超える時は、フェーズと手順の番号の範囲だけにする
+  const PART_CHARS = 20000;
+  function outlinePart(o, part, maxChars) {
+    const max = maxChars || PART_CHARS;
+    if (JSON.stringify(o).length <= max && (part == null || part === 1)) return o;
+    const cut = (t) => (t.length > 40 ? `${t.slice(0, 40)}…` : t);
+    const sections = o.sections || [];
+    let toc = sections.map((s) => ({ id: s.id, title: s.title, steps: s.steps.map((x) => ({ id: x.id, no: x.no, text: cut(x.text) })) }));
+    if (JSON.stringify(toc).length > max / 4) {
+      toc = sections.map((s) => ({ id: s.id, title: s.title, stepNos: s.steps.length ? `${s.steps[0].no}〜${s.steps[s.steps.length - 1].no}` : '' }));
+    }
+    const head = Object.assign({}, o, { sections: [], toc });
+    const room = Math.max(5000, max - JSON.stringify(head).length - 500);
+    const parts = [];
+    let cur = [];
+    let size = 0;
+    for (const s of sections) {
+      for (const st of s.steps) {
+        const n = JSON.stringify(st).length;
+        if (cur.length && size + n > room) { parts.push(cur); cur = []; size = 0; }
+        cur.push({ section: s, step: st });
+        size += n;
+      }
+    }
+    if (cur.length || !parts.length) parts.push(cur);
+    const k = part == null ? 1 : part;
+    if (!Number.isInteger(k) || k < 1 || k > parts.length) throw new Error(`part は 1〜${parts.length} で指定してください。`);
+    const mine = parts[k - 1];
+    const keep = new Set(mine.map((x) => x.step.id));
+    // この部分の手順があるフェーズだけを、手順を絞って入れる。手順のないフェーズは、目次で分かる
+    const partSections = sections.filter((s) => s.steps.some((x) => keep.has(x.id)))
+      .map((s) => Object.assign({}, s, { steps: s.steps.filter((x) => keep.has(x.id)) }));
+    return Object.assign(head, {
+      sections: partSections, part: k, parts: parts.length,
+      note: k < parts.length ? `手順書が大きいため、${parts.length} 部分に分けて返しています。続きは part: ${k + 1} で取得してください。`
+        : `手順書が大きいため、${parts.length} 部分に分けて返しています。これが最後の部分です。`,
+    });
   }
   // checklistIds を省略すると全部。対象外の手順書は、ID・題・型・手順数だけを others に入れる
   //（新しい手順書を作る時に、既存の題と重ならないようにするため）。
@@ -724,7 +765,8 @@
           const copy = clone(src);
           copy.id = newId();
           const t = op.title == null ? `${src.title}（コピー）` : str(op.title).trim();
-          if (!t || t.length > LIMITS.title) { reject(i, op, `題は 1〜${LIMITS.title} 字で指定してください`); return; }
+          if (!t) { reject(i, op, '題を指定してください'); return; }
+          if (t.length > LIMITS.title) { reject(i, op, `題が ${LIMITS.title} 字を超えています`); return; }
           copy.title = t;
           copy.createdAt = copy.updatedAt = now;
           // 画像の記録も、元の手順の記録から写す（この変更案で動かした画像を含めるため）
@@ -995,9 +1037,9 @@
     '',
     '# 書き方の決まり',
     '- type は template（手順書）か todo（チェックリスト）。新しく作る時は、利用者が「チェックリスト」「ToDo」と言った時だけ todo にする。',
-    '- text（手順名）は、何をするかを 1 行で書く。プレーンテキスト。500 字まで。',
-    '- body（説明文）は HTML。使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。見出しタグ・画像・リンクは使わない。20000 字まで。',
-    '- note（メモ）は短い補足・注意。プレーンテキスト。2000 字まで。',
+    '- text（手順名）は、何をするかを 1 行で書く。プレーンテキスト。',
+    '- body（説明文）は HTML。使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。見出しタグ・画像・リンクは使わない。',
+    '- note（メモ）は短い補足・注意。プレーンテキスト。',
     '- 画像を絵として描いて作ることはできない。画像の操作は、削除・移動・コピー、editImage による編集（図形・モザイク・トリミング）、利用者が添付した画像の追加（addImage）だけ。',
     '- 指示にない箇所は変更しない。説明文を書き換える時は、今の説明文の正しい内容を消さず、添付資料の内容を自然な文章で加える。',
     '- 添付資料に書かれていないことを推測で書かない。',
@@ -1030,9 +1072,21 @@
   ];
   // scope: { checklistId（既定の手順書。ない時は null）, selectedStepIds（利用者が選んでいる手順）, label（対象の説明） }
   // attachedImages: 利用者が添付した画像のファイル名の並び（addImage の attachment の番号は 1 から）
-  function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes, attachedImages }) {
+  // 返事を 1 行に 1 件の操作で書かせる時の「返事の形」（仕様 12.3）。途中で切れても、切れる前の行を使えるようにするため
+  const LINE_RULES = [
+    '1 行に 1 件の操作を、下の「操作」の JSON の形で書く（1 件の JSON の途中で改行しない）。operations の配列と、コードブロックの ``` は書かない。',
+    '最後の行に {"done":true,"summary":"何をどう変えたかの要約（日本語、1〜3 文）"} を書く。この行がないと、返事が途中で切れたものとして扱う。',
+  ];
+  // lineFormat: 返事を 1 行に 1 件の操作で書かせる（仕様 12.3）。job: 分けて送る時の説明（12.2）。applied: 前の返事で適用した変更（12.3）。
+  // revise: 前回の依頼の節（修正指示の時。12.5）。reportRule: 最後の行に入れる項目の説明（修正指示の reviseReport）
+  function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes, attachedImages, lineFormat, job, applied, revise, reportRule }) {
     const sc = scope || {};
-    const parts = RULES.slice();
+    const parts = lineFormat ? RULES.flatMap((line) => {
+      if (line.startsWith('{"operations":')) return LINE_RULES.concat(reportRule ? [reportRule] : []);
+      if (line.startsWith('- 変更しない時は operations を空の配列')) return ['- 変更しない時は、最後の行だけを書き、理由を summary に書く。'];
+      if (line.includes('同じ返事の後の操作で ID の代わりに ref を書いて指せます')) return [line, 'ref は、その返事の中だけで使えます。前の返事で作ったものは、下の「手順書」に ID で載っています。'];
+      return [line];
+    }) : RULES.slice();
     parts.push('', ...IMAGE_RULES);
     if (dedupe) parts.push('', ...DEDUPE_RULES);
     parts.push('', '# 対象');
@@ -1042,13 +1096,16 @@
     if (Array.isArray(sc.selectedStepIds) && sc.selectedStepIds.length) {
       parts.push(`利用者が画面で選んでいる手順: ${sc.selectedStepIds.join(', ')}（指示の「この手順」「選んだ手順」は、これらを指します）`);
     }
+    if (job) parts.push('', '# 分けて送っていること', str(job));
     parts.push('', '# 手順書', JSON.stringify(ol));
     if (dedupe) {
       const d = duplicates || { images: [], texts: [] };
       parts.push('', '# 重複の候補', JSON.stringify({ images: d.images || [], texts: d.texts || [] }));
     }
     if (notes) parts.push('', '# 添付した画像', str(notes));
+    if (applied) parts.push('', '# 前の返事で適用した変更', str(applied));
     parts.push('', '# 利用者の指示', str(instruction).trim());
+    if (revise) parts.push('', '# 前回の依頼', str(revise));
     if (attachments) parts.push('', str(attachments));
     if (Array.isArray(attachedImages) && attachedImages.length) {
       parts.push('', '# 添付した画像の番号', '利用者が添付した画像を手順に追加する時は、addImage の attachment に次の番号を書く。');
@@ -1064,7 +1121,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, applyOperations, summaryText,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, DEDUPE_RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE,

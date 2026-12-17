@@ -181,6 +181,7 @@ MCP連携を設定していれば、スキルは JSON を書かずに MCP のツ
 デスクトップ版には［Claudeに指示する］のボタンを置きません。Claude Code・Claude Desktop から、
 これらのツールで操作します。Claude が読んだ後に人が手順書を直していた時は、Claude の変更を断って
 読み直させます（`edit_checklist` の `expect`）。
+大きい手順書は `get_checklist` が `part` で分けて返し、`edit_checklist` の操作の件数に上限はありません。
 Claude の 1 回の編集は、アプリの「元に戻す」1 回でまとめて戻せます。サーバー本体は `mcp-server.js`
 （標準入出力）で、アプリとはローカルの HTTP（`mcp-bridge.js`、トークン付き）でつながります。
 
@@ -197,6 +198,8 @@ Claude の 1 回の編集は、アプリの「元に戻す」1 回でまとめ�
 使う許可をしたときに使えます。Windows PowerShell の中で C# のプログラム（`artifact/src/recorder/Recorder.cs`）を
 動かして、クリックとキーの検知と撮影をさせ、デスクトップ版と同じセッションフォルダに保存します
 （`docs/spec-claude-edition-mcp.md` 11 章）。
+［Claudeに指示する］の指示内容・添付資料・手順書の長さに上限はなく、1 回で Claude に送れない時は
+`artifact/src/claude-job.js` が手順と添付資料を区切って何回かに分けて送ります（同 12 章）。
 
 ## 構成
 

@@ -33,6 +33,29 @@ test('aiBridge', async (t) => {
     const o = await handleAiTool('get_checklist', { checklistId: 'c1' });
     assert.equal(o.sections[0].steps[1].images[0].id, 'b#0');
     await assert.rejects(handleAiTool('get_checklist', { checklistId: 'none' }), /見つかりません/);
+    assert.equal(o.part, undefined, '小さい手順書は分けない');
+  });
+
+  await t.test('get_checklist: 大きい手順書は part で分けて返し、1,000 件の操作も適用する（12.6）', async () => {
+    const steps = Array.from({ length: 120 }, (_, i) => ({ text: `手順${i + 1}`, body: `<p>${'説明'.repeat(150)}</p>` }));
+    const made = await handleAiTool('edit_checklist', { operations: [{ op: 'createChecklist', title: '長い手順書', sections: [{ title: '準備', steps }] }] });
+    const id = made.created[0];
+    const p1 = await handleAiTool('get_checklist', { checklistId: id });
+    assert.ok(p1.parts >= 2, `部分の数 ${p1.parts}`);
+    assert.match(p1.note, /続きは part: 2 で取得してください。/);
+    const ids = [];
+    for (let k = 1; k <= p1.parts; k++) {
+      const p = await handleAiTool('get_checklist', { checklistId: id, part: k });
+      assert.ok(JSON.stringify(p).length <= 20000);
+      for (const sec of p.sections) for (const x of sec.steps) ids.push(x.id);
+    }
+    assert.equal(ids.length, 120);
+    await assert.rejects(handleAiTool('get_checklist', { checklistId: id, part: p1.parts + 1 }), /part は 1〜/);
+    const ops = ids.flatMap((sid) => Array.from({ length: 9 }, (_, j) => ({ op: 'updateStep', stepId: sid, note: `メモ${j}` })));
+    const r = await handleAiTool('edit_checklist', { operations: ops });
+    assert.equal(r.rejected.length, 0);
+    assert.equal(r.changes.length, 1080);
+    await handleAiTool('edit_checklist', { operations: [{ op: 'deleteChecklist', checklistId: id }] });
   });
 
   await t.test('duplicates: 同じ画像（同じ参照）と同じ説明を候補にする', async () => {

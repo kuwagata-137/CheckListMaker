@@ -11702,12 +11702,14 @@
       return { base, strokes, objects, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
     }
     // outline の画像の情報（大きさと図形）。canvas を使えない時は何も付けない
-    async function imageMetaFor(checklists) {
+    // stepIds（Set）を渡すと、その手順の画像だけを読む（長い手順書を分けて送る時。仕様 12.2）
+    async function imageMetaFor(checklists, stepIds) {
       const meta = new Map();
       if (!canvas2d(1, 1)) return meta;
       for (const c of checklists) {
         for (const s of c.sections || []) {
           for (const it of s.items || []) {
+            if (stepIds && !stepIds.has(it.id)) continue;
             const imgs = Array.isArray(it.images) ? it.images : [];
             for (let i = 0; i < imgs.length; i++) {
               try {
@@ -11845,10 +11847,11 @@
         const meta = await imageMetaFor([c]);
         return requireOps().outline(c, { imageInfo: (it, i) => meta.get(it.id + '#' + i) });
       },
-      // 複数の手順書の outline（checklistIds を省略すると全部）
-      async getMany(checklistIds) {
+      // 複数の手順書の outline（checklistIds を省略すると全部）。opts.stepIds を渡すと、画像の情報はその手順の分だけ付ける
+      async getMany(checklistIds, opts) {
         const ids = Array.isArray(checklistIds) ? new Set(checklistIds) : null;
-        const meta = await imageMetaFor(store.state.checklists.filter((c) => !ids || ids.has(c.id)));
+        const only = opts && Array.isArray(opts.stepIds) ? new Set(opts.stepIds) : null;
+        const meta = await imageMetaFor(store.state.checklists.filter((c) => !ids || ids.has(c.id)), only);
         return requireOps().outlineState(store.state, { checklistIds, imageInfo: (it, i) => meta.get(it.id + '#' + i) });
       },
       // 重複の候補（仕様 3.4）。checklistIds を省略すると全部
@@ -12095,7 +12098,7 @@
     async function handleAiTool(tool, args = {}) {
       switch (tool) {
         case 'list_checklists': return { checklists: aiBridge.list(), current: aiBridge.currentChecklistId() };
-        case 'get_checklist': return aiBridge.get(args.checklistId);
+        case 'get_checklist': return requireOps().outlinePart(await aiBridge.get(args.checklistId), args.part == null ? undefined : args.part); // 大きい時は分けて返す（仕様 12.6）
         case 'get_image': return aiBridge.image(args.imageId, args.maxEdge || 1024);
         case 'find_duplicates': return aiBridge.duplicates(args.checklistId ? [args.checklistId] : undefined);
         case 'edit_checklist': {

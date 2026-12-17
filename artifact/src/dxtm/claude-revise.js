@@ -5,7 +5,7 @@
 // 返事に対応結果がない時、案に変更がない時、エラーの時も、対応結果を必ず作り、区画「修正指示」に表示する（共通\revise-box.js の props.report）。
 //
 // 関数一覧
-//   checkInstruction(text)                 修正指示文の誤り（空・長すぎる）の表示文。誤りがない時は ""
+//   checkInstruction(text)                 修正指示文の誤り（空）の表示文。誤りがない時は ""
 //   revisePrompt(basePrompt, previous, instruction, rejected)  修正の依頼文。rejected は、前回アプリが受け付けなかった項目と理由（文字の配列。省略可）
 //   sameContent(a, b)                      2 つの案の内容が同じか（reviseReport と nameFixes は比べない。キーの順番は関係しない）
 //   reportOf({ instruction, answer, changed, error, rejected })  画面に表示する対応結果 { instruction, items: [{ request, result, detail }], notice, rejected }
@@ -16,12 +16,12 @@
   else (root.DXTM = root.DXTM || {}).claudeRevise = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
-  const MAX = 2000;
-  const LIMIT = Object.freeze({ items: 20, request: 200, detail: 400 });
+  // CheckListMaker の転記では、修正指示の字数と対応結果の件数・字数の上限をなくした（CheckListMaker の仕様 12.7）
+  const MAX = Infinity;
+  const LIMIT = Object.freeze({ items: Infinity, request: Infinity, detail: Infinity });
   const RESULT_LABEL = Object.freeze({ done: "対応済み", partial: "一部対応", none: "対応不可", unknown: "内容確認" });
   const TEXT = Object.freeze({
     empty: "修正指示を入力してください。",
-    tooLong: `修正指示は ${MAX} 文字以内で入力してください。`,
     noPlan: "修正する案がありません。",
     noChange: "案の内容に変更はありませんでした。",
     noReason: "Claude の返事に変更がなく、理由の説明もありませんでした。直す箇所と直した後の内容を具体的に書いて、もう一度指示してください。",
@@ -37,7 +37,6 @@
   function checkInstruction(text) {
     const t = String(text || "").trim();
     if (!t) return TEXT.empty;
-    if (t.length > MAX) return TEXT.tooLong;
     return "";
   }
 
