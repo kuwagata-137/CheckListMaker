@@ -169,11 +169,18 @@ MCP連携を設定していれば、スキルは JSON を書かずに MCP のツ
 コピーできます。CheckListMaker を起動している間、Claude から次のことができます。
 
 - 手順書の一覧・中身・画像を読む（`list_checklists`・`get_checklist`・`get_image`）
-- 手順名・説明文・メモ・表紙・フェーズなどを直す、画像に図形・モザイク・トリミングを加える（`edit_checklist`）
+- 手順名・説明文・メモ・チェック・表紙・フェーズなどを直す、画像に図形・モザイク・トリミングを加える（`edit_checklist`）
+- Claude Code の作業フォルダの中にある画像ファイルを、手順に追加する（`edit_checklist` の `addImage`）
+- すべてのチェックを外す、チェックの付いた手順を削除する（`edit_checklist` の `resetChecks`・`clearCompleted`）
 - 重複した画像と説明の候補を探す（`find_duplicates`）
+- 印刷の用紙・向き・倍率・配置を変える、印刷のページを画像で見て仕上がりを確かめる
+  （`set_print_settings`・`get_page_image`）
 - Word・Excel・PDF・HTML・JSON に出力する、JSON を取り込む、手順書を画面に開く
   （`export_checklist`・`import_checklist`・`open_checklist`）
 
+デスクトップ版には［Claudeに指示する］のボタンを置きません。Claude Code・Claude Desktop から、
+これらのツールで操作します。Claude が読んだ後に人が手順書を直していた時は、Claude の変更を断って
+読み直させます（`edit_checklist` の `expect`）。
 Claude の 1 回の編集は、アプリの「元に戻す」1 回でまとめて戻せます。サーバー本体は `mcp-server.js`
 （標準入出力）で、アプリとはローカルの HTTP（`mcp-bridge.js`、トークン付き）でつながります。
 
