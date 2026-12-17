@@ -31,7 +31,7 @@ test('JSON-RPC: initialize・tools/list・ping・知らないメソッド・通�
   const list = await h({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   const names = list.result.tools.map((t) => t.name);
   assert.deepEqual(names, ['list_checklists', 'get_checklist', 'get_image', 'find_duplicates', 'edit_checklist', 'export_checklist', 'import_checklist', 'open_checklist',
-    'get_page_image', 'set_print_settings', 'get_attachment']);
+    'get_page_image', 'set_print_settings']);
   for (const t of list.result.tools) assert.equal(t.inputSchema.type, 'object');
   assert.deepEqual((await h({ jsonrpc: '2.0', id: 4, method: 'ping' })).result, {});
   assert.equal((await h({ jsonrpc: '2.0', id: 5, method: 'nope' })).error.code, -32601);
@@ -117,7 +117,7 @@ test('stdio: 別のプロセスとして起動し、改行区切りの JSON-RPC 
   while (lines.length < 4 && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 20));
   const byId = Object.fromEntries(lines.map((l) => [l.id, l]));
   assert.equal(byId[1].result.serverInfo.name, 'checklistmaker');
-  assert.equal(byId[2].result.tools.length, 11);
+  assert.equal(byId[2].result.tools.length, 10);
   assert.equal(byId[3].result.isError, true);
   assert.equal(byId.null.error.code, -32700);
 });
@@ -233,7 +233,6 @@ test('edit_checklist: addImage の path を data に置き換えてからアプ�
   const forward = async (tool, args) => {
     calls.push({ tool, args });
     if (tool === 'get_page_image') return { total: 3, pages: [{ page: 2, mimeType: 'image/png', data: 'QUFB', width: 100, height: 141 }], missing: [5] };
-    if (tool === 'get_attachment') return { name: '画面.png', mimeType: 'image/jpeg', data: 'QkJC', width: 40, height: 30 };
     return { ok: true };
   };
   const { server, ready } = B.createServer({ token: 'k', forward });
@@ -241,7 +240,7 @@ test('edit_checklist: addImage の path を data に置き換えてからアプ�
   const port = await ready;
   fs.writeFileSync(path.join(w.data, 'mcp-endpoint.json'), JSON.stringify({ port, token: 'k', pid: process.pid }));
   const opts = { dir: w.data, cwd: w.work, home: w.home };
-  const ops = [{ op: 'addImage', stepId: 's1', path: 'a.png', index: 0 }, { op: 'updateStep', stepId: 's1', text: 'x' }, { op: 'addImage', stepId: 's1', attachment: 2 }];
+  const ops = [{ op: 'addImage', stepId: 's1', path: 'a.png', index: 0 }, { op: 'updateStep', stepId: 's1', text: 'x' }, { op: 'addImage', stepId: 's1', data: 'data:image/png;base64,QUFB' }];
   await S.runTool('edit_checklist', { operations: ops, expect: { c1: '2026-01-01T00:00:00.000Z' } }, opts);
   const sent = calls.at(-1).args;
   assert.equal(sent.operations[0].path, undefined);
@@ -254,12 +253,12 @@ test('edit_checklist: addImage の path を data に置き換えてからアプ�
   const n = calls.length;
   await assert.rejects(S.runTool('edit_checklist', { operations: [{ op: 'addImage', stepId: 's1', path: '../outside.png' }] }, opts), /作業フォルダ/);
   assert.equal(calls.length, n);
-  // ページの画像と添付した画像は、MCP の image で返す
+  // attachment（添付した画像の番号）は Claude 版の中だけの指定。MCP では断り、アプリには送らない
+  await assert.rejects(S.runTool('edit_checklist', { operations: [{ op: 'addImage', stepId: 's1', attachment: 1 }] }, opts), /attachment は、MCP では使えません/);
+  assert.equal(calls.length, n);
+  // ページの画像は、MCP の image で返す
   const pg = await S.runTool('get_page_image', { checklistId: 'c1', pages: [2, 5] }, opts);
   assert.deepEqual(pg.content[0], { type: 'image', data: 'QUFB', mimeType: 'image/png' });
   assert.match(pg.content[1].text, /2 ページ目（全 3 ページ/);
   assert.match(pg.content[2].text, /5 ページ目はありません/);
-  const at = await S.runTool('get_attachment', { number: 1 }, opts);
-  assert.deepEqual(at.content[0], { type: 'image', data: 'QkJC', mimeType: 'image/jpeg' });
-  assert.match(at.content[1].text, /添付した画像 1「画面\.png」/);
 });

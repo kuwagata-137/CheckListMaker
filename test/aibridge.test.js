@@ -180,6 +180,7 @@ test('aiBridge: 画像の追加・更新の印・印刷の設定・添付した�
   await t.test('更新の印: 違う時は何も変えずに断り、変えた時は新しい印を返す', async () => {
     const o = await handleAiTool('get_checklist', { checklistId: 'c1' });
     assert.equal(o.updatedAt, new Date(1).toISOString());
+    assert.equal(o.sections[0].steps[0].done, false, 'テンプレート型の手順にもチェックの状態を返す');
     const n = store.undoStack.length;
     await assert.rejects(handleAiTool('edit_checklist', { operations: [{ op: 'updateStep', stepId: 'a', note: 'x' }], expect: { c1: '2000-01-01T00:00:00.000Z' } }),
       /「経費精算」は、読んだ後に変更されました。get_checklist で読み直してから/);
@@ -199,6 +200,7 @@ test('aiBridge: 画像の追加・更新の印・印刷の設定・添付した�
       { op: 'updateStep', stepId: 'b', note: '画像を追加' },
     ], { checklistId: 'c1', attachments: [PX_PNG, PX_PNG] });
     assert.deepEqual(r.changes.map((c) => c.kind), ['addImage', 'addImage', 'updateStep']);
+    assert.deepEqual(r.changes.slice(0, 2).map((c) => c.imageId), ['b#0', 'b#2'], '変更の一覧には、追加した後の ID を返す');
     assert.equal(r.rejected.length, 1);
     assert.match(r.rejected[0], /画像を追加できませんでした: 添付した画像 3 がありません/);
     const imgs = item('b').images;
@@ -223,19 +225,8 @@ test('aiBridge: 画像の追加・更新の印・印刷の設定・添付した�
     await assert.rejects(handleAiTool('set_print_settings', { orient: 'up' }), /portrait/);
   });
 
-  await t.test('get_page_image はデスクトップ版だけ。get_attachment は［Claudeに指示する］から送った時だけ', async () => {
+  await t.test('get_page_image はデスクトップ版だけ', async () => {
     await assert.rejects(handleAiTool('get_page_image', { checklistId: 'c1' }), /ページの画像を作れません/);
-    await assert.rejects(handleAiTool('get_attachment', { number: 1 }), /添付した画像はありません/);
-    const blob = new app.window.Blob([Buffer.from(PX_PNG.split(',')[1], 'base64')], { type: 'image/png' });
-    aiBridge.setRunImages([{ name: '画面.png', blob }]);
-    const a = await handleAiTool('get_attachment', { number: 1 });
-    assert.equal(a.name, '画面.png');
-    assert.equal(a.mimeType, 'image/jpeg');
-    await assert.rejects(handleAiTool('get_attachment', { number: 2 }), /添付した画像 2 はありません（1〜1）/);
-    // 送っている間の addImage の attachment は、この画像を使う
-    const r = await handleAiTool('edit_checklist', { operations: [{ op: 'addImage', stepId: 'a', attachment: 1 }] });
-    assert.deepEqual(r.rejected, []);
-    assert.equal(item('a').images.length, 2);
-    aiBridge.setRunImages(null);
+    await assert.rejects(handleAiTool('get_attachment', { number: 1 }), /get_attachment/, '添付した画像のツールはない');
   });
 });

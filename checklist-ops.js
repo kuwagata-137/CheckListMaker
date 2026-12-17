@@ -95,7 +95,7 @@
           return im;
         });
         const step = { id: it.id, no, text: str(it.text), note: str(it.note), time: str(it.time), body: str(it.body), images };
-        if (o.type === 'todo') step.done = !!it.done;
+        step.done = !!it.done; // テンプレート型にもチェックがある（使った後に resetChecks で外す）
         return step;
       }),
     }));

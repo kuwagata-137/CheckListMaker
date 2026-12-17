@@ -72,7 +72,7 @@ const EDIT_DESCRIPTION = [
   '  既定は赤（#ff3b30）・太さ 2・塗りなし・文字 14（吹き出しは白地）。1 つの editImage の中は clear→remove→update→add→mosaic→crop の順で、位置はどれも編集前の画像での位置。',
   '  同じ画像の editImage は 1 つにまとめる。mosaic は元に戻せないので、隠すよう頼まれた所だけにかける。',
   '画像の追加: addImage{stepId,path,index?}（path は Claude Code の作業フォルダの中の画像ファイル。PNG・JPEG・GIF・WebP・BMP、20MB まで、1 回 20 枚まで）',
-  '  ［Claudeに指示する］から送られた時は、path の代わりに attachment（添付した画像の番号）。追加した画像は同じ呼び出しの後の操作で new#1・new#2 … の ID で指せる（editImage は次の呼び出しで）。',
+  '  追加した画像は、同じ呼び出しの後の操作で new#1・new#2 … の ID で指せる。結果の changes の imageId は追加した後の ID で、次の呼び出しの editImage などに使える。',
   '作業: resetChecks{checklistId?}（すべてのチェックを外す） / clearCompleted{checklistId?}（チェックの付いた手順を削除）',
   'フェーズ: addSection{checklistId?,title,afterSectionId?,ref?} / renameSection{sectionId,title} / moveSection{sectionId,afterSectionId?} / deleteSection{sectionId}（空のフェーズだけ）',
   '手順書: createChecklist{title,type?(template|todo),sections:[{title,steps:[{text,note?,time?,body?}]}],cover?,ref?} / duplicateChecklist{checklistId,title?} /',
@@ -180,17 +180,6 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
-  {
-    name: 'get_attachment',
-    description: 'CheckListMaker の［Claudeに指示する］で利用者が添付した画像を返します。number は依頼文の「添付した画像の番号」です。［Claudeに指示する］から送られた時だけ使えます。',
-    inputSchema: {
-      type: 'object',
-      properties: { number: { type: 'integer', minimum: 1 }, maxEdge: { type: 'integer', minimum: 64, maximum: 2048 } },
-      required: ['number'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true },
-  },
 ];
 
 // ---- 接続先 -------------------------------------------------------------------
@@ -282,7 +271,10 @@ function resolveImagePaths(operations, opts = {}) {
   if (!Array.isArray(operations)) return operations;
   let total = 0;
   return operations.map((op) => {
-    if (!op || typeof op !== 'object' || op.op !== 'addImage' || op.path == null || op.path === '') return op;
+    if (!op || typeof op !== 'object' || op.op !== 'addImage') return op;
+    // attachment（添付した画像の番号）は Claude 版の［Claudeに指示する］の中だけの指定。MCP には添付した画像がない
+    if (op.attachment != null) throw new Error('addImage の attachment は、MCP では使えません。画像ファイルの場所を path で指定してください。');
+    if (op.path == null || op.path === '') return op;
     const r = readImageForAdd(op.path, opts);
     total += r.bytes;
     if (total > MAX_ADD_IMAGES_TOTAL) throw new Error('1 回の edit_checklist で追加する画像は、合わせて 100MB までです。何回かに分けてください。');
@@ -322,12 +314,6 @@ async function runTool(name, args, { dir = userDataDir(), call = callApp, cwd = 
     }
     if ((result.missing || []).length) content.push({ type: 'text', text: `${result.missing.join('・')} ページ目はありません（全 ${result.total} ページ）。` });
     return { content };
-  }
-  if (name === 'get_attachment') {
-    return { content: [
-      { type: 'image', data: result.data, mimeType: result.mimeType },
-      { type: 'text', text: `添付した画像 ${a.number}「${result.name}」（元の大きさ ${result.width || '?'}×${result.height || '?'} px）` },
-    ] };
   }
   if (name === 'get_image') {
     return { content: [
