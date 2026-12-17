@@ -723,6 +723,7 @@
     '- {"op":"moveStep","stepId":"...","sectionId":"移動先のフェーズの ID","afterStepId":"この手順の後ろへ（省略時は先頭）"}',
     '- {"op":"mergeSteps","stepId":"統合して消す手順","intoStepId":"残す手順"}  画像だけを移す。残す手順の文章は updateStep で書き直す',
     '## 画像',
+    '画像の ID は「手順書」に書かれた ID のまま使う（同じ返事の中で画像を移動・統合した後も ID は変わらない）。',
     '- {"op":"removeImage","imageId":"画像の ID"}',
     '- {"op":"moveImage","imageId":"画像の ID","toStepId":"移動先の手順","index":移動先での位置（省略時は末尾）}',
     '- {"op":"copyImage","imageId":"画像の ID","toStepId":"コピー先の手順","index":位置（省略時は末尾）}',

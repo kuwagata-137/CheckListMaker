@@ -1750,6 +1750,8 @@
        中身（option）は起動時に JS で流し込む（fillStepTimeOptions）。 -->
   <datalist id="step-time-options"></datalist>
 
+  <!-- AI 連携の共通部品（v1.1.0。MCP と Claude 版で使う。単体 HTML の出力には含めない。docs/spec-claude-edition-mcp.md） -->
+  <script src="checklist-ops.js"></script>
   <!-- アプリ全体を1ファイルに内包（ES Modules不使用 → file:// のダブルクリックで動作） -->
   <script>
   (async function () {
@@ -11371,12 +11373,293 @@
       render();
     });
 
+    // =========================================================================
+    // AI 連携の窓口 aiBridge（v1.1.0。docs/spec-claude-edition-mcp.md 3・4 章）
+    //   MCP（デスクトップ版。main.js の mcp-bridge.js から IPC で届く）と、Artifact 版の
+    //   ［Claudeに指示する］の両方が使う。変更は checklist-ops.js（window.CLMOps）で作り、
+    //   store.commit で 1 回分の履歴として保存する（Ctrl+Z で全部を戻せる）。
+    // =========================================================================
+    const CLMOps = window.CLMOps || null;
+    const dhashCache = new Map(); // 画像の参照（または dataURL）→ dHash（作れない時は null）
+    // 画像を読み込む。10 秒で読めない時は失敗にする（読み込みが終わらないまま待ち続けないため）
+    function loadImageEl(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        const timer = setTimeout(() => reject(new Error('画像の読み込みが終わりませんでした')), 10000);
+        img.onload = () => { clearTimeout(timer); resolve(img); };
+        img.onerror = () => { clearTimeout(timer); reject(new Error('画像を読み込めませんでした')); };
+        img.src = url;
+      });
+    }
+    // canvas の 2D を使えるか（jsdom など、使えない環境では画像の処理を飛ばす）
+    function canvas2d(w, h) {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d');
+        return ctx ? { cv, ctx } : null;
+      } catch (_) { return null; }
+    }
+    // 画像の dHash（9×8 の灰色から作る 64 ビット。仕様 3.4）。canvas を使えない時は null。
+    async function imageDHash(src) {
+      if (dhashCache.has(src)) return dhashCache.get(src);
+      let hash = null;
+      try {
+        const c2 = CLMOps ? canvas2d(9, 8) : null;
+        const url = c2 ? await resolveImageAsync(src) : '';
+        if (url) {
+          const img = await loadImageEl(url);
+          const ctx = c2.ctx;
+          {
+            ctx.drawImage(img, 0, 0, 9, 8);
+            const d = ctx.getImageData(0, 0, 9, 8).data;
+            const gray = [];
+            for (let i = 0; i < 72; i++) gray.push(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+            hash = CLMOps.dhashFromGray(gray);
+          }
+        }
+      } catch (_) { hash = null; }
+      dhashCache.set(src, hash);
+      return hash;
+    }
+    // 画像を長辺 maxEdge 以下の JPEG（または元の形式）の dataURL にする。canvas を使えない時は元のまま。
+    async function shrinkImageDataUrl(url, maxEdge) {
+      try {
+        if (!canvas2d(1, 1)) return { url, width: 0, height: 0 };
+        const img = await loadImageEl(url);
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        const k = Math.min(1, maxEdge / Math.max(w || 1, h || 1));
+        const c2 = canvas2d(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+        const cv = c2 && c2.cv, ctx = c2 && c2.ctx;
+        if (!ctx || !w || !h) return { url, width: w, height: h };
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        return { url: cv.toDataURL('image/jpeg', 0.85), width: w, height: h };
+      } catch (_) {
+        return { url, width: 0, height: 0 };
+      }
+    }
+    function requireOps() {
+      if (!CLMOps) throw new Error('この画面では AI 連携の部品（checklist-ops.js）を読み込めていません。');
+      return CLMOps;
+    }
+    function checklistOrThrow(id) {
+      const c = M.findChecklist(store.state, id);
+      if (!c) throw new Error(`手順書「${id}」が見つかりません。list_checklists で ID を確かめてください。`);
+      return c;
+    }
+    function findImageById(imageId) {
+      const m = /^(.*)#(\d+)$/.exec(String(imageId || ''));
+      if (!m) return null;
+      for (const c of store.state.checklists) {
+        for (const s of c.sections || []) {
+          for (const it of s.items || []) {
+            if (it.id !== m[1]) continue;
+            const i = Number(m[2]);
+            const imgs = Array.isArray(it.images) ? it.images : [];
+            if (i >= imgs.length) return null;
+            const full = Array.isArray(it.imagesFull) && it.imagesFull[i] ? it.imagesFull[i] : null;
+            return { checklist: c, item: it, index: i, src: imgs[i], full };
+          }
+        }
+      }
+      return null;
+    }
+    const aiUndo = new Map(); // ［元に戻す］の記録: 番号 → { before（変更前の checklists）, after（変更後の JSON）}
+    let aiUndoSeq = 0;
+    const aiBridge = {
+      // 手順書の一覧
+      list() {
+        return store.state.checklists.map((c) => ({
+          id: c.id, title: c.title, type: c.type,
+          sections: (c.sections || []).length,
+          steps: (c.sections || []).reduce((a, s) => a + (s.items || []).length, 0),
+          images: (c.sections || []).reduce((a, s) => a + (s.items || []).reduce((b, it) => b + (Array.isArray(it.images) ? it.images.length : 0), 0), 0),
+          updatedAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : '',
+        }));
+      },
+      // 手順書 1 冊の outline（仕様 3.1）
+      get(checklistId) {
+        return requireOps().outline(checklistOrThrow(checklistId));
+      },
+      // 複数の手順書の outline（checklistIds を省略すると全部）
+      getMany(checklistIds) {
+        return requireOps().outlineState(store.state, { checklistIds });
+      },
+      // 重複の候補（仕様 3.4）。checklistIds を省略すると全部
+      async duplicates(checklistIds) {
+        const ops = requireOps();
+        const ids = Array.isArray(checklistIds) ? new Set(checklistIds) : null;
+        const list = store.state.checklists.filter((c) => !ids || ids.has(c.id));
+        const entries = [];
+        for (const c of list) {
+          for (const s of c.sections || []) {
+            for (const it of s.items || []) {
+              const imgs = Array.isArray(it.images) ? it.images : [];
+              for (let i = 0; i < imgs.length; i++) {
+                entries.push({ id: it.id + '#' + i, stepId: it.id, key: imgs[i], hash: await imageDHash(imgs[i]) });
+              }
+            }
+          }
+        }
+        const texts = [];
+        for (const c of list) texts.push(...ops.findDuplicateTexts(c).map((p) => Object.assign({ checklistId: c.id }, p)));
+        return { images: ops.findDuplicateImages(entries), texts, hashedImages: entries.filter((e) => e.hash).length, totalImages: entries.length };
+      },
+      // 画像 1 枚（長辺 maxEdge に縮める）。戻り値 { mimeType, data（base64）, width, height }
+      async image(imageId, maxEdge = 1024) {
+        const f = findImageById(imageId);
+        if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
+        const url = await resolveImageAsync(f.full || f.src);
+        if (!url) throw new Error('画像を読み込めませんでした。');
+        const r = await shrinkImageDataUrl(url, maxEdge);
+        const m = /^data:([^;]+);base64,(.*)$/.exec(r.url);
+        if (!m) throw new Error('画像の形式が正しくありません。');
+        return { mimeType: m[1], data: m[2], width: r.width, height: r.height };
+      },
+      // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId }
+      apply(operations, { checklistId = null } = {}) {
+        const ops = requireOps();
+        blurActiveField(); // 入力中の欄を先に確定する（仕様 4.2）
+        const before = clone(store.state.checklists);
+        const r = ops.applyOperations(store.state, operations, {
+          sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
+        });
+        let undoId = null;
+        if (r.changes.length) {
+          store.commit((s) => { s.checklists = r.state.checklists; });
+          undoId = ++aiUndoSeq;
+          aiUndo.set(undoId, { before, after: JSON.stringify(store.state.checklists) });
+        }
+        return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId };
+      },
+      // ［元に戻す］。Claude の変更の後に手順書が変わっていたら戻さない（仕様 5.3）
+      undo(undoId) {
+        const u = aiUndo.get(undoId);
+        if (!u) return { ok: false, reason: '元に戻す記録がありません。' };
+        if (JSON.stringify(store.state.checklists) !== u.after) {
+          return { ok: false, reason: 'Claude の変更の後に手順書が変更されたため、元に戻せません。Ctrl+Z で 1 つずつ戻してください。' };
+        }
+        blurActiveField();
+        store.commit((s) => { s.checklists = clone(u.before); });
+        aiUndo.delete(undoId);
+        return { ok: true };
+      },
+      // 出力の中身を作る（仕様 4.2 export_checklist）。pdf はここでは作らない（exportFile が印刷ビューを使う）
+      async exportPayload(checklistId, format) {
+        const src = checklistOrThrow(checklistId);
+        const title = sanitizeFilename(src.title || 'checklist');
+        const c = await materializeChecklist(src);
+        switch (format) {
+          case 'json':
+            return { title, text: JSON.stringify({ checklists: [c], settings: clone(store.state.settings || { theme: 'auto' }) }, null, 2) };
+          case 'html':
+            return { title, text: buildStandaloneHtml(c) };
+          case 'csv':
+            return { title, text: buildCsvText(c) };
+          case 'docx': {
+            const opts = {};
+            if (c.type === MODES.TEMPLATE && c.coverPage && c.coverPage.enabled) opts.coverImage = await rasterizeCoverToPng(c.coverPage, c.title);
+            const { html, meta } = buildStaticHtmlForDocx(c, opts);
+            return { title, html, meta };
+          }
+          case 'xlsx': {
+            const data = buildXlsxSheetData(c);
+            await measureXlsxImages(data.rows);
+            return { title, data };
+          }
+          default:
+            throw new Error(`形式「${format}」には対応していません（json・html・docx・xlsx・csv・pdf）。`);
+        }
+      },
+      // MCP の export_checklist（デスクトップ版だけ）。main に書き出させ、保存先を返す
+      async exportFile(checklistId, format, path) {
+        if (!window.aiBridgeAPI || !window.aiBridgeAPI.writeExport) throw new Error('この画面ではファイルに出力できません。');
+        if (format === 'pdf') {
+          const c = await materializeChecklist(checklistOrThrow(checklistId));
+          try {
+            applyPrintPageStyle();
+            const root = await fillPrintRoot(c);
+            await waitForPrintImages(root);
+            return await window.aiBridgeAPI.writeExport({ format, title: sanitizeFilename(c.title || 'checklist'), path });
+          } finally {
+            clearPrintRoot();
+          }
+        }
+        const payload = await aiBridge.exportPayload(checklistId, format);
+        return window.aiBridgeAPI.writeExport(Object.assign({ format, path }, payload));
+      },
+      // ファイルの中身（JSON・HTML）を取り込む。同じ ID は更新、ない ID は追加（仕様 4.2 import_checklist）
+      async importText(name, text) {
+        const isHtml = /\.html?$/i.test(name || '') || /id=["']clm-data["']/.test(text);
+        let list;
+        if (isHtml) list = [parseChecklistFromHtml(text)];
+        else {
+          const data = JSON.parse(text);
+          if (!data || !Array.isArray(data.checklists)) throw new Error('JSON に checklists 配列が見つかりません');
+          list = data.checklists.filter((x) => x && typeof x === 'object');
+        }
+        for (const cl of list) await absorbChecklistImages(cl);
+        blurActiveField();
+        let res = { added: 0, updated: 0 };
+        store.commit((s) => { res = M.mergeChecklistsInto(s, { checklists: list }); });
+        return Object.assign(res, { checklists: list.map((c) => ({ id: c.id, title: c.title })) });
+      },
+      // 画面で手順書を開く
+      open(checklistId) {
+        checklistOrThrow(checklistId);
+        goEditor(checklistId);
+        return { ok: true };
+      },
+      currentChecklistId: () => { const c = currentChecklist(); return c ? c.id : null; },
+      selectedStepIds: () => [...thumbSel],
+    };
+    // MCP のツール（mcp-server.js のツール名）→ aiBridge
+    async function handleAiTool(tool, args = {}) {
+      switch (tool) {
+        case 'list_checklists': return { checklists: aiBridge.list(), current: aiBridge.currentChecklistId() };
+        case 'get_checklist': return aiBridge.get(args.checklistId);
+        case 'get_image': return aiBridge.image(args.imageId, args.maxEdge || 1024);
+        case 'find_duplicates': return aiBridge.duplicates(args.checklistId ? [args.checklistId] : undefined);
+        case 'edit_checklist': {
+          if (!Array.isArray(args.operations)) throw new Error('operations（操作の配列）を指定してください。');
+          if (args.checklistId) checklistOrThrow(args.checklistId);
+          const r = aiBridge.apply(args.operations, { checklistId: args.checklistId || null });
+          delete r.undoId;
+          return r;
+        }
+        case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
+        case 'import_checklist': return aiBridge.importText(args.name, args.text);
+        case 'open_checklist': return aiBridge.open(args.checklistId);
+        default: throw new Error(`ツール「${tool}」はありません。`);
+      }
+    }
+    if (window.aiBridgeAPI && window.aiBridgeAPI.onRequest) {
+      window.aiBridgeAPI.onRequest(async (req) => {
+        try {
+          const result = await handleAiTool(req.tool, req.args || {});
+          window.aiBridgeAPI.respond({ id: req.id, ok: true, result });
+        } catch (e) {
+          window.aiBridgeAPI.respond({ id: req.id, ok: false, error: String((e && e.message) || e) });
+        }
+      });
+    }
+    // Artifact 版の［Claudeに指示する］（artifact/src/claude-panel.js）が使う窓口
+    window.__clmApp = {
+      aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
+      currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
+    };
+    document.dispatchEvent(new CustomEvent('clm:ready'));
+
     // ---- テスト専用フック ----
     // test/harness.js が起動前に window.__test__ = {} を用意したときだけ、
     // 内部 API を書き込む。本番・ブラウザでは __test__ が未定義のため何もしない。
     if (window.__test__) {
       Object.assign(window.__test__, {
         M, store, Store, LocalStorageAdapter, MemoryAdapter, FileAdapter,
+        // AI 連携の窓口（v1.1.0。docs/spec-claude-edition-mcp.md）
+        aiBridge, handleAiTool, imageDHash,
         encodeShareLink, readShareFromHash, buildStandaloneHtml, parseChecklistFromHtml,
         materializeState, materializeChecklist, absorbChecklistImages, resolveImageSync, storeImage,
         // 原寸2段構成（3-B）
