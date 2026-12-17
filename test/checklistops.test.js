@@ -264,3 +264,65 @@ test('normalizeAnswer', () => {
   assert.deepEqual(O.normalizeAnswer({ operations: [{ op: 'x' }], summary: ' 要約 ' }), { operations: [{ op: 'x' }], summary: '要約', reviseReport: undefined });
   assert.deepEqual(O.normalizeAnswer(null), { operations: [], summary: '', reviseReport: undefined });
 });
+
+// ---- 画像の編集（editImage。仕様 3.5） ----
+test('editImage: 図形の追加・変更・削除・モザイク・トリミングを確かめ、imageEdits に最後の位置で返す', () => {
+  const st = sample();
+  step(st, 'a').imageEdits[1] = { v: 1, base: 'img:Be.png', strokes: '', objects: [{ id: 'o1', type: 'text', x: 1, y: 1, text: '前' }, { id: 'o2', type: 'freeform', pts: [] }] };
+  const r = O.applyOperations(st, [
+    { op: 'editImage', imageId: 'a#1',
+      add: [{ type: 'arrow', x1: 10, y1: 10, x2: 50, y2: 50 }, { type: 'callout', x: 5, y: 5, text: 'ここ', tipX: 40, tipY: 40, fontSize: 18 }],
+      update: [{ id: 'o1', text: '後', color: 'none' }, { id: 'o2', points: [[0, 0], [10, 0], [10, 10]] }],
+      remove: [], mosaic: [{ x: -5, y: 90, w: 20, h: 20 }], crop: { x: 0, y: 0, w: 100, h: 50 } },
+    { op: 'moveImage', imageId: 'a#1', toStepId: 'c' },
+  ], opts());
+  assert.deepEqual(r.rejected, []);
+  assert.equal(r.imageEdits.length, 1);
+  const e = r.imageEdits[0];
+  assert.equal(e.stepId, 'c', '画像を移動した後の位置');
+  assert.equal(e.index, 0);
+  assert.equal(e.imageId, 'a#1');
+  assert.deepEqual(e.edit.mosaic, [{ x: 0, y: 90, w: 15, h: 10 }], '画像の外は切り詰める');
+  assert.deepEqual(e.edit.update[0], { id: 'o1', text: '後', color: null });
+  assert.deepEqual(e.edit.update[1].points, [[0, 0], [10, 0], [10, 10]]);
+  assert.equal(e.edit.add[1].fontSize, 18);
+  assert.match(r.changes[0].label, /手順 1「領収書をそろえる」の画像を編集（矢印 1 つ・吹き出し 1 つを追加・図形 2 つを変更・モザイク 1 か所・トリミング）/);
+  assert.ok(!('aiEdit' in JSON.parse(JSON.stringify(step(r.state, 'c')))), '手順書のデータには編集の指示を残さない');
+});
+
+test('editImage: 誤りは受け付けない（画像・図形の ID、種類、位置、色、同じ画像の 2 回目、変更なし）', () => {
+  const r = O.applyOperations(sample(), [
+    { op: 'editImage', imageId: 'x#0', add: [{ type: 'rect', x: 1, y: 1, w: 1, h: 1 }] },
+    { op: 'editImage', imageId: 'a#0', remove: ['nai'] },
+    { op: 'editImage', imageId: 'a#0', add: [{ type: 'star', x: 1, y: 1 }] },
+    { op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 1, y: 1, w: 0, h: 5 }] },
+    { op: 'editImage', imageId: 'a#0', add: [{ type: 'line', x1: 'a', y1: 1, x2: 2, y2: 2 }] },
+    { op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 1, y: 1, w: 5, h: 5, color: 'red' }] },
+    { op: 'editImage', imageId: 'a#0', add: [{ type: 'arrow', x1: 1, y1: 1, x2: 5, y2: 5, rotation: 30 }] },
+    { op: 'editImage', imageId: 'a#0', crop: { x: 99.5, y: 0, w: 50, h: 50 } },
+    { op: 'editImage', imageId: 'a#0' },
+    { op: 'editImage', imageId: 'a#0', add: [{ type: 'text', x: 1, y: 1, text: 'OK' }] },
+    { op: 'editImage', imageId: 'a#0', clear: true },
+  ], opts());
+  assert.equal(r.rejected.length, 10);
+  assert.match(r.rejected[0], /画像「x#0」が見つかりません/);
+  assert.match(r.rejected[1], /図形「nai」/);
+  assert.match(r.rejected[2], /種類「star」/);
+  assert.match(r.rejected[3], /0 より大きい/);
+  assert.match(r.rejected[4], /x1 は、画像の幅・高さを 100/);
+  assert.match(r.rejected[5], /#RRGGBB/);
+  assert.match(r.rejected[6], /回転できません/);
+  assert.match(r.rejected[7], /画像の外にあるか/);
+  assert.match(r.rejected[8], /変更がありません/);
+  assert.match(r.rejected[9], /1 つの操作にまとめて/);
+  assert.equal(r.imageEdits.length, 1);
+});
+
+test('outline: 画像の大きさと図形（imageInfo）、依頼文に画像の編集の決まりと添付した画像', () => {
+  const o = O.outline(c1(sample()), { imageInfo: (it, i) => (it.id === 'a' && i === 0 ? { width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] } : null) });
+  assert.deepEqual(o.sections[0].steps[0].images[0], { id: 'a#0', width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] });
+  assert.deepEqual(o.sections[0].steps[0].images[1], { id: 'a#1' });
+  const p = O.editPrompt({ outline: o, instruction: '矢印を描いて', dedupe: false, notes: '次の画像を添付しています: a#0' });
+  assert.ok(p.includes('# 画像の編集（editImage）'));
+  assert.ok(p.indexOf('# 添付した画像') > p.indexOf('# 手順書') && p.indexOf('# 添付した画像') < p.indexOf('# 利用者の指示'));
+});

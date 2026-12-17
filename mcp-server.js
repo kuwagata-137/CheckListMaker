@@ -29,6 +29,7 @@ const INSTRUCTIONS = [
   '変更はアプリの画面にすぐ反映され、利用者は Ctrl+Z で 1 回分として戻せる。',
   '議事メモなどの資料を説明文に反映する時は、資料を読んでから、該当する手順の body（説明文。HTML）を updateStep で書き直す。',
   '重複した画像・説明は find_duplicates で候補を調べ、必要なら get_image で画像を見て、removeImage・mergeSteps で整理する。',
+  '画像に矢印・四角・文字などを描く、モザイクをかける、トリミングする時は、get_image で画像を見てから editImage を使う（位置は画像の幅・高さを 100 とした割合）。',
   'ファイルにする時は export_checklist（json・html・docx・xlsx・csv・pdf）。',
 ].join('\n');
 
@@ -55,6 +56,13 @@ const EDIT_DESCRIPTION = [
   '手順: updateStep{stepId,text?,note?,time?,body?,done?} / addStep{sectionId,afterStepId?,text,note?,time?,body?,ref?} / deleteStep{stepId} /',
   '  moveStep{stepId,sectionId,afterStepId?} / mergeSteps{stepId,intoStepId}（画像だけを移し stepId を削除。文章は updateStep で整える）',
   '画像: removeImage{imageId} / moveImage{imageId,toStepId,index?} / copyImage{imageId,toStepId,index?}（画像の ID は get_checklist のまま。移動後も変わらない）',
+  '画像の編集: editImage{imageId,add?:[図形],update?:[{id,変える項目}],remove?:[図形の ID],clear?,mosaic?:[{x,y,w,h}],crop?:{x,y,w,h}}',
+  '  位置と大きさは画像の左上 (0,0)・右下 (100,100) の割合。get_checklist の images の width・height が縦横の比、shapes が今ある図形。',
+  '  図形: arrow/line{x1,y1,x2,y2}（矢の先が x2,y2） / rect・ellipse・cross{x,y,w,h} / polygon{points:[[x,y],...],closed?} /',
+  '  text{x,y,text,fontSize?} / callout{x,y,text,tipX,tipY,fontSize?}（吹き出し。tip は尻尾の先）。',
+  '  共通: color・fill・textColor（"#RRGGBB" か "none"）、width（線の太さ 1〜40）、opacity（透過率 0〜90）、rotation（0〜359。矢印・直線以外）、bold。',
+  '  既定は赤（#ff3b30）・太さ 2・塗りなし・文字 14（吹き出しは白地）。1 つの editImage の中は clear→remove→update→add→mosaic→crop の順で、位置はどれも編集前の画像での位置。',
+  '  同じ画像の editImage は 1 つにまとめる。mosaic は元に戻せないので、隠すよう頼まれた所だけにかける。',
   'フェーズ: addSection{checklistId?,title,afterSectionId?,ref?} / renameSection{sectionId,title} / moveSection{sectionId,afterSectionId?} / deleteSection{sectionId}（空のフェーズだけ）',
   '手順書: createChecklist{title,type?(template|todo),sections:[{title,steps:[{text,note?,time?,body?}]}],cover?,ref?} / duplicateChecklist{checklistId,title?} /',
   '  deleteChecklist{checklistId} / updateChecklist{checklistId?,title}',
@@ -63,7 +71,7 @@ const EDIT_DESCRIPTION = [
   '改訂履歴: addRevision{checklistId?,version,date,author,note} / updateRevision{checklistId?,revisionId,...} / removeRevision{checklistId?,revisionId}',
   '',
   '書き方: text は 1 行（500 字まで）。body は HTML で、使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ（20000 字まで）。',
-  'note はプレーンテキスト（2000 字まで）。time は分（0〜999 の整数の文字）。画像は作れません。',
+  'note はプレーンテキスト（2000 字まで）。time は分（0〜999 の整数の文字）。新しい画像は作れません（今ある画像の編集は editImage）。',
 ].join('\n');
 
 const TOOLS = [

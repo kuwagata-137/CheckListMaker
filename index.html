@@ -8193,6 +8193,249 @@
     function calloutTextOffset(lay) {
       return { x: (lay.w - lay.tw) / 2, y: (lay.h - lay.th) / 2 };
     }
+    // ---- 図形を描く部品（v1.1.0 で画像編集画面の中から切り出した。Claude の画像の編集〔aiBridge〕でも使う）----
+    // measureCtx() は文字の幅を測る 2D コンテキストを返す関数（画像編集画面は注釈の層、ほかは作業用のキャンバス）。
+    // 描き方は v1.0.14 までの画像編集画面と同じ（関数の中身は変えていない）。
+    function makeObjRenderer(measureCtx) {
+    function objFont(o, scale = 1) {
+      return `${o.italic ? 'italic ' : ''}${o.bold === false ? '' : 'bold '}${(Number(o.fs) || 16) * scale}px sans-serif`;
+    }
+    // オブジェクト共通のスタイル設定（色・太さ・透過率はオブジェクト自身が持つ）。
+    // color（線）と fill（塗り）は null を取り得る＝線なし・塗りなし。
+    const hasStroke = (o) => !!o.color && o.color !== 'none';
+    const hasFill = (o) => !!o.fill && o.fill !== 'none';
+    // 図形ごとの換算率（キャンバス px ÷ プレビュー px。仕様 20章）。太さから決まる大きさ
+    // （矢印の先の最小・吹き出しの角丸など）に掛ける。o.u の無い既存の図形は 1＝従来どおり。
+    const objUnit = (o) => ieK(o && o.u);
+    const textBoxPad = (o) => Math.round((Number(o.fs) || 16) * 0.3);
+    function setupObjStroke(g, o) {
+      g.strokeStyle = o.color || 'transparent';
+      g.fillStyle = o.color || 'transparent';
+      g.lineWidth = o.size;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.globalAlpha = o.opacity;
+    }
+    // 組み立て済みのパスを「塗り → 線」の順で塗り分ける（枠線が塗りの上に乗る）。
+    function paintPath(g, o) {
+      if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
+      if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
+    }
+    // 矢印：三角を大きめにし、線は矢先まで引かず三角の底辺で止める（太線の丸端が
+    // 矢先からはみ出さない）。三角の頂点は (x2,y2)。
+    function drawArrowObj(g, o) {
+      if (!hasStroke(o)) return; // 線なしの矢印は描かない
+      const { x1, y1, x2, y2 } = o;
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const head = Math.max(18 * objUnit(o), o.size * 4);
+      // 線の終点は三角の「底辺」まで伸ばして三角と密着させる。底辺の2角は頂点から
+      // 距離 head・角度 ±π/7 にあり、その軸方向への投影＝ head*cos(π/7) が底辺の位置。
+      // head をそのまま使うと底辺より奥で線が止まり隙間になるため、cos(π/7) を掛ける。
+      const backset = head * Math.cos(Math.PI / 7);
+      const bx = x2 - backset * Math.cos(ang); // 三角の底辺中央（＝線の終点）
+      const by = y2 - backset * Math.sin(ang);
+      g.save();
+      setupObjStroke(g, o);
+      g.lineCap = 'butt';
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(bx, by); g.stroke();
+      g.beginPath();
+      g.moveTo(x2, y2);
+      g.lineTo(x2 - head * Math.cos(ang - Math.PI / 7), y2 - head * Math.sin(ang - Math.PI / 7));
+      g.lineTo(x2 - head * Math.cos(ang + Math.PI / 7), y2 - head * Math.sin(ang + Math.PI / 7));
+      g.closePath(); g.fill();
+      g.restore();
+    }
+    function drawLineObj(g, o) {
+      if (!hasStroke(o)) return;
+      g.save(); setupObjStroke(g, o);
+      g.beginPath(); g.moveTo(o.x1, o.y1); g.lineTo(o.x2, o.y2); g.stroke();
+      g.restore();
+    }
+    function drawRectObj(g, o) {
+      g.save(); setupObjStroke(g, o);
+      g.beginPath(); g.rect(o.x, o.y, o.w, o.h);
+      paintPath(g, o);
+      g.restore();
+    }
+    function drawEllipseObj(g, o) {
+      g.save(); setupObjStroke(g, o);
+      g.beginPath();
+      g.ellipse(o.x + o.w / 2, o.y + o.h / 2, Math.abs(o.w) / 2, Math.abs(o.h) / 2, 0, 0, Math.PI * 2);
+      paintPath(g, o); g.restore();
+    }
+    // ×マーク：矩形（x,y,w,h）の対角2本の線分として描く（rect と同じ矩形ベース）。
+    function drawCrossObj(g, o) {
+      if (!hasStroke(o)) return; // 対角2本の線分なので塗る面が無い
+      g.save(); setupObjStroke(g, o);
+      g.beginPath();
+      g.moveTo(o.x, o.y); g.lineTo(o.x + o.w, o.y + o.h);
+      g.moveTo(o.x + o.w, o.y); g.lineTo(o.x, o.y + o.h);
+      g.stroke(); g.restore();
+    }
+    // フリーフォーム：頂点列（pts）を結ぶ折れ線。closed なら始点へ戻して閉じる。
+    function drawFreeformObj(g, o) {
+      const pts = Array.isArray(o.pts) ? o.pts : [];
+      if (pts.length < 2) return;
+      g.save(); setupObjStroke(g, o);
+      g.beginPath();
+      g.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+      if (o.closed) { g.closePath(); if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); } }
+      if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
+      g.restore();
+    }
+    // テキストボックス: 文字の外接矩形を少し膨らませた箱に塗りと枠線を描いてから
+    // 文字を載せる。枠線の色（color）と文字の色（textColor）は別々に持つ。
+    // テキストの行組み。幅を触っていなければ全角12字（fs×12）で折り、箱の幅は最長行に
+    // 合わせる（文字が増えるほど広がる）。幅を触った後（wFixed）はその幅で折り、高さだけ
+    // 文字量に追従する。o.w / o.h は最新の値に更新して保存もする（ハンドル位置に使う）。
+    function textLayout(o) {
+      const fs = Number(o.fs) || 16;
+      const mc = measureCtx();
+      mc.save();
+      mc.font = objFont(o);
+      const measure = (str) => mc.measureText(str).width;
+      const fixed = !!o.wFixed && o.w > 0;
+      const lines = wrapTextLines(o.text, fixed ? o.w : fs * TEXT_WRAP_CHARS, measure);
+      let tw = 0;
+      for (const l of lines) tw = Math.max(tw, measure(l.length ? l : ' '));
+      mc.restore();
+      const lh = fs * 1.2;
+      o.w = fixed ? o.w : Math.ceil(tw);
+      o.h = lines.length * lh;
+      return { lines, lh, w: o.w, h: o.h };
+    }
+    function drawTextObj(g, o) {
+      const lay = textLayout(o);
+      g.save();
+      g.globalAlpha = o.opacity;
+      g.font = objFont(o);
+      g.textBaseline = 'top';
+      if (hasFill(o) || hasStroke(o)) {
+        const P = textBoxPad(o);
+        g.lineWidth = o.size;
+        g.lineJoin = 'round';
+        g.beginPath();
+        g.rect(o.x - P, o.y - P, lay.w + P * 2, lay.h + P * 2);
+        paintPath(g, o);
+      }
+      g.fillStyle = o.textColor || o.color || '#ff3b30';
+      lay.lines.forEach((line, i) => g.fillText(line, o.x, o.y + i * lay.lh));
+      g.restore();
+    }
+    function drawObject(g, o) {
+      if (o.hidden) return; // 入力欄で再編集中は canvas 側を消しておく
+      // 吹き出しは文字量（大きさを変えた吹き出しは決めた大きさ）で本体の箱が決まるので、回転の有無に
+      // かかわらず描くたびに o.w / o.h を最新にする（ハンドル 8 個の位置と回転の中心に使う。仕様 26章）。
+      if (o.type === 'callout') { const b = calloutBox(o.text, o.fs, o); o.w = b.w; o.h = b.h; }
+      // 回転は中心まわりの座標変換で掛ける（各描画関数は無回転のまま）。
+      const rot = objRotation(o);
+      if (rot) {
+        // 回転の中心は最新の箱で決める。テキストは文字量で箱が変わるため、中心を計算する前に
+        // o.w / o.h を測り直す（保存データを開いた直後も正しく回る。吹き出しは上で測り直した）。
+        if (o.type === 'text') textLayout(o);
+        const c = objRotationCenter(o);
+        g.save();
+        g.translate(c.x, c.y); g.rotate(rot * Math.PI / 180); g.translate(-c.x, -c.y);
+      }
+      if (o.type === 'arrow') drawArrowObj(g, o);
+      else if (o.type === 'line') drawLineObj(g, o);
+      else if (o.type === 'rect') drawRectObj(g, o);
+      else if (o.type === 'ellipse') drawEllipseObj(g, o);
+      else if (o.type === 'cross') drawCrossObj(g, o);
+      else if (o.type === 'freeform') drawFreeformObj(g, o);
+      else if (o.type === 'text') drawTextObj(g, o);
+      else if (o.type === 'callout') drawCalloutObj(g, o, true);
+      if (rot) g.restore();
+    }
+    function calloutBox(text, fs, style) {
+      const mc = measureCtx();
+      mc.save();
+      mc.font = objFont({ fs, bold: style && style.bold, italic: style && style.italic });
+      const lay = calloutLayout(text, fs, (str) => mc.measureText(str).width, style);
+      mc.restore();
+      return lay;
+    }
+    // calloutPath: 角丸本体＋「tip（先端）が向く辺」に尻尾を差し込んだ一筆書きパス。
+    // 本体中心から tip への方向で上下左右いずれの辺から尻尾を出すか決めるので、
+    // tip をどこへ動かしても（360°）自然に向く。
+    function calloutPath(g, x, y, w, h, r, tip, tW) {
+      const cx = x + w / 2, cy = y + h / 2;
+      const dx = tip.x - cx, dy = tip.y - cy;
+      let edge;
+      if (Math.abs(dy) / h >= Math.abs(dx) / w) edge = dy < 0 ? 'top' : 'bottom';
+      else edge = dx < 0 ? 'left' : 'right';
+      const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+      const tWx = Math.max(4, Math.min(tW, (w - 2 * r) / 2 - 1));
+      const tWy = Math.max(4, Math.min(tW, (h - 2 * r) / 2 - 1));
+      g.beginPath();
+      g.moveTo(x + r, y);
+      if (edge === 'top') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc - tWx, y); g.lineTo(tip.x, tip.y); g.lineTo(bc + tWx, y); }
+      g.lineTo(x + w - r, y);
+      g.arcTo(x + w, y, x + w, y + r, r);
+      if (edge === 'right') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x + w, bc - tWy); g.lineTo(tip.x, tip.y); g.lineTo(x + w, bc + tWy); }
+      g.lineTo(x + w, y + h - r);
+      g.arcTo(x + w, y + h, x + w - r, y + h, r);
+      if (edge === 'bottom') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc + tWx, y + h); g.lineTo(tip.x, tip.y); g.lineTo(bc - tWx, y + h); }
+      g.lineTo(x + r, y + h);
+      g.arcTo(x, y + h, x, y + h - r, r);
+      if (edge === 'left') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x, bc + tWy); g.lineTo(tip.x, tip.y); g.lineTo(x, bc - tWy); }
+      g.lineTo(x, y + r);
+      g.arcTo(x, y, x + r, y, r);
+      g.closePath();
+    }
+    // 本体＋尻尾を描く（withText=false は文字を描かない＝編集中プレビュー用）。
+    // o: callout オブジェクト（{x,y,text,fs,tip,color,size,opacity}）。
+    function drawCalloutObj(g, o, withText) {
+      const box = calloutBox(o.text, o.fs, o);
+      const u = objUnit(o);
+      // 角丸の半径 10（プレビュー px）。16 では文字 14 の吹き出しの左右がほぼ半円になった（仕様 21章）。
+      const r = Math.min(10 * u, box.w / 2, box.h / 2);
+      const tW = Math.max(10 * u, Math.round(o.fs * 0.6));
+      g.save();
+      g.globalAlpha = o.opacity;
+      calloutPath(g, o.x, o.y, box.w, box.h, r, o.tip, tW);
+      // 塗りは不透明に置く。透け具合は透過率スライダー（globalAlpha=o.opacity）だけで
+      // 決まり、透過0%のときは一切透けない（以前は固定で 0.92 を掛けており
+      // 0% でも8%透けていた。ユーザー要望 2026-09-08）。既定の塗りは従来どおり白。
+      g.lineWidth = Math.max(2 * u, o.size);
+      g.lineJoin = 'round';
+      if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
+      if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
+      if (withText) {
+        g.fillStyle = o.textColor || o.color || '#ff3b30';
+        g.font = objFont(o);
+        g.textBaseline = 'top';
+        const off = calloutTextOffset(box); // 大きくした吹き出しでは、文字のかたまりを中央に置く（仕様 26章）
+        box.lines.forEach((l, i) => g.fillText(l, o.x + off.x, o.y + off.y + i * box.lh));
+      }
+      g.restore();
+    }
+      return { hasStroke, hasFill, objUnit, textBoxPad, objFont, setupObjStroke, paintPath, drawArrowObj, drawLineObj, drawRectObj,
+        drawEllipseObj, drawCrossObj, drawFreeformObj, textLayout, drawTextObj, calloutBox, calloutPath, drawCalloutObj, drawObject };
+    }
+    // モザイク：g（元画像の層）の範囲を、block px 四方の平均の色で塗る（画像編集画面と Claude の画像の編集で共用。v1.1.0）。
+    // W・H は層の大きさ（範囲がはみ出した分は切り詰める）。
+    function mosaicRegion(g, rx, ry, rw, rh, block, W, H) {
+      rx = Math.max(0, Math.round(rx)); ry = Math.max(0, Math.round(ry));
+      rw = Math.min(W - rx, Math.round(rw));
+      rh = Math.min(H - ry, Math.round(rh));
+      if (rw <= 0 || rh <= 0) return;
+      const data = g.getImageData(rx, ry, rw, rh).data;
+      g.globalAlpha = 1;
+      for (let by = 0; by < rh; by += block) {
+        for (let bx = 0; bx < rw; bx += block) {
+          const xmax = Math.min(bx + block, rw), ymax = Math.min(by + block, rh);
+          let r = 0, gg = 0, b = 0, n = 0;
+          for (let y = by; y < ymax; y++) for (let x = bx; x < xmax; x++) {
+            const i = (y * rw + x) * 4;
+            r += data[i]; gg += data[i + 1]; b += data[i + 2]; n++;
+          }
+          g.fillStyle = `rgb(${(r / n) | 0},${(gg / n) | 0},${(b / n) | 0})`;
+          g.fillRect(rx + bx, ry + by, xmax - bx, ymax - by);
+        }
+      }
+    }
     // 矩形の四つ角＋各辺の中点の8か所（四角・丸・×印・吹き出し）。n/s/e/w は縦のみ／横のみのリサイズ
     function boxHandles(o) {
       const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
@@ -8824,9 +9067,9 @@
       // 対象: (a) これから作るオブジェクトの既定値 (b) その場編集中の入力欄
       //       (c) 選択中の text/callout オブジェクト。
       // フォント文字列は objFont に一本化する（bold は既定 ON=旧データ互換）。
-      function objFont(o, scale = 1) {
-        return `${o.italic ? 'italic ' : ''}${o.bold === false ? '' : 'bold '}${(Number(o.fs) || 16) * scale}px sans-serif`;
-      }
+      // 図形を描く部品（makeObjRenderer。文字の幅は注釈の層で測る）
+      const { hasStroke, hasFill, objUnit, textBoxPad, objFont, setupObjStroke, paintPath, drawArrowObj, drawLineObj, drawRectObj,
+        drawEllipseObj, drawCrossObj, drawFreeformObj, textLayout, drawTextObj, calloutBox, calloutPath, drawCalloutObj, drawObject } = makeObjRenderer(() => annoCtx);
       const textFmtWrap = overlay.querySelector('.ie-textfmt');
       const fontSizeInput = overlay.querySelector('.ie-font-size');
       const boldBtn = overlay.querySelector('.ie-fmt-bold');
@@ -9218,153 +9461,6 @@
         g.lineJoin = 'round';
         g.globalAlpha = alpha;
       }
-      // オブジェクト共通のスタイル設定（色・太さ・透過率はオブジェクト自身が持つ）。
-      // color（線）と fill（塗り）は null を取り得る＝線なし・塗りなし。
-      const hasStroke = (o) => !!o.color && o.color !== 'none';
-      const hasFill = (o) => !!o.fill && o.fill !== 'none';
-      // 図形ごとの換算率（キャンバス px ÷ プレビュー px。仕様 20章）。太さから決まる大きさ
-      // （矢印の先の最小・吹き出しの角丸など）に掛ける。o.u の無い既存の図形は 1＝従来どおり。
-      const objUnit = (o) => ieK(o && o.u);
-      const textBoxPad = (o) => Math.round((Number(o.fs) || 16) * 0.3);
-      function setupObjStroke(g, o) {
-        g.strokeStyle = o.color || 'transparent';
-        g.fillStyle = o.color || 'transparent';
-        g.lineWidth = o.size;
-        g.lineCap = 'round';
-        g.lineJoin = 'round';
-        g.globalAlpha = o.opacity;
-      }
-      // 組み立て済みのパスを「塗り → 線」の順で塗り分ける（枠線が塗りの上に乗る）。
-      function paintPath(g, o) {
-        if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
-        if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
-      }
-      // 矢印：三角を大きめにし、線は矢先まで引かず三角の底辺で止める（太線の丸端が
-      // 矢先からはみ出さない）。三角の頂点は (x2,y2)。
-      function drawArrowObj(g, o) {
-        if (!hasStroke(o)) return; // 線なしの矢印は描かない
-        const { x1, y1, x2, y2 } = o;
-        const ang = Math.atan2(y2 - y1, x2 - x1);
-        const head = Math.max(18 * objUnit(o), o.size * 4);
-        // 線の終点は三角の「底辺」まで伸ばして三角と密着させる。底辺の2角は頂点から
-        // 距離 head・角度 ±π/7 にあり、その軸方向への投影＝ head*cos(π/7) が底辺の位置。
-        // head をそのまま使うと底辺より奥で線が止まり隙間になるため、cos(π/7) を掛ける。
-        const backset = head * Math.cos(Math.PI / 7);
-        const bx = x2 - backset * Math.cos(ang); // 三角の底辺中央（＝線の終点）
-        const by = y2 - backset * Math.sin(ang);
-        g.save();
-        setupObjStroke(g, o);
-        g.lineCap = 'butt';
-        g.beginPath(); g.moveTo(x1, y1); g.lineTo(bx, by); g.stroke();
-        g.beginPath();
-        g.moveTo(x2, y2);
-        g.lineTo(x2 - head * Math.cos(ang - Math.PI / 7), y2 - head * Math.sin(ang - Math.PI / 7));
-        g.lineTo(x2 - head * Math.cos(ang + Math.PI / 7), y2 - head * Math.sin(ang + Math.PI / 7));
-        g.closePath(); g.fill();
-        g.restore();
-      }
-      function drawLineObj(g, o) {
-        if (!hasStroke(o)) return;
-        g.save(); setupObjStroke(g, o);
-        g.beginPath(); g.moveTo(o.x1, o.y1); g.lineTo(o.x2, o.y2); g.stroke();
-        g.restore();
-      }
-      function drawRectObj(g, o) {
-        g.save(); setupObjStroke(g, o);
-        g.beginPath(); g.rect(o.x, o.y, o.w, o.h);
-        paintPath(g, o);
-        g.restore();
-      }
-      function drawEllipseObj(g, o) {
-        g.save(); setupObjStroke(g, o);
-        g.beginPath();
-        g.ellipse(o.x + o.w / 2, o.y + o.h / 2, Math.abs(o.w) / 2, Math.abs(o.h) / 2, 0, 0, Math.PI * 2);
-        paintPath(g, o); g.restore();
-      }
-      // ×マーク：矩形（x,y,w,h）の対角2本の線分として描く（rect と同じ矩形ベース）。
-      function drawCrossObj(g, o) {
-        if (!hasStroke(o)) return; // 対角2本の線分なので塗る面が無い
-        g.save(); setupObjStroke(g, o);
-        g.beginPath();
-        g.moveTo(o.x, o.y); g.lineTo(o.x + o.w, o.y + o.h);
-        g.moveTo(o.x + o.w, o.y); g.lineTo(o.x, o.y + o.h);
-        g.stroke(); g.restore();
-      }
-      // フリーフォーム：頂点列（pts）を結ぶ折れ線。closed なら始点へ戻して閉じる。
-      function drawFreeformObj(g, o) {
-        const pts = Array.isArray(o.pts) ? o.pts : [];
-        if (pts.length < 2) return;
-        g.save(); setupObjStroke(g, o);
-        g.beginPath();
-        g.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
-        if (o.closed) { g.closePath(); if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); } }
-        if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
-        g.restore();
-      }
-      // テキストボックス: 文字の外接矩形を少し膨らませた箱に塗りと枠線を描いてから
-      // 文字を載せる。枠線の色（color）と文字の色（textColor）は別々に持つ。
-      // テキストの行組み。幅を触っていなければ全角12字（fs×12）で折り、箱の幅は最長行に
-      // 合わせる（文字が増えるほど広がる）。幅を触った後（wFixed）はその幅で折り、高さだけ
-      // 文字量に追従する。o.w / o.h は最新の値に更新して保存もする（ハンドル位置に使う）。
-      function textLayout(o) {
-        const fs = Number(o.fs) || 16;
-        ctx.save();
-        ctx.font = objFont(o);
-        const measure = (str) => ctx.measureText(str).width;
-        const fixed = !!o.wFixed && o.w > 0;
-        const lines = wrapTextLines(o.text, fixed ? o.w : fs * TEXT_WRAP_CHARS, measure);
-        let tw = 0;
-        for (const l of lines) tw = Math.max(tw, measure(l.length ? l : ' '));
-        ctx.restore();
-        const lh = fs * 1.2;
-        o.w = fixed ? o.w : Math.ceil(tw);
-        o.h = lines.length * lh;
-        return { lines, lh, w: o.w, h: o.h };
-      }
-      function drawTextObj(g, o) {
-        const lay = textLayout(o);
-        g.save();
-        g.globalAlpha = o.opacity;
-        g.font = objFont(o);
-        g.textBaseline = 'top';
-        if (hasFill(o) || hasStroke(o)) {
-          const P = textBoxPad(o);
-          g.lineWidth = o.size;
-          g.lineJoin = 'round';
-          g.beginPath();
-          g.rect(o.x - P, o.y - P, lay.w + P * 2, lay.h + P * 2);
-          paintPath(g, o);
-        }
-        g.fillStyle = o.textColor || o.color || '#ff3b30';
-        lay.lines.forEach((line, i) => g.fillText(line, o.x, o.y + i * lay.lh));
-        g.restore();
-      }
-      function drawObject(g, o) {
-        if (o.hidden) return; // 入力欄で再編集中は canvas 側を消しておく
-        // 吹き出しは文字量（大きさを変えた吹き出しは決めた大きさ）で本体の箱が決まるので、回転の有無に
-        // かかわらず描くたびに o.w / o.h を最新にする（ハンドル 8 個の位置と回転の中心に使う。仕様 26章）。
-        if (o.type === 'callout') { const b = calloutBox(o.text, o.fs, o); o.w = b.w; o.h = b.h; }
-        // 回転は中心まわりの座標変換で掛ける（各描画関数は無回転のまま）。
-        const rot = objRotation(o);
-        if (rot) {
-          // 回転の中心は最新の箱で決める。テキストは文字量で箱が変わるため、中心を計算する前に
-          // o.w / o.h を測り直す（保存データを開いた直後も正しく回る。吹き出しは上で測り直した）。
-          if (o.type === 'text') textLayout(o);
-          const c = objRotationCenter(o);
-          g.save();
-          g.translate(c.x, c.y); g.rotate(rot * Math.PI / 180); g.translate(-c.x, -c.y);
-        }
-        if (o.type === 'arrow') drawArrowObj(g, o);
-        else if (o.type === 'line') drawLineObj(g, o);
-        else if (o.type === 'rect') drawRectObj(g, o);
-        else if (o.type === 'ellipse') drawEllipseObj(g, o);
-        else if (o.type === 'cross') drawCrossObj(g, o);
-        else if (o.type === 'freeform') drawFreeformObj(g, o);
-        else if (o.type === 'text') drawTextObj(g, o);
-        else if (o.type === 'callout') drawCalloutObj(g, o, true);
-        if (rot) g.restore();
-      }
       function drawObjects(g) { objects.forEach((o) => drawObject(g, o)); }
       // ドラッグ中の始点・終点から図形オブジェクトを組み立てる（プレビューと確定で共用）。
       function shapeFromDrag(t, a, b, shift) {
@@ -9675,13 +9771,6 @@
       // ── 吹き出し（クリック挿入・文字で自動リサイズ・尻尾を好きな向きへ・ハンドル 8 個で大きさを変える）──
       // calloutBox: 文字から本体（尻尾を除く）の寸法を測る。行組みは calloutLayout（仕様 26章）。
       // 大きさを変えていなければ全角12字（fs×12）で自動的に折り返す（テキストボックスと同じ。明示の改行は残す）。
-      function calloutBox(text, fs, style) {
-        annoCtx.save();
-        annoCtx.font = objFont({ fs, bold: style && style.bold, italic: style && style.italic });
-        const lay = calloutLayout(text, fs, (str) => annoCtx.measureText(str).width, style);
-        annoCtx.restore();
-        return lay;
-      }
       // 吹き出しの書式で文字幅を測る関数。ハンドルで大きさを変える時に、文字が入る高さを求めるのに使う。
       const calloutMeasure = (o) => (str) => {
         annoCtx.save();
@@ -9690,83 +9779,11 @@
         annoCtx.restore();
         return w;
       };
-      // calloutPath: 角丸本体＋「tip（先端）が向く辺」に尻尾を差し込んだ一筆書きパス。
-      // 本体中心から tip への方向で上下左右いずれの辺から尻尾を出すか決めるので、
-      // tip をどこへ動かしても（360°）自然に向く。
-      function calloutPath(g, x, y, w, h, r, tip, tW) {
-        const cx = x + w / 2, cy = y + h / 2;
-        const dx = tip.x - cx, dy = tip.y - cy;
-        let edge;
-        if (Math.abs(dy) / h >= Math.abs(dx) / w) edge = dy < 0 ? 'top' : 'bottom';
-        else edge = dx < 0 ? 'left' : 'right';
-        const cl = (v, a, b) => Math.max(a, Math.min(b, v));
-        const tWx = Math.max(4, Math.min(tW, (w - 2 * r) / 2 - 1));
-        const tWy = Math.max(4, Math.min(tW, (h - 2 * r) / 2 - 1));
-        g.beginPath();
-        g.moveTo(x + r, y);
-        if (edge === 'top') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc - tWx, y); g.lineTo(tip.x, tip.y); g.lineTo(bc + tWx, y); }
-        g.lineTo(x + w - r, y);
-        g.arcTo(x + w, y, x + w, y + r, r);
-        if (edge === 'right') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x + w, bc - tWy); g.lineTo(tip.x, tip.y); g.lineTo(x + w, bc + tWy); }
-        g.lineTo(x + w, y + h - r);
-        g.arcTo(x + w, y + h, x + w - r, y + h, r);
-        if (edge === 'bottom') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc + tWx, y + h); g.lineTo(tip.x, tip.y); g.lineTo(bc - tWx, y + h); }
-        g.lineTo(x + r, y + h);
-        g.arcTo(x, y + h, x, y + h - r, r);
-        if (edge === 'left') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x, bc + tWy); g.lineTo(tip.x, tip.y); g.lineTo(x, bc - tWy); }
-        g.lineTo(x, y + r);
-        g.arcTo(x, y, x + r, y, r);
-        g.closePath();
-      }
-      // 本体＋尻尾を描く（withText=false は文字を描かない＝編集中プレビュー用）。
-      // o: callout オブジェクト（{x,y,text,fs,tip,color,size,opacity}）。
-      function drawCalloutObj(g, o, withText) {
-        const box = calloutBox(o.text, o.fs, o);
-        const u = objUnit(o);
-        // 角丸の半径 10（プレビュー px）。16 では文字 14 の吹き出しの左右がほぼ半円になった（仕様 21章）。
-        const r = Math.min(10 * u, box.w / 2, box.h / 2);
-        const tW = Math.max(10 * u, Math.round(o.fs * 0.6));
-        g.save();
-        g.globalAlpha = o.opacity;
-        calloutPath(g, o.x, o.y, box.w, box.h, r, o.tip, tW);
-        // 塗りは不透明に置く。透け具合は透過率スライダー（globalAlpha=o.opacity）だけで
-        // 決まり、透過0%のときは一切透けない（以前は固定で 0.92 を掛けており
-        // 0% でも8%透けていた。ユーザー要望 2026-09-08）。既定の塗りは従来どおり白。
-        g.lineWidth = Math.max(2 * u, o.size);
-        g.lineJoin = 'round';
-        if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
-        if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
-        if (withText) {
-          g.fillStyle = o.textColor || o.color || '#ff3b30';
-          g.font = objFont(o);
-          g.textBaseline = 'top';
-          const off = calloutTextOffset(box); // 大きくした吹き出しでは、文字のかたまりを中央に置く（仕様 26章）
-          box.lines.forEach((l, i) => g.fillText(l, o.x + off.x, o.y + off.y + i * box.lh));
-        }
-        g.restore();
-      }
       // モザイク：base 層（スクショ）を対象にブロック平均で塗り潰す。
       function applyMosaic(g, rx, ry, rw, rh) {
-        rx = Math.max(0, Math.round(rx)); ry = Math.max(0, Math.round(ry));
-        rw = Math.min(canvas.width - rx, Math.round(rw));
-        rh = Math.min(canvas.height - ry, Math.round(rh));
-        if (rw <= 0 || rh <= 0) return;
         // ブロックの大きさも太さと同じくプレビュー px 基準（一覧で見たときの粗さをそろえる）
         const block = Math.max(1, Math.round(Math.max(8 * fsScale(), curSize() * 2)));
-        const data = g.getImageData(rx, ry, rw, rh).data;
-        g.globalAlpha = 1;
-        for (let by = 0; by < rh; by += block) {
-          for (let bx = 0; bx < rw; bx += block) {
-            const xmax = Math.min(bx + block, rw), ymax = Math.min(by + block, rh);
-            let r = 0, gg = 0, b = 0, n = 0;
-            for (let y = by; y < ymax; y++) for (let x = bx; x < xmax; x++) {
-              const i = (y * rw + x) * 4;
-              r += data[i]; gg += data[i + 1]; b += data[i + 2]; n++;
-            }
-            g.fillStyle = `rgb(${(r / n) | 0},${(gg / n) | 0},${(b / n) | 0})`;
-            g.fillRect(rx + bx, ry + by, xmax - bx, ymax - by);
-          }
-        }
+        mosaicRegion(g, rx, ry, rw, rh, block, canvas.width, canvas.height);
       }
 
       // ---- テキスト（Electron の prompt 不可対策：その場編集の入力欄を出す）----
@@ -11547,6 +11564,157 @@
       }
       return null;
     }
+    // ---- 画像の編集（editImage。仕様 3.5）----------------------------------------------
+    // Claude には、位置を画像の幅・高さを 100 とした割合で、線の太さ・文字の大きさを手順書の画面で見える px で渡す。
+    // 画面のデータ（画像編集画面の図形）は、元画像の px で持つ。換算率 k は画像編集画面と同じ fsDispScale。
+    const aiImageScale = (W, H) => fsDispScale(W, H, IMG_MAX_EDGE, APP_IMG_DISPLAY_W, (window.innerHeight || 800) * 0.7);
+    const r1 = (v) => Math.round(v * 10) / 10;
+    // 画像編集画面の図形 → Claude に渡す形
+    function objToAiShape(o, W, H, k) {
+      const px = (v) => r1((Number(v) || 0) / W * 100), py = (v) => r1((Number(v) || 0) / H * 100);
+      const sh = { id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type };
+      if (o.type === 'arrow' || o.type === 'line') Object.assign(sh, { x1: px(o.x1), y1: py(o.y1), x2: px(o.x2), y2: py(o.y2) });
+      else if (o.type === 'freeform') Object.assign(sh, { points: (o.pts || []).map((q) => [px(q.x), py(q.y)]), closed: !!o.closed });
+      else Object.assign(sh, { x: px(o.x), y: py(o.y) });
+      if (['rect', 'ellipse', 'cross'].includes(o.type)) Object.assign(sh, { w: px(o.w), h: py(o.h) });
+      if (o.type === 'text' || o.type === 'callout') {
+        sh.text = String(o.text || '');
+        sh.fontSize = Math.round((Number(o.fs) || 16) / k);
+        if (o.type === 'callout' && o.tip) Object.assign(sh, { tipX: px(o.tip.x), tipY: py(o.tip.y) });
+        sh.textColor = o.textColor || null;
+      }
+      sh.color = o.color || null;
+      if (o.fill) sh.fill = o.fill;
+      if (o.rot) sh.rotation = o.rot;
+      return sh;
+    }
+    // Claude の書いた項目（割合・画面の px）を、図形 o（元画像の px）に書く。追加と変更で共用
+    function applyAiShapeFields(o, sh, W, H, k) {
+      const X = (v) => v / 100 * W, Y = (v) => v / 100 * H;
+      for (const [a, f] of [['x1', X], ['y1', Y], ['x2', X], ['y2', Y], ['x', X], ['y', Y], ['w', X], ['h', Y]]) if (sh[a] !== undefined) o[a] = f(sh[a]);
+      if (sh.tipX !== undefined || sh.tipY !== undefined) {
+        const t = o.tip || { x: o.x, y: o.y };
+        o.tip = { x: sh.tipX !== undefined ? X(sh.tipX) : t.x, y: sh.tipY !== undefined ? Y(sh.tipY) : t.y };
+      }
+      if (sh.points) o.pts = sh.points.map((q) => ({ x: X(q[0]), y: Y(q[1]) }));
+      if (sh.closed !== undefined) o.closed = !!sh.closed;
+      if (sh.text !== undefined) o.text = sh.text;
+      if (sh.fontSize !== undefined) o.fs = Math.max(1, Math.round(sh.fontSize * k));
+      if (sh.bold !== undefined) o.bold = !!sh.bold;
+      for (const c of ['color', 'fill', 'textColor']) if (sh[c] !== undefined) o[c] = sh[c];
+      if (sh.width !== undefined) o.size = prevToCanvasPx(sh.width, k);
+      if (sh.opacity !== undefined) o.opacity = 1 - sh.opacity / 100;
+      if (sh.rotation !== undefined) o.rot = sh.rotation;
+      return o;
+    }
+    // 新しい図形。既定は画像編集画面で描き始めた時と同じ（線は赤・太さ 2・塗りなし。テキストは枠線なし、吹き出しは白地。文字 14）
+    let aiObjSeq = 0;
+    function aiShapeToObj(sh, W, H, k) {
+      const type = sh.type === 'polygon' ? 'freeform' : sh.type;
+      const o = { id: 'o' + Date.now().toString(36) + '-ai' + (aiObjSeq++), type, color: '#ff3b30', fill: null,
+        size: prevToCanvasPx(2, k), u: k, opacity: 1 };
+      if (type === 'freeform') o.closed = true;
+      if (type === 'text' || type === 'callout') {
+        Object.assign(o, { fs: Math.max(1, Math.round(14 * k)), bold: true, italic: false, textColor: '#ff3b30' });
+        if (type === 'text') o.color = null;
+        if (type === 'callout') o.fill = '#ffffff';
+      }
+      return applyAiShapeFields(o, sh, W, H, k);
+    }
+    // 画像の編集の元（画像編集画面を開いた時と同じ: 分離保存した元画像・手描きの線・図形。無ければ原寸→サムネ）
+    async function loadEditSource(item, index) {
+      const saved = Array.isArray(item.imageEdits) ? item.imageEdits[index] : null;
+      const isV1 = !!(saved && saved.v === 1);
+      const fullRef = Array.isArray(item.imagesFull) ? item.imagesFull[index] : null;
+      const baseUrl = await resolveImageAsync(isV1 && saved.base ? saved.base : (fullRef || item.images[index]));
+      if (!baseUrl) throw new Error('画像を読み込めませんでした');
+      const base = await loadImageEl(baseUrl);
+      const strokesUrl = isV1 && saved.strokes ? await resolveImageAsync(saved.strokes) : '';
+      const strokes = strokesUrl ? await loadImageEl(strokesUrl) : null;
+      const objects = isV1 && Array.isArray(saved.objects) ? clone(saved.objects).filter((o) => o && typeof o === 'object') : [];
+      normalizeObjColors(objects);
+      return { base, strokes, objects, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
+    }
+    // outline の画像の情報（大きさと図形）。canvas を使えない時は何も付けない
+    async function imageMetaFor(checklists) {
+      const meta = new Map();
+      if (!canvas2d(1, 1)) return meta;
+      for (const c of checklists) {
+        for (const s of c.sections || []) {
+          for (const it of s.items || []) {
+            const imgs = Array.isArray(it.images) ? it.images : [];
+            for (let i = 0; i < imgs.length; i++) {
+              try {
+                const src = await loadEditSource(it, i);
+                const k = aiImageScale(src.W, src.H);
+                meta.set(it.id + '#' + i, { width: src.W, height: src.H, shapes: src.objects.map((o) => objToAiShape(o, src.W, src.H, k)) });
+              } catch (_) { /* 読めない画像は大きさを付けない */ }
+            }
+          }
+        }
+      }
+      return meta;
+    }
+    const canvasBlank = (cv) => {
+      const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return false;
+      return true;
+    };
+    // 1 枚の画像に editImage を行い、画像編集画面の［保存］と同じ形で保存する。戻り値 { thumb, full, edit }
+    async function renderAiImageEdit(item, index, edit) {
+      if (!canvas2d(1, 1)) throw new Error('この画面では画像を編集できません');
+      const src = await loadEditSource(item, index);
+      let W = src.W, H = src.H;
+      const k = aiImageScale(W, H);
+      const layer = (w, h) => { const c = canvas2d(w, h); return c; };
+      let base = layer(W, H), strokes = layer(W, H);
+      base.ctx.drawImage(src.base, 0, 0);
+      if (src.strokes && !edit.clear) strokes.ctx.drawImage(src.strokes, 0, 0, W, H);
+      let objects = edit.clear ? [] : src.objects;
+      objects = objects.filter((o) => !edit.remove.includes(o.id));
+      for (const u of edit.update) {
+        const o = objects.find((x) => x.id === u.id);
+        if (o) applyAiShapeFields(o, u, W, H, k);
+      }
+      for (const a of edit.add) objects.push(aiShapeToObj(a, W, H, k));
+      const block = Math.max(1, Math.round(Math.max(8 * k, prevToCanvasPx(2, k) * 2)));
+      for (const m of edit.mosaic) mosaicRegion(base.ctx, m.x / 100 * W, m.y / 100 * H, m.w / 100 * W, m.h / 100 * H, block, W, H);
+      if (edit.crop) {
+        const rx = Math.round(edit.crop.x / 100 * W), ry = Math.round(edit.crop.y / 100 * H);
+        const rw = Math.max(4, Math.min(W - rx, Math.round(edit.crop.w / 100 * W))), rh = Math.max(4, Math.min(H - ry, Math.round(edit.crop.h / 100 * H)));
+        const nb = layer(rw, rh), ns = layer(rw, rh);
+        nb.ctx.drawImage(base.cv, rx, ry, rw, rh, 0, 0, rw, rh);
+        ns.ctx.drawImage(strokes.cv, rx, ry, rw, rh, 0, 0, rw, rh);
+        base = nb; strokes = ns; W = rw; H = rh;
+        objects.forEach((o) => translateObj(o, o, -rx, -ry)); // 画像編集画面のトリミングと同じ（範囲の外の図形も消さない）
+      }
+      const out = layer(W, H);
+      out.ctx.drawImage(base.cv, 0, 0);
+      out.ctx.drawImage(strokes.cv, 0, 0);
+      const R = makeObjRenderer(() => out.ctx);
+      objects.forEach((o) => R.drawObject(out.ctx, o));
+      const quality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
+      const composite = out.cv.toDataURL('image/jpeg', quality);
+      const strokesBlank = canvasBlank(strokes.cv);
+      objects.forEach((o) => delete o.hidden);
+      const rec = {
+        v: 1,
+        base: (strokesBlank && !objects.length) ? '' : base.cv.toDataURL('image/jpeg', quality),
+        strokes: strokesBlank ? '' : strokes.cv.toDataURL('image/png'),
+        objects: clone(objects),
+      };
+      if (rec.base) rec.base = await storeImage(rec.base);
+      if (rec.strokes) rec.strokes = await storeImage(rec.strokes);
+      let thumb, full;
+      if (fileImages()) {
+        full = await storeImage(composite);
+        thumb = await storeImage(await compressImage(composite));
+      } else {
+        thumb = await storeImage(composite);
+        full = null;
+      }
+      return { thumb, full, edit: rec };
+    }
     const aiUndo = new Map(); // ［元に戻す］の記録: 番号 → { before（変更前の checklists）, after（変更後の JSON）}
     let aiUndoSeq = 0;
     const aiBridge = {
@@ -11561,12 +11729,16 @@
         }));
       },
       // 手順書 1 冊の outline（仕様 3.1）
-      get(checklistId) {
-        return requireOps().outline(checklistOrThrow(checklistId));
+      async get(checklistId) {
+        const c = checklistOrThrow(checklistId);
+        const meta = await imageMetaFor([c]);
+        return requireOps().outline(c, { imageInfo: (it, i) => meta.get(it.id + '#' + i) });
       },
       // 複数の手順書の outline（checklistIds を省略すると全部）
-      getMany(checklistIds) {
-        return requireOps().outlineState(store.state, { checklistIds });
+      async getMany(checklistIds) {
+        const ids = Array.isArray(checklistIds) ? new Set(checklistIds) : null;
+        const meta = await imageMetaFor(store.state.checklists.filter((c) => !ids || ids.has(c.id)));
+        return requireOps().outlineState(store.state, { checklistIds, imageInfo: (it, i) => meta.get(it.id + '#' + i) });
       },
       // 重複の候補（仕様 3.4）。checklistIds を省略すると全部
       async duplicates(checklistIds) {
@@ -11600,13 +11772,32 @@
         return { mimeType: m[1], data: m[2], width: r.width, height: r.height };
       },
       // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId }
-      apply(operations, { checklistId = null } = {}) {
+      async apply(operations, { checklistId = null } = {}) {
         const ops = requireOps();
         blurActiveField(); // 入力中の欄を先に確定する（仕様 4.2）
         const before = clone(store.state.checklists);
+        const beforeJson = JSON.stringify(store.state.checklists);
         const r = ops.applyOperations(store.state, operations, {
           sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
         });
+        // 画像の編集（editImage）は、ここで絵を描いて保存する（仕様 3.5）。描けなかった画像は受け付けなかった操作にする
+        for (const e of r.imageEdits || []) {
+          const c = M.findChecklist(r.state, e.checklistId);
+          const sec = c && c.sections.find((x) => x.id === e.sectionId);
+          const it = sec && sec.items.find((x) => x.id === e.stepId);
+          try {
+            if (!it) throw new Error('手順が見つかりません');
+            const out = await renderAiImageEdit(it, e.index, e.edit);
+            M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
+          } catch (err) {
+            r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
+            const at = r.changes.findIndex((x) => x.kind === 'editImage' && x.imageId === e.imageId);
+            if (at >= 0) r.changes.splice(at, 1);
+          }
+        }
+        if (r.changes.length && (r.imageEdits || []).length && JSON.stringify(store.state.checklists) !== beforeJson) {
+          throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
+        }
         let undoId = null;
         if (r.changes.length) {
           store.commit((s) => { s.checklists = r.state.checklists; });
@@ -11706,7 +11897,7 @@
         case 'edit_checklist': {
           if (!Array.isArray(args.operations)) throw new Error('operations（操作の配列）を指定してください。');
           if (args.checklistId) checklistOrThrow(args.checklistId);
-          const r = aiBridge.apply(args.operations, { checklistId: args.checklistId || null });
+          const r = await aiBridge.apply(args.operations, { checklistId: args.checklistId || null });
           delete r.undoId;
           return r;
         }

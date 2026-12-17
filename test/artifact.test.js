@@ -109,7 +109,7 @@ test('artifact-boot: 大きな手順書を 256KiB 以内に分けて保存し、
   // 日本語の長い説明文の手順を 20 個（1 字 3 バイト。合わせて約 110 万バイト）
   const long = '<p>' + '議事メモの内容を手順の説明文に反映する。'.repeat(900) + '</p>';
   const stepsSpec = Array.from({ length: 20 }, (_, i) => ({ text: `手順 ${i + 1}`, body: long }));
-  const r = w.__clmApp.aiBridge.apply([{ op: 'createChecklist', title: '大きな手順書', sections: [{ title: '準備', steps: stepsSpec }] }]);
+  const r = await w.__clmApp.aiBridge.apply([{ op: 'createChecklist', title: '大きな手順書', sections: [{ title: '準備', steps: stepsSpec }] }]);
   assert.deepEqual([...r.rejected], []);
   assert.equal(r.created.length, 1);
   const id = r.created[0];
@@ -172,7 +172,7 @@ test('claude-panel: 送る → 確認画面なしで保存 → 結果・変更�
   const w = app.window;
   const d = app.document;
   const A = w.__clmApp;
-  const r0 = A.aiBridge.apply([{ op: 'createChecklist', title: '月次締め', sections: [{ title: '準備', steps: [{ text: '請求書を集める' }, { text: '請求書を集める' }] }] }]);
+  const r0 = await A.aiBridge.apply([{ op: 'createChecklist', title: '月次締め', sections: [{ title: '準備', steps: [{ text: '請求書を集める' }, { text: '請求書を集める' }] }] }]);
   const id = r0.created[0];
   A.goEditor(id);
   const steps = A.currentChecklist().sections[0].items.map((x) => x.id);
@@ -285,5 +285,36 @@ test('artifact-boot: 画像は images/ に分けて保存し、読み戻し・�
   assert.equal((await S.imageGet('img:../x.jpg')).ok, false, '不正な参照は読まない');
   await S.imageDelete(saved.ref);
   assert.equal([...fake.db.docs.keys()].some((k) => k.includes(name)), false);
+  app.close();
+});
+
+test('claude-panel: 画像のことを指示した時は、手順書の画像を添付して送る（画像の編集。3.5）', async () => {
+  const { PX_PNG } = require('./harness');
+  const fake = fakeClaude();
+  const app = bootArtifact(fake);
+  await app.api();
+  const d = app.document;
+  const A = app.window.__clmApp;
+  const r0 = await A.aiBridge.apply([{ op: 'createChecklist', title: '画像あり', sections: [{ title: '', steps: [{ text: '申請する' }, { text: '確かめる' }] }] }]);
+  A.store.commit((s) => { s.checklists.find((x) => x.id === r0.created[0]).sections[0].items.forEach((it) => { it.images = [PX_PNG]; }); });
+  A.goEditor(r0.created[0]);
+  const btn = await waitFor(() => { const b = d.getElementById('tb-claude'); return b && !b.hidden && b; }, { label: 'ボタン' });
+  const send = async (text) => {
+    click(btn);
+    const panel = d.querySelector('.cp-panel');
+    panel.querySelector('#cp-dedupe').checked = false;
+    setValue(d.getElementById('cp-instr'), text);
+    fake.answers.push({ summary: '', operations: [] });
+    click(panel.querySelector('.btn.primary'));
+    await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
+    click([...panel.querySelectorAll('.btn')].find((b) => b.textContent === '閉じる'));
+    return fake.prompts[fake.prompts.length - 1];
+  };
+  const p1 = await send('申請ボタンを赤い枠で囲んでください。');
+  assert.equal(p1.opts.images.length, 2);
+  assert.match(p1.prompt, /# 添付した画像\n画像の中身を見られるよう、次の画像を、この順に添付しています: .+#0, .+#0/);
+  assert.match(p1.prompt, /# 画像の編集（editImage）/);
+  const p2 = await send('手順名を丁寧な言い方に直してください。');
+  assert.equal((p2.opts.images || []).length, 0, '画像のことを書いていない時は添付しない');
   app.close();
 });

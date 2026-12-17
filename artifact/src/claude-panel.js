@@ -14,6 +14,9 @@
   const promptBytes = (text) => new TextEncoder().encode(text).length;
   const MAX_INSTRUCTION = 2000;
   const DUP_IMAGE_EDGE = 512;
+  const EDIT_IMAGE_EDGE = 1024; // 画像を編集する時に Claude に見せる画像の長辺（位置を細かく見られるように）
+  // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。5.2）
+  const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|注釈|マーク|強調/;
   const PURPOSE = '手順書の内容の資料（議事メモ・説明資料など）です。資料に書かれた内容を、該当する手順の説明文（body）・メモ・手順名に、自然な文章で反映してください。数値・名称・日付は、資料に書かれたとおりに使ってください。資料から新しい手順書やフェーズを作るよう指示された時は、資料の流れに沿って手順を分けてください。';
   const TEXT = {
     empty: 'Claude への指示を入力してください。',
@@ -124,17 +127,18 @@
     return new Blob([buf], { type: m[1] });
   }
 
-  // 重複の候補の画像を、Claude が受け付ける枚数まで縮小して用意する（5.2）
-  async function duplicateImages(groups, room) {
+  // 画像を、Claude が受け付ける枚数（room）まで縮小して用意する（5.2）。skip は既に用意した画像の ID
+  async function prepareImages(idList, room, maxEdge, skip) {
     if (!imageLimits || room <= 0) return { blobs: [], ids: [] };
     const A = app();
     const ids = [];
     const blobs = [];
-    for (const g of groups) {
-      for (const id of g.imageIds) {
+    {
+      for (const id of idList) {
         if (blobs.length >= room) break;
+        if (skip && skip.includes(id)) continue;
         try {
-          const r = await A.aiBridge.image(id, DUP_IMAGE_EDGE);
+          const r = await A.aiBridge.image(id, maxEdge);
           const blob = dataUrlToBlob(`data:${r.mimeType};base64,${r.data}`);
           if (!blob || !imageLimits.mediaTypes.includes(blob.type)) continue;
           if (imageLimits.maxInputBytes && blob.size > imageLimits.maxInputBytes) continue;
@@ -270,27 +274,39 @@
       const target = targetSel.value;
       const checklistId = target === 'current' && st.current ? st.current.id : null;
       const ids = target === 'current' ? [checklistId] : target === 'new' ? [] : undefined;
-      const outline = A.aiBridge.getMany(ids);
+      const outline = await A.aiBridge.getMany(ids);
       const useDedupe = dedupe.checked && target !== 'new';
       let duplicates = null;
-      let notes = '';
+      const notes = [];
+      const attImages = st.attachments.filter((a) => a.image).length;
+      let room = imageLimits ? Math.max(0, imageLimits.maxCount - attImages) : 0;
+      // 画像の編集（3.5）: 選んでいる手順の画像、または指示が画像のことなら対象の手順書の画像を、先に添付する
+      const allImageIds = [];
+      for (const c of outline.checklists) for (const sec of c.sections) for (const stp of sec.steps) for (const im of stp.images) allImageIds.push({ id: im.id, stepId: stp.id });
+      const selectedImages = target === 'current' ? allImageIds.filter((x) => st.selected.includes(x.stepId)).map((x) => x.id) : [];
+      const editIds = selectedImages.length ? selectedImages : (target !== 'new' && IMAGE_WORDS.test(instruction) ? allImageIds.map((x) => x.id) : []);
+      const editPics = await prepareImages(editIds, room, EDIT_IMAGE_EDGE);
+      room -= editPics.blobs.length;
+      if (editPics.ids.length) {
+        notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${editPics.ids.join(', ')}`);
+        if (editPics.ids.length < editIds.length) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${editIds.filter((id) => !editPics.ids.includes(id)).join(', ')}`);
+      }
       let dupBlobs = [];
       if (useDedupe) {
         const d = await A.aiBridge.duplicates(ids);
         duplicates = { images: d.images.map((g) => ({ imageIds: g.imageIds, stepIds: g.stepIds })), texts: d.texts.map((p) => ({ stepIds: p.stepIds, similarity: p.similarity })) };
-        const attImages = st.attachments.filter((a) => a.image).length;
-        const room = imageLimits ? Math.max(0, imageLimits.maxCount - attImages) : 0;
-        const pics = await duplicateImages(d.images, room);
+        const pics = await prepareImages(d.images.flatMap((g) => g.imageIds), room, DUP_IMAGE_EDGE, editPics.ids);
         dupBlobs = pics.blobs;
-        if (pics.ids.length) notes = `重複の候補の画像を、次の順に画像として添付しています（添付資料の画像より前）: ${pics.ids.join(', ')}`;
+        if (pics.ids.length) notes.push(`重複の候補の画像を、続けて次の順に添付しています: ${pics.ids.join(', ')}`);
       }
+      if (editPics.ids.length || dupBlobs.length) notes.push('添付資料の画像は、その後ろに添付しています。');
       const label = target === 'current' ? 'この手順書' : target === 'new' ? '新しい手順書を作る（既存の手順書は変更しない）' : 'すべての手順書';
       const base = window.CLMOps.editPrompt({
-        outline, instruction, duplicates, dedupe: useDedupe, today: A.todayIso(), notes,
+        outline, instruction, duplicates, dedupe: useDedupe, today: A.todayIso(), notes: notes.join('\n'),
         scope: { checklistId, selectedStepIds: target === 'current' ? st.selected : [], label },
       });
       const req = D().attachmentPrompt.request(base, st.attachments, PURPOSE, {});
-      const images = dupBlobs.concat((req.options && req.options.images) || []);
+      const images = editPics.blobs.concat(dupBlobs, (req.options && req.options.images) || []);
       return { prompt: req.prompt, images, checklistId, target };
     }
     async function ask(prompt, images) {
@@ -314,7 +330,7 @@
         if (promptBytes(req.prompt) > MAX_PROMPT_BYTES) { showMsg(req.target === 'all' ? TEXT.tooLarge : TEXT.tooLargeOne, true); return; }
         const answer = await ask(req.prompt, req.images);
         const norm = window.CLMOps.normalizeAnswer(answer);
-        const r = app().aiBridge.apply(norm.operations, { checklistId: req.checklistId });
+        const r = await app().aiBridge.apply(norm.operations, { checklistId: req.checklistId });
         st.last = { base: req.prompt, images: req.images, checklistId: req.checklistId, answer, undoId: r.undoId, rejected: r.rejected };
         renderResult(r, norm.summary, null);
       } catch (e) {
@@ -398,7 +414,7 @@
           last.undoId = null;
         }
         const norm = window.CLMOps.normalizeAnswer(answer);
-        const r = app().aiBridge.apply(norm.operations, { checklistId: last.checklistId });
+        const r = await app().aiBridge.apply(norm.operations, { checklistId: last.checklistId });
         st.last = Object.assign({}, last, { answer, undoId: r.undoId, rejected: r.rejected });
         renderResult(r, norm.summary, R.reportOf({ instruction, answer, changed: r.changes.length > 0, rejected: r.rejected }));
       } finally {

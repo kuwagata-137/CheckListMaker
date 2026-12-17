@@ -64,8 +64,8 @@ test('aiBridge', async (t) => {
     assert.equal(store.state.checklists[0].sections[0].items.length, 2);
   });
 
-  await t.test('apply と undo: 後に変更があった時は戻さない', () => {
-    const r = aiBridge.apply([{ op: 'updateChecklist', title: '経費精算の手順' }], { checklistId: 'c1' });
+  await t.test('apply と undo: 後に変更があった時は戻さない', async () => {
+    const r = await aiBridge.apply([{ op: 'updateChecklist', title: '経費精算の手順' }], { checklistId: 'c1' });
     assert.ok(r.undoId);
     store.commit((s) => { s.checklists[0].sections[0].items[0].note = '手で直した'; });
     const u = aiBridge.undo(r.undoId);
@@ -83,7 +83,7 @@ test('aiBridge', async (t) => {
     assert.equal(store.state.checklists[0].title, '新人研修');
     await handleAiTool('open_checklist', { checklistId: r.created[0] });
     await waitFor(() => api.aiBridge.currentChecklistId() === r.created[0], { label: '編集画面' });
-    const m = aiBridge.getMany([r.created[0]]);
+    const m = await aiBridge.getMany([r.created[0]]);
     assert.equal(m.checklists.length, 1);
     assert.equal(m.others.length, 1);
   });
@@ -110,6 +110,22 @@ test('aiBridge', async (t) => {
   await t.test('知らないツールと、operations のない edit_checklist', async () => {
     await assert.rejects(handleAiTool('nothing'), /ありません/);
     await assert.rejects(handleAiTool('edit_checklist', {}), /operations/);
+  });
+
+  await t.test('editImage: 絵を描けない画面では理由を返し、ほかの操作は適用する', async () => {
+    // 前の試験で手順が変わっているため、画像のある手順を用意する
+    const made = await aiBridge.apply([{ op: 'createChecklist', title: '画像', sections: [{ title: '', steps: [{ text: '画面' }] }] }]);
+    store.commit((s) => { s.checklists.find((x) => x.id === made.created[0]).sections[0].items[0].images = [PX_PNG]; });
+    const c = store.state.checklists.find((x) => x.id === made.created[0]);
+    const it = c.sections[0].items[0];
+    const r = await handleAiTool('edit_checklist', { checklistId: c.id, operations: [
+      { op: 'editImage', imageId: it.id + '#0', add: [{ type: 'rect', x: 10, y: 10, w: 20, h: 20 }] },
+      { op: 'updateStep', stepId: it.id, note: '画像も直す' },
+    ] });
+    assert.equal(r.changes.length, 1);
+    assert.equal(r.changes[0].kind, 'updateStep');
+    assert.match(r.rejected[0], new RegExp(`画像「${it.id}#0」を編集できませんでした: この画面では画像を編集できません`));
+    assert.equal(store.state.checklists.find((x) => x.id === c.id).sections.flatMap((sec) => sec.items).find((x) => x.id === it.id).note, '画像も直す');
   });
 });
 

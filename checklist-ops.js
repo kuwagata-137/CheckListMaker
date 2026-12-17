@@ -1,4 +1,4 @@
-// checklist-ops.js — 手順書を変更する共通の処理（v1.0.15。docs/spec-claude-edition-mcp.md 3 章）
+// checklist-ops.js — 手順書を変更する共通の処理（v1.1.0。docs/spec-claude-edition-mcp.md 3 章）
 //
 // MCP（ツール edit_checklist など）と、Artifact 版の［Claudeに指示する］の両方で使う。
 // 画面（DOM）に依存しない。ブラウザでは window.CLMOps、Node では module.exports。
@@ -7,7 +7,9 @@
 //   outline(checklist, { imageInfo, cover })   Claude に渡す手順書の形（3.1）
 //   outlineState(state, { checklistIds, ... }) 複数の手順書の outline と、そのほかの手順書の題の一覧
 //   applyOperations(state, ops, opts)          変更案（3.2）を state の複製に適用し
-//                                              { state, changes, rejected, created, deleted, touched } を返す
+//                                              { state, changes, rejected, created, deleted, touched, imageEdits } を返す
+//                                              imageEdits は画像の編集（editImage。3.5）の一覧。絵を描くのは画面の側
+//   normalizeImageEdit(op)                     editImage の中身を確かめて { edit } か { error } を返す（3.5）
 //   summaryText(changes)                       「Claude が N 件を変更しました。」
 //   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
 //   hamming(a, b)                              2 つの dHash のハミング距離
@@ -24,6 +26,7 @@
 
   const LIMITS = Object.freeze({
     ops: 300, text: 500, note: 2000, body: 20000, title: 200, time: 999, summary: 600,
+    shapes: 50, shapeText: 300, points: 50, mosaic: 20,
   });
   const STEP_FIELDS = ['text', 'note', 'time', 'body'];
   const FIELD_LABEL = { text: '手順名', note: 'メモ', time: '標準時間', body: '説明文' };
@@ -77,6 +80,7 @@
           const im = { id: it.id + '#' + i };
           if (meta.width) im.width = meta.width;
           if (meta.height) im.height = meta.height;
+          if (Array.isArray(meta.shapes) && meta.shapes.length) im.shapes = meta.shapes;
           return im;
         });
         const step = { id: it.id, no, text: str(it.text), note: str(it.note), time: str(it.time), body: str(it.body), images };
@@ -121,6 +125,147 @@
     else delete item.imageEdits;
     if (hadFulls || anyFull) item.imagesFull = recs.map((r) => (r.full === undefined ? null : r.full));
     else delete item.imagesFull;
+  }
+
+  // ---- 画像の編集（editImage。3.5） -----------------------------------------
+  // 位置と大きさは、画像の幅・高さを 100 とした割合（%）。線の太さ・文字の大きさは、手順書の画面で見える px。
+  // 図形の種類は画像編集画面の図形と同じ（多角形は polygon と書く。画面のデータでは freeform）。
+  const SHAPE_TYPES = ['arrow', 'line', 'rect', 'ellipse', 'cross', 'polygon', 'text', 'callout'];
+  const SHAPE_LABEL = { arrow: '矢印', line: '直線', rect: '四角', ellipse: '丸', cross: '×印', polygon: '多角形', text: 'テキスト', callout: '吹き出し' };
+  const SHAPE_COORDS = {
+    arrow: ['x1', 'y1', 'x2', 'y2'], line: ['x1', 'y1', 'x2', 'y2'],
+    rect: ['x', 'y', 'w', 'h'], ellipse: ['x', 'y', 'w', 'h'], cross: ['x', 'y', 'w', 'h'],
+    polygon: [], text: ['x', 'y'], callout: ['x', 'y', 'tipX', 'tipY'],
+  };
+  const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+  const pct = (v) => typeof v === 'number' && Number.isFinite(v) && v >= -100 && v <= 200;
+  const inRange = (v, a, b) => typeof v === 'number' && Number.isFinite(v) && v >= a && v <= b;
+  const round2 = (v) => Math.round(v * 100) / 100;
+  // 図形 1 つ。full=true は追加（種類と位置が要る）、false は変更（書いた項目だけ）。戻り値 { shape } か { error }
+  function normalizeShape(src, full, type) {
+    if (!isObj(src)) return { error: '図形の形が正しくありません' };
+    const t = full ? src.type : type;
+    if (!SHAPE_TYPES.includes(t)) return { error: `図形の種類「${str(src.type)}」はありません（${SHAPE_TYPES.join('・')}）` };
+    const out = full ? { type: t } : {};
+    for (const k of SHAPE_COORDS[t]) {
+      if (src[k] === undefined) { if (full) return { error: `${SHAPE_LABEL[t]}の ${k} がありません` }; continue; }
+      if (!pct(src[k])) return { error: `${SHAPE_LABEL[t]}の ${k} は、画像の幅・高さを 100 とした数で書いてください` };
+      out[k] = round2(src[k]);
+    }
+    if ((t === 'rect' || t === 'ellipse' || t === 'cross') && ((out.w !== undefined && out.w <= 0) || (out.h !== undefined && out.h <= 0))) {
+      return { error: `${SHAPE_LABEL[t]}の w・h は 0 より大きい数にしてください` };
+    }
+    if (t === 'polygon' && (src.points !== undefined || full)) {
+      const pts = src.points;
+      if (!Array.isArray(pts) || pts.length < 2 || pts.length > LIMITS.points) return { error: `多角形の points は 2〜${LIMITS.points} 個の [x, y] にしてください` };
+      if (!pts.every((q) => Array.isArray(q) && q.length === 2 && pct(q[0]) && pct(q[1]))) return { error: '多角形の points は [x, y]（画像の幅・高さを 100 とした数）の並びにしてください' };
+      out.points = pts.map((q) => [round2(q[0]), round2(q[1])]);
+    }
+    if (t === 'polygon' && src.closed !== undefined) out.closed = !!src.closed;
+    if (t === 'text' || t === 'callout') {
+      if (src.text !== undefined || full) {
+        const e = checkText(src.text, LIMITS.shapeText, '図形の文字');
+        if (e) return { error: e };
+        if (!str(src.text).trim()) return { error: `${SHAPE_LABEL[t]}の text が空です` };
+        out.text = src.text;
+      }
+      if (src.fontSize !== undefined) {
+        if (!inRange(src.fontSize, 8, 200)) return { error: 'fontSize は 8〜200 にしてください' };
+        out.fontSize = Math.round(src.fontSize);
+      }
+      if (src.bold !== undefined) out.bold = !!src.bold;
+    }
+    for (const k of ['color', 'fill', 'textColor']) {
+      if (src[k] === undefined) continue;
+      if (src[k] === null || src[k] === 'none') { out[k] = null; continue; }
+      if (typeof src[k] !== 'string' || !COLOR_RE.test(src[k])) return { error: `${k} は "#RRGGBB" か "none" で書いてください` };
+      out[k] = src[k].toLowerCase();
+    }
+    if (src.width !== undefined) {
+      if (!inRange(src.width, 1, 40)) return { error: 'width（線の太さ）は 1〜40 にしてください' };
+      out.width = round2(src.width);
+    }
+    if (src.opacity !== undefined) {
+      if (!inRange(src.opacity, 0, 90)) return { error: 'opacity（透過率）は 0〜90 にしてください' };
+      out.opacity = Math.round(src.opacity);
+    }
+    if (src.rotation !== undefined) {
+      if (t === 'arrow' || t === 'line') return { error: '矢印・直線は回転できません（両端の位置で向きを決めてください）' };
+      if (!inRange(src.rotation, -360, 720)) return { error: 'rotation は 0〜359 の角度にしてください' };
+      out.rotation = ((Math.round(src.rotation) % 360) + 360) % 360;
+    }
+    return { shape: out };
+  }
+  const rectOf = (r, name) => {
+    if (!isObj(r) || !['x', 'y', 'w', 'h'].every((k) => pct(r[k]))) return { error: `${name}は {x, y, w, h}（画像の幅・高さを 100 とした数）で書いてください` };
+    const x = Math.max(0, r.x), y = Math.max(0, r.y);
+    const x2 = Math.min(100, r.x + r.w), y2 = Math.min(100, r.y + r.h);
+    if (x2 - x < 1 || y2 - y < 1) return { error: `${name}が画像の外にあるか、小さすぎます` };
+    return { rect: { x: round2(x), y: round2(y), w: round2(x2 - x), h: round2(y2 - y) } };
+  };
+  // editImage の中身（imageId 以外）。shapes は今ある図形 [{ id, type }]（変更・削除の確かめに使う。type は SHAPE_TYPES の名前）
+  function normalizeImageEdit(op, shapes) {
+    const list = Array.isArray(shapes) ? shapes : [];
+    const ids = new Set(list.map((x) => x.id));
+    const typeOf = (id) => (list.find((x) => x.id === id) || {}).type;
+    const edit = { clear: false, remove: [], update: [], add: [], mosaic: [], crop: null };
+    let n = 0;
+    if (op.clear !== undefined) { edit.clear = !!op.clear; if (edit.clear) n += 1; }
+    if (op.remove !== undefined) {
+      if (!Array.isArray(op.remove) || !op.remove.every((x) => typeof x === 'string')) return { error: 'remove は図形の ID の配列にしてください' };
+      for (const id of op.remove) if (!ids.has(id)) return { error: `図形「${id}」がこの画像に見つかりません` };
+      edit.remove = op.remove.slice();
+      n += edit.remove.length;
+    }
+    if (op.update !== undefined) {
+      if (!Array.isArray(op.update) || op.update.length > LIMITS.shapes) return { error: `update は ${LIMITS.shapes} 個までの配列にしてください` };
+      for (const u of op.update) {
+        if (!isObj(u) || !ids.has(u.id)) return { error: `図形「${str(u && u.id)}」がこの画像に見つかりません` };
+        const r = normalizeShape(u, false, typeOf(u.id));
+        if (r.error) return { error: `図形「${u.id}」: ${r.error}` };
+        edit.update.push(Object.assign({ id: u.id }, r.shape));
+      }
+      n += edit.update.length;
+    }
+    if (op.add !== undefined) {
+      if (!Array.isArray(op.add) || op.add.length > LIMITS.shapes) return { error: `add は ${LIMITS.shapes} 個までの配列にしてください` };
+      for (const a of op.add) {
+        const r = normalizeShape(a, true);
+        if (r.error) return { error: r.error };
+        edit.add.push(r.shape);
+      }
+      n += edit.add.length;
+    }
+    if (op.mosaic !== undefined) {
+      if (!Array.isArray(op.mosaic) || op.mosaic.length > LIMITS.mosaic) return { error: `mosaic は ${LIMITS.mosaic} 個までの {x, y, w, h} の配列にしてください` };
+      for (const m of op.mosaic) {
+        const r = rectOf(m, 'モザイクの範囲');
+        if (r.error) return { error: r.error };
+        edit.mosaic.push(r.rect);
+      }
+      n += edit.mosaic.length;
+    }
+    if (op.crop !== undefined && op.crop !== null) {
+      const r = rectOf(op.crop, 'トリミング範囲');
+      if (r.error) return { error: r.error };
+      if (!(r.rect.x === 0 && r.rect.y === 0 && r.rect.w === 100 && r.rect.h === 100)) { edit.crop = r.rect; n += 1; }
+    }
+    if (!n) return { error: '画像に対する変更がありません（add・update・remove・clear・mosaic・crop のどれかを書いてください）' };
+    return { edit };
+  }
+  // 画像の編集の変更の一覧の文（「矢印を 2 つ追加・モザイク 1 か所・トリミング」）
+  function imageEditLabel(edit) {
+    const parts = [];
+    if (edit.clear) parts.push('図形と手書きの線をすべて削除');
+    const count = {};
+    for (const a of edit.add) count[a.type] = (count[a.type] || 0) + 1;
+    const added = Object.keys(count).map((t) => `${SHAPE_LABEL[t]} ${count[t]} つ`);
+    if (added.length) parts.push(`${added.join('・')}を追加`);
+    if (edit.update.length) parts.push(`図形 ${edit.update.length} つを変更`);
+    if (edit.remove.length) parts.push(`図形 ${edit.remove.length} つを削除`);
+    if (edit.mosaic.length) parts.push(`モザイク ${edit.mosaic.length} か所`);
+    if (edit.crop) parts.push('トリミング');
+    return parts.join('・');
   }
 
   function checkText(v, max, name) {
@@ -420,6 +565,20 @@
             : `${from ? stepLabel(from.checklist, from.item) : '手順'}の画像を${stepLabel(to.checklist, to.item)}へ${verb}` });
           return;
         }
+        case 'editImage': {
+          const f = findImage(str(op.imageId));
+          if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
+          const rec = f.list[f.index];
+          if (rec.aiEdit) { reject(i, op, '同じ画像の editImage は、1 つの操作にまとめてください'); return; }
+          const objs = rec.edit && rec.edit.v === 1 && Array.isArray(rec.edit.objects) ? rec.edit.objects : [];
+          const r = normalizeImageEdit(op, objs.filter(isObj).map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type })));
+          if (r.error) { reject(i, op, r.error); return; }
+          rec.aiEdit = r.edit;
+          const st = findStep(f.stepId);
+          add(st && st.checklist, { kind: 'editImage', stepId: f.stepId, imageId: rec.id,
+            label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を編集（${imageEditLabel(r.edit)}）` });
+          return;
+        }
         // ---- フェーズ ----
         case 'addSection': {
           const c = target(op);
@@ -593,17 +752,21 @@
       }
     });
 
-    // 画像の記録を並行配列へ戻す
+    // 画像の記録を並行配列へ戻す。画像の編集（editImage）は、最後の位置で imageEdits に集める（絵は画面の側で描く）
+    const imageEdits = [];
     for (const c of state.checklists) {
       for (const s of c.sections) {
         for (const it of s.items) {
+          (recs.get(it.id) || []).forEach((r, idx) => {
+            if (r.aiEdit) imageEdits.push({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id, edit: r.aiEdit });
+          });
           const h = had.get(it.id) || { edits: false, fulls: false };
           fromRecords(it, recs.get(it.id) || [], h.edits, h.fulls);
         }
       }
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
-    return { state, changes, rejected, created, deleted, touched: [...touched] };
+    return { state, changes, rejected, created, deleted, touched: [...touched], imageEdits };
   }
 
   function summaryText(changes) {
@@ -709,7 +872,7 @@
   const RULES = [
     'あなたは、手順書作成アプリ CheckListMaker のデータを編集する担当者です。',
     '利用者の指示と添付資料に従って、下の「手順書」を変更する操作の一覧（変更案）を JSON で返してください。',
-    '手順書の作成・削除・複製、表紙、改訂履歴、フェーズ、手順、画像の配置まで、操作の一覧にあるものはすべて変更できます。',
+    '手順書の作成・削除・複製、表紙、改訂履歴、フェーズ、手順、画像の配置と画像の編集（図形・モザイク・トリミング）まで、操作の一覧にあるものはすべて変更できます。',
     '',
     '# 返事の形',
     '{"operations":[ 操作, ... ],"summary":"何をどう変えたかの要約（日本語、1〜3 文）"}',
@@ -727,6 +890,7 @@
     '- {"op":"removeImage","imageId":"画像の ID"}',
     '- {"op":"moveImage","imageId":"画像の ID","toStepId":"移動先の手順","index":移動先での位置（省略時は末尾）}',
     '- {"op":"copyImage","imageId":"画像の ID","toStepId":"コピー先の手順","index":位置（省略時は末尾）}',
+    '- {"op":"editImage","imageId":"画像の ID","add":[図形,...],"update":[{"id":"図形の ID", 変える項目},...],"remove":["図形の ID",...],"clear":true,"mosaic":[{"x":..,"y":..,"w":..,"h":..},...],"crop":{"x":..,"y":..,"w":..,"h":..}}  画像に図形を描く・直す・消す、モザイクをかける、トリミングする。使う項目だけを書く（下の「画像の編集」）',
     '## フェーズ',
     '- {"op":"addSection","checklistId":"...","title":"フェーズ名","afterSectionId":"このフェーズの後ろ（省略時は末尾）","ref":"..."}',
     '- {"op":"renameSection","sectionId":"...","title":"..."}',
@@ -748,10 +912,27 @@
     '- text（手順名）は、何をするかを 1 行で書く。プレーンテキスト。500 字まで。',
     '- body（説明文）は HTML。使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。見出しタグ・画像・リンクは使わない。20000 字まで。',
     '- note（メモ）は短い補足・注意。プレーンテキスト。2000 字まで。',
-    '- 画像は作れない。画像の操作は、削除・移動・コピーだけ。',
+    '- 新しい画像は作れない。画像の操作は、削除・移動・コピーと、editImage による編集（図形・モザイク・トリミング）だけ。',
     '- 指示にない箇所は変更しない。説明文を書き換える時は、今の説明文の正しい内容を消さず、添付資料の内容を自然な文章で加える。',
     '- 添付資料に書かれていないことを推測で書かない。',
     '- 変更しない時は operations を空の配列にし、理由を summary に書く。',
+  ];
+  // 画像の編集（editImage）の決まり。RULES の後ろに付ける（3.5）
+  const IMAGE_RULES = [
+    '# 画像の編集（editImage）',
+    '- 位置と大きさは、画像の左上を (0, 0)、右下を (100, 100) とした割合で書く（小数も使える）。画像の縦横の比は「手順書」の images の width・height で分かる。',
+    '- 図形の書き方（共通の項目: color 線の色・fill 塗りの色〔"#RRGGBB" か "none"〕・width 線の太さ 1〜40・opacity 透過率 0〜90・rotation 回転 0〜359〔矢印・直線以外〕）:',
+    '  矢印 {"type":"arrow","x1":..,"y1":..,"x2":..,"y2":..}（矢の先が x2, y2）／直線 {"type":"line", 同じ}',
+    '  四角 {"type":"rect","x":..,"y":..,"w":..,"h":..}／丸 {"type":"ellipse", 同じ}／×印 {"type":"cross", 同じ}',
+    '  多角形 {"type":"polygon","points":[[x,y],...],"closed":true}',
+    '  テキスト {"type":"text","x":..,"y":..,"text":"文字","fontSize":14,"textColor":"#RRGGBB","bold":true}（x, y は文字の左上）',
+    '  吹き出し {"type":"callout","x":..,"y":..,"text":"文字","tipX":..,"tipY":..,"fontSize":14}（x, y は本体の左上、tipX, tipY は尻尾の先）',
+    '- 既定は、線の色 #ff3b30（赤）・太さ 2・塗りなし・文字 14・文字の色 赤。吹き出しの塗りは白。利用者に指定がなければ既定のまま書かない。',
+    '- 既にある図形は、images の shapes に ID と位置が書いてある。直す時は update、消す時は remove に ID を書く。clear:true は図形と手書きの線をすべて消す。',
+    '- mosaic はその範囲にモザイクをかける（元に戻せないため、個人名・メールアドレス・パスワードなど、隠すよう指示された所だけにかける）。crop は画像をその範囲だけにする。',
+    '- 1 つの editImage の中では clear → remove → update → add → mosaic → crop の順に行う。位置はどれも、この操作をする前の画像での位置で書く。',
+    '- 同じ画像の editImage は 1 つにまとめる。画像の中身が見えていない画像（添付されていない画像）には、図形を描かない。',
+    '- 囲む・指す時は、対象を隠さないよう、四角は対象より少し大きく、矢印は対象の外から対象に向けて描く。',
   ];
   const DEDUPE_RULES = [
     '# 重複の整理',
@@ -765,6 +946,7 @@
   function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes }) {
     const sc = scope || {};
     const parts = RULES.slice();
+    parts.push('', ...IMAGE_RULES);
     if (dedupe) parts.push('', ...DEDUPE_RULES);
     parts.push('', '# 対象');
     parts.push(`今日の日付: ${str(today)}`);
@@ -777,8 +959,8 @@
     if (dedupe) {
       const d = duplicates || { images: [], texts: [] };
       parts.push('', '# 重複の候補', JSON.stringify({ images: d.images || [], texts: d.texts || [] }));
-      if (notes) parts.push(str(notes));
     }
+    if (notes) parts.push('', '# 添付した画像', str(notes));
     parts.push('', '# 利用者の指示', str(instruction).trim());
     if (attachments) parts.push('', str(attachments));
     return parts.join('\n');
@@ -793,6 +975,6 @@
   return {
     LIMITS, COVER_PRESETS, outline, outlineState, applyOperations, summaryText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
-    editPrompt, normalizeAnswer, RULES, DEDUPE_RULES,
+    editPrompt, normalizeAnswer, RULES, DEDUPE_RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
   };
 });
