@@ -1071,6 +1071,71 @@ CH.m11 = async () => {
   await ev(() => { window.__test__.askJsonImportMode(3); });
   await sleep(400);
   await shot('m11_jsonmode', { clip: '.modal', pad: 0 });
+
+  // Claude 版の［Claudeに指示する］（11.7）。Claude の返事は、架空の議事メモに合わせて作った見本を返す身代わりを使う
+  await open();
+  await openList('交通費を精算する手順');
+  await ev(() => {
+    window.__mnlAnswers = [];
+    const sample = {
+      json: async () => { await new Promise((r) => setTimeout(r, 300)); return window.__mnlAnswers.shift(); },
+      limits: async () => ({ images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } }),
+    };
+    window.claude = { use: async (name) => (name === 'sample' ? sample : null) };
+  });
+  const SRC = path.join(ROOT, 'artifact', 'src');
+  const { DXTM } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
+  for (const f of DXTM) await page.addScriptTag({ path: path.join(SRC, 'dxtm', f) });
+  await page.addScriptTag({ path: path.join(SRC, 'claude-panel.js') });
+  await page.waitForFunction(() => { const b = document.getElementById('tb-claude'); return b && !b.hidden; });
+  await shot('btn_claude', { clip: '#tb-claude', pad: 3 });
+  await click('#tb-claude');
+  await sleep(300);
+  await click('#cp-instr');
+  await type('添付した議事メモで決まったことを、各手順の説明文に反映してください。');
+  // 添付資料は、架空の議事メモをドラッグ＆ドロップした時と同じ形で渡す
+  await ev(() => {
+    const memo = '交通費精算の運用見直し 打合せメモ\n・申請は利用日から2週間以内に行う。\n・経路の画面は、検索結果の画面を貼る。\n・金額が1万円を超える時は、課長の承認を受ける。';
+    const dt = new DataTransfer();
+    dt.items.add(new File([memo], '議事メモ_交通費精算の見直し.txt', { type: 'text/plain' }));
+    document.querySelector('.cp-att').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await page.waitForFunction(() => document.querySelector('.cp-att-list li'));
+  await sleep(300);
+  await shot('m11_claude_panel', {
+    clip: '.cp-panel', pad: 0,
+    anno: [
+      { box: '#cp-target', n: 1, pad: 2, at: 'r' },
+      { box: '#cp-instr', n: 2, pad: 2, at: 'r' },
+      { box: '.cp-att', n: 3, pad: 2, at: 'r' },
+      { box: '.cp-check', n: 4, pad: 2, at: 'r' },
+      { box: { sel: '.cp-panel .btn.primary' }, n: 5, pad: 2, at: 'l' },
+    ],
+  });
+  // 送った後の結果（見本の返事: 手順の説明文とメモを書き換える）
+  await ev(() => {
+    window.__mnlAnswers.push({
+      summary: '議事メモで決まった申請の期限・経路の画面・承認の決まりを、該当する手順の説明文とメモに反映しました。',
+      operations: [
+        { op: 'updateStep', stepId: 'm-i1', note: '利用日から2週間以内に申請する' },
+        { op: 'updateStep', stepId: 'm-i4', body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>金額は片道ではなく、実際に払った合計を入れる</li><li>経路の欄には、乗換案内で検索した結果の画面を貼る</li></ul>' },
+        { op: 'updateStep', stepId: 'm-i5', body: '<p>金額が1万円を超える時は、課長の承認を受けてから「申請する」を押します。</p>' },
+      ],
+    });
+  });
+  await click({ sel: '.cp-panel .btn.primary' });
+  await page.waitForFunction(() => document.querySelector('.cp-notice'));
+  await sleep(300);
+  await scrollTo('.cp-result');
+  await shot('m11_claude_result', {
+    clip: '.cp-result', pad: 8,
+    anno: [
+      { box: '.cp-notice', n: 1, pad: 2, at: 'r' },
+      { box: '.cp-changes', n: 2, pad: 2, at: 'r' },
+      { box: { sel: '.cp-result-actions .btn', text: '元に戻す' }, n: 3, pad: 2, at: 'r' },
+      { box: '.cp-revise', n: 4, pad: 2, at: 'r' },
+    ],
+  });
 };
 
 // ============================================================

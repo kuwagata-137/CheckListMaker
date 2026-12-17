@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+// build-artifact.js — Claude 版（Artifact 版）を artifact/dist に組み立てる（v1.1.0。docs/spec-claude-edition-mcp.md 8 章）
+//
+//   npm run artifact
+//
+// デスクトップ版の index.html をそのまま使い、次を加える:
+//   - <title> を「CheckListMaker（Claude 版）」にし、直後に <meta name="claude:search"> を置く
+//   - checklist-ops.js より前に artifact-boot.js（保存先を Artifact の db にする・出力の代わり）を読み込む
+//   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
+// Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const SRC = path.join(ROOT, 'artifact', 'src');
+const OUT = path.join(ROOT, 'artifact', 'dist');
+const TITLE = 'CheckListMaker（Claude 版）';
+const SEARCH = '手順書・チェックリストを作成・編集するアプリ。議事メモなどの資料を Claude に渡して、手順の説明文に反映できる。Word・Excel・html・JSON に出力できる。';
+// DX-TaskManager の部品は、この順で読み込む（後の部品が前の部品を使う）
+const DXTM = [
+  'attachment-zip.js', 'attachment-text.js', 'attachment-office.js', 'attachment-pdf.js',
+  'attachment-reader.js', 'attachment-prompt.js', 'claude-call.js', 'claude-revise.js',
+];
+
+function replaceOnce(text, find, repl, label) {
+  const i = text.indexOf(find);
+  if (i < 0 || text.indexOf(find, i + find.length) >= 0) {
+    throw new Error(`index.html の「${label}」が 1 か所に決まりません。build-artifact.js を index.html に合わせて直してください。`);
+  }
+  return text.slice(0, i) + repl + text.slice(i + find.length);
+}
+
+function escapeAttr(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function buildHtml() {
+  let html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  html = replaceOnce(html, '<title>CheckListMaker</title>',
+    `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />`, 'title');
+  html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
+    '<script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
+  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-panel.js"></script>').join('\n');
+  // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
+  const at = html.lastIndexOf('</body>');
+  if (at < 0) throw new Error('index.html に </body> がありません。');
+  return html.slice(0, at) + tail + '\n' + html.slice(at);
+}
+
+async function buildExportLib() {
+  const esbuild = require('esbuild');
+  const lib = path.join(SRC, 'lib');
+  await esbuild.build({
+    entryPoints: [path.join(lib, 'export-entry.js')],
+    outfile: path.join(OUT, 'lib', 'clm-export.js'),
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: ['chrome110'],
+    minify: true,
+    legalComments: 'none',
+    logLevel: 'warning',
+    nodePaths: [path.join(ROOT, 'node_modules')],
+    inject: [path.join(lib, 'node-globals.js')],
+    define: { global: 'globalThis', 'process.env.NODE_ENV': '"production"' },
+    alias: {
+      events: 'events', util: 'util', path: 'path-browserify', stream: 'stream-browserify', url: 'url', punycode: 'punycode',
+      crypto: path.join(lib, 'crypto-shim.js'),
+      fs: path.join(lib, 'stub.js'), http: path.join(lib, 'stub.js'), https: path.join(lib, 'stub.js'), zlib: path.join(lib, 'stub.js'),
+    },
+  });
+}
+
+async function main() {
+  fs.rmSync(OUT, { recursive: true, force: true });
+  fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
+  fs.writeFileSync(path.join(OUT, 'index.html'), buildHtml());
+  fs.copyFileSync(path.join(ROOT, 'checklist-ops.js'), path.join(OUT, 'checklist-ops.js'));
+  for (const f of ['artifact-boot.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
+  for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
+  await buildExportLib();
+  const files = [];
+  (function walk(dir) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p); else files.push([path.relative(OUT, p).split(path.sep).join('/'), fs.statSync(p).size]);
+    }
+  })(OUT);
+  console.log(`artifact/dist に ${files.length} 件のファイルを作成しました。`);
+  for (const [f, size] of files) console.log(`  ${f}  ${(size / 1024).toFixed(1)} KB`);
+}
+
+if (require.main === module) {
+  main().catch((e) => { console.error(e.message || e); process.exit(1); });
+}
+
+module.exports = { buildHtml, DXTM, TITLE };

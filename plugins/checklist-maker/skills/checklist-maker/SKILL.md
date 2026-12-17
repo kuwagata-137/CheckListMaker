@@ -1,6 +1,6 @@
 ---
 name: checklist-maker
-description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（表紙・標準時間・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。
+description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（表紙・標準時間・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
 ---
 
 # checklist-maker — CheckListMaker 用の手順書データを作る
@@ -19,14 +19,25 @@ CheckListMaker で開ける手順書データを起こす**ためのもの。
 | | |
 |---|---|
 | ✅ **できる** | CheckListMaker が読み込める **state JSON** を書く。既存 JSON に手順書を追記する |
+| ✅ MCP連携があればできる | 起動中のアプリの手順書を読み書きする。作業フォルダの中の画像ファイルを手順に追加する。画像に図形・モザイク・トリミングを加える。チェックを外す。印刷の設定を変え、印刷のページを画像で確かめる。Word・Excel・PDF・HTML・JSON に出力する |
 | ❌ できない | アプリを起動する／コマンドで呼び出す |
-| ❌ できない | `.docx` `.pdf` `.xlsx` を直接生成する（出力はアプリ内の保存ダイアログ経由） |
-| ❌ できない | スクリーンショットを撮る（録画はユーザーが手元で実行する機能） |
+| ❌ できない | MCP連携なしで `.docx` `.pdf` `.xlsx` を直接生成する（出力はアプリ内の保存ダイアログ経由） |
+| ❌ できない | スクリーンショットを撮る・新しい画像を作る（録画はユーザーが手元で実行する機能） |
 
-**CheckListMaker は MCP サーバーではない。CLI もライブラリ API も無い。**
-AI とアプリをつなぐ唯一の機械的インターフェースが `checklists` 配列を持つ JSON であり、
-このスキルの実体は「その JSON を正しく書くこと」に尽きる。
-この前提をユーザーに隠さずに伝えること。
+**v1.1.0 から、デスクトップ版に MCP連携（MCP サーバー `checklistmaker`）がある。**
+このセッションに `list_checklists`・`get_checklist`・`edit_checklist`・`export_checklist` などの
+`checklistmaker` のツールがあれば、JSON を書かずにそのツールで直接編集する。
+使い方は各ツールの説明に従う。主な使い方は次のとおり。
+
+- 変更する前に `get_checklist` で読み、`edit_checklist` の `expect` に読んだ時の `updatedAt` を書く（読んだ後に人が直していたら、断られるので読み直す）。
+- 画像の編集は、`get_image` で画像を見てから `edit_checklist` の `editImage`。
+- 画像の追加は、`edit_checklist` の `addImage` の `path` に、Claude Code の作業フォルダの中の画像ファイルの場所を書く。作業フォルダの外のファイルは使えない。
+- 印刷・PDF の仕上がりは、`set_print_settings` で設定を変え、`get_page_image` でページを画像にして確かめる。
+ツールが「CheckListMaker を起動してください」と返したら、ユーザーにアプリの起動を頼む。
+
+ツールが無いときは、ユーザーがアプリでヘルプ → MCP連携設定… から設定できることを伝えたうえで、
+このスキルの手順どおり `checklists` 配列を持つ JSON（と取り込み用 HTML）を書く。
+CLI もライブラリ API も無いので、ツールが無ければ JSON が唯一の受け渡し手段になる。
 
 ---
 
@@ -121,7 +132,7 @@ JSON を渡す場合は、取り込み時に **「追加・更新する」** を
 1. **`type` は `"template"`。** `"todo"` にすると `note` / `time` / `body` / 表紙が
    Word・Excel のどの出力にも載らない。
 2. **`id` は checklist / section / item を通してユニーク**にする。
-3. **`images` は `[]`。** 手元に本物の画像が無いのに base64 をでっち上げない。
+3. **`images` は `[]`。** 手元に本物の画像が無いのに base64 をでっち上げない（MCP連携で既存の画像に描き込むこと、作業フォルダの画像ファイルを `addImage` で追加することは可）。
 4. **`body` に使えるタグは20種の allowlist だけ** —
    `P BR STRONG B EM I U S STRIKE SPAN UL OL LI TABLE THEAD TBODY TR TH TD DIV`。
    `<img>` `<a>` `<h1>`〜`<h6>` `<script>` は削除される。
@@ -182,6 +193,8 @@ CheckListMaker リポジトリの以下に対応する。仕様を疑ったら�
 - 本文サニタイズの allowlist: `index.html` の `RB_ALLOWED_TAGS`
 - JSON 取り込み（全置換）: `index.html` のファイル取り込みハンドラ
 - 画像参照形式: `storage.js` の `IMG_REF_PREFIX` / `IMG_FILE_RE`
+- MCP連携: `mcp-server.js`（ツールの定義と説明）、`checklist-ops.js`（`edit_checklist` の操作の検査）、
+  `docs/spec-claude-edition-mcp.md`
 - Word 出力: `index.html` の `renderDocxView` ＋ `docx-postprocess.js`
 - Excel 出力: `xlsx-export.js`、`docs/spec-3-A-xlsx-csv.md`
   （CSV は `buildCsvText` / `saveCsvViaElectron` が実装済みだが UI から呼ばれていない）

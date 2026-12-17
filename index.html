@@ -86,6 +86,8 @@
   .tb-group { display: flex; align-items: center; gap: 4px; }
   .tb-group:empty { display: none; }
   .tb-sep { width: 1px; height: 34px; margin: 0 4px; background: var(--border); flex: none; }
+  /* ［Claudeに指示する］（Artifact 版だけ表示。v1.1.0）。display 指定が [hidden] を上書きしないよう明示する */
+  #topbar .tb-claude[hidden], #topbar .tb-claude-sep[hidden] { display: none; }
   /* メニューバーの線画アイコン（Tabler Icons・MIT の形） */
   .tb-svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -1036,6 +1038,9 @@
   }
   .warn { color: var(--danger); font-size: 0.85rem; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  /* 画面の中の確認の窓（appAlert・appConfirm・appPrompt。v1.1.0） */
+  .app-dialog-msg { white-space: normal; margin: 4px 0 10px; }
+  .app-dialog-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
   /* JSON 取り込みの3択ダイアログ */
   .modal-actions.import-modes { flex-wrap: wrap; }
   .btn.danger { color: var(--danger); border-color: var(--danger); }
@@ -1738,6 +1743,14 @@
       </span>
       <span class="tb-lb">画像インポート</span>
     </button>
+    <!-- Claude 版（Artifact 版）だけ: ［Claudeに指示する］（v1.1.0。docs/spec-claude-edition-mcp.md 5 章）。
+         artifact/src/claude-panel.js が、Claude を使える時に表示し、押した時の処理を付ける。 -->
+    <span class="tb-sep tb-claude-sep" aria-hidden="true" hidden></span>
+    <button class="icon tb-claude" id="tb-claude" type="button" aria-label="Claudeに指示する" hidden
+            data-tip="指示と資料（議事メモなど）を Claude に送り、手順書を編集させます（Ctrl+Shift+K）">
+      <span class="tb-ic"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" fill="#d97757"/><path d="M19 15.5l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z" fill="#d97757" opacity=".7"/></svg></span>
+      <span class="tb-lb">Claudeに指示する</span>
+    </button>
     </div>
   </div>
 
@@ -1750,6 +1763,8 @@
        中身（option）は起動時に JS で流し込む（fillStepTimeOptions）。 -->
   <datalist id="step-time-options"></datalist>
 
+  <!-- AI 連携の共通部品（v1.1.0。MCP と Claude 版で使う。単体 HTML の出力には含めない。docs/spec-claude-edition-mcp.md） -->
+  <script src="checklist-ops.js"></script>
   <!-- アプリ全体を1ファイルに内包（ES Modules不使用 → file:// のダブルクリックで動作） -->
   <script>
   (async function () {
@@ -2294,6 +2309,10 @@
     // -------------------------------------------------------------------------
     const IMG_REF_PREFIX = 'img:';
     const HAS_FILE_IMAGES = !!(window.storageAPI && !window.__CLM_STANDALONE__);
+    // ファイル保存（Artifact 版はデータベース）を初期化できず localStorage で続けている時は true。
+    // その間は、画像も個別に保存せず dataURL のまま手順書に入れる（保存先がないため。v1.1.0）
+    let storageFallback = false;
+    const fileImages = () => HAS_FILE_IMAGES && !storageFallback; // 画像を個別に保存できる時
     const isImgRef = (s) => typeof s === 'string' && s.startsWith(IMG_REF_PREFIX);
     // 読み込み中プレースホルダ（薄いグレーの矩形）
     const IMG_PLACEHOLDER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
@@ -2342,7 +2361,7 @@
     }
     // dataURL を個別ファイルへ保存して参照を返す（ブラウザモードは素通し）
     async function storeImage(dataUrl) {
-      if (!HAS_FILE_IMAGES || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      if (!fileImages() || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
         return dataUrl;
       }
       const res = await window.storageAPI.imageSave(dataUrl);
@@ -2482,6 +2501,9 @@
     // io — JSON のエクスポート/インポートと、URLリンク共有のエンコード/デコード
     // =========================================================================
     function exportStateToFile(state) {
+      const stamp0 = new Date().toISOString().slice(0, 10);
+      // Artifact 版は <a download> が動かないため、downloads で保存する（v1.1.0。仕様 7 章）
+      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(`checklists-${stamp0}.json`, JSON.stringify(state, null, 2));
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2546,6 +2568,7 @@
         .slice(0, 120);
     }
     function downloadHtml(filename, html) {
+      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(/\.html?$/i.test(filename) ? filename : filename + '.html', html);
       const blob = new Blob([html], { type: 'text/html' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2565,14 +2588,14 @@
       if (window.fileAPI && window.fileAPI.saveHtml) {
         try {
           const res = await window.fileAPI.saveHtml({ title: def, html });
-          if (res && res.error) alert('HTML の保存に失敗しました: ' + res.error);
+          if (res && res.error) appAlert('HTML の保存に失敗しました: ' + res.error);
         } catch (e) {
-          alert('HTML の保存に失敗しました: ' + e.message);
+          appAlert('HTML の保存に失敗しました: ' + e.message);
         }
         return;
       }
       // 素のブラウザ: prompt でファイル名を確認してダウンロード。
-      const input = prompt('ファイル名（.html）', def);
+      const input = await appPrompt('ファイル名（.html）', def);
       if (input == null) return; // キャンセル
       downloadHtml(sanitizeFilename(input), html);
     }
@@ -2709,7 +2732,7 @@
     }
     async function saveDocxViaElectron(checklist) {
       if (!window.docxAPI || !window.docxAPI.save) {
-        alert('.docx 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('.docx 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -2728,9 +2751,9 @@
           html,
           meta,
         });
-        if (res && res.error) alert('.docx の出力に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('.docx の出力に失敗しました: ' + res.error);
       } catch (e) {
-        alert('.docx の出力に失敗しました: ' + e.message);
+        appAlert('.docx の出力に失敗しました: ' + e.message);
       }
     }
 
@@ -2936,7 +2959,7 @@
     }
     async function saveXlsxViaElectron(checklist) {
       if (!window.xlsxAPI || !window.xlsxAPI.save) {
-        alert('Excel 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('Excel 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -2948,14 +2971,14 @@
           title: sanitizeFilename(c.title || 'checklist'),
           data,
         });
-        if (res && res.error) alert('Excel の出力に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('Excel の出力に失敗しました: ' + res.error);
       } catch (e) {
-        alert('Excel の出力に失敗しました: ' + e.message);
+        appAlert('Excel の出力に失敗しました: ' + e.message);
       }
     }
     async function saveCsvViaElectron(checklist) {
       if (!window.csvAPI || !window.csvAPI.save) {
-        alert('CSV 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('CSV 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -2963,9 +2986,9 @@
           title: sanitizeFilename(checklist.title || 'checklist'),
           text: buildCsvText(checklist),
         });
-        if (res && res.error) alert('CSV の出力に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('CSV の出力に失敗しました: ' + res.error);
       } catch (e) {
-        alert('CSV の出力に失敗しました: ' + e.message);
+        appAlert('CSV の出力に失敗しました: ' + e.message);
       }
     }
 
@@ -3574,11 +3597,12 @@
       const msg = targets.length >= 2
         ? `選択した ${targets.length} 件の${noun}を削除しますか？`
         : `${noun} ${one.no}「${text}」を削除しますか？`;
-      if (!confirm(msg)) return;
-      const idList = targets.map((it) => it.id);
-      store.commit((s) => M.removeItems(M.findChecklist(s, c.id), idList));
-      setThumbSelection([], null);
-      showToast(`${targets.length}件の${noun}を削除しました（Ctrl+Z で元に戻せます）`);
+      return withConfirm(msg, () => {
+        const idList = targets.map((it) => it.id);
+        store.commit((s) => M.removeItems(M.findChecklist(s, c.id), idList));
+        setThumbSelection([], null);
+        showToast(`${targets.length}件の${noun}を削除しました（Ctrl+Z で元に戻せます）`);
+      });
     }
     // #thumbs のキー操作と空白クリック（ensureThumbsEl から1回だけ配線する）
     function wireThumbsKeys(el) {
@@ -5339,6 +5363,7 @@
         // ファイル保存を初期化できない場合は従来の localStorage で続行
         //（移行マーカーは書いていないので、次回起動時に再試行される）。
         console.error('ファイル保存を初期化できないため localStorage で続行します:', e);
+        storageFallback = true;
         return new Store(new LocalStorageAdapter());
       }
     }
@@ -5393,7 +5418,7 @@
     }
     function toggleRecording() {
       if (!window.recorderAPI) {
-        alert('録画機能はデスクトップ版（Electron）でのみ利用できます。\n「npm start」で起動してください。');
+        appAlert('録画機能はデスクトップ版（Electron）でのみ利用できます。\n「npm start」で起動してください。');
         return;
       }
       if (isRecording) {
@@ -6533,16 +6558,17 @@
       if (route.name !== 'share') return false;
       const checklist = readShareFromHash();
       if (!checklist) { goHome(); return true; }
-      const ok = confirm(`「${checklist.title}」を取り込みますか？`);
-      if (ok) {
+      const take = () => {
         const copy = JSON.parse(JSON.stringify(checklist));
         copy.id = M.createChecklist().id;
         copy.createdAt = copy.updatedAt = Date.now();
         store.commit((s) => M.addChecklist(s, copy));
         goEditor(copy.id);
-      } else {
-        goHome();
-      }
+        return true;
+      };
+      const r = withConfirm(`「${checklist.title}」を取り込みますか？`, take);
+      if (r && typeof r.then === 'function') r.then((ok) => { if (!ok) goHome(); });
+      else if (!r) goHome();
       return true;
     }
 
@@ -7177,7 +7203,7 @@
     // 「ページ N 〜 M」から渡る。ツールバー直下の 📕 PDF は常に全ページ）。
     async function savePdfViaElectron(checklist, pageRanges) {
       if (!window.printAPI || !window.printAPI.savePdf) {
-        alert('PDF 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('PDF 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -7195,9 +7221,9 @@
           scale: 1,
           pageRanges: pageRanges || undefined,
         });
-        if (res && res.error) alert('PDF の保存に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('PDF の保存に失敗しました: ' + res.error);
       } catch (e) {
-        alert('PDF の保存に失敗しました: ' + e.message);
+        appAlert('PDF の保存に失敗しました: ' + e.message);
       } finally {
         clearPrintRoot();
       }
@@ -7213,6 +7239,16 @@
         window.removeEventListener('afterprint', cleanup);
       };
       window.addEventListener('afterprint', cleanup);
+      // Artifact 版は window.print が動かない。インストールしたアプリでは desktop の印刷を使う（仕様 7 章）
+      if (IS_ARTIFACT) {
+        let printed = false;
+        try {
+          await waitForPrintImages(document.getElementById('print-root'));
+          printed = window.__clmArtifactPrint ? await window.__clmArtifactPrint() : false;
+        } catch (_) { printed = false; } finally { cleanup(); }
+        if (!printed) appAlert('この画面では印刷できません。Claude のデスクトップアプリで、この Artifact をアプリとしてインストールすると印刷できます。Word・Excel に出力して印刷することもできます。');
+        return;
+      }
       window.print();
     }
 
@@ -7397,6 +7433,55 @@
       return overlay;
     }
     function closeModal(overlay) { overlay.remove(); }
+
+    // ---- 画面の中の確認の窓（v1.1.0。docs/spec-claude-edition-mcp.md 7 章）----
+    // Artifact では alert・confirm・prompt が動かない（confirm は常に「いいえ」）ため、画面の中の窓にする。
+    // デスクトップ版と素のブラウザは、alert・confirm を今までどおり使う。prompt は Electron で動かないため、
+    // どの版でも画面の中の窓にする。どれも Promise を返す。
+    const IS_ARTIFACT = !!window.__CLM_ARTIFACT__;
+    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null }) {
+      return new Promise((resolve) => {
+        const overlay = buildModal(`
+          ${title ? `<h3>${escapeHtml(title)}</h3>` : ''}
+          <p class="app-dialog-msg">${htmlWithBreaks(message)}</p>
+          ${input ? `<input class="app-dialog-input" type="text" value="${escapeHtml(input.value || '')}" aria-label="${escapeHtml(message)}" />` : ''}
+          <div class="modal-actions">
+            <button class="btn primary" data-dlg="ok">${escapeHtml(ok)}</button>
+            ${cancel ? `<button class="btn" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}
+          </div>`);
+        let done = false;
+        const field = overlay.querySelector('.app-dialog-input');
+        const finish = (v) => { if (done) return; done = true; obs.disconnect(); if (overlay.isConnected) closeModal(overlay); resolve(v); };
+        overlay.querySelector('[data-dlg="ok"]').addEventListener('click', () => finish(field ? field.value : true));
+        const cb = overlay.querySelector('[data-dlg="cancel"]');
+        if (cb) cb.addEventListener('click', () => finish(field ? null : false));
+        overlay.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') { e.preventDefault(); finish(field ? null : (cancel ? false : true)); }
+          else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); finish(field.value); }
+        });
+        // 背景のクリックで閉じた時（buildModal が閉じる）
+        const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(field ? null : (cancel ? false : true)); });
+        obs.observe(document.body, { childList: true });
+        (field || overlay.querySelector('[data-dlg="ok"]')).focus();
+        if (field) field.select();
+      });
+    }
+    function appAlert(message) {
+      if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
+      return appDialog({ message: String(message) });
+    }
+    function appConfirm(message) {
+      if (!IS_ARTIFACT) return Promise.resolve(confirm(message));
+      return appDialog({ message: String(message), ok: 'OK', cancel: 'キャンセル' });
+    }
+    // 確認してから fn を実行する。デスクトップ版・素のブラウザでは今までどおり同期で実行する（confirm は同期のため）。
+    function withConfirm(message, fn) {
+      if (!IS_ARTIFACT) return confirm(message) ? fn() : undefined;
+      return appConfirm(message).then((ok) => (ok ? fn() : undefined));
+    }
+    function appPrompt(message, value = '') {
+      return appDialog({ message: String(message), ok: 'OK', cancel: 'キャンセル', input: { value } });
+    }
 
     // JSON 取り込みの取り込み方をユーザーに選ばせる。
     // 'merge'（既定・既存を壊さない）/ 'replace'（全置換）/ null（キャンセル）を返す。
@@ -7644,7 +7729,7 @@
           try {
             draft.logo = await compressImage(await blobToDataUrl(f), 400, 0.85);
             persist(); refresh();
-          } catch (err) { alert(err.message || '画像の追加に失敗しました'); }
+          } catch (err) { appAlert(err.message || '画像の追加に失敗しました'); }
         });
         inp.click();
       }
@@ -7731,7 +7816,7 @@
     async function storeImagePair(srcDataUrl) {
       const thumb = await storeImage(await compressImage(srcDataUrl));
       let full = null;
-      if (HAS_FILE_IMAGES) full = await storeImage(await makeFullImage(srcDataUrl));
+      if (fileImages()) full = await storeImage(await makeFullImage(srcDataUrl));
       return { thumb, full };
     }
     function findItemLive(checklistId, sectionId, itemId) {
@@ -7762,7 +7847,7 @@
         );
         if (ok && keep) refocusField(itemId, keep);
       } catch (err) {
-        alert(err.message || '画像の追加に失敗しました');
+        appAlert(err.message || '画像の追加に失敗しました');
       }
     }
     async function addImageFromBlob(c, sectionId, itemId, blob) {
@@ -7794,7 +7879,7 @@
         try { res = await window.fileAPI.pickImage(); }
         catch (_) { res = { error: '画像の選択に失敗しました' }; }
         if (!res || res.canceled) return;
-        if (res.error) { alert(res.error); return; }
+        if (res.error) { appAlert(res.error); return; }
         if (res.dataUrl) addImageFromDataUrl(c, sectionId, itemId, res.dataUrl);
         return;
       }
@@ -8107,6 +8192,249 @@
     // 2026-11-17「中央配置とする」）。大きさを変えていない吹き出しは (P, P) になり、変更前と同じ位置。
     function calloutTextOffset(lay) {
       return { x: (lay.w - lay.tw) / 2, y: (lay.h - lay.th) / 2 };
+    }
+    // ---- 図形を描く部品（v1.1.0 で画像編集画面の中から切り出した。Claude の画像の編集〔aiBridge〕でも使う）----
+    // measureCtx() は文字の幅を測る 2D コンテキストを返す関数（画像編集画面は注釈の層、ほかは作業用のキャンバス）。
+    // 描き方は v1.0.14 までの画像編集画面と同じ（関数の中身は変えていない）。
+    function makeObjRenderer(measureCtx) {
+    function objFont(o, scale = 1) {
+      return `${o.italic ? 'italic ' : ''}${o.bold === false ? '' : 'bold '}${(Number(o.fs) || 16) * scale}px sans-serif`;
+    }
+    // オブジェクト共通のスタイル設定（色・太さ・透過率はオブジェクト自身が持つ）。
+    // color（線）と fill（塗り）は null を取り得る＝線なし・塗りなし。
+    const hasStroke = (o) => !!o.color && o.color !== 'none';
+    const hasFill = (o) => !!o.fill && o.fill !== 'none';
+    // 図形ごとの換算率（キャンバス px ÷ プレビュー px。仕様 20章）。太さから決まる大きさ
+    // （矢印の先の最小・吹き出しの角丸など）に掛ける。o.u の無い既存の図形は 1＝従来どおり。
+    const objUnit = (o) => ieK(o && o.u);
+    const textBoxPad = (o) => Math.round((Number(o.fs) || 16) * 0.3);
+    function setupObjStroke(g, o) {
+      g.strokeStyle = o.color || 'transparent';
+      g.fillStyle = o.color || 'transparent';
+      g.lineWidth = o.size;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.globalAlpha = o.opacity;
+    }
+    // 組み立て済みのパスを「塗り → 線」の順で塗り分ける（枠線が塗りの上に乗る）。
+    function paintPath(g, o) {
+      if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
+      if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
+    }
+    // 矢印：三角を大きめにし、線は矢先まで引かず三角の底辺で止める（太線の丸端が
+    // 矢先からはみ出さない）。三角の頂点は (x2,y2)。
+    function drawArrowObj(g, o) {
+      if (!hasStroke(o)) return; // 線なしの矢印は描かない
+      const { x1, y1, x2, y2 } = o;
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const head = Math.max(18 * objUnit(o), o.size * 4);
+      // 線の終点は三角の「底辺」まで伸ばして三角と密着させる。底辺の2角は頂点から
+      // 距離 head・角度 ±π/7 にあり、その軸方向への投影＝ head*cos(π/7) が底辺の位置。
+      // head をそのまま使うと底辺より奥で線が止まり隙間になるため、cos(π/7) を掛ける。
+      const backset = head * Math.cos(Math.PI / 7);
+      const bx = x2 - backset * Math.cos(ang); // 三角の底辺中央（＝線の終点）
+      const by = y2 - backset * Math.sin(ang);
+      g.save();
+      setupObjStroke(g, o);
+      g.lineCap = 'butt';
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(bx, by); g.stroke();
+      g.beginPath();
+      g.moveTo(x2, y2);
+      g.lineTo(x2 - head * Math.cos(ang - Math.PI / 7), y2 - head * Math.sin(ang - Math.PI / 7));
+      g.lineTo(x2 - head * Math.cos(ang + Math.PI / 7), y2 - head * Math.sin(ang + Math.PI / 7));
+      g.closePath(); g.fill();
+      g.restore();
+    }
+    function drawLineObj(g, o) {
+      if (!hasStroke(o)) return;
+      g.save(); setupObjStroke(g, o);
+      g.beginPath(); g.moveTo(o.x1, o.y1); g.lineTo(o.x2, o.y2); g.stroke();
+      g.restore();
+    }
+    function drawRectObj(g, o) {
+      g.save(); setupObjStroke(g, o);
+      g.beginPath(); g.rect(o.x, o.y, o.w, o.h);
+      paintPath(g, o);
+      g.restore();
+    }
+    function drawEllipseObj(g, o) {
+      g.save(); setupObjStroke(g, o);
+      g.beginPath();
+      g.ellipse(o.x + o.w / 2, o.y + o.h / 2, Math.abs(o.w) / 2, Math.abs(o.h) / 2, 0, 0, Math.PI * 2);
+      paintPath(g, o); g.restore();
+    }
+    // ×マーク：矩形（x,y,w,h）の対角2本の線分として描く（rect と同じ矩形ベース）。
+    function drawCrossObj(g, o) {
+      if (!hasStroke(o)) return; // 対角2本の線分なので塗る面が無い
+      g.save(); setupObjStroke(g, o);
+      g.beginPath();
+      g.moveTo(o.x, o.y); g.lineTo(o.x + o.w, o.y + o.h);
+      g.moveTo(o.x + o.w, o.y); g.lineTo(o.x, o.y + o.h);
+      g.stroke(); g.restore();
+    }
+    // フリーフォーム：頂点列（pts）を結ぶ折れ線。closed なら始点へ戻して閉じる。
+    function drawFreeformObj(g, o) {
+      const pts = Array.isArray(o.pts) ? o.pts : [];
+      if (pts.length < 2) return;
+      g.save(); setupObjStroke(g, o);
+      g.beginPath();
+      g.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+      if (o.closed) { g.closePath(); if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); } }
+      if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
+      g.restore();
+    }
+    // テキストボックス: 文字の外接矩形を少し膨らませた箱に塗りと枠線を描いてから
+    // 文字を載せる。枠線の色（color）と文字の色（textColor）は別々に持つ。
+    // テキストの行組み。幅を触っていなければ全角12字（fs×12）で折り、箱の幅は最長行に
+    // 合わせる（文字が増えるほど広がる）。幅を触った後（wFixed）はその幅で折り、高さだけ
+    // 文字量に追従する。o.w / o.h は最新の値に更新して保存もする（ハンドル位置に使う）。
+    function textLayout(o) {
+      const fs = Number(o.fs) || 16;
+      const mc = measureCtx();
+      mc.save();
+      mc.font = objFont(o);
+      const measure = (str) => mc.measureText(str).width;
+      const fixed = !!o.wFixed && o.w > 0;
+      const lines = wrapTextLines(o.text, fixed ? o.w : fs * TEXT_WRAP_CHARS, measure);
+      let tw = 0;
+      for (const l of lines) tw = Math.max(tw, measure(l.length ? l : ' '));
+      mc.restore();
+      const lh = fs * 1.2;
+      o.w = fixed ? o.w : Math.ceil(tw);
+      o.h = lines.length * lh;
+      return { lines, lh, w: o.w, h: o.h };
+    }
+    function drawTextObj(g, o) {
+      const lay = textLayout(o);
+      g.save();
+      g.globalAlpha = o.opacity;
+      g.font = objFont(o);
+      g.textBaseline = 'top';
+      if (hasFill(o) || hasStroke(o)) {
+        const P = textBoxPad(o);
+        g.lineWidth = o.size;
+        g.lineJoin = 'round';
+        g.beginPath();
+        g.rect(o.x - P, o.y - P, lay.w + P * 2, lay.h + P * 2);
+        paintPath(g, o);
+      }
+      g.fillStyle = o.textColor || o.color || '#ff3b30';
+      lay.lines.forEach((line, i) => g.fillText(line, o.x, o.y + i * lay.lh));
+      g.restore();
+    }
+    function drawObject(g, o) {
+      if (o.hidden) return; // 入力欄で再編集中は canvas 側を消しておく
+      // 吹き出しは文字量（大きさを変えた吹き出しは決めた大きさ）で本体の箱が決まるので、回転の有無に
+      // かかわらず描くたびに o.w / o.h を最新にする（ハンドル 8 個の位置と回転の中心に使う。仕様 26章）。
+      if (o.type === 'callout') { const b = calloutBox(o.text, o.fs, o); o.w = b.w; o.h = b.h; }
+      // 回転は中心まわりの座標変換で掛ける（各描画関数は無回転のまま）。
+      const rot = objRotation(o);
+      if (rot) {
+        // 回転の中心は最新の箱で決める。テキストは文字量で箱が変わるため、中心を計算する前に
+        // o.w / o.h を測り直す（保存データを開いた直後も正しく回る。吹き出しは上で測り直した）。
+        if (o.type === 'text') textLayout(o);
+        const c = objRotationCenter(o);
+        g.save();
+        g.translate(c.x, c.y); g.rotate(rot * Math.PI / 180); g.translate(-c.x, -c.y);
+      }
+      if (o.type === 'arrow') drawArrowObj(g, o);
+      else if (o.type === 'line') drawLineObj(g, o);
+      else if (o.type === 'rect') drawRectObj(g, o);
+      else if (o.type === 'ellipse') drawEllipseObj(g, o);
+      else if (o.type === 'cross') drawCrossObj(g, o);
+      else if (o.type === 'freeform') drawFreeformObj(g, o);
+      else if (o.type === 'text') drawTextObj(g, o);
+      else if (o.type === 'callout') drawCalloutObj(g, o, true);
+      if (rot) g.restore();
+    }
+    function calloutBox(text, fs, style) {
+      const mc = measureCtx();
+      mc.save();
+      mc.font = objFont({ fs, bold: style && style.bold, italic: style && style.italic });
+      const lay = calloutLayout(text, fs, (str) => mc.measureText(str).width, style);
+      mc.restore();
+      return lay;
+    }
+    // calloutPath: 角丸本体＋「tip（先端）が向く辺」に尻尾を差し込んだ一筆書きパス。
+    // 本体中心から tip への方向で上下左右いずれの辺から尻尾を出すか決めるので、
+    // tip をどこへ動かしても（360°）自然に向く。
+    function calloutPath(g, x, y, w, h, r, tip, tW) {
+      const cx = x + w / 2, cy = y + h / 2;
+      const dx = tip.x - cx, dy = tip.y - cy;
+      let edge;
+      if (Math.abs(dy) / h >= Math.abs(dx) / w) edge = dy < 0 ? 'top' : 'bottom';
+      else edge = dx < 0 ? 'left' : 'right';
+      const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+      const tWx = Math.max(4, Math.min(tW, (w - 2 * r) / 2 - 1));
+      const tWy = Math.max(4, Math.min(tW, (h - 2 * r) / 2 - 1));
+      g.beginPath();
+      g.moveTo(x + r, y);
+      if (edge === 'top') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc - tWx, y); g.lineTo(tip.x, tip.y); g.lineTo(bc + tWx, y); }
+      g.lineTo(x + w - r, y);
+      g.arcTo(x + w, y, x + w, y + r, r);
+      if (edge === 'right') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x + w, bc - tWy); g.lineTo(tip.x, tip.y); g.lineTo(x + w, bc + tWy); }
+      g.lineTo(x + w, y + h - r);
+      g.arcTo(x + w, y + h, x + w - r, y + h, r);
+      if (edge === 'bottom') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc + tWx, y + h); g.lineTo(tip.x, tip.y); g.lineTo(bc - tWx, y + h); }
+      g.lineTo(x + r, y + h);
+      g.arcTo(x, y + h, x, y + h - r, r);
+      if (edge === 'left') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x, bc + tWy); g.lineTo(tip.x, tip.y); g.lineTo(x, bc - tWy); }
+      g.lineTo(x, y + r);
+      g.arcTo(x, y, x + r, y, r);
+      g.closePath();
+    }
+    // 本体＋尻尾を描く（withText=false は文字を描かない＝編集中プレビュー用）。
+    // o: callout オブジェクト（{x,y,text,fs,tip,color,size,opacity}）。
+    function drawCalloutObj(g, o, withText) {
+      const box = calloutBox(o.text, o.fs, o);
+      const u = objUnit(o);
+      // 角丸の半径 10（プレビュー px）。16 では文字 14 の吹き出しの左右がほぼ半円になった（仕様 21章）。
+      const r = Math.min(10 * u, box.w / 2, box.h / 2);
+      const tW = Math.max(10 * u, Math.round(o.fs * 0.6));
+      g.save();
+      g.globalAlpha = o.opacity;
+      calloutPath(g, o.x, o.y, box.w, box.h, r, o.tip, tW);
+      // 塗りは不透明に置く。透け具合は透過率スライダー（globalAlpha=o.opacity）だけで
+      // 決まり、透過0%のときは一切透けない（以前は固定で 0.92 を掛けており
+      // 0% でも8%透けていた。ユーザー要望 2026-09-08）。既定の塗りは従来どおり白。
+      g.lineWidth = Math.max(2 * u, o.size);
+      g.lineJoin = 'round';
+      if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
+      if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
+      if (withText) {
+        g.fillStyle = o.textColor || o.color || '#ff3b30';
+        g.font = objFont(o);
+        g.textBaseline = 'top';
+        const off = calloutTextOffset(box); // 大きくした吹き出しでは、文字のかたまりを中央に置く（仕様 26章）
+        box.lines.forEach((l, i) => g.fillText(l, o.x + off.x, o.y + off.y + i * box.lh));
+      }
+      g.restore();
+    }
+      return { hasStroke, hasFill, objUnit, textBoxPad, objFont, setupObjStroke, paintPath, drawArrowObj, drawLineObj, drawRectObj,
+        drawEllipseObj, drawCrossObj, drawFreeformObj, textLayout, drawTextObj, calloutBox, calloutPath, drawCalloutObj, drawObject };
+    }
+    // モザイク：g（元画像の層）の範囲を、block px 四方の平均の色で塗る（画像編集画面と Claude の画像の編集で共用。v1.1.0）。
+    // W・H は層の大きさ（範囲がはみ出した分は切り詰める）。
+    function mosaicRegion(g, rx, ry, rw, rh, block, W, H) {
+      rx = Math.max(0, Math.round(rx)); ry = Math.max(0, Math.round(ry));
+      rw = Math.min(W - rx, Math.round(rw));
+      rh = Math.min(H - ry, Math.round(rh));
+      if (rw <= 0 || rh <= 0) return;
+      const data = g.getImageData(rx, ry, rw, rh).data;
+      g.globalAlpha = 1;
+      for (let by = 0; by < rh; by += block) {
+        for (let bx = 0; bx < rw; bx += block) {
+          const xmax = Math.min(bx + block, rw), ymax = Math.min(by + block, rh);
+          let r = 0, gg = 0, b = 0, n = 0;
+          for (let y = by; y < ymax; y++) for (let x = bx; x < xmax; x++) {
+            const i = (y * rw + x) * 4;
+            r += data[i]; gg += data[i + 1]; b += data[i + 2]; n++;
+          }
+          g.fillStyle = `rgb(${(r / n) | 0},${(gg / n) | 0},${(b / n) | 0})`;
+          g.fillRect(rx + bx, ry + by, xmax - bx, ymax - by);
+        }
+      }
     }
     // 矩形の四つ角＋各辺の中点の8か所（四角・丸・×印・吹き出し）。n/s/e/w は縦のみ／横のみのリサイズ
     function boxHandles(o) {
@@ -8739,9 +9067,9 @@
       // 対象: (a) これから作るオブジェクトの既定値 (b) その場編集中の入力欄
       //       (c) 選択中の text/callout オブジェクト。
       // フォント文字列は objFont に一本化する（bold は既定 ON=旧データ互換）。
-      function objFont(o, scale = 1) {
-        return `${o.italic ? 'italic ' : ''}${o.bold === false ? '' : 'bold '}${(Number(o.fs) || 16) * scale}px sans-serif`;
-      }
+      // 図形を描く部品（makeObjRenderer。文字の幅は注釈の層で測る）
+      const { hasStroke, hasFill, objUnit, textBoxPad, objFont, setupObjStroke, paintPath, drawArrowObj, drawLineObj, drawRectObj,
+        drawEllipseObj, drawCrossObj, drawFreeformObj, textLayout, drawTextObj, calloutBox, calloutPath, drawCalloutObj, drawObject } = makeObjRenderer(() => annoCtx);
       const textFmtWrap = overlay.querySelector('.ie-textfmt');
       const fontSizeInput = overlay.querySelector('.ie-font-size');
       const boldBtn = overlay.querySelector('.ie-fmt-bold');
@@ -9133,153 +9461,6 @@
         g.lineJoin = 'round';
         g.globalAlpha = alpha;
       }
-      // オブジェクト共通のスタイル設定（色・太さ・透過率はオブジェクト自身が持つ）。
-      // color（線）と fill（塗り）は null を取り得る＝線なし・塗りなし。
-      const hasStroke = (o) => !!o.color && o.color !== 'none';
-      const hasFill = (o) => !!o.fill && o.fill !== 'none';
-      // 図形ごとの換算率（キャンバス px ÷ プレビュー px。仕様 20章）。太さから決まる大きさ
-      // （矢印の先の最小・吹き出しの角丸など）に掛ける。o.u の無い既存の図形は 1＝従来どおり。
-      const objUnit = (o) => ieK(o && o.u);
-      const textBoxPad = (o) => Math.round((Number(o.fs) || 16) * 0.3);
-      function setupObjStroke(g, o) {
-        g.strokeStyle = o.color || 'transparent';
-        g.fillStyle = o.color || 'transparent';
-        g.lineWidth = o.size;
-        g.lineCap = 'round';
-        g.lineJoin = 'round';
-        g.globalAlpha = o.opacity;
-      }
-      // 組み立て済みのパスを「塗り → 線」の順で塗り分ける（枠線が塗りの上に乗る）。
-      function paintPath(g, o) {
-        if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
-        if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
-      }
-      // 矢印：三角を大きめにし、線は矢先まで引かず三角の底辺で止める（太線の丸端が
-      // 矢先からはみ出さない）。三角の頂点は (x2,y2)。
-      function drawArrowObj(g, o) {
-        if (!hasStroke(o)) return; // 線なしの矢印は描かない
-        const { x1, y1, x2, y2 } = o;
-        const ang = Math.atan2(y2 - y1, x2 - x1);
-        const head = Math.max(18 * objUnit(o), o.size * 4);
-        // 線の終点は三角の「底辺」まで伸ばして三角と密着させる。底辺の2角は頂点から
-        // 距離 head・角度 ±π/7 にあり、その軸方向への投影＝ head*cos(π/7) が底辺の位置。
-        // head をそのまま使うと底辺より奥で線が止まり隙間になるため、cos(π/7) を掛ける。
-        const backset = head * Math.cos(Math.PI / 7);
-        const bx = x2 - backset * Math.cos(ang); // 三角の底辺中央（＝線の終点）
-        const by = y2 - backset * Math.sin(ang);
-        g.save();
-        setupObjStroke(g, o);
-        g.lineCap = 'butt';
-        g.beginPath(); g.moveTo(x1, y1); g.lineTo(bx, by); g.stroke();
-        g.beginPath();
-        g.moveTo(x2, y2);
-        g.lineTo(x2 - head * Math.cos(ang - Math.PI / 7), y2 - head * Math.sin(ang - Math.PI / 7));
-        g.lineTo(x2 - head * Math.cos(ang + Math.PI / 7), y2 - head * Math.sin(ang + Math.PI / 7));
-        g.closePath(); g.fill();
-        g.restore();
-      }
-      function drawLineObj(g, o) {
-        if (!hasStroke(o)) return;
-        g.save(); setupObjStroke(g, o);
-        g.beginPath(); g.moveTo(o.x1, o.y1); g.lineTo(o.x2, o.y2); g.stroke();
-        g.restore();
-      }
-      function drawRectObj(g, o) {
-        g.save(); setupObjStroke(g, o);
-        g.beginPath(); g.rect(o.x, o.y, o.w, o.h);
-        paintPath(g, o);
-        g.restore();
-      }
-      function drawEllipseObj(g, o) {
-        g.save(); setupObjStroke(g, o);
-        g.beginPath();
-        g.ellipse(o.x + o.w / 2, o.y + o.h / 2, Math.abs(o.w) / 2, Math.abs(o.h) / 2, 0, 0, Math.PI * 2);
-        paintPath(g, o); g.restore();
-      }
-      // ×マーク：矩形（x,y,w,h）の対角2本の線分として描く（rect と同じ矩形ベース）。
-      function drawCrossObj(g, o) {
-        if (!hasStroke(o)) return; // 対角2本の線分なので塗る面が無い
-        g.save(); setupObjStroke(g, o);
-        g.beginPath();
-        g.moveTo(o.x, o.y); g.lineTo(o.x + o.w, o.y + o.h);
-        g.moveTo(o.x + o.w, o.y); g.lineTo(o.x, o.y + o.h);
-        g.stroke(); g.restore();
-      }
-      // フリーフォーム：頂点列（pts）を結ぶ折れ線。closed なら始点へ戻して閉じる。
-      function drawFreeformObj(g, o) {
-        const pts = Array.isArray(o.pts) ? o.pts : [];
-        if (pts.length < 2) return;
-        g.save(); setupObjStroke(g, o);
-        g.beginPath();
-        g.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
-        if (o.closed) { g.closePath(); if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); } }
-        if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
-        g.restore();
-      }
-      // テキストボックス: 文字の外接矩形を少し膨らませた箱に塗りと枠線を描いてから
-      // 文字を載せる。枠線の色（color）と文字の色（textColor）は別々に持つ。
-      // テキストの行組み。幅を触っていなければ全角12字（fs×12）で折り、箱の幅は最長行に
-      // 合わせる（文字が増えるほど広がる）。幅を触った後（wFixed）はその幅で折り、高さだけ
-      // 文字量に追従する。o.w / o.h は最新の値に更新して保存もする（ハンドル位置に使う）。
-      function textLayout(o) {
-        const fs = Number(o.fs) || 16;
-        ctx.save();
-        ctx.font = objFont(o);
-        const measure = (str) => ctx.measureText(str).width;
-        const fixed = !!o.wFixed && o.w > 0;
-        const lines = wrapTextLines(o.text, fixed ? o.w : fs * TEXT_WRAP_CHARS, measure);
-        let tw = 0;
-        for (const l of lines) tw = Math.max(tw, measure(l.length ? l : ' '));
-        ctx.restore();
-        const lh = fs * 1.2;
-        o.w = fixed ? o.w : Math.ceil(tw);
-        o.h = lines.length * lh;
-        return { lines, lh, w: o.w, h: o.h };
-      }
-      function drawTextObj(g, o) {
-        const lay = textLayout(o);
-        g.save();
-        g.globalAlpha = o.opacity;
-        g.font = objFont(o);
-        g.textBaseline = 'top';
-        if (hasFill(o) || hasStroke(o)) {
-          const P = textBoxPad(o);
-          g.lineWidth = o.size;
-          g.lineJoin = 'round';
-          g.beginPath();
-          g.rect(o.x - P, o.y - P, lay.w + P * 2, lay.h + P * 2);
-          paintPath(g, o);
-        }
-        g.fillStyle = o.textColor || o.color || '#ff3b30';
-        lay.lines.forEach((line, i) => g.fillText(line, o.x, o.y + i * lay.lh));
-        g.restore();
-      }
-      function drawObject(g, o) {
-        if (o.hidden) return; // 入力欄で再編集中は canvas 側を消しておく
-        // 吹き出しは文字量（大きさを変えた吹き出しは決めた大きさ）で本体の箱が決まるので、回転の有無に
-        // かかわらず描くたびに o.w / o.h を最新にする（ハンドル 8 個の位置と回転の中心に使う。仕様 26章）。
-        if (o.type === 'callout') { const b = calloutBox(o.text, o.fs, o); o.w = b.w; o.h = b.h; }
-        // 回転は中心まわりの座標変換で掛ける（各描画関数は無回転のまま）。
-        const rot = objRotation(o);
-        if (rot) {
-          // 回転の中心は最新の箱で決める。テキストは文字量で箱が変わるため、中心を計算する前に
-          // o.w / o.h を測り直す（保存データを開いた直後も正しく回る。吹き出しは上で測り直した）。
-          if (o.type === 'text') textLayout(o);
-          const c = objRotationCenter(o);
-          g.save();
-          g.translate(c.x, c.y); g.rotate(rot * Math.PI / 180); g.translate(-c.x, -c.y);
-        }
-        if (o.type === 'arrow') drawArrowObj(g, o);
-        else if (o.type === 'line') drawLineObj(g, o);
-        else if (o.type === 'rect') drawRectObj(g, o);
-        else if (o.type === 'ellipse') drawEllipseObj(g, o);
-        else if (o.type === 'cross') drawCrossObj(g, o);
-        else if (o.type === 'freeform') drawFreeformObj(g, o);
-        else if (o.type === 'text') drawTextObj(g, o);
-        else if (o.type === 'callout') drawCalloutObj(g, o, true);
-        if (rot) g.restore();
-      }
       function drawObjects(g) { objects.forEach((o) => drawObject(g, o)); }
       // ドラッグ中の始点・終点から図形オブジェクトを組み立てる（プレビューと確定で共用）。
       function shapeFromDrag(t, a, b, shift) {
@@ -9590,13 +9771,6 @@
       // ── 吹き出し（クリック挿入・文字で自動リサイズ・尻尾を好きな向きへ・ハンドル 8 個で大きさを変える）──
       // calloutBox: 文字から本体（尻尾を除く）の寸法を測る。行組みは calloutLayout（仕様 26章）。
       // 大きさを変えていなければ全角12字（fs×12）で自動的に折り返す（テキストボックスと同じ。明示の改行は残す）。
-      function calloutBox(text, fs, style) {
-        annoCtx.save();
-        annoCtx.font = objFont({ fs, bold: style && style.bold, italic: style && style.italic });
-        const lay = calloutLayout(text, fs, (str) => annoCtx.measureText(str).width, style);
-        annoCtx.restore();
-        return lay;
-      }
       // 吹き出しの書式で文字幅を測る関数。ハンドルで大きさを変える時に、文字が入る高さを求めるのに使う。
       const calloutMeasure = (o) => (str) => {
         annoCtx.save();
@@ -9605,83 +9779,11 @@
         annoCtx.restore();
         return w;
       };
-      // calloutPath: 角丸本体＋「tip（先端）が向く辺」に尻尾を差し込んだ一筆書きパス。
-      // 本体中心から tip への方向で上下左右いずれの辺から尻尾を出すか決めるので、
-      // tip をどこへ動かしても（360°）自然に向く。
-      function calloutPath(g, x, y, w, h, r, tip, tW) {
-        const cx = x + w / 2, cy = y + h / 2;
-        const dx = tip.x - cx, dy = tip.y - cy;
-        let edge;
-        if (Math.abs(dy) / h >= Math.abs(dx) / w) edge = dy < 0 ? 'top' : 'bottom';
-        else edge = dx < 0 ? 'left' : 'right';
-        const cl = (v, a, b) => Math.max(a, Math.min(b, v));
-        const tWx = Math.max(4, Math.min(tW, (w - 2 * r) / 2 - 1));
-        const tWy = Math.max(4, Math.min(tW, (h - 2 * r) / 2 - 1));
-        g.beginPath();
-        g.moveTo(x + r, y);
-        if (edge === 'top') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc - tWx, y); g.lineTo(tip.x, tip.y); g.lineTo(bc + tWx, y); }
-        g.lineTo(x + w - r, y);
-        g.arcTo(x + w, y, x + w, y + r, r);
-        if (edge === 'right') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x + w, bc - tWy); g.lineTo(tip.x, tip.y); g.lineTo(x + w, bc + tWy); }
-        g.lineTo(x + w, y + h - r);
-        g.arcTo(x + w, y + h, x + w - r, y + h, r);
-        if (edge === 'bottom') { const bc = cl(tip.x, x + r + tWx, x + w - r - tWx); g.lineTo(bc + tWx, y + h); g.lineTo(tip.x, tip.y); g.lineTo(bc - tWx, y + h); }
-        g.lineTo(x + r, y + h);
-        g.arcTo(x, y + h, x, y + h - r, r);
-        if (edge === 'left') { const bc = cl(tip.y, y + r + tWy, y + h - r - tWy); g.lineTo(x, bc + tWy); g.lineTo(tip.x, tip.y); g.lineTo(x, bc - tWy); }
-        g.lineTo(x, y + r);
-        g.arcTo(x, y, x + r, y, r);
-        g.closePath();
-      }
-      // 本体＋尻尾を描く（withText=false は文字を描かない＝編集中プレビュー用）。
-      // o: callout オブジェクト（{x,y,text,fs,tip,color,size,opacity}）。
-      function drawCalloutObj(g, o, withText) {
-        const box = calloutBox(o.text, o.fs, o);
-        const u = objUnit(o);
-        // 角丸の半径 10（プレビュー px）。16 では文字 14 の吹き出しの左右がほぼ半円になった（仕様 21章）。
-        const r = Math.min(10 * u, box.w / 2, box.h / 2);
-        const tW = Math.max(10 * u, Math.round(o.fs * 0.6));
-        g.save();
-        g.globalAlpha = o.opacity;
-        calloutPath(g, o.x, o.y, box.w, box.h, r, o.tip, tW);
-        // 塗りは不透明に置く。透け具合は透過率スライダー（globalAlpha=o.opacity）だけで
-        // 決まり、透過0%のときは一切透けない（以前は固定で 0.92 を掛けており
-        // 0% でも8%透けていた。ユーザー要望 2026-09-08）。既定の塗りは従来どおり白。
-        g.lineWidth = Math.max(2 * u, o.size);
-        g.lineJoin = 'round';
-        if (hasFill(o)) { g.fillStyle = o.fill; g.fill(); }
-        if (hasStroke(o)) { g.strokeStyle = o.color; g.stroke(); }
-        if (withText) {
-          g.fillStyle = o.textColor || o.color || '#ff3b30';
-          g.font = objFont(o);
-          g.textBaseline = 'top';
-          const off = calloutTextOffset(box); // 大きくした吹き出しでは、文字のかたまりを中央に置く（仕様 26章）
-          box.lines.forEach((l, i) => g.fillText(l, o.x + off.x, o.y + off.y + i * box.lh));
-        }
-        g.restore();
-      }
       // モザイク：base 層（スクショ）を対象にブロック平均で塗り潰す。
       function applyMosaic(g, rx, ry, rw, rh) {
-        rx = Math.max(0, Math.round(rx)); ry = Math.max(0, Math.round(ry));
-        rw = Math.min(canvas.width - rx, Math.round(rw));
-        rh = Math.min(canvas.height - ry, Math.round(rh));
-        if (rw <= 0 || rh <= 0) return;
         // ブロックの大きさも太さと同じくプレビュー px 基準（一覧で見たときの粗さをそろえる）
         const block = Math.max(1, Math.round(Math.max(8 * fsScale(), curSize() * 2)));
-        const data = g.getImageData(rx, ry, rw, rh).data;
-        g.globalAlpha = 1;
-        for (let by = 0; by < rh; by += block) {
-          for (let bx = 0; bx < rw; bx += block) {
-            const xmax = Math.min(bx + block, rw), ymax = Math.min(by + block, rh);
-            let r = 0, gg = 0, b = 0, n = 0;
-            for (let y = by; y < ymax; y++) for (let x = bx; x < xmax; x++) {
-              const i = (y * rw + x) * 4;
-              r += data[i]; gg += data[i + 1]; b += data[i + 2]; n++;
-            }
-            g.fillStyle = `rgb(${(r / n) | 0},${(gg / n) | 0},${(b / n) | 0})`;
-            g.fillRect(rx + bx, ry + by, xmax - bx, ymax - by);
-          }
-        }
+        mosaicRegion(g, rx, ry, rw, rh, block, canvas.width, canvas.height);
       }
 
       // ---- テキスト（Electron の prompt 不可対策：その場編集の入力欄を出す）----
@@ -10761,7 +10863,7 @@
         og.drawImage(annoCanvas, 0, 0);
         drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
         // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
-        const fullQuality = HAS_FILE_IMAGES ? IMG_FULL_QUALITY : IMG_QUALITY;
+        const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
         const composite = out.toDataURL('image/jpeg', fullQuality);
         // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
         // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
@@ -10780,7 +10882,7 @@
           if (edit.base) edit.base = await storeImage(edit.base);
           if (edit.strokes) edit.strokes = await storeImage(edit.strokes);
           let storedThumb, storedFull;
-          if (HAS_FILE_IMAGES) {
+          if (fileImages()) {
             // 原寸合成 → imagesFull、その縮小 → images（表示サムネ）
             storedFull = await storeImage(composite);
             storedThumb = await storeImage(await compressImage(composite));
@@ -10793,7 +10895,7 @@
           );
           if (ok) close();
         } catch (e) {
-          alert('画像の保存に失敗しました: ' + (e.message || e));
+          appAlert('画像の保存に失敗しました: ' + (e.message || e));
         }
       });
     }
@@ -10846,11 +10948,10 @@
       } else if (action === 'add-image') {
         pickAndAddImage(c, sectionId, itemId);
       } else if (action === 'delete-image') {
-        if (confirm('この画像を削除しますか？')) {
+        withConfirm('この画像を削除しますか？', () =>
           store.commit((s) =>
             M.removeItemImage(M.findChecklist(s, c.id), sectionId, itemId, index)
-          );
-        }
+          ));
       } else if (action === 'move-item-up' || action === 'move-item-down') {
         // moveItem は「取り出してから挿入」なので 上=i-1 / 下=i+1 でよい
         const sec = c.sections.find((x) => x.id === sectionId);
@@ -11059,14 +11160,13 @@
           return store.commit((s) => M.duplicateChecklist(s, id));
         case 'rename': {
           const cur = M.findChecklist(store.state, id);
-          const title = prompt('新しい名前', cur ? cur.title : '');
-          if (title != null) store.commit((s) => M.renameChecklist(M.findChecklist(s, id), title));
-          return;
+          return appPrompt('新しい名前', cur ? cur.title : '').then((title) => {
+            if (title != null) store.commit((s) => M.renameChecklist(M.findChecklist(s, id), title));
+          });
         }
         case 'delete': {
           const cur = M.findChecklist(store.state, id);
-          if (confirm(`「${cur ? cur.title : ''}」を削除しますか？`))
-            store.commit((s) => M.removeChecklist(s, id));
+          return withConfirm(`「${cur ? cur.title : ''}」を削除しますか？`, () => store.commit((s) => M.removeChecklist(s, id)));
           return;
         }
         // サムネイルは draggable なので pointerdown では処理できない（上のコメント参照）。
@@ -11159,8 +11259,8 @@
           if (btn.closest('#thumbs')) return deleteThumbItems([itemId]);
           return c && store.commit((s) => M.removeItem(M.findChecklist(s, c.id), sectionId, itemId));
         case 'reset':
-          if (c && confirm('すべての項目を未完了に戻します。よろしいですか？'))
-            store.commit((s) => M.resetChecklist(M.findChecklist(s, c.id)));
+          if (!c) return;
+          return withConfirm('すべての項目を未完了に戻します。よろしいですか？', () => store.commit((s) => M.resetChecklist(M.findChecklist(s, c.id))));
           return;
         case 'clear-completed':
           return c && store.commit((s) => M.clearCompleted(M.findChecklist(s, c.id)));
@@ -11279,7 +11379,7 @@
             if (idx >= 0) s.checklists[idx] = checklist;
             else s.checklists.push(checklist);
           });
-          alert(
+          appAlert(
             existing
               ? `「${checklist.title}」を更新しました。`
               : `「${checklist.title}」を追加しました。`
@@ -11307,7 +11407,7 @@
         }
         goHome();
       } catch (err) {
-        alert(err.message);
+        appAlert(err.message);
       }
     });
 
@@ -11371,12 +11471,607 @@
       render();
     });
 
+    // =========================================================================
+    // AI 連携の窓口 aiBridge（v1.1.0。docs/spec-claude-edition-mcp.md 3・4 章）
+    //   MCP（デスクトップ版。main.js の mcp-bridge.js から IPC で届く）と、Artifact 版の
+    //   ［Claudeに指示する］の両方が使う。変更は checklist-ops.js（window.CLMOps）で作り、
+    //   store.commit で 1 回分の履歴として保存する（Ctrl+Z で全部を戻せる）。
+    // =========================================================================
+    const CLMOps = window.CLMOps || null;
+    const dhashCache = new Map(); // 画像の参照（または dataURL）→ dHash（作れない時は null）
+    // 画像を読み込む。10 秒で読めない時は失敗にする（読み込みが終わらないまま待ち続けないため）
+    function loadImageEl(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        const timer = setTimeout(() => reject(new Error('画像の読み込みが終わりませんでした')), 10000);
+        img.onload = () => { clearTimeout(timer); resolve(img); };
+        img.onerror = () => { clearTimeout(timer); reject(new Error('画像を読み込めませんでした')); };
+        img.src = url;
+      });
+    }
+    // canvas の 2D を使えるか（jsdom など、使えない環境では画像の処理を飛ばす）
+    function canvas2d(w, h) {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d');
+        return ctx ? { cv, ctx } : null;
+      } catch (_) { return null; }
+    }
+    // 画像の dHash（9×8 の灰色から作る 64 ビット。仕様 3.4）。canvas を使えない時は null。
+    async function imageDHash(src) {
+      if (dhashCache.has(src)) return dhashCache.get(src);
+      let hash = null;
+      try {
+        const c2 = CLMOps ? canvas2d(9, 8) : null;
+        const url = c2 ? await resolveImageAsync(src) : '';
+        if (url) {
+          const img = await loadImageEl(url);
+          const ctx = c2.ctx;
+          {
+            ctx.drawImage(img, 0, 0, 9, 8);
+            const d = ctx.getImageData(0, 0, 9, 8).data;
+            const gray = [];
+            for (let i = 0; i < 72; i++) gray.push(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+            hash = CLMOps.dhashFromGray(gray);
+          }
+        }
+      } catch (_) { hash = null; }
+      dhashCache.set(src, hash);
+      return hash;
+    }
+    // 画像を長辺 maxEdge 以下の JPEG（または元の形式）の dataURL にする。canvas を使えない時は元のまま。
+    async function shrinkImageDataUrl(url, maxEdge) {
+      try {
+        if (!canvas2d(1, 1)) return { url, width: 0, height: 0 };
+        const img = await loadImageEl(url);
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        const k = Math.min(1, maxEdge / Math.max(w || 1, h || 1));
+        const c2 = canvas2d(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+        const cv = c2 && c2.cv, ctx = c2 && c2.ctx;
+        if (!ctx || !w || !h) return { url, width: w, height: h };
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        return { url: cv.toDataURL('image/jpeg', 0.85), width: w, height: h };
+      } catch (_) {
+        return { url, width: 0, height: 0 };
+      }
+    }
+    function requireOps() {
+      if (!CLMOps) throw new Error('この画面では AI 連携の部品（checklist-ops.js）を読み込めていません。');
+      return CLMOps;
+    }
+    function checklistOrThrow(id) {
+      const c = M.findChecklist(store.state, id);
+      if (!c) throw new Error(`手順書「${id}」が見つかりません。list_checklists で ID を確かめてください。`);
+      return c;
+    }
+    function findImageById(imageId) {
+      const m = /^(.*)#(\d+)$/.exec(String(imageId || ''));
+      if (!m) return null;
+      for (const c of store.state.checklists) {
+        for (const s of c.sections || []) {
+          for (const it of s.items || []) {
+            if (it.id !== m[1]) continue;
+            const i = Number(m[2]);
+            const imgs = Array.isArray(it.images) ? it.images : [];
+            if (i >= imgs.length) return null;
+            const full = Array.isArray(it.imagesFull) && it.imagesFull[i] ? it.imagesFull[i] : null;
+            return { checklist: c, item: it, index: i, src: imgs[i], full };
+          }
+        }
+      }
+      return null;
+    }
+    // ---- 画像の編集（editImage。仕様 3.5）----------------------------------------------
+    // Claude には、位置を画像の幅・高さを 100 とした割合で、線の太さ・文字の大きさを手順書の画面で見える px で渡す。
+    // 画面のデータ（画像編集画面の図形）は、元画像の px で持つ。換算率 k は画像編集画面と同じ fsDispScale。
+    const aiImageScale = (W, H) => fsDispScale(W, H, IMG_MAX_EDGE, APP_IMG_DISPLAY_W, (window.innerHeight || 800) * 0.7);
+    const r1 = (v) => Math.round(v * 10) / 10;
+    // 画像編集画面の図形 → Claude に渡す形
+    function objToAiShape(o, W, H, k) {
+      const px = (v) => r1((Number(v) || 0) / W * 100), py = (v) => r1((Number(v) || 0) / H * 100);
+      const sh = { id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type };
+      if (o.type === 'arrow' || o.type === 'line') Object.assign(sh, { x1: px(o.x1), y1: py(o.y1), x2: px(o.x2), y2: py(o.y2) });
+      else if (o.type === 'freeform') Object.assign(sh, { points: (o.pts || []).map((q) => [px(q.x), py(q.y)]), closed: !!o.closed });
+      else Object.assign(sh, { x: px(o.x), y: py(o.y) });
+      if (['rect', 'ellipse', 'cross'].includes(o.type)) Object.assign(sh, { w: px(o.w), h: py(o.h) });
+      if (o.type === 'text' || o.type === 'callout') {
+        sh.text = String(o.text || '');
+        sh.fontSize = Math.round((Number(o.fs) || 16) / k);
+        if (o.type === 'callout' && o.tip) Object.assign(sh, { tipX: px(o.tip.x), tipY: py(o.tip.y) });
+        sh.textColor = o.textColor || null;
+      }
+      sh.color = o.color || null;
+      if (o.fill) sh.fill = o.fill;
+      if (o.rot) sh.rotation = o.rot;
+      return sh;
+    }
+    // Claude の書いた項目（割合・画面の px）を、図形 o（元画像の px）に書く。追加と変更で共用
+    function applyAiShapeFields(o, sh, W, H, k) {
+      const X = (v) => v / 100 * W, Y = (v) => v / 100 * H;
+      for (const [a, f] of [['x1', X], ['y1', Y], ['x2', X], ['y2', Y], ['x', X], ['y', Y], ['w', X], ['h', Y]]) if (sh[a] !== undefined) o[a] = f(sh[a]);
+      if (sh.tipX !== undefined || sh.tipY !== undefined) {
+        const t = o.tip || { x: o.x, y: o.y };
+        o.tip = { x: sh.tipX !== undefined ? X(sh.tipX) : t.x, y: sh.tipY !== undefined ? Y(sh.tipY) : t.y };
+      }
+      if (sh.points) o.pts = sh.points.map((q) => ({ x: X(q[0]), y: Y(q[1]) }));
+      if (sh.closed !== undefined) o.closed = !!sh.closed;
+      if (sh.text !== undefined) o.text = sh.text;
+      if (sh.fontSize !== undefined) o.fs = Math.max(1, Math.round(sh.fontSize * k));
+      if (sh.bold !== undefined) o.bold = !!sh.bold;
+      for (const c of ['color', 'fill', 'textColor']) if (sh[c] !== undefined) o[c] = sh[c];
+      if (sh.width !== undefined) o.size = prevToCanvasPx(sh.width, k);
+      if (sh.opacity !== undefined) o.opacity = 1 - sh.opacity / 100;
+      if (sh.rotation !== undefined) o.rot = sh.rotation;
+      return o;
+    }
+    // 新しい図形。既定は画像編集画面で描き始めた時と同じ（線は赤・太さ 2・塗りなし。テキストは枠線なし、吹き出しは白地。文字 14）
+    let aiObjSeq = 0;
+    function aiShapeToObj(sh, W, H, k) {
+      const type = sh.type === 'polygon' ? 'freeform' : sh.type;
+      const o = { id: 'o' + Date.now().toString(36) + '-ai' + (aiObjSeq++), type, color: '#ff3b30', fill: null,
+        size: prevToCanvasPx(2, k), u: k, opacity: 1 };
+      if (type === 'freeform') o.closed = true;
+      if (type === 'text' || type === 'callout') {
+        Object.assign(o, { fs: Math.max(1, Math.round(14 * k)), bold: true, italic: false, textColor: '#ff3b30' });
+        if (type === 'text') o.color = null;
+        if (type === 'callout') o.fill = '#ffffff';
+      }
+      return applyAiShapeFields(o, sh, W, H, k);
+    }
+    // 画像の編集の元（画像編集画面を開いた時と同じ: 分離保存した元画像・手描きの線・図形。無ければ原寸→サムネ）
+    async function loadEditSource(item, index) {
+      const saved = Array.isArray(item.imageEdits) ? item.imageEdits[index] : null;
+      const isV1 = !!(saved && saved.v === 1);
+      const fullRef = Array.isArray(item.imagesFull) ? item.imagesFull[index] : null;
+      const baseUrl = await resolveImageAsync(isV1 && saved.base ? saved.base : (fullRef || item.images[index]));
+      if (!baseUrl) throw new Error('画像を読み込めませんでした');
+      const base = await loadImageEl(baseUrl);
+      const strokesUrl = isV1 && saved.strokes ? await resolveImageAsync(saved.strokes) : '';
+      const strokes = strokesUrl ? await loadImageEl(strokesUrl) : null;
+      const objects = isV1 && Array.isArray(saved.objects) ? clone(saved.objects).filter((o) => o && typeof o === 'object') : [];
+      normalizeObjColors(objects);
+      return { base, strokes, objects, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
+    }
+    // outline の画像の情報（大きさと図形）。canvas を使えない時は何も付けない
+    async function imageMetaFor(checklists) {
+      const meta = new Map();
+      if (!canvas2d(1, 1)) return meta;
+      for (const c of checklists) {
+        for (const s of c.sections || []) {
+          for (const it of s.items || []) {
+            const imgs = Array.isArray(it.images) ? it.images : [];
+            for (let i = 0; i < imgs.length; i++) {
+              try {
+                const src = await loadEditSource(it, i);
+                const k = aiImageScale(src.W, src.H);
+                meta.set(it.id + '#' + i, { width: src.W, height: src.H, shapes: src.objects.map((o) => objToAiShape(o, src.W, src.H, k)) });
+              } catch (_) { /* 読めない画像は大きさを付けない */ }
+            }
+          }
+        }
+      }
+      return meta;
+    }
+    const canvasBlank = (cv) => {
+      const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return false;
+      return true;
+    };
+    // 1 枚の画像に editImage を行い、画像編集画面の［保存］と同じ形で保存する。戻り値 { thumb, full, edit }
+    async function renderAiImageEdit(item, index, edit) {
+      if (!canvas2d(1, 1)) throw new Error('この画面では画像を編集できません');
+      const src = await loadEditSource(item, index);
+      let W = src.W, H = src.H;
+      const k = aiImageScale(W, H);
+      const layer = (w, h) => { const c = canvas2d(w, h); return c; };
+      let base = layer(W, H), strokes = layer(W, H);
+      base.ctx.drawImage(src.base, 0, 0);
+      if (src.strokes && !edit.clear) strokes.ctx.drawImage(src.strokes, 0, 0, W, H);
+      let objects = edit.clear ? [] : src.objects;
+      objects = objects.filter((o) => !edit.remove.includes(o.id));
+      for (const u of edit.update) {
+        const o = objects.find((x) => x.id === u.id);
+        if (o) applyAiShapeFields(o, u, W, H, k);
+      }
+      for (const a of edit.add) objects.push(aiShapeToObj(a, W, H, k));
+      const block = Math.max(1, Math.round(Math.max(8 * k, prevToCanvasPx(2, k) * 2)));
+      for (const m of edit.mosaic) mosaicRegion(base.ctx, m.x / 100 * W, m.y / 100 * H, m.w / 100 * W, m.h / 100 * H, block, W, H);
+      if (edit.crop) {
+        const rx = Math.round(edit.crop.x / 100 * W), ry = Math.round(edit.crop.y / 100 * H);
+        const rw = Math.max(4, Math.min(W - rx, Math.round(edit.crop.w / 100 * W))), rh = Math.max(4, Math.min(H - ry, Math.round(edit.crop.h / 100 * H)));
+        const nb = layer(rw, rh), ns = layer(rw, rh);
+        nb.ctx.drawImage(base.cv, rx, ry, rw, rh, 0, 0, rw, rh);
+        ns.ctx.drawImage(strokes.cv, rx, ry, rw, rh, 0, 0, rw, rh);
+        base = nb; strokes = ns; W = rw; H = rh;
+        objects.forEach((o) => translateObj(o, o, -rx, -ry)); // 画像編集画面のトリミングと同じ（範囲の外の図形も消さない）
+      }
+      const out = layer(W, H);
+      out.ctx.drawImage(base.cv, 0, 0);
+      out.ctx.drawImage(strokes.cv, 0, 0);
+      const R = makeObjRenderer(() => out.ctx);
+      objects.forEach((o) => R.drawObject(out.ctx, o));
+      const quality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
+      const composite = out.cv.toDataURL('image/jpeg', quality);
+      const strokesBlank = canvasBlank(strokes.cv);
+      objects.forEach((o) => delete o.hidden);
+      const rec = {
+        v: 1,
+        base: (strokesBlank && !objects.length) ? '' : base.cv.toDataURL('image/jpeg', quality),
+        strokes: strokesBlank ? '' : strokes.cv.toDataURL('image/png'),
+        objects: clone(objects),
+      };
+      if (rec.base) rec.base = await storeImage(rec.base);
+      if (rec.strokes) rec.strokes = await storeImage(rec.strokes);
+      let thumb, full;
+      if (fileImages()) {
+        full = await storeImage(composite);
+        thumb = await storeImage(await compressImage(composite));
+      } else {
+        thumb = await storeImage(composite);
+        full = null;
+      }
+      return { thumb, full, edit: rec };
+    }
+    const aiUndo = new Map(); // ［元に戻す］の記録: 番号 → { before（変更前の checklists）, after（変更後の JSON）}
+    let aiUndoSeq = 0;
+    // pdf.js（vendor/pdfjs/。デスクトップ版の MCP の get_page_image で使う）を、初めて使う時に読み込む
+    let pdfJsLoading = null;
+    function loadPdfJs() {
+      if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+      if (pdfJsLoading) return pdfJsLoading;
+      pdfJsLoading = new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'vendor/pdfjs/pdf.min.js';
+        sc.onload = () => {
+          const lib = window.pdfjsLib;
+          if (!lib) { reject(new Error('pdf.js を読み込めませんでした。')); return; }
+          lib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
+          resolve(lib);
+        };
+        sc.onerror = () => reject(new Error('pdf.js を読み込めませんでした。'));
+        document.head.appendChild(sc);
+      }).catch((e) => { pdfJsLoading = null; throw e; });
+      return pdfJsLoading;
+    }
+    // 印刷の設定の値を確かめる（set_print_settings。仕様 4.2）。誤りは例外
+    function checkPrintPatch(p) {
+      const pdf = {};
+      const grid = {};
+      if (p.paper != null) {
+        if (!PDF_PAPER_MM[p.paper]) throw new Error(`用紙「${p.paper}」はありません（${Object.keys(PDF_PAPER_MM).join('・')}）。`);
+        pdf.paper = p.paper;
+      }
+      if (p.orient != null) {
+        if (p.orient !== 'portrait' && p.orient !== 'landscape') throw new Error('orient は portrait（縦）か landscape（横）で指定してください。');
+        pdf.orient = p.orient;
+      }
+      if (p.scale != null) {
+        const n = Number(p.scale);
+        if (!Number.isInteger(n) || n < 30 || n > 200) throw new Error('scale（倍率）は 30〜200 の整数で指定してください。');
+        pdf.scale = n;
+      }
+      for (const [k, max, name] of [['rows', 6, '縦の段数'], ['cols', 4, '横の列数']]) {
+        if (!(k in p) || p[k] === undefined) continue;
+        if (p[k] === null || p[k] === '') { grid[k] = ''; continue; }
+        const n = Number(p[k]);
+        if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${k}（${name}）は 1〜${max} の整数か、自動にする時は null で指定してください。`);
+        grid[k] = n;
+      }
+      return { pdf, grid };
+    }
+    const aiBridge = {
+      // 手順書の一覧
+      list() {
+        return store.state.checklists.map((c) => ({
+          id: c.id, title: c.title, type: c.type,
+          sections: (c.sections || []).length,
+          steps: (c.sections || []).reduce((a, s) => a + (s.items || []).length, 0),
+          images: (c.sections || []).reduce((a, s) => a + (s.items || []).reduce((b, it) => b + (Array.isArray(it.images) ? it.images.length : 0), 0), 0),
+          updatedAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : '',
+        }));
+      },
+      // 手順書 1 冊の outline（仕様 3.1）
+      async get(checklistId) {
+        const c = checklistOrThrow(checklistId);
+        const meta = await imageMetaFor([c]);
+        return requireOps().outline(c, { imageInfo: (it, i) => meta.get(it.id + '#' + i) });
+      },
+      // 複数の手順書の outline（checklistIds を省略すると全部）
+      async getMany(checklistIds) {
+        const ids = Array.isArray(checklistIds) ? new Set(checklistIds) : null;
+        const meta = await imageMetaFor(store.state.checklists.filter((c) => !ids || ids.has(c.id)));
+        return requireOps().outlineState(store.state, { checklistIds, imageInfo: (it, i) => meta.get(it.id + '#' + i) });
+      },
+      // 重複の候補（仕様 3.4）。checklistIds を省略すると全部
+      async duplicates(checklistIds) {
+        const ops = requireOps();
+        const ids = Array.isArray(checklistIds) ? new Set(checklistIds) : null;
+        const list = store.state.checklists.filter((c) => !ids || ids.has(c.id));
+        const entries = [];
+        for (const c of list) {
+          for (const s of c.sections || []) {
+            for (const it of s.items || []) {
+              const imgs = Array.isArray(it.images) ? it.images : [];
+              for (let i = 0; i < imgs.length; i++) {
+                entries.push({ id: it.id + '#' + i, stepId: it.id, key: imgs[i], hash: await imageDHash(imgs[i]) });
+              }
+            }
+          }
+        }
+        const texts = [];
+        for (const c of list) texts.push(...ops.findDuplicateTexts(c).map((p) => Object.assign({ checklistId: c.id }, p)));
+        return { images: ops.findDuplicateImages(entries), texts, hashedImages: entries.filter((e) => e.hash).length, totalImages: entries.length };
+      },
+      // 画像 1 枚（長辺 maxEdge に縮める）。戻り値 { mimeType, data（base64）, width, height }
+      async image(imageId, maxEdge = 1024) {
+        const f = findImageById(imageId);
+        if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
+        const url = await resolveImageAsync(f.full || f.src);
+        if (!url) throw new Error('画像を読み込めませんでした。');
+        const r = await shrinkImageDataUrl(url, maxEdge);
+        const m = /^data:([^;]+);base64,(.*)$/.exec(r.url);
+        if (!m) throw new Error('画像の形式が正しくありません。');
+        return { mimeType: m[1], data: m[2], width: r.width, height: r.height };
+      },
+      // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId, updatedAt }
+      // expect: 更新の印（仕様 3.7）。attachments: addImage の attachment の番号（1 から）に対応する画像（Blob か data URL）の並び
+      async apply(operations, { checklistId = null, expect = null, attachments = null } = {}) {
+        const ops = requireOps();
+        blurActiveField(); // 入力中の欄を先に確定する（仕様 4.2）
+        const stale = ops.checkExpect(store.state, expect);
+        if (stale) throw new Error(stale);
+        const before = clone(store.state.checklists);
+        const beforeJson = JSON.stringify(store.state.checklists);
+        const r = ops.applyOperations(store.state, operations, {
+          sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
+        });
+        // 画像の編集（editImage）は、ここで絵を描いて保存する（仕様 3.5）。描けなかった画像は受け付けなかった操作にする
+        for (const e of r.imageEdits || []) {
+          const c = M.findChecklist(r.state, e.checklistId);
+          const sec = c && c.sections.find((x) => x.id === e.sectionId);
+          const it = sec && sec.items.find((x) => x.id === e.stepId);
+          try {
+            if (!it) throw new Error('手順が見つかりません');
+            const out = await renderAiImageEdit(it, e.index, e.edit);
+            M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
+          } catch (err) {
+            r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
+            const at = r.changes.findIndex((x) => x.kind === 'editImage' && x.imageId === e.imageId);
+            if (at >= 0) r.changes.splice(at, 1);
+          }
+        }
+        // 画像の追加（addImage。仕様 3.6）。画面で貼った時と同じく、縮小した画像と原寸の画像を保存して、仮の画像と入れ替える。
+        // 保存できなかった画像は、仮の画像を外して受け付けなかった操作にする（後ろから処理し、同じ手順の前の画像の位置がずれないようにする）
+        const failedAdds = [];
+        for (const a of (r.imageAdds || []).slice().reverse()) {
+          const c = M.findChecklist(r.state, a.checklistId);
+          try {
+            let url = a.data;
+            if (!url) {
+              const src = Array.isArray(attachments) ? attachments[a.attachment - 1] : null;
+              if (!src) throw new Error(`添付した画像 ${a.attachment} がありません`);
+              url = typeof src === 'string' ? src : await blobToDataUrl(src);
+            }
+            if (!/^data:image\//.test(url)) throw new Error('画像ではありません');
+            const pair = await storeImagePair(url);
+            M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, null, pair.full);
+          } catch (err) {
+            if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
+            failedAdds.push(a);
+            r.rejected.push(`画像を追加できませんでした: ${err.message || err}`);
+            const at = r.changes.findIndex((x) => x.kind === 'addImage' && x.imageId === a.imageId);
+            if (at >= 0) r.changes.splice(at, 1);
+          }
+        }
+        // 変更の一覧の imageId は、仮の ID（new#1 …）から追加した後の ID（手順の ID#位置）に直す。次の呼び出しで、読み直さずに指せるように
+        for (const ch of r.changes) {
+          if (ch.kind !== 'addImage') continue;
+          const a = (r.imageAdds || []).find((x) => x.imageId === ch.imageId && x.stepId === ch.stepId);
+          if (!a) continue;
+          const shift = failedAdds.filter((f) => f.stepId === a.stepId && f.index < a.index).length;
+          ch.imageId = `${a.stepId}#${a.index - shift}`;
+        }
+        const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
+        if (r.changes.length && slow && JSON.stringify(store.state.checklists) !== beforeJson) {
+          throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
+        }
+        let undoId = null;
+        const updatedAt = {};
+        if (r.changes.length) {
+          store.commit((s) => { s.checklists = r.state.checklists; });
+          undoId = ++aiUndoSeq;
+          aiUndo.set(undoId, { before, after: JSON.stringify(store.state.checklists) });
+          for (const id of r.touched || []) {
+            const c = M.findChecklist(store.state, id);
+            if (c) updatedAt[id] = ops.stampOf(c);
+          }
+        }
+        return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId, updatedAt };
+      },
+      // ［元に戻す］。Claude の変更の後に手順書が変わっていたら戻さない（仕様 5.3）
+      undo(undoId) {
+        const u = aiUndo.get(undoId);
+        if (!u) return { ok: false, reason: '元に戻す記録がありません。' };
+        if (JSON.stringify(store.state.checklists) !== u.after) {
+          return { ok: false, reason: 'Claude の変更の後に手順書が変更されたため、元に戻せません。Ctrl+Z で 1 つずつ戻してください。' };
+        }
+        blurActiveField();
+        store.commit((s) => { s.checklists = clone(u.before); });
+        aiUndo.delete(undoId);
+        return { ok: true };
+      },
+      // 出力の中身を作る（仕様 4.2 export_checklist）。pdf はここでは作らない（exportFile が印刷ビューを使う）
+      async exportPayload(checklistId, format) {
+        const src = checklistOrThrow(checklistId);
+        const title = sanitizeFilename(src.title || 'checklist');
+        const c = await materializeChecklist(src);
+        switch (format) {
+          case 'json':
+            return { title, text: JSON.stringify({ checklists: [c], settings: clone(store.state.settings || { theme: 'auto' }) }, null, 2) };
+          case 'html':
+            return { title, text: buildStandaloneHtml(c) };
+          case 'csv':
+            return { title, text: buildCsvText(c) };
+          case 'docx': {
+            const opts = {};
+            if (c.type === MODES.TEMPLATE && c.coverPage && c.coverPage.enabled) opts.coverImage = await rasterizeCoverToPng(c.coverPage, c.title);
+            const { html, meta } = buildStaticHtmlForDocx(c, opts);
+            return { title, html, meta };
+          }
+          case 'xlsx': {
+            const data = buildXlsxSheetData(c);
+            await measureXlsxImages(data.rows);
+            return { title, data };
+          }
+          default:
+            throw new Error(`形式「${format}」には対応していません（json・html・docx・xlsx・csv・pdf）。`);
+        }
+      },
+      // MCP の export_checklist（デスクトップ版だけ）。main に書き出させ、保存先を返す
+      async exportFile(checklistId, format, path) {
+        if (!window.aiBridgeAPI || !window.aiBridgeAPI.writeExport) throw new Error('この画面ではファイルに出力できません。');
+        if (format === 'pdf') {
+          const c = await materializeChecklist(checklistOrThrow(checklistId));
+          try {
+            applyPrintPageStyle();
+            const root = await fillPrintRoot(c);
+            await waitForPrintImages(root);
+            return await window.aiBridgeAPI.writeExport({ format, title: sanitizeFilename(c.title || 'checklist'), path });
+          } finally {
+            clearPrintRoot();
+          }
+        }
+        const payload = await aiBridge.exportPayload(checklistId, format);
+        return window.aiBridgeAPI.writeExport(Object.assign({ format, path }, payload));
+      },
+      // ファイルの中身（JSON・HTML）を取り込む。同じ ID は更新、ない ID は追加（仕様 4.2 import_checklist）
+      async importText(name, text) {
+        const isHtml = /\.html?$/i.test(name || '') || /id=["']clm-data["']/.test(text);
+        let list;
+        if (isHtml) list = [parseChecklistFromHtml(text)];
+        else {
+          const data = JSON.parse(text);
+          if (!data || !Array.isArray(data.checklists)) throw new Error('JSON に checklists 配列が見つかりません');
+          list = data.checklists.filter((x) => x && typeof x === 'object');
+        }
+        for (const cl of list) await absorbChecklistImages(cl);
+        blurActiveField();
+        let res = { added: 0, updated: 0 };
+        store.commit((s) => { res = M.mergeChecklistsInto(s, { checklists: list }); });
+        return Object.assign(res, { checklists: list.map((c) => ({ id: c.id, title: c.title })) });
+      },
+      // 画面で手順書を開く
+      open(checklistId) {
+        checklistOrThrow(checklistId);
+        goEditor(checklistId);
+        return { ok: true };
+      },
+      // 印刷の設定（MCP の set_print_settings。仕様 4.2）。印刷プレビューで変えた時と同じく、元に戻すの履歴には積まない
+      printSettings(patch) {
+        const { pdf, grid } = checkPrintPatch(patch && typeof patch === 'object' ? patch : {});
+        if (Object.keys(pdf).length) setPdfOutSettings(pdf);
+        if (Object.keys(grid).length) setPrintGrid(grid);
+        const o = pdfOutSettings();
+        const g = printGridSettings();
+        return { paper: o.paper, orient: o.orient, scale: o.scale, rows: g.rows === '' ? null : g.rows, cols: g.cols === '' ? null : g.cols };
+      },
+      // 印刷・PDF と同じページの画像（MCP の get_page_image。仕様 4.2）。デスクトップ版だけ
+      async pageImages(checklistId, pages, maxEdge) {
+        if (!window.aiBridgeAPI || !window.aiBridgeAPI.printPdf) throw new Error('この画面ではページの画像を作れません。');
+        const list = pages == null ? [1] : pages;
+        if (!Array.isArray(list) || !list.length || list.length > 3 || !list.every((n) => Number.isInteger(n) && n >= 1)) {
+          throw new Error('pages は、ページの番号（1 以上の整数）を 1〜3 個並べて指定してください。');
+        }
+        const edge = Math.max(256, Math.min(2048, Math.round(Number(maxEdge) || 1568)));
+        const c = await materializeChecklist(checklistOrThrow(checklistId));
+        let bytes;
+        try {
+          applyPrintPageStyle();
+          const root = await fillPrintRoot(c);
+          await waitForPrintImages(root);
+          const r = await window.aiBridgeAPI.printPdf();
+          if (!r || !r.ok) throw new Error(`ページを組めませんでした: ${(r && r.error) || '不明な誤り'}`);
+          bytes = r.data;
+        } finally {
+          clearPrintRoot();
+        }
+        const lib = await loadPdfJs();
+        const pdf = await lib.getDocument({ data: bytes, isEvalSupported: false }).promise;
+        try {
+          const total = pdf.numPages;
+          const out = [];
+          for (const n of list) {
+            if (n > total) continue;
+            const page = await pdf.getPage(n);
+            const v1 = page.getViewport({ scale: 1 });
+            const vp = page.getViewport({ scale: edge / Math.max(v1.width, v1.height) });
+            const cv = document.createElement('canvas');
+            cv.width = Math.round(vp.width);
+            cv.height = Math.round(vp.height);
+            const ctx = cv.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, cv.width, cv.height);
+            await page.render({ canvasContext: ctx, viewport: vp }).promise;
+            out.push({ page: n, mimeType: 'image/png', data: cv.toDataURL('image/png').split(',')[1], width: cv.width, height: cv.height });
+          }
+          return { total, pages: out, missing: list.filter((n) => n > total) };
+        } finally {
+          pdf.destroy();
+        }
+      },
+      currentChecklistId: () => { const c = currentChecklist(); return c ? c.id : null; },
+      selectedStepIds: () => [...thumbSel],
+    };
+    // MCP のツール（mcp-server.js のツール名）→ aiBridge
+    async function handleAiTool(tool, args = {}) {
+      switch (tool) {
+        case 'list_checklists': return { checklists: aiBridge.list(), current: aiBridge.currentChecklistId() };
+        case 'get_checklist': return aiBridge.get(args.checklistId);
+        case 'get_image': return aiBridge.image(args.imageId, args.maxEdge || 1024);
+        case 'find_duplicates': return aiBridge.duplicates(args.checklistId ? [args.checklistId] : undefined);
+        case 'edit_checklist': {
+          if (!Array.isArray(args.operations)) throw new Error('operations（操作の配列）を指定してください。');
+          if (args.checklistId) checklistOrThrow(args.checklistId);
+          const r = await aiBridge.apply(args.operations, { checklistId: args.checklistId || null, expect: args.expect || null });
+          delete r.undoId;
+          return r;
+        }
+        case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
+        case 'import_checklist': return aiBridge.importText(args.name, args.text);
+        case 'open_checklist': return aiBridge.open(args.checklistId);
+        case 'set_print_settings': return aiBridge.printSettings(args);
+        case 'get_page_image': return aiBridge.pageImages(args.checklistId, args.pages, args.maxEdge);
+        default: throw new Error(`ツール「${tool}」はありません。`);
+      }
+    }
+    if (window.aiBridgeAPI && window.aiBridgeAPI.onRequest) {
+      window.aiBridgeAPI.onRequest(async (req) => {
+        try {
+          const result = await handleAiTool(req.tool, req.args || {});
+          window.aiBridgeAPI.respond({ id: req.id, ok: true, result });
+        } catch (e) {
+          window.aiBridgeAPI.respond({ id: req.id, ok: false, error: String((e && e.message) || e) });
+        }
+      });
+    }
+    // Artifact 版の［Claudeに指示する］（artifact/src/claude-panel.js）が使う窓口
+    window.__clmApp = {
+      aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
+      currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
+    };
+    document.dispatchEvent(new CustomEvent('clm:ready'));
+
     // ---- テスト専用フック ----
     // test/harness.js が起動前に window.__test__ = {} を用意したときだけ、
     // 内部 API を書き込む。本番・ブラウザでは __test__ が未定義のため何もしない。
     if (window.__test__) {
       Object.assign(window.__test__, {
         M, store, Store, LocalStorageAdapter, MemoryAdapter, FileAdapter,
+        // AI 連携の窓口（v1.1.0。docs/spec-claude-edition-mcp.md）
+        aiBridge, handleAiTool, imageDHash,
         encodeShareLink, readShareFromHash, buildStandaloneHtml, parseChecklistFromHtml,
         materializeState, materializeChecklist, absorbChecklistImages, resolveImageSync, storeImage,
         // 原寸2段構成（3-B）
