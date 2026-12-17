@@ -19,6 +19,8 @@ const http = require('http');
 const SERVER_NAME = 'checklistmaker';
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
+const MAX_ADD_IMAGE_BYTES = 20 * 1024 * 1024; // addImage の画像 1 つ（仕様 3.6）
+const MAX_ADD_IMAGES_TOTAL = 100 * 1024 * 1024; // 1 回の edit_checklist で追加する画像の合計（アプリへの要求の上限に収めるため）
 let VERSION = '1.1.0';
 try { VERSION = require('./package.json').version || VERSION; } catch (_) { /* asar の外に置いた時など */ }
 
@@ -27,9 +29,13 @@ const INSTRUCTIONS = [
   '進め方: list_checklists で手順書の ID を調べる → get_checklist で中身（フェーズ・手順・画像の ID）を読む →',
   'edit_checklist で変更案（operations）を適用する。手順書の作成・削除・複製、表紙、改訂履歴、フェーズ、手順、画像の削除・移動も edit_checklist で行う。',
   '変更はアプリの画面にすぐ反映され、利用者は Ctrl+Z で 1 回分として戻せる。',
+  'list_checklists と get_checklist が返す updatedAt（更新の印）を、edit_checklist の expect に { 手順書の ID: updatedAt } で書く。読んだ後に利用者が手順書を直していた時は変更が断られるので、get_checklist で読み直してからやり直す。edit_checklist は変更した手順書の新しい updatedAt を返すので、続けて変更する時はそれを expect に書く。',
   '議事メモなどの資料を説明文に反映する時は、資料を読んでから、該当する手順の body（説明文。HTML）を updateStep で書き直す。',
   '重複した画像・説明は find_duplicates で候補を調べ、必要なら get_image で画像を見て、removeImage・mergeSteps で整理する。',
   '画像に矢印・四角・文字などを描く、モザイクをかける、トリミングする時は、get_image で画像を見てから editImage を使う（位置は画像の幅・高さを 100 とした割合）。',
+  '画像ファイルを手順に追加する時は、edit_checklist の addImage に、Claude Code の作業フォルダの中にある画像ファイルの場所（path）を書く。',
+  '印刷・PDF の仕上がりは get_page_image でページの画像を見て確かめる。用紙・向き・倍率・手順の配置（縦の段数・横の列数）は set_print_settings で変える。',
+  'チェックを外す（作業をリセット）は resetChecks、チェックの付いた手順の削除は clearCompleted。',
   'ファイルにする時は export_checklist（json・html・docx・xlsx・csv・pdf）。',
 ].join('\n');
 
@@ -38,7 +44,8 @@ const OP_SCHEMA = {
   description: '操作 1 件。op の値ごとの引数は edit_checklist の説明を参照。',
   properties: { op: { type: 'string', enum: [
     'updateStep', 'addStep', 'deleteStep', 'moveStep', 'mergeSteps',
-    'removeImage', 'moveImage', 'copyImage', 'editImage',
+    'removeImage', 'moveImage', 'copyImage', 'editImage', 'addImage',
+    'resetChecks', 'clearCompleted',
     'addSection', 'renameSection', 'moveSection', 'deleteSection',
     'createChecklist', 'duplicateChecklist', 'deleteChecklist', 'updateChecklist',
     'updateCover', 'addRevision', 'updateRevision', 'removeRevision',
@@ -52,6 +59,7 @@ const EDIT_DESCRIPTION = [
   'ID は get_checklist の ID をそのまま使います。checklistId を省略した手順書の操作は、引数 checklistId の手順書に適用します。',
   '新しく作る手順書・フェーズ・手順に ref を付けると、同じ呼び出しの後の操作で ID の代わりに ref を書けます。',
   '受け付けなかった操作は rejected に理由が返り、ほかの操作は適用されます。',
+  'expect に { 手順書の ID: get_checklist の updatedAt } を書くと、読んだ後に手順書が変わっていた時は何も変えずに断ります。返事の updatedAt が変更後の新しい印です。',
   '',
   '手順: updateStep{stepId,text?,note?,time?,body?,done?} / addStep{sectionId,afterStepId?,text,note?,time?,body?,ref?} / deleteStep{stepId} /',
   '  moveStep{stepId,sectionId,afterStepId?} / mergeSteps{stepId,intoStepId}（画像だけを移し stepId を削除。文章は updateStep で整える）',
@@ -63,6 +71,9 @@ const EDIT_DESCRIPTION = [
   '  共通: color・fill・textColor（"#RRGGBB" か "none"）、width（線の太さ 1〜40）、opacity（透過率 0〜90）、rotation（0〜359。矢印・直線以外）、bold。',
   '  既定は赤（#ff3b30）・太さ 2・塗りなし・文字 14（吹き出しは白地）。1 つの editImage の中は clear→remove→update→add→mosaic→crop の順で、位置はどれも編集前の画像での位置。',
   '  同じ画像の editImage は 1 つにまとめる。mosaic は元に戻せないので、隠すよう頼まれた所だけにかける。',
+  '画像の追加: addImage{stepId,path,index?}（path は Claude Code の作業フォルダの中の画像ファイル。PNG・JPEG・GIF・WebP・BMP、20MB まで、1 回 20 枚まで）',
+  '  ［Claudeに指示する］から送られた時は、path の代わりに attachment（添付した画像の番号）。追加した画像は同じ呼び出しの後の操作で new#1・new#2 … の ID で指せる（editImage は次の呼び出しで）。',
+  '作業: resetChecks{checklistId?}（すべてのチェックを外す） / clearCompleted{checklistId?}（チェックの付いた手順を削除）',
   'フェーズ: addSection{checklistId?,title,afterSectionId?,ref?} / renameSection{sectionId,title} / moveSection{sectionId,afterSectionId?} / deleteSection{sectionId}（空のフェーズだけ）',
   '手順書: createChecklist{title,type?(template|todo),sections:[{title,steps:[{text,note?,time?,body?}]}],cover?,ref?} / duplicateChecklist{checklistId,title?} /',
   '  deleteChecklist{checklistId} / updateChecklist{checklistId?,title}',
@@ -71,7 +82,7 @@ const EDIT_DESCRIPTION = [
   '改訂履歴: addRevision{checklistId?,version,date,author,note} / updateRevision{checklistId?,revisionId,...} / removeRevision{checklistId?,revisionId}',
   '',
   '書き方: text は 1 行（500 字まで）。body は HTML で、使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ（20000 字まで）。',
-  'note はプレーンテキスト（2000 字まで）。time は分（0〜999 の整数の文字）。新しい画像は作れません（今ある画像の編集は editImage）。',
+  'note はプレーンテキスト（2000 字まで）。time は分（0〜999 の整数の文字）。画像を絵として描いて作ることはできません（画像ファイルの追加は addImage、今ある画像の編集は editImage）。',
 ].join('\n');
 
 const TOOLS = [
@@ -108,6 +119,7 @@ const TOOLS = [
         checklistId: { type: 'string', description: '既定の手順書（手順書を指す操作で checklistId を省略した時の対象）' },
         operations: { type: 'array', items: OP_SCHEMA, maxItems: 300 },
         summary: { type: 'string', description: '変更の要約（任意）' },
+        expect: { type: 'object', additionalProperties: { type: 'string' }, description: '更新の印 { 手順書の ID: list_checklists・get_checklist・前回の edit_checklist の updatedAt }。違う時は何も変えずに断る' },
       },
       required: ['operations'],
       additionalProperties: false,
@@ -137,6 +149,47 @@ const TOOLS = [
     name: 'open_checklist',
     description: 'CheckListMaker の画面で、手順書の編集画面を開きます（利用者に変更箇所を見せる時に使います）。',
     inputSchema: { type: 'object', properties: { checklistId: { type: 'string' } }, required: ['checklistId'], additionalProperties: false },
+  },
+  {
+    name: 'get_page_image',
+    description: '印刷・PDF と同じ組み方でページを作り、指定したページを画像で返します（仕上がりを目で確かめるため）。全体のページ数も返します。用紙・向き・倍率・手順の配置は set_print_settings の設定に従います。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        checklistId: { type: 'string' },
+        pages: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 1, maxItems: 3, description: 'ページの番号（1 から。省略時は [1]）' },
+        maxEdge: { type: 'integer', minimum: 256, maximum: 2048, description: '画像の長辺（px。既定 1568）' },
+      },
+      required: ['checklistId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'set_print_settings',
+    description: '印刷・PDF の用紙・向き・倍率・手順の配置を変え、今の設定を返します（印刷プレビューで変えた時と同じ。元に戻すの履歴には積みません）。引数を書かない時は今の設定を返すだけです。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paper: { type: 'string', enum: ['A4', 'A3', 'B4', 'B5', 'Letter'] },
+        orient: { type: 'string', enum: ['portrait', 'landscape'], description: 'portrait（縦）・landscape（横）' },
+        scale: { type: 'integer', minimum: 30, maximum: 200, description: '倍率（%）' },
+        rows: { type: ['integer', 'null'], minimum: 1, maximum: 6, description: '1 ページの縦の段数。null で自動' },
+        cols: { type: ['integer', 'null'], minimum: 1, maximum: 4, description: '1 ページの横の列数。null で自動' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_attachment',
+    description: 'CheckListMaker の［Claudeに指示する］で利用者が添付した画像を返します。number は依頼文の「添付した画像の番号」です。［Claudeに指示する］から送られた時だけ使えます。',
+    inputSchema: {
+      type: 'object',
+      properties: { number: { type: 'integer', minimum: 1 }, maxEdge: { type: 'integer', minimum: 64, maximum: 2048 } },
+      required: ['number'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
   },
 ];
 
@@ -179,11 +232,71 @@ function callApp(ep, tool, args) {
   });
 }
 
+// ---- 画像ファイルの場所（仕様 4.3） ----------------------------------------------
+const real = (p) => (fs.realpathSync.native || fs.realpathSync)(p);
+const sameCase = (p, platform) => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
+function isInside(child, parent, platform = process.platform) {
+  const rel = path.relative(sameCase(parent, platform), sameCase(child, platform));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+// 作業フォルダ（process.cwd()）を確かめる。使えない時は { error }
+function workFolder({ cwd = process.cwd(), home = os.homedir(), dataDir = userDataDir(), platform = process.platform } = {}) {
+  let dir;
+  try { dir = real(cwd); } catch (_) { dir = path.resolve(cwd); }
+  const r = (p) => { try { return real(p); } catch (_) { return path.resolve(p); } };
+  const same = (a, b) => sameCase(a, platform) === sameCase(b, platform);
+  const data = r(dataDir);
+  if (path.parse(dir).root === dir || same(dir, r(home)) || same(dir, data) || isInside(dir, data, platform)) {
+    return { dir, error: `画像ファイルを受け取れるのは、Claude Code の作業フォルダの中だけです。今の作業フォルダ（${dir}）は、ドライブのいちばん上・ホームフォルダ・CheckListMaker のデータのフォルダのどれかのため、使えません。` };
+  }
+  return { dir };
+}
+function sniffImage(buf) {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf.toString('latin1', 1, 4) === 'PNG') return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 6 && buf.toString('latin1', 0, 4) === 'GIF8') return 'image/gif';
+  if (buf.length >= 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  if (buf.length >= 2 && buf.toString('latin1', 0, 2) === 'BM') return 'image/bmp';
+  return null;
+}
+// addImage の path を、画像の中身（data URL）にする。作業フォルダの外のファイルは読まない
+function readImageForAdd(p, opts = {}) {
+  const w = workFolder(opts);
+  if (w.error) throw new Error(w.error);
+  const outside = `画像ファイルを受け取れるのは、Claude Code の作業フォルダ（${w.dir}）の中だけです。`;
+  const given = String(p || '');
+  if (!given) throw new Error('path（画像ファイルの場所）を指定してください。');
+  let file;
+  try { file = real(path.resolve(w.dir, given)); } catch (_) { throw new Error(`画像ファイル「${given}」が見つかりません。`); }
+  if (!isInside(file, w.dir, opts.platform)) throw new Error(outside);
+  const st = fs.statSync(file);
+  if (!st.isFile()) throw new Error(`「${given}」はファイルではありません。`);
+  if (st.size > MAX_ADD_IMAGE_BYTES) throw new Error(`画像ファイル「${given}」が大きすぎます（20MB まで）。`);
+  const buf = fs.readFileSync(file);
+  const mime = sniffImage(buf);
+  if (!mime) throw new Error(`「${given}」は、PNG・JPEG・GIF・WebP・BMP の画像ではありません。`);
+  return { data: `data:${mime};base64,${buf.toString('base64')}`, bytes: buf.length };
+}
+// edit_checklist の operations の addImage の path を data に置き換える（元の配列は変えない）
+function resolveImagePaths(operations, opts = {}) {
+  if (!Array.isArray(operations)) return operations;
+  let total = 0;
+  return operations.map((op) => {
+    if (!op || typeof op !== 'object' || op.op !== 'addImage' || op.path == null || op.path === '') return op;
+    const r = readImageForAdd(op.path, opts);
+    total += r.bytes;
+    if (total > MAX_ADD_IMAGES_TOTAL) throw new Error('1 回の edit_checklist で追加する画像は、合わせて 100MB までです。何回かに分けてください。');
+    const out = Object.assign({}, op, { data: r.data });
+    delete out.path;
+    return out;
+  });
+}
+
 // ---- ツールの実行 -------------------------------------------------------------
 function textResult(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 1) }] };
 }
-async function runTool(name, args, { dir = userDataDir(), call = callApp } = {}) {
+async function runTool(name, args, { dir = userDataDir(), call = callApp, cwd = process.cwd(), home = os.homedir(), platform = process.platform } = {}) {
   if (!TOOLS.some((t) => t.name === name)) throw new Error(`ツール「${name}」はありません。`);
   const a = args && typeof args === 'object' ? args : {};
   const ep = readEndpoint(dir);
@@ -196,7 +309,26 @@ async function runTool(name, args, { dir = userDataDir(), call = callApp } = {})
     const text = fs.readFileSync(p, 'utf8');
     return textResult(await call(ep, name, { name: path.basename(p), text }));
   }
+  if (name === 'edit_checklist') {
+    const operations = resolveImagePaths(a.operations, { cwd, home, dataDir: dir, platform });
+    return textResult(await call(ep, name, Object.assign({}, a, { operations })));
+  }
   const result = await call(ep, name, a);
+  if (name === 'get_page_image') {
+    const content = [];
+    for (const pg of result.pages || []) {
+      content.push({ type: 'image', data: pg.data, mimeType: pg.mimeType });
+      content.push({ type: 'text', text: `${pg.page} ページ目（全 ${result.total} ページ。${pg.width}×${pg.height} px）` });
+    }
+    if ((result.missing || []).length) content.push({ type: 'text', text: `${result.missing.join('・')} ページ目はありません（全 ${result.total} ページ）。` });
+    return { content };
+  }
+  if (name === 'get_attachment') {
+    return { content: [
+      { type: 'image', data: result.data, mimeType: result.mimeType },
+      { type: 'text', text: `添付した画像 ${a.number}「${result.name}」（元の大きさ ${result.width || '?'}×${result.height || '?'} px）` },
+    ] };
+  }
   if (name === 'get_image') {
     return { content: [
       { type: 'image', data: result.data, mimeType: result.mimeType },
@@ -268,4 +400,7 @@ function serveStdio(input = process.stdin, output = process.stdout, opts = {}) {
 
 if (require.main === module) serveStdio();
 
-module.exports = { TOOLS, INSTRUCTIONS, userDataDir, readEndpoint, callApp, runTool, createHandler, serveStdio, NOT_RUNNING };
+module.exports = {
+  TOOLS, INSTRUCTIONS, userDataDir, readEndpoint, callApp, runTool, createHandler, serveStdio, NOT_RUNNING,
+  workFolder, readImageForAdd, resolveImagePaths, sniffImage, isInside,
+};

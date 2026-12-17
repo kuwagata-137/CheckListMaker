@@ -135,6 +135,14 @@ function initMcpBridge({ app, ipcMain, getWindow, builders }) {
     clearTimeout(p.timer);
     if (r.ok) p.resolve(r.result); else p.reject(new Error(r.error || '失敗しました。'));
   });
+  // get_page_image（仕様 4.2）: 画面が #print-root にページを組んだ状態で、PDF のバイト列を返す（ファイルには書かない）
+  ipcMain.handle('ai:printPdf', async (e) => {
+    try {
+      return { ok: true, data: new Uint8Array(await builders.pdf(e.sender)) };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  });
   ipcMain.handle('ai:writeExport', async (e, payload) => {
     try {
       return await writeExport({ payload, sender: e.sender, documentsDir: app.getPath('documents'), builders });

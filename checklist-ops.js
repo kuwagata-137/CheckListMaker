@@ -7,8 +7,11 @@
 //   outline(checklist, { imageInfo, cover })   Claude に渡す手順書の形（3.1）
 //   outlineState(state, { checklistIds, ... }) 複数の手順書の outline と、そのほかの手順書の題の一覧
 //   applyOperations(state, ops, opts)          変更案（3.2）を state の複製に適用し
-//                                              { state, changes, rejected, created, deleted, touched, imageEdits } を返す
-//                                              imageEdits は画像の編集（editImage。3.5）の一覧。絵を描くのは画面の側
+//                                              { state, changes, rejected, created, deleted, touched, imageEdits, imageAdds } を返す
+//                                              imageEdits は画像の編集（editImage。3.5）、imageAdds は画像の追加（addImage。3.6）の一覧。
+//                                              絵を描くのと画像を保存するのは画面の側
+//   checkExpect(state, expect)                 更新の印（3.7）が今の手順書と違えば、断る理由を返す（同じなら null）
+//   stampOf(checklist)                         手順書の更新の印（updatedAt の ISO 8601）
 //   normalizeImageEdit(op)                     editImage の中身を確かめて { edit } か { error } を返す（3.5）
 //   summaryText(changes)                       「Claude が N 件を変更しました。」
 //   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
@@ -26,8 +29,10 @@
 
   const LIMITS = Object.freeze({
     ops: 300, text: 500, note: 2000, body: 20000, title: 200, time: 999, summary: 600,
-    shapes: 50, shapeText: 300, points: 50, mosaic: 20,
+    shapes: 50, shapeText: 300, points: 50, mosaic: 20, adds: 20,
   });
+  // 追加できる画像の形式（addImage。3.6）。MCP の path は mcp-server.js がこの形の data URL に変える
+  const IMAGE_DATA_RE = /^data:image\/(png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/;
   const STEP_FIELDS = ['text', 'note', 'time', 'body'];
   const FIELD_LABEL = { text: '手順名', note: 'メモ', time: '標準時間', body: '説明文' };
 
@@ -35,6 +40,11 @@
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
   const defaultId = () => 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  // 更新の印（3.7）。手順書の updatedAt を ISO 8601 の日時にしたもの（ない時は空）
+  const stampOf = (c) => {
+    const t = c && Number(c.updatedAt);
+    return t && isFinite(t) ? new Date(t).toISOString() : '';
+  };
 
   // ---- 説明文の文字 ----------------------------------------------------------
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' };
@@ -68,6 +78,7 @@
       id: checklist.id,
       title: str(checklist.title),
       type: checklist.type === 'todo' ? 'todo' : 'template',
+      updatedAt: stampOf(checklist),
     };
     if (o.type === 'template' && opts.cover !== false) o.cover = coverOutline(checklist.coverPage);
     o.sections = (checklist.sections || []).map((s) => ({
@@ -323,6 +334,7 @@
     }
     state.checklists.forEach(track);
 
+    let addCount = 0; // addImage の数（仮の画像の ID new#1 … に使う）
     const refs = new Map(); // 変更案の中で付けた ref → 実際の ID
     const real = (id) => (refs.has(id) ? refs.get(id) : id);
     const findChecklist = (id) => state.checklists.find((c) => c.id === real(id)) || null;
@@ -569,6 +581,7 @@
           const f = findImage(str(op.imageId));
           if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
           const rec = f.list[f.index];
+          if (rec.aiAdd) { reject(i, op, '追加した画像の編集は、追加した後の次の変更で行ってください'); return; }
           if (rec.aiEdit) { reject(i, op, '同じ画像の editImage は、1 つの操作にまとめてください'); return; }
           const objs = rec.edit && rec.edit.v === 1 && Array.isArray(rec.edit.objects) ? rec.edit.objects : [];
           const r = normalizeImageEdit(op, objs.filter(isObj).map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type })));
@@ -577,6 +590,57 @@
           const st = findStep(f.stepId);
           add(st && st.checklist, { kind: 'editImage', stepId: f.stepId, imageId: rec.id,
             label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を編集（${imageEditLabel(r.edit)}）` });
+          return;
+        }
+        case 'addImage': {
+          const to = findStep(op.stepId);
+          if (!to) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
+          if (op.path != null && op.path !== '') {
+            reject(i, op, '画像ファイルの場所（path）は、Claude Code の MCP からだけ使えます。添付した画像は attachment で番号を指定してください');
+            return;
+          }
+          const hasData = op.data != null && op.data !== '';
+          const hasAtt = op.attachment != null && op.attachment !== '';
+          if (hasData === hasAtt) { reject(i, op, 'path か attachment のどちらか一方を指定してください'); return; }
+          if (hasData && (typeof op.data !== 'string' || !IMAGE_DATA_RE.test(op.data))) {
+            reject(i, op, '画像の形式は PNG・JPEG・GIF・WebP・BMP だけです'); return;
+          }
+          if (hasAtt && !(Number.isInteger(op.attachment) && op.attachment >= 1)) {
+            reject(i, op, 'attachment は、添付した画像の番号（1 以上の整数）で指定してください'); return;
+          }
+          if (addCount >= LIMITS.adds) { reject(i, op, `画像の追加は 1 回の変更で ${LIMITS.adds} 枚までです`); return; }
+          addCount += 1;
+          const rec = { id: 'new#' + addCount, src: '', edit: null, full: null, aiAdd: hasData ? { data: op.data } : { attachment: op.attachment } };
+          const dest = recs.get(to.item.id);
+          const idx = Number.isInteger(op.index) ? Math.max(0, Math.min(dest.length, op.index)) : dest.length;
+          dest.splice(idx, 0, rec);
+          add(to.checklist, { kind: 'addImage', stepId: to.item.id, imageId: rec.id, label: `${stepLabel(to.checklist, to.item)}に画像を追加` });
+          return;
+        }
+        // ---- 作業 ----
+        case 'resetChecks': {
+          const c = target(op);
+          if (!c) { reject(i, op, '手順書が見つかりません（checklistId を指定してください）'); return; }
+          let n = 0;
+          for (const s of c.sections) for (const it of s.items) if (it.done) { it.done = false; n += 1; }
+          if (!n) return; // 変更なし
+          add(c, { kind: 'resetChecks', checklistId: c.id, label: `${where(c)}すべての手順のチェックを外す（${n} 件）` });
+          return;
+        }
+        case 'clearCompleted': {
+          const c = target(op);
+          if (!c) { reject(i, op, '手順書が見つかりません（checklistId を指定してください）'); return; }
+          let n = 0;
+          for (const s of c.sections) {
+            s.items = s.items.filter((it) => {
+              if (!it.done) return true;
+              recs.delete(it.id);
+              n += 1;
+              return false;
+            });
+          }
+          if (!n) return;
+          add(c, { kind: 'clearCompleted', checklistId: c.id, label: `${where(c)}チェックの付いた手順を削除（${n} 件）` });
           return;
         }
         // ---- フェーズ ----
@@ -753,12 +817,15 @@
     });
 
     // 画像の記録を並行配列へ戻す。画像の編集（editImage）は、最後の位置で imageEdits に集める（絵は画面の側で描く）
+    // 画像の追加（addImage）は、最後の位置で imageAdds に集める（画像の保存は画面の側で行う。仮の画像の src は空）
     const imageEdits = [];
+    const imageAdds = [];
     for (const c of state.checklists) {
       for (const s of c.sections) {
         for (const it of s.items) {
           (recs.get(it.id) || []).forEach((r, idx) => {
             if (r.aiEdit) imageEdits.push({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id, edit: r.aiEdit });
+            if (r.aiAdd) imageAdds.push(Object.assign({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id }, r.aiAdd));
           });
           const h = had.get(it.id) || { edits: false, fulls: false };
           fromRecords(it, recs.get(it.id) || [], h.edits, h.fulls);
@@ -766,7 +833,22 @@
       }
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
-    return { state, changes, rejected, created, deleted, touched: [...touched], imageEdits };
+    return { state, changes, rejected, created, deleted, touched: [...touched], imageEdits, imageAdds };
+  }
+
+  // 更新の印の照合（3.7）。expect は { 手順書の ID: updatedAt }。違う手順書があれば断る理由を返す（なければ null）
+  function checkExpect(state, expect) {
+    if (expect == null) return null;
+    if (!isObj(expect)) return 'expect は { 手順書の ID: updatedAt } の形で指定してください。';
+    const list = (state && Array.isArray(state.checklists)) ? state.checklists : [];
+    for (const [id, stamp] of Object.entries(expect)) {
+      const c = list.find((x) => x.id === id);
+      if (!c) return `expect の手順書「${id}」が見つかりません。list_checklists で読み直してください。`;
+      if (stampOf(c) !== str(stamp)) {
+        return `「${str(c.title)}」は、読んだ後に変更されました。get_checklist で読み直してから、もう一度変更してください。`;
+      }
+    }
+    return null;
   }
 
   function summaryText(changes) {
@@ -891,6 +973,10 @@
     '- {"op":"moveImage","imageId":"画像の ID","toStepId":"移動先の手順","index":移動先での位置（省略時は末尾）}',
     '- {"op":"copyImage","imageId":"画像の ID","toStepId":"コピー先の手順","index":位置（省略時は末尾）}',
     '- {"op":"editImage","imageId":"画像の ID","add":[図形,...],"update":[{"id":"図形の ID", 変える項目},...],"remove":["図形の ID",...],"clear":true,"mosaic":[{"x":..,"y":..,"w":..,"h":..},...],"crop":{"x":..,"y":..,"w":..,"h":..}}  画像に図形を描く・直す・消す、モザイクをかける、トリミングする。使う項目だけを書く（下の「画像の編集」）',
+    '- {"op":"addImage","stepId":"手順の ID","attachment":添付した画像の番号,"index":位置（省略時は末尾）}  利用者が添付した画像を手順に追加する。番号は「添付した画像の番号」の節を見る。追加した画像は、同じ返事の後の操作で new#1・new#2 … の ID で指せる（editImage は次の変更で行う）',
+    '## 作業',
+    '- {"op":"resetChecks","checklistId":"..."}  すべての手順のチェックを外す',
+    '- {"op":"clearCompleted","checklistId":"..."}  チェックの付いた手順を削除する',
     '## フェーズ',
     '- {"op":"addSection","checklistId":"...","title":"フェーズ名","afterSectionId":"このフェーズの後ろ（省略時は末尾）","ref":"..."}',
     '- {"op":"renameSection","sectionId":"...","title":"..."}',
@@ -912,7 +998,7 @@
     '- text（手順名）は、何をするかを 1 行で書く。プレーンテキスト。500 字まで。',
     '- body（説明文）は HTML。使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。見出しタグ・画像・リンクは使わない。20000 字まで。',
     '- note（メモ）は短い補足・注意。プレーンテキスト。2000 字まで。',
-    '- 新しい画像は作れない。画像の操作は、削除・移動・コピーと、editImage による編集（図形・モザイク・トリミング）だけ。',
+    '- 画像を絵として描いて作ることはできない。画像の操作は、削除・移動・コピー、editImage による編集（図形・モザイク・トリミング）、利用者が添付した画像の追加（addImage）だけ。',
     '- 指示にない箇所は変更しない。説明文を書き換える時は、今の説明文の正しい内容を消さず、添付資料の内容を自然な文章で加える。',
     '- 添付資料に書かれていないことを推測で書かない。',
     '- 変更しない時は operations を空の配列にし、理由を summary に書く。',
@@ -943,7 +1029,8 @@
     '- 説明文の中で同じ内容を繰り返している時は、1 回にまとめる。',
   ];
   // scope: { checklistId（既定の手順書。ない時は null）, selectedStepIds（利用者が選んでいる手順）, label（対象の説明） }
-  function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes }) {
+  // attachedImages: 利用者が添付した画像のファイル名の並び（addImage の attachment の番号は 1 から）
+  function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes, attachedImages }) {
     const sc = scope || {};
     const parts = RULES.slice();
     parts.push('', ...IMAGE_RULES);
@@ -963,6 +1050,10 @@
     if (notes) parts.push('', '# 添付した画像', str(notes));
     parts.push('', '# 利用者の指示', str(instruction).trim());
     if (attachments) parts.push('', str(attachments));
+    if (Array.isArray(attachedImages) && attachedImages.length) {
+      parts.push('', '# 添付した画像の番号', '利用者が添付した画像を手順に追加する時は、addImage の attachment に次の番号を書く。');
+      attachedImages.forEach((name, i) => parts.push(`${i + 1}: ${JSON.stringify(str(name))}`));
+    }
     return parts.join('\n');
   }
   function normalizeAnswer(answer) {
@@ -976,5 +1067,6 @@
     LIMITS, COVER_PRESETS, outline, outlineState, applyOperations, summaryText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, DEDUPE_RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
+    checkExpect, stampOf, IMAGE_DATA_RE,
   };
 });

@@ -301,13 +301,16 @@
       }
       if (editPics.ids.length || dupBlobs.length) notes.push('添付資料の画像は、その後ろに添付しています。');
       const label = target === 'current' ? 'この手順書' : target === 'new' ? '新しい手順書を作る（既存の手順書は変更しない）' : 'すべての手順書';
+      // 添付した画像は、addImage の attachment の番号（1 から）で手順に追加できる（仕様 3.6）
+      const attached = st.attachments.filter((a) => a.image && !a.error);
       const base = window.CLMOps.editPrompt({
         outline, instruction, duplicates, dedupe: useDedupe, today: A.todayIso(), notes: notes.join('\n'),
         scope: { checklistId, selectedStepIds: target === 'current' ? st.selected : [], label },
+        attachedImages: attached.map((a) => a.name),
       });
       const req = D().attachmentPrompt.request(base, st.attachments, PURPOSE, {});
       const images = editPics.blobs.concat(dupBlobs, (req.options && req.options.images) || []);
-      return { prompt: req.prompt, images, checklistId, target };
+      return { prompt: req.prompt, images, checklistId, target, attachedImages: attached.map((a) => a.image) };
     }
     async function ask(prompt, images) {
       st.ctrl = new AbortController();
@@ -330,8 +333,8 @@
         if (promptBytes(req.prompt) > MAX_PROMPT_BYTES) { showMsg(req.target === 'all' ? TEXT.tooLarge : TEXT.tooLargeOne, true); return; }
         const answer = await ask(req.prompt, req.images);
         const norm = window.CLMOps.normalizeAnswer(answer);
-        const r = await app().aiBridge.apply(norm.operations, { checklistId: req.checklistId });
-        st.last = { base: req.prompt, images: req.images, checklistId: req.checklistId, answer, undoId: r.undoId, rejected: r.rejected };
+        const r = await app().aiBridge.apply(norm.operations, { checklistId: req.checklistId, attachments: req.attachedImages });
+        st.last = { base: req.prompt, images: req.images, checklistId: req.checklistId, attachedImages: req.attachedImages, answer, undoId: r.undoId, rejected: r.rejected };
         renderResult(r, norm.summary, null);
       } catch (e) {
         showMsg(errorOf(e), true);
@@ -414,7 +417,7 @@
           last.undoId = null;
         }
         const norm = window.CLMOps.normalizeAnswer(answer);
-        const r = await app().aiBridge.apply(norm.operations, { checklistId: last.checklistId });
+        const r = await app().aiBridge.apply(norm.operations, { checklistId: last.checklistId, attachments: last.attachedImages });
         st.last = Object.assign({}, last, { answer, undoId: r.undoId, rejected: r.rejected });
         renderResult(r, norm.summary, R.reportOf({ instruction, answer, changed: r.changes.length > 0, rejected: r.rejected }));
       } finally {

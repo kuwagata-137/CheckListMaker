@@ -154,3 +154,88 @@ test('aiBridgeAPI（preload）からの要求に答える', async (t) => {
   assert.equal(writes[0].title, '経費精算');
   assert.match(writes[0].text, /data:image\/png;base64/);
 });
+
+// ---- v1.1.0 の追加（仕様 3.6・3.7・4.2） -----------------------------------------
+// jsdom には画像のデコードと canvas がないため、imageaddstay.test.js と同じスタブを使う
+const plain = (v) => JSON.parse(JSON.stringify(v)); // jsdom の画面の中で作った値を、比べられる形にする
+function stubImagePipeline(win) {
+  win.Image = class {
+    constructor() { this.naturalWidth = 40; this.naturalHeight = 30; }
+    set src(v) { this._src = v; setTimeout(() => this.onload && this.onload(), 0); }
+    get src() { return this._src; }
+  };
+  const ctx = new Proxy({}, { get: () => () => {}, set: () => true });
+  win.HTMLCanvasElement.prototype.getContext = () => ctx;
+  win.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,AAAA';
+}
+
+test('aiBridge: 画像の追加・更新の印・印刷の設定・添付した画像', async (t) => {
+  const app = bootApp({ localStorage: seed() });
+  t.after(() => app.close());
+  const api = await app.api();
+  stubImagePipeline(app.window);
+  const { aiBridge, handleAiTool, store } = api;
+  const item = (id) => store.state.checklists[0].sections[0].items.find((x) => x.id === id);
+
+  await t.test('更新の印: 違う時は何も変えずに断り、変えた時は新しい印を返す', async () => {
+    const o = await handleAiTool('get_checklist', { checklistId: 'c1' });
+    assert.equal(o.updatedAt, new Date(1).toISOString());
+    const n = store.undoStack.length;
+    await assert.rejects(handleAiTool('edit_checklist', { operations: [{ op: 'updateStep', stepId: 'a', note: 'x' }], expect: { c1: '2000-01-01T00:00:00.000Z' } }),
+      /「経費精算」は、読んだ後に変更されました。get_checklist で読み直してから/);
+    assert.equal(store.undoStack.length, n);
+    assert.equal(item('a').note, '');
+    const r = await handleAiTool('edit_checklist', { operations: [{ op: 'updateStep', stepId: 'a', note: 'x' }], expect: { c1: o.updatedAt } });
+    assert.equal(r.changes.length, 1);
+    assert.notEqual(r.updatedAt.c1, o.updatedAt);
+    assert.equal(r.updatedAt.c1, (await handleAiTool('list_checklists')).checklists[0].updatedAt);
+  });
+
+  await t.test('addImage: 縮小した画像を保存して仮の画像と入れ替える。保存できない画像は外して理由を返す', async () => {
+    const r = await aiBridge.apply([
+      { op: 'addImage', stepId: 'b', data: PX_PNG, index: 0 },
+      { op: 'addImage', stepId: 'b', attachment: 1 },
+      { op: 'addImage', stepId: 'b', attachment: 3 },
+      { op: 'updateStep', stepId: 'b', note: '画像を追加' },
+    ], { checklistId: 'c1', attachments: [PX_PNG, PX_PNG] });
+    assert.deepEqual(r.changes.map((c) => c.kind), ['addImage', 'addImage', 'updateStep']);
+    assert.equal(r.rejected.length, 1);
+    assert.match(r.rejected[0], /画像を追加できませんでした: 添付した画像 3 がありません/);
+    const imgs = item('b').images;
+    assert.equal(imgs.length, 3);
+    assert.ok(imgs.every((x) => x), '仮の画像（空）が残っていない');
+    assert.equal(imgs[1], PX_PNG); // 元の画像は 2 番目に
+    assert.equal(item('b').note, '画像を追加');
+    store.undo();
+    assert.equal(item('b').images.length, 1);
+  });
+
+  await t.test('set_print_settings: 変えて今の設定を返す。履歴に積まない。誤りは断る', async () => {
+    const n = store.undoStack.length;
+    assert.deepEqual(plain(await handleAiTool('set_print_settings', {})), { paper: 'A4', orient: 'portrait', scale: 100, rows: null, cols: null });
+    assert.deepEqual(plain(await handleAiTool('set_print_settings', { paper: 'A3', orient: 'landscape', scale: 80, rows: 2, cols: 3 })),
+      { paper: 'A3', orient: 'landscape', scale: 80, rows: 2, cols: 3 });
+    assert.deepEqual(plain(await handleAiTool('set_print_settings', { rows: null })), { paper: 'A3', orient: 'landscape', scale: 80, rows: null, cols: 3 });
+    assert.equal(store.undoStack.length, n);
+    await assert.rejects(handleAiTool('set_print_settings', { paper: 'A5' }), /用紙「A5」はありません/);
+    await assert.rejects(handleAiTool('set_print_settings', { scale: 300 }), /30〜200/);
+    await assert.rejects(handleAiTool('set_print_settings', { cols: 5 }), /1〜4/);
+    await assert.rejects(handleAiTool('set_print_settings', { orient: 'up' }), /portrait/);
+  });
+
+  await t.test('get_page_image はデスクトップ版だけ。get_attachment は［Claudeに指示する］から送った時だけ', async () => {
+    await assert.rejects(handleAiTool('get_page_image', { checklistId: 'c1' }), /ページの画像を作れません/);
+    await assert.rejects(handleAiTool('get_attachment', { number: 1 }), /添付した画像はありません/);
+    const blob = new app.window.Blob([Buffer.from(PX_PNG.split(',')[1], 'base64')], { type: 'image/png' });
+    aiBridge.setRunImages([{ name: '画面.png', blob }]);
+    const a = await handleAiTool('get_attachment', { number: 1 });
+    assert.equal(a.name, '画面.png');
+    assert.equal(a.mimeType, 'image/jpeg');
+    await assert.rejects(handleAiTool('get_attachment', { number: 2 }), /添付した画像 2 はありません（1〜1）/);
+    // 送っている間の addImage の attachment は、この画像を使う
+    const r = await handleAiTool('edit_checklist', { operations: [{ op: 'addImage', stepId: 'a', attachment: 1 }] });
+    assert.deepEqual(r.rejected, []);
+    assert.equal(item('a').images.length, 2);
+    aiBridge.setRunImages(null);
+  });
+});

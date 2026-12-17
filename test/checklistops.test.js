@@ -326,3 +326,95 @@ test('outline: 画像の大きさと図形（imageInfo）、依頼文に画像�
   assert.ok(p.includes('# 画像の編集（editImage）'));
   assert.ok(p.indexOf('# 添付した画像') > p.indexOf('# 手順書') && p.indexOf('# 添付した画像') < p.indexOf('# 利用者の指示'));
 });
+
+// ---- v1.1.0 の追加: 画像の追加・作業・更新の印（仕様 3.6・3.7） ---------------------
+const PNG_URL = 'data:image/png;base64,iVBORw0KGgo=';
+
+test('addImage: 仮の画像（new#1 …）を入れ、imageAdds に最後の位置で返す。同じ変更の後の操作でも指せる', () => {
+  const st = sample();
+  const r = O.applyOperations(st, [
+    { op: 'addImage', stepId: 'b', data: PNG_URL, index: 0 },
+    { op: 'addImage', stepId: 'c', attachment: 2 },
+    { op: 'moveImage', imageId: 'new#2', toStepId: 'a' },
+    { op: 'removeImage', imageId: 'C' + '' }, // 見つからない
+  ], opts());
+  assert.deepEqual(step(r.state, 'b').images, ['', 'img:C.jpg']);
+  assert.deepEqual(step(r.state, 'a').images, ['img:A.jpg', 'img:B.jpg', '']);
+  assert.deepEqual(step(r.state, 'a').imageEdits, [null, { base: 'img:Be.png' }, null]);
+  assert.deepEqual(r.imageAdds, [
+    { checklistId: 'c1', sectionId: 's1', stepId: 'a', index: 2, imageId: 'new#2', attachment: 2 },
+    { checklistId: 'c1', sectionId: 's1', stepId: 'b', index: 0, imageId: 'new#1', data: PNG_URL },
+  ]);
+  assert.equal(r.changes[0].label, '手順 2「システムを開く」に画像を追加');
+  assert.equal(r.changes[0].kind, 'addImage');
+  assert.equal(r.changes[0].imageId, 'new#1');
+  assert.equal(st.checklists[0].sections[0].items[1].images.length, 1); // 元は変えない
+});
+
+test('addImage: 誤りは受け付けない（path・両方・どちらもない・形式・番号・枚数・追加した画像の editImage）', () => {
+  const many = Array.from({ length: 21 }, () => ({ op: 'addImage', stepId: 'c', attachment: 1 }));
+  const r = O.applyOperations(sample(), [
+    { op: 'addImage', stepId: 'nope', attachment: 1 },
+    { op: 'addImage', stepId: 'c', path: 'a.png' },
+    { op: 'addImage', stepId: 'c', data: PNG_URL, attachment: 1 },
+    { op: 'addImage', stepId: 'c' },
+    { op: 'addImage', stepId: 'c', data: 'data:image/svg+xml;base64,PHN2Zz4=' },
+    { op: 'addImage', stepId: 'c', data: 'img:A.jpg' },
+    { op: 'addImage', stepId: 'c', attachment: 0 },
+    { op: 'addImage', stepId: 'c', attachment: '1' },
+    ...many,
+    { op: 'editImage', imageId: 'new#1', add: [{ type: 'rect', x: 1, y: 1, w: 5, h: 5 }] },
+  ], opts());
+  const why = r.rejected.join('\n');
+  assert.match(why, /1 件目（addImage）: 手順「nope」が見つかりません/);
+  assert.match(why, /2 件目（addImage）: 画像ファイルの場所（path）は、Claude Code の MCP からだけ/);
+  assert.match(why, /3 件目（addImage）: path か attachment のどちらか一方/);
+  assert.match(why, /4 件目（addImage）: path か attachment のどちらか一方/);
+  assert.match(why, /5 件目（addImage）: 画像の形式は PNG・JPEG・GIF・WebP・BMP だけ/);
+  assert.match(why, /6 件目（addImage）: 画像の形式/);
+  assert.match(why, /7 件目（addImage）: attachment は/);
+  assert.match(why, /8 件目（addImage）: attachment は/);
+  assert.match(why, /29 件目（addImage）: 画像の追加は 1 回の変更で 20 枚まで/);
+  assert.match(why, /30 件目（editImage）: 追加した画像の編集は、追加した後の次の変更で/);
+  assert.equal(r.imageAdds.length, 20);
+});
+
+test('resetChecks・clearCompleted: チェックを外す／チェックの付いた手順を削除する。変更がない時は一覧に出さない', () => {
+  const st = sample();
+  step(st, 'a').done = true;
+  step(st, 'c').done = true;
+  const r = O.applyOperations(st, [{ op: 'resetChecks' }], opts());
+  assert.deepEqual(r.state.checklists[0].sections.flatMap((s) => s.items.map((i) => i.done)), [false, false, false]);
+  assert.deepEqual(r.changes.map((c) => c.label), ['すべての手順のチェックを外す（2 件）']);
+  assert.equal(c1(r.state).updatedAt, 1000);
+  const r2 = O.applyOperations(st, [{ op: 'clearCompleted', checklistId: 'c1' }, { op: 'moveImage', imageId: 'a#0', toStepId: 'b' }], opts());
+  assert.deepEqual(c1(r2.state).sections.map((s) => s.items.map((i) => i.id)), [['b'], []]);
+  assert.deepEqual(r2.changes.map((c) => c.label), ['チェックの付いた手順を削除（2 件）']);
+  assert.match(r2.rejected[0], /画像「a#0」が見つかりません/); // 削除した手順の画像は指せない
+  const r3 = O.applyOperations(sample(), [{ op: 'resetChecks' }, { op: 'clearCompleted' }, { op: 'resetChecks', checklistId: 'none' }], opts());
+  assert.deepEqual(r3.changes, []);
+  assert.match(r3.rejected[0], /3 件目（resetChecks）: 手順書が見つかりません/);
+  const r4 = O.applyOperations(sample(), [{ op: 'resetChecks', checklistId: 'c2' }], opts());
+  assert.deepEqual(r4.changes, []);
+});
+
+test('更新の印: outline と checkExpect（違う時は題を添えて断る）', () => {
+  const st = sample();
+  c1(st).updatedAt = Date.UTC(2026, 11, 17, 1, 2, 3);
+  assert.equal(O.outline(c1(st)).updatedAt, '2026-12-17T01:02:03.000Z');
+  assert.equal(O.stampOf({}), '');
+  assert.equal(O.checkExpect(st, null), null);
+  assert.equal(O.checkExpect(st, { c1: '2026-12-17T01:02:03.000Z' }), null);
+  assert.equal(O.checkExpect(st, { c1: '2026-12-17T01:02:04.000Z' }), '「経費精算」は、読んだ後に変更されました。get_checklist で読み直してから、もう一度変更してください。');
+  assert.match(O.checkExpect(st, { zz: 'x' }), /手順書「zz」が見つかりません/);
+  assert.match(O.checkExpect(st, ['x']), /expect は/);
+});
+
+test('editPrompt: 添付した画像の番号の節と、addImage・作業の操作の説明', () => {
+  const p = O.editPrompt({ outline: { checklists: [], others: [] }, scope: {}, instruction: '画像を足して', today: '2026-12-17', attachedImages: ['画面1.png', '"注意"\n.png'] });
+  assert.match(p, /"op":"addImage"/);
+  assert.match(p, /"op":"resetChecks"/);
+  assert.match(p, /"op":"clearCompleted"/);
+  assert.match(p, /# 添付した画像の番号\n.*\n1: "画面1\.png"\n2: "\\"注意\\"\\n\.png"$/);
+  assert.doesNotMatch(O.editPrompt({ outline: {}, scope: {}, instruction: 'x' }), /# 添付した画像の番号/);
+});

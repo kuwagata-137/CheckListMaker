@@ -11717,6 +11717,55 @@
     }
     const aiUndo = new Map(); // ［元に戻す］の記録: 番号 → { before（変更前の checklists）, after（変更後の JSON）}
     let aiUndoSeq = 0;
+    // デスクトップ版の［Claudeに指示する］が送っている間の、添付した画像（{ name, blob } の並び。番号は 1 から。仕様 10.3）。
+    // その間に Claude Code が呼ぶ get_attachment と addImage の attachment が使う
+    let aiRunImages = null;
+    const aiRunAttachments = () => (aiRunImages ? aiRunImages.map((x) => x.blob) : null);
+    // pdf.js（vendor/pdfjs/。デスクトップ版の get_page_image と添付資料の PDF で使う）を、初めて使う時に読み込む
+    let pdfJsLoading = null;
+    function loadPdfJs() {
+      if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+      if (pdfJsLoading) return pdfJsLoading;
+      pdfJsLoading = new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'vendor/pdfjs/pdf.min.js';
+        sc.onload = () => {
+          const lib = window.pdfjsLib;
+          if (!lib) { reject(new Error('pdf.js を読み込めませんでした。')); return; }
+          lib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
+          resolve(lib);
+        };
+        sc.onerror = () => reject(new Error('pdf.js を読み込めませんでした。'));
+        document.head.appendChild(sc);
+      }).catch((e) => { pdfJsLoading = null; throw e; });
+      return pdfJsLoading;
+    }
+    // 印刷の設定の値を確かめる（set_print_settings。仕様 4.2）。誤りは例外
+    function checkPrintPatch(p) {
+      const pdf = {};
+      const grid = {};
+      if (p.paper != null) {
+        if (!PDF_PAPER_MM[p.paper]) throw new Error(`用紙「${p.paper}」はありません（${Object.keys(PDF_PAPER_MM).join('・')}）。`);
+        pdf.paper = p.paper;
+      }
+      if (p.orient != null) {
+        if (p.orient !== 'portrait' && p.orient !== 'landscape') throw new Error('orient は portrait（縦）か landscape（横）で指定してください。');
+        pdf.orient = p.orient;
+      }
+      if (p.scale != null) {
+        const n = Number(p.scale);
+        if (!Number.isInteger(n) || n < 30 || n > 200) throw new Error('scale（倍率）は 30〜200 の整数で指定してください。');
+        pdf.scale = n;
+      }
+      for (const [k, max, name] of [['rows', 6, '縦の段数'], ['cols', 4, '横の列数']]) {
+        if (!(k in p) || p[k] === undefined) continue;
+        if (p[k] === null || p[k] === '') { grid[k] = ''; continue; }
+        const n = Number(p[k]);
+        if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${k}（${name}）は 1〜${max} の整数か、自動にする時は null で指定してください。`);
+        grid[k] = n;
+      }
+      return { pdf, grid };
+    }
     const aiBridge = {
       // 手順書の一覧
       list() {
@@ -11771,10 +11820,13 @@
         if (!m) throw new Error('画像の形式が正しくありません。');
         return { mimeType: m[1], data: m[2], width: r.width, height: r.height };
       },
-      // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId }
-      async apply(operations, { checklistId = null } = {}) {
+      // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId, updatedAt }
+      // expect: 更新の印（仕様 3.7）。attachments: addImage の attachment の番号（1 から）に対応する画像（Blob か data URL）の並び
+      async apply(operations, { checklistId = null, expect = null, attachments = null } = {}) {
         const ops = requireOps();
         blurActiveField(); // 入力中の欄を先に確定する（仕様 4.2）
+        const stale = ops.checkExpect(store.state, expect);
+        if (stale) throw new Error(stale);
         const before = clone(store.state.checklists);
         const beforeJson = JSON.stringify(store.state.checklists);
         const r = ops.applyOperations(store.state, operations, {
@@ -11795,16 +11847,43 @@
             if (at >= 0) r.changes.splice(at, 1);
           }
         }
-        if (r.changes.length && (r.imageEdits || []).length && JSON.stringify(store.state.checklists) !== beforeJson) {
+        // 画像の追加（addImage。仕様 3.6）。画面で貼った時と同じく、縮小した画像と原寸の画像を保存して、仮の画像と入れ替える。
+        // 保存できなかった画像は、仮の画像を外して受け付けなかった操作にする（後ろから処理し、同じ手順の前の画像の位置がずれないようにする）
+        for (const a of (r.imageAdds || []).slice().reverse()) {
+          const c = M.findChecklist(r.state, a.checklistId);
+          try {
+            let url = a.data;
+            if (!url) {
+              const src = Array.isArray(attachments) ? attachments[a.attachment - 1] : null;
+              if (!src) throw new Error(`添付した画像 ${a.attachment} がありません`);
+              url = typeof src === 'string' ? src : await blobToDataUrl(src);
+            }
+            if (!/^data:image\//.test(url)) throw new Error('画像ではありません');
+            const pair = await storeImagePair(url);
+            M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, null, pair.full);
+          } catch (err) {
+            if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
+            r.rejected.push(`画像を追加できませんでした: ${err.message || err}`);
+            const at = r.changes.findIndex((x) => x.kind === 'addImage' && x.imageId === a.imageId);
+            if (at >= 0) r.changes.splice(at, 1);
+          }
+        }
+        const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
+        if (r.changes.length && slow && JSON.stringify(store.state.checklists) !== beforeJson) {
           throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
         }
         let undoId = null;
+        const updatedAt = {};
         if (r.changes.length) {
           store.commit((s) => { s.checklists = r.state.checklists; });
           undoId = ++aiUndoSeq;
           aiUndo.set(undoId, { before, after: JSON.stringify(store.state.checklists) });
+          for (const id of r.touched || []) {
+            const c = M.findChecklist(store.state, id);
+            if (c) updatedAt[id] = ops.stampOf(c);
+          }
         }
-        return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId };
+        return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId, updatedAt };
       },
       // ［元に戻す］。Claude の変更の後に手順書が変わっていたら戻さない（仕様 5.3）
       undo(undoId) {
@@ -11884,6 +11963,70 @@
         goEditor(checklistId);
         return { ok: true };
       },
+      // 印刷の設定（MCP の set_print_settings。仕様 4.2）。印刷プレビューで変えた時と同じく、元に戻すの履歴には積まない
+      printSettings(patch) {
+        const { pdf, grid } = checkPrintPatch(patch && typeof patch === 'object' ? patch : {});
+        if (Object.keys(pdf).length) setPdfOutSettings(pdf);
+        if (Object.keys(grid).length) setPrintGrid(grid);
+        const o = pdfOutSettings();
+        const g = printGridSettings();
+        return { paper: o.paper, orient: o.orient, scale: o.scale, rows: g.rows === '' ? null : g.rows, cols: g.cols === '' ? null : g.cols };
+      },
+      // 印刷・PDF と同じページの画像（MCP の get_page_image。仕様 4.2）。デスクトップ版だけ
+      async pageImages(checklistId, pages, maxEdge) {
+        if (!window.aiBridgeAPI || !window.aiBridgeAPI.printPdf) throw new Error('この画面ではページの画像を作れません。');
+        const list = pages == null ? [1] : pages;
+        if (!Array.isArray(list) || !list.length || list.length > 3 || !list.every((n) => Number.isInteger(n) && n >= 1)) {
+          throw new Error('pages は、ページの番号（1 以上の整数）を 1〜3 個並べて指定してください。');
+        }
+        const edge = Math.max(256, Math.min(2048, Math.round(Number(maxEdge) || 1568)));
+        const c = await materializeChecklist(checklistOrThrow(checklistId));
+        let bytes;
+        try {
+          applyPrintPageStyle();
+          const root = await fillPrintRoot(c);
+          await waitForPrintImages(root);
+          const r = await window.aiBridgeAPI.printPdf();
+          if (!r || !r.ok) throw new Error(`ページを組めませんでした: ${(r && r.error) || '不明な誤り'}`);
+          bytes = r.data;
+        } finally {
+          clearPrintRoot();
+        }
+        const lib = await loadPdfJs();
+        const pdf = await lib.getDocument({ data: bytes, isEvalSupported: false }).promise;
+        try {
+          const total = pdf.numPages;
+          const out = [];
+          for (const n of list) {
+            if (n > total) continue;
+            const page = await pdf.getPage(n);
+            const v1 = page.getViewport({ scale: 1 });
+            const vp = page.getViewport({ scale: edge / Math.max(v1.width, v1.height) });
+            const cv = document.createElement('canvas');
+            cv.width = Math.round(vp.width);
+            cv.height = Math.round(vp.height);
+            const ctx = cv.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, cv.width, cv.height);
+            await page.render({ canvasContext: ctx, viewport: vp }).promise;
+            out.push({ page: n, mimeType: 'image/png', data: cv.toDataURL('image/png').split(',')[1], width: cv.width, height: cv.height });
+          }
+          return { total, pages: out, missing: list.filter((n) => n > total) };
+        } finally {
+          pdf.destroy();
+        }
+      },
+      // ［Claudeに指示する］で添付した画像（MCP の get_attachment。仕様 10.3）。number は 1 から
+      async attachment(number, maxEdge = 1568) {
+        if (!aiRunImages) throw new Error('添付した画像はありません（get_attachment は、CheckListMaker の［Claudeに指示する］から送った時だけ使えます）。');
+        const a = Number.isInteger(number) ? aiRunImages[number - 1] : null;
+        if (!a) throw new Error(`添付した画像 ${number} はありません（1〜${aiRunImages.length}）。`);
+        const r = await shrinkImageDataUrl(await blobToDataUrl(a.blob), maxEdge);
+        const m = /^data:([^;]+);base64,(.*)$/.exec(r.url);
+        if (!m) throw new Error('画像の形式が正しくありません。');
+        return { name: a.name, mimeType: m[1], data: m[2], width: r.width, height: r.height };
+      },
+      setRunImages(list) { aiRunImages = Array.isArray(list) ? list : null; },
       currentChecklistId: () => { const c = currentChecklist(); return c ? c.id : null; },
       selectedStepIds: () => [...thumbSel],
     };
@@ -11897,13 +12040,16 @@
         case 'edit_checklist': {
           if (!Array.isArray(args.operations)) throw new Error('operations（操作の配列）を指定してください。');
           if (args.checklistId) checklistOrThrow(args.checklistId);
-          const r = await aiBridge.apply(args.operations, { checklistId: args.checklistId || null });
+          const r = await aiBridge.apply(args.operations, { checklistId: args.checklistId || null, expect: args.expect || null, attachments: aiRunAttachments() });
           delete r.undoId;
           return r;
         }
         case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
         case 'import_checklist': return aiBridge.importText(args.name, args.text);
         case 'open_checklist': return aiBridge.open(args.checklistId);
+        case 'set_print_settings': return aiBridge.printSettings(args);
+        case 'get_page_image': return aiBridge.pageImages(args.checklistId, args.pages, args.maxEdge);
+        case 'get_attachment': return aiBridge.attachment(args.number, args.maxEdge || 1568);
         default: throw new Error(`ツール「${tool}」はありません。`);
       }
     }

@@ -189,4 +189,6 @@ contextBridge.exposeInMainWorld('aiBridgeAPI', {
   respond: (r) => ipcRenderer.send('ai:response', r),
   // payload = { format, title, path?, text? | html,meta? | data? }。戻り値 = { saved, filePath } / { saved:false, error }
   writeExport: (payload) => ipcRenderer.invoke('ai:writeExport', payload),
+  // 印刷・PDF と同じページの PDF（get_page_image）。戻り値 = { ok, data: Uint8Array } / { ok:false, error }
+  printPdf: () => ipcRenderer.invoke('ai:printPdf'),
 });

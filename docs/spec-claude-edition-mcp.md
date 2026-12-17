@@ -165,7 +165,8 @@ AI が変更できないもの: 画像を絵として描いて作ること、ペ
 - `path`（MCP）: Claude Code の作業フォルダの中にある画像ファイルの場所。作業フォルダからの相対の場所でも、絶対の場所でもよい。決まりは 4.3。
 - `attachment`（［Claudeに指示する］）: 添付した画像の番号（1 から）。依頼文の節「添付した画像の番号」に、番号とファイル名を書く。
 - 画像の形式は PNG・JPEG・GIF・WebP・BMP。1 つのファイルは 20MB まで、1 回の変更案で追加できるのは 20 枚まで。
-- `checklist-ops.js` は、手順の画像の並びに仮の画像（ID は `new#1` の形）を入れ、`imageAdds` に `{ checklistId, sectionId, stepId, index, data または attachment }` を返す。同じ変更案の後の操作は、仮の画像も ID で指せる。
+- `checklist-ops.js` は、手順の画像の並びに仮の画像（ID は `new#1` の形）を入れ、`imageAdds` に `{ checklistId, sectionId, stepId, index, imageId, data または attachment }` を返す。同じ変更案の後の操作（移動・コピー・削除）は、仮の画像も ID で指せる。ただし、追加した画像の `editImage` は、同じ変更案では受け付けない（画像を保存する前に絵を描けないため）。次の変更案で行う。
+- `checklist-ops.js` が受け取るのは `data`（`data:image/…;base64,` の形の画像の中身）か `attachment` で、`path` は受け付けない。`path` を `data` に変えるのは `mcp-server.js`（4.3）。Claude 版と［Claudeに指示する］は、添付した画像を `attachment` で指す。
 - 画面の側（`index.html`）は、画面で画像を貼った時と同じく、縮小した画像と原寸の画像を保存し（`storeImagePair`）、仮の画像と入れ替える。保存できなかった画像は、受け付けなかった操作にする。
 - 変更の一覧には「手順 3「…」に画像を追加」と表示する。
 
@@ -210,7 +211,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | `open_checklist` | `checklistId` | 画面で、その手順書の編集画面を開く（変更した箇所を利用者に見せる時に使う） |
 | `get_page_image` | `checklistId`、`pages`（ページの番号の並び。1〜3 個。省略時は 1 ページ目）、`maxEdge`（省略時は 1568） | 印刷・PDF と同じページを組み、指定したページを PNG の画像で返す。全体のページ数も返す。仕上がりを Claude が目で確かめるため（MockImageMaker の `get_screen_image` にあたる） |
 | `set_print_settings` | `paper`（A4・A3・B4・B5・Letter）、`orient`（portrait・landscape）、`scale`（30〜200）、`rows`（1〜6）、`cols`（1〜4）。どれも省略可 | 印刷プレビューの用紙・向き・倍率・手順の配置を変え、今の設定を返す。引数を書かない時は今の設定を返すだけ。`rows`・`cols` に null を書くと「自動」。印刷プレビューで変えた時と同じく、元に戻すの履歴には積まない |
-| `get_attachment` | `number` | デスクトップ版の［Claudeに指示する］で添付した資料を返す（10 章）。画像は画像、文書は取り出した文字。窓から送った時だけ使える |
+| `get_attachment` | `number`（添付した画像の番号）、`maxEdge`（省略可） | デスクトップ版の［Claudeに指示する］で添付した画像を返す（10 章）。窓から送った時だけ使える。文書の添付資料は、取り出した文字を依頼文に入れるため、このツールでは返さない |
 
 - `edit_checklist` の引数に `expect`（3.7）を加える。返事に、変更した手順書の `updatedAt` を加える。
 - `export_checklist` の PDF と `get_page_image` は、`set_print_settings` の設定（印刷プレビューと同じ設定）で組む。
@@ -223,6 +224,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 
 - 作業フォルダは、`mcp-server.js` を起動した時の作業フォルダ（`process.cwd()`）とする。Claude Code は、起動したフォルダを作業フォルダにして MCP サーバーを起動する。
 - `mcp-server.js` が場所を確かめてファイルを読み、画像の中身（data URL）にしてからアプリに渡す。アプリはファイルの場所を受け取らない。
+- 画像の形式は、拡張子ではなく、ファイルの先頭の中身で見分ける。1 回の `edit_checklist` で追加する画像は、合わせて 100MB まで（アプリへの要求の上限に収めるため）。
 - 受け付けない場所: 作業フォルダの外（シンボリックリンクをたどった実際の場所で確かめる）。作業フォルダがドライブのいちばん上・ホームフォルダそのもの・CheckListMaker のデータのフォルダの中の時は、どの場所も受け付けない（Claude Desktop など、作業フォルダの決まりがないアプリから起動された時）。断る時は「画像ファイルを受け取れるのは、Claude Code の作業フォルダ（…）の中だけです。」を返す。
 - デスクトップ版の［Claudeに指示する］が起動した Claude Code は、空の作業フォルダで動くので、場所は使えない。添付資料の画像を `attachment` で追加する。
 
