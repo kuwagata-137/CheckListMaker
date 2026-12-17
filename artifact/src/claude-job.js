@@ -17,7 +17,7 @@
 //   partOutline(full, ids, wholeIds)        区切った手順だけの outline
 //   tocText(full, maxBytes)                 手順書の目次
 //   bytes(text)                             UTF-8 のバイト数
-//   compareImages(a, b)                     2 枚の画像が重複かを、違う所の種類で決める（12.7）
+//   compareImages(a, b)                     続いて並ぶ 2 枚の画像が重複かを、原寸の画素で決める（12.7.2）
 //   textGroups(dups, info)・dedupePrompt(groups)・parseDecisions(text)   説明文の重複を Claude に聞く（12.7）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -200,24 +200,21 @@
   const aborted = (signal) => !!(signal && signal.aborted);
 
   // ---- 重複の整理（12.7）: 決まった手順で行う ----
-  // 画像: アプリが候補の画像を細かく比べ、違う所の種類で決める（Claude には聞かない）。
-  //   違う所がない、または違う所が赤い枠（クリックした位置の印）・時計・入力中の縦棒だけなら重複とし、
-  //   前の画像を残して後ろの画像を削除する。それ以外の違い（入力した値・開いた項目など）があれば残す。
+  // 画像: 手順書の中で続いて並ぶ 2 枚を、原寸の画素で比べる（Claude には聞かない）。
+  //   違う所がない、または違う所がクリックした位置の印（録画で描いた赤い枠・赤い輪）の線の上だけなら重複とし、
+  //   前の画像を残して後ろの画像を削除する。それ以外の違いが 1 画素でもあれば残す（12.7.2）。
   // 説明文: 文章が似ている手順の組だけを Claude に文章で見せ、同じ手順を重ねて書いたものかを組ごとに 1 行で答えさせる。
   //   同じなら、後ろの手順を前の手順へ統合する。
   const COMPARE = {
-    diff: 16, // 画素が違うとみなす差（R・G・B のうち最大の差）。同じ画面を同じように縮めた画像は、変わっていない所の差が 0 になる
-    strong: 80, // 文字や線のような、はっきりした違いとみなす差（赤い枠の近くでも違いとみなす）
-    noise: 6, // これより少ない画素のまとまりは、圧縮のずれとみなす
-    caretW: 3, caretH: 30, // 入力中に点滅する縦棒（幅・高さの上限。比べる大きさの画素）
-    markerMin: 12, // 赤い枠とみなす大きさの下限（短い辺）
-    markerFill: 0.5, // 赤い枠とみなす塗りの割合の上限（中が空いている）
-    markerPad: 2, // 赤い枠の線の太さのずれ（この幅の違いは、赤い枠の違い）
-    markerNear: 10, // 赤い枠の周りで、圧縮でにじむ幅（この幅の弱い違いは、赤い枠の違い）
-    clockX: 0.9, clockY: 0.94, // 時計の位置（画面の右下の隅。幅・高さに対する割合）
-    screenRatio: [1.25, 2.4], // 時計の決まりを使う画像の縦横比（画面全体を撮った画像）
+    diff: 8, // 違う画素とみなす差（R・G・B のうち最大の差）。原寸の画像は、変わっていない所の差が 0 になる
+    color: [239, 68, 68], // 録画で描くクリックした位置の印の色（#ef4444）
+    tol: 12, // 印の色とみなす差（R・G・B のそれぞれ）
+    minSide: 16, // 印とみなす大きさの下限（短い辺）
+    fill: 0.5, // 印とみなす塗りの割合の上限（中が空いている）
+    thick: [3, 12], // 印の線の太さ（縁のぼかしを含む）。録画の印は 4px × 画面の拡大率
+    thickGap: 2, // 左の辺と上の辺の太さの差の上限
+    edge: 2, // 印の線から、縁のぼかしとして除く幅
   };
-  const markerish = (r, g, b) => r >= 150 && r - Math.max(g, b) >= 60; // #ef4444 と、圧縮でにじんだ色
   // 8 方向につながった画素のまとまり。mask: Uint8Array（1 が対象）。戻り値: [{ x0, y0, x1, y1, n, px（画素の番号） }]
   function components(mask, w, h) {
     const seen = new Uint8Array(w * h);
@@ -253,72 +250,102 @@
     }
     return out;
   }
-  // 赤い枠の範囲。img: { width, height, data（RGBA） }。戻り値: Uint8Array（2: 線の上、1: にじむ幅の中）
-  function markerMask(img) {
+  // 画素 i が印の色か。d: RGBA の並び
+  const markerColor = (d, i) => {
+    const k = i * 4;
+    const [r, g, b] = COMPARE.color;
+    return Math.abs(d[k] - r) <= COMPARE.tol && Math.abs(d[k + 1] - g) <= COMPARE.tol && Math.abs(d[k + 2] - b) <= COMPARE.tol;
+  };
+  // 印の線の縁（ぼかし）も含めた赤。線の太さを測る時に使う
+  const reddish = (d, i) => d[i * 4] - Math.max(d[i * 4 + 1], d[i * 4 + 2]) >= 40;
+  const partsCache = new WeakMap();
+  // クリックした位置の印とみなせる画素のまとまり（12.7.2）。img: { width, height, data（RGBA） }
+  function markerParts(img) {
+    if (partsCache.has(img)) return partsCache.get(img);
     const { width: w, height: h, data: d } = img;
-    const red = new Uint8Array(w * h);
-    for (let i = 0; i < w * h; i++) if (markerish(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])) red[i] = 1;
-    const out = new Uint8Array(w * h);
-    const pad = COMPARE.markerPad;
-    for (const c of components(red, w, h)) {
+    const mask = new Uint8Array(w * h);
+    let any = false;
+    for (let i = 0; i < w * h; i++) if (markerColor(d, i)) { mask[i] = 1; any = true; }
+    const out = [];
+    for (const c of any ? components(mask, w, h) : []) {
       const bw = c.x1 - c.x0 + 1;
       const bh = c.y1 - c.y0 + 1;
-      if (Math.min(bw, bh) < COMPARE.markerMin) continue; // 小さい赤（文字など）は赤い枠ではない
-      if (c.n / (bw * bh) > COMPARE.markerFill) continue; // 塗りつぶした赤は赤い枠ではない
+      if (Math.min(bw, bh) < COMPARE.minSide) continue; // 小さい赤（文字など）は印ではない
+      if (c.n / (bw * bh) > COMPARE.fill) continue; // 塗りつぶした赤は印ではない
       // 中が空いている（真ん中の範囲に、このまとまりの画素がない）
       const ix0 = c.x0 + Math.floor(bw * 0.3), ix1 = c.x1 - Math.floor(bw * 0.3);
       const iy0 = c.y0 + Math.floor(bh * 0.3), iy1 = c.y1 - Math.floor(bh * 0.3);
-      if (c.px.some((p) => { const x = p % w; const y = (p - x) / w; return x >= ix0 && x <= ix1 && y >= iy0 && y <= iy1; })) continue;
-      const near = COMPARE.markerNear;
+      let hollow = true;
+      let left = w;
+      let top = h;
+      const ym = (c.y0 + c.y1) >> 1;
+      const xm = (c.x0 + c.x1) >> 1;
       for (const p of c.px) {
         const x = p % w;
         const y = (p - x) / w;
-        for (let yy = Math.max(0, y - near); yy <= Math.min(h - 1, y + near); yy++) {
-          for (let xx = Math.max(0, x - near); xx <= Math.min(w - 1, x + near); xx++) {
-            const q = yy * w + xx;
-            const on = Math.abs(yy - y) <= pad && Math.abs(xx - x) <= pad ? 2 : 1;
-            if (out[q] < on) out[q] = on;
-          }
+        if (x >= ix0 && x <= ix1 && y >= iy0 && y <= iy1) { hollow = false; break; }
+        if (y === ym && x < left) left = x;
+        if (x === xm && y < top) top = y;
+      }
+      if (!hollow || left === w || top === h) continue;
+      // 線の太さ: 真ん中の行の左の辺と、真ん中の列の上の辺で、縁のぼかしを含めた赤の幅を測る
+      let l0 = left; while (l0 > 0 && reddish(d, ym * w + l0 - 1)) l0 -= 1;
+      let l1 = left; while (l1 < w - 1 && reddish(d, ym * w + l1 + 1)) l1 += 1;
+      let t0 = top; while (t0 > 0 && reddish(d, (t0 - 1) * w + xm)) t0 -= 1;
+      let t1 = top; while (t1 < h - 1 && reddish(d, (t1 + 1) * w + xm)) t1 += 1;
+      const tl = l1 - l0 + 1;
+      const tt = t1 - t0 + 1;
+      const [lo, hi] = COMPARE.thick;
+      if (tl < lo || tl > hi || tt < lo || tt > hi || Math.abs(tl - tt) > COMPARE.thickGap) continue;
+      out.push(c);
+    }
+    partsCache.set(img, out);
+    return out;
+  }
+  // 2 枚から除く、クリックした位置の印の範囲（印の線と、そこから COMPARE.edge 以内）。除けない時は null
+  function markerExclusion(a, b) {
+    const w = a.width;
+    const h = a.height;
+    // 相手の同じ位置にも印の色がある印（両方にある印）は、違いにならないので数えない
+    const own = (img, other) => markerParts(img).filter((c) => c.px.filter((p) => markerColor(other.data, p)).length < c.n / 2);
+    const ua = own(a, b);
+    const ub = own(b, a);
+    if (ua.length > 1 || ub.length > 1 || !(ua.length + ub.length)) return null; // 1 枚に印は 1 つだけ
+    const out = new Uint8Array(w * h);
+    const e = COMPARE.edge;
+    for (const c of ua.concat(ub)) {
+      for (const p of c.px) {
+        const x = p % w;
+        const y = (p - x) / w;
+        for (let yy = Math.max(0, y - e); yy <= Math.min(h - 1, y + e); yy++) {
+          for (let xx = Math.max(0, x - e); xx <= Math.min(w - 1, x + e); xx++) out[yy * w + xx] = 1;
         }
       }
     }
     return out;
   }
-  // 2 枚の画像を比べる。戻り値: { same（重複とみなす）, reason, changed（残した違いの範囲） }
+  // 2 枚の画像を比べる（12.7.2）。a・b: { width, height, data（RGBA）, edited（画像の編集をした画像） }
+  // 戻り値: { same（重複とみなす）, reason（same・marker・changed・size）, changed（最初に見つけた、除かない違いの位置） }
   function compareImages(a, b) {
     if (!a || !b || a.width !== b.width || a.height !== b.height) return { same: false, reason: 'size', changed: [] };
     const w = a.width;
-    const h = a.height;
-    const ma = markerMask(a);
-    const mb = markerMask(b);
-    const diff = new Uint8Array(w * h);
-    let any = false;
-    let marker = false;
-    for (let i = 0; i < w * h; i++) {
+    const n = w * a.height;
+    const da = a.data;
+    const db = b.data;
+    const differs = (i) => {
       const k = i * 4;
-      const dd = Math.max(Math.abs(a.data[k] - b.data[k]), Math.abs(a.data[k + 1] - b.data[k + 1]), Math.abs(a.data[k + 2] - b.data[k + 2]));
-      if (dd <= COMPARE.diff) continue;
-      const m = Math.max(ma[i], mb[i]);
-      // 赤い枠の線の上の違いと、枠の周りの弱い違い（圧縮のにじみ）は、赤い枠の違い。枠の近くでも、はっきりした違いは残す
-      if (m === 2 || (m === 1 && dd <= COMPARE.strong)) { marker = true; continue; }
-      diff[i] = 1;
-      any = true;
-    }
-    if (!any) return { same: true, reason: marker ? 'marker' : 'same', changed: [] };
-    const ratio = w / h;
-    const screen = ratio >= COMPARE.screenRatio[0] && ratio <= COMPARE.screenRatio[1];
-    const changed = [];
-    let ignored = '';
-    for (const c of components(diff, w, h)) {
-      const bw = c.x1 - c.x0 + 1;
-      const bh = c.y1 - c.y0 + 1;
-      if (c.n < COMPARE.noise) continue;
-      if (bw <= COMPARE.caretW && bh <= COMPARE.caretH) { ignored = 'caret'; continue; }
-      if (screen && c.x0 >= w * COMPARE.clockX && c.y0 >= h * COMPARE.clockY) { ignored = 'clock'; continue; }
-      changed.push({ x: c.x0, y: c.y0, w: bw, h: bh });
-    }
-    if (changed.length) return { same: false, reason: 'changed', changed };
-    return { same: true, reason: ignored || (marker ? 'marker' : 'same'), changed: [] };
+      return Math.max(Math.abs(da[k] - db[k]), Math.abs(da[k + 1] - db[k + 1]), Math.abs(da[k + 2] - db[k + 2])) > COMPARE.diff;
+    };
+    const at = (i) => ({ same: false, reason: 'changed', changed: [{ x: i % w, y: Math.floor(i / w) }] });
+    let first = -1;
+    for (let i = 0; i < n; i++) if (differs(i)) { first = i; break; }
+    if (first < 0) return { same: true, reason: 'same', changed: [] };
+    // 画像の編集をした画像は、編集で描いた赤い図形を印と取り違えないよう、印を除かない
+    if (a.edited || b.edited) return at(first);
+    const ex = markerExclusion(a, b);
+    if (!ex) return at(first);
+    for (let i = first; i < n; i++) if (!ex[i] && differs(i)) return at(i);
+    return { same: true, reason: 'marker', changed: [] };
   }
 
   const EXCERPT = 200; // 手順の説明の先頭から送る字数
@@ -338,7 +365,7 @@
     '1 行に 1 組を書く。例: {"g":1,"same":true}',
     'すべての組を書いた後、最後の行に {"done":true} を書く。',
   ];
-  // 対象の手順を、手順書の順に並べた情報。戻り値: Map（手順の ID → { checklistId, order, no, name, body, prev, next }）
+  // 対象の手順を、手順書の順に並べた情報。戻り値: Map（手順の ID → { checklistId, order, no, name, body, prev, next, images（画像の ID） }）
   function stepInfo(full) {
     const map = new Map();
     const htmlText = (s) => str(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -354,6 +381,7 @@
           checklistId: c.id, order, no: st.no, name: name(st),
           body: cut([str(st.note).trim(), htmlText(st.body)].filter(Boolean).join(' ')),
           prev: name(steps[i - 1]), next: name(steps[i + 1]),
+          images: (st.images || []).map((im) => (im && typeof im === 'object' ? im.id : im)).filter(Boolean),
         });
       });
     }
@@ -388,53 +416,54 @@
     }
     return { decisions: out, done };
   }
-  // 画像の候補の組ごとに、前から比べて重複の画像を決める。
-  // 戻り値: { remove（画像の ID）, compared（比べた組の数）, failed（読めなかった画像の数）, stopped（［止める］で止めた） }
+  // 続いて並ぶ画像を比べて、重複の画像を決める（12.7.2）。
+  // 手順書ごとに、手順の並び（同じ手順の中は画像の並び）で前から 1 枚ずつ、直前に残した画像と比べる。
+  // 2 枚が見た目の近さ（dHash）の候補の同じ組に入っている時だけ、画素を読んで比べる。1 枚は 1 回だけ読み、
+  // 手元には直前に残した画像の画素だけを持つ。
+  // 戻り値: { remove（画像の ID）, compared（比べた回数）, failed（読めなかった画像の数）, stopped（［止める］で止めた） }
   // signal が中止になったら、それまでに決めた分を返す（12.7.4）
   async function imageDuplicates(dups, info, loadPixels, onProgress, signal) {
     const remove = [];
     let failed = 0;
-    const cache = new Map();
+    let compared = 0;
+    const groupOf = new Map();
+    ((dups && dups.images) || []).forEach((d, gi) => { for (const id of d.imageIds || []) groupOf.set(id, gi); });
+    const lists = new Map();
+    for (const [, s] of [...info].sort((x, y) => x[1].order - y[1].order)) {
+      if (!lists.has(s.checklistId)) lists.set(s.checklistId, []);
+      lists.get(s.checklistId).push(...(s.images || []));
+    }
+    const total = [...lists.values()].reduce((k, list) => k + list.filter((id) => groupOf.has(id)).length, 0);
+    let done = 0;
     const load = async (id) => {
-      if (!cache.has(id)) {
-        let px = null;
-        try { px = await loadPixels(id); } catch (_) { px = null; }
-        if (!px) failed += 1;
-        cache.set(id, px);
-      }
-      return cache.get(id);
+      let px = null;
+      try { px = await loadPixels(id); } catch (_) { px = null; }
+      if (!px) failed += 1;
+      return px;
     };
-    const stepOf = (id) => str(id).replace(/#\d+$/, '');
-    const indexOf = (id) => Number((/#(\d+)$/.exec(str(id)) || [0, 0])[1]);
-    const groups = ((dups && dups.images) || []).map((d) => (d.imageIds || []).filter((id) => info.has(stepOf(id))));
-    let k = 0;
-    for (const ids of groups) {
-      if (aborted(signal)) return { remove, compared: k, failed, stopped: true };
-      k += 1;
-      if (onProgress) onProgress(k, groups.length);
-      // 手順書ごとに分ける（別の手順書の画像どうしは比べない）。手順書の順・画像の順に並べる
-      const byList = new Map();
-      for (const id of ids) {
-        const c = info.get(stepOf(id)).checklistId;
-        if (!byList.has(c)) byList.set(c, []);
-        byList.get(c).push(id);
-      }
-      for (const list of byList.values()) {
-        list.sort((x, y) => (info.get(stepOf(x)).order - info.get(stepOf(y)).order) || (indexOf(x) - indexOf(y)));
-        const kept = [];
-        for (const id of list) {
-          if (aborted(signal)) return { remove, compared: k - 1, failed, stopped: true };
-          const px = await load(id);
-          if (!px) { continue; } // 読めない画像は、残す
-          let dup = false;
-          for (const k2 of kept) {
-            if (compareImages(await load(k2), px).same) { dup = true; break; }
-          }
-          if (dup) remove.push(id); else kept.push(id);
+    for (const list of lists.values()) {
+      let prev = null; // 直前に残した画像の ID
+      let prevPx; // その画素（まだ読んでいない時は undefined。読めない時は null）
+      for (const id of list) {
+        if (aborted(signal)) return { remove, compared, failed, stopped: true };
+        const g = groupOf.get(id);
+        if (g !== undefined) {
+          done += 1;
+          if (onProgress) onProgress(done, total);
         }
+        if (g === undefined || prev === null || groupOf.get(prev) !== g) { prev = id; prevPx = undefined; continue; }
+        if (prevPx === undefined) prevPx = await load(prev);
+        if (aborted(signal)) return { remove, compared, failed, stopped: true };
+        const px = await load(id); // 読めない画像は、残す
+        if (prevPx && px) {
+          compared += 1;
+          if (compareImages(prevPx, px).same) { remove.push(id); continue; } // 前の画像を残し、後ろを削除する
+        }
+        prev = id;
+        prevPx = px;
       }
     }
-    return { remove, compared: groups.length, failed, stopped: false };
+    return { remove, compared, failed, stopped: false };
   }
   // 重複の整理を行い、結果を適用する。戻り値: { none, changes, rejected, deleted, undoId, removedImages, mergedSteps, groups, missing, failed, stopped, error }
   // 途中で失敗した時と［止める］を押した時は、それまでに決めた画像の削除と統合を適用して返す（12.7.4）
@@ -450,7 +479,7 @@
     let removeIds = [];
     if (imageGroups && typeof o.loadPixels === 'function') {
       const r = await imageDuplicates(dups, info, o.loadPixels, (k, n) => {
-        if (o.onProgress) o.onProgress({ label: `画像の重複を比べています（${k}/${n} 組）`, changed: 0 });
+        if (o.onProgress) o.onProgress({ label: `画像の重複を比べています（${k}/${n} 枚）`, changed: 0 });
       }, o.signal);
       removeIds = r.remove;
       out.failed = r.failed;
@@ -684,5 +713,5 @@
   }
 
   return { run, parseLines, splitSteps, splitText, attachmentChunks, partOutline, tocText, appliedText, bytes, TEXT, MARGIN,
-    compareImages, markerMask, stepInfo, textGroups, dedupePrompt, parseDecisions, COMPARE, DEDUPE_TIER };
+    compareImages, markerParts, stepInfo, textGroups, dedupePrompt, parseDecisions, COMPARE, DEDUPE_TIER };
 });

@@ -11885,6 +11885,23 @@
         if (!m) throw new Error('画像の形式が正しくありません。');
         return { mimeType: m[1], data: m[2], width: r.width, height: r.height };
       },
+      // 重複の整理で画像を比べるための原寸の画素（Claude 版の仕様 12.7.2）。原寸の画像がない時は表示用の画像を使う。
+      // 縮めず、形式も変えない（圧縮のずれを入れない）。canvas を使えない時は null。
+      // 戻り値 { width, height, data（RGBA）, edited（画像の編集をした画像）, source（full・thumb） }
+      async pixels(imageId) {
+        const f = findImageById(imageId);
+        if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
+        if (!canvas2d(1, 1)) return null;
+        const url = await resolveImageAsync(f.full || f.src);
+        if (!url) return null;
+        const img = await loadImageEl(url);
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        const c2 = w && h ? canvas2d(w, h) : null;
+        if (!c2) return null;
+        c2.ctx.drawImage(img, 0, 0);
+        const edits = Array.isArray(f.item.imageEdits) ? f.item.imageEdits[f.index] : null;
+        return { width: w, height: h, data: c2.ctx.getImageData(0, 0, w, h).data, edited: !!edits, source: f.full ? 'full' : 'thumb' };
+      },
       // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId, updatedAt }
       // expect: 更新の印（仕様 3.7）。attachments: addImage の attachment の番号（1 から）に対応する画像（Blob か data URL）の並び
       async apply(operations, { checklistId = null, expect = null, attachments = null } = {}) {

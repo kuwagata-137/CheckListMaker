@@ -273,47 +273,80 @@ function screen(w = 640, h = 360) {
   return img;
 }
 
-test('compareImages: 違う所がない・赤い枠だけ・入力中の縦棒だけ・時計だけの時は重複', () => {
+// 縁をぼかした赤い枠（線の両側の 1px を、背景と混ぜた色にする。録画の印は、線の縁がぼける）
+function softFrame(img, x, y, w, h, lw = 3) {
+  const SOFT = [240, 150, 150];
+  fill(img, x - 1, y - 1, w + 2, 1, SOFT); fill(img, x - 1, y + h, w + 2, 1, SOFT);
+  fill(img, x - 1, y - 1, 1, h + 2, SOFT); fill(img, x + w, y - 1, 1, h + 2, SOFT);
+  fill(img, x + lw, y + lw, w - lw * 2, 1, SOFT); fill(img, x + lw, y + h - lw - 1, w - lw * 2, 1, SOFT);
+  fill(img, x + lw, y + lw, 1, h - lw * 2, SOFT); fill(img, x + w - lw - 1, y + lw, 1, h - lw * 2, SOFT);
+  return frame(img, x, y, w, h, lw);
+}
+const sameOf = (a, b) => { const r = J.compareImages(a, b); return [r.same, r.reason]; };
+
+test('compareImages: 違う所がない時と、クリックした位置の印だけが違う時は重複（12.7.2）', () => {
   const base = screen();
-  assert.deepEqual([J.compareImages(base, copyImg(base)).same, J.compareImages(base, copyImg(base)).reason], [true, 'same']);
-  // クリックした位置（赤い枠・赤い輪）だけが違う
-  const a = frame(copyImg(base), 95, 95, 210, 40);
-  const b = frame(copyImg(base), 395, 245, 130, 46);
-  assert.deepEqual([J.compareImages(a, b).same, J.compareImages(a, b).reason], [true, 'marker']);
-  assert.equal(J.compareImages(base, ring(copyImg(base), 460, 268, 16)).same, true, '印がない画像と、丸い印の画像');
-  // 入力中に点滅する縦棒だけが違う
-  const caret = fill(copyImg(base), 110, 107, 1, 16, [0, 0, 0]);
-  assert.deepEqual([J.compareImages(base, caret).same, J.compareImages(base, caret).reason], [true, 'caret']);
-  // 画面の右下の隅（時計）だけが違う
-  const clock = fill(copyImg(base), 590, 342, 30, 10, [0, 0, 0]);
-  assert.deepEqual([J.compareImages(base, clock).same, J.compareImages(base, clock).reason], [true, 'clock']);
+  assert.deepEqual(sameOf(base, copyImg(base)), [true, 'same']);
+  // クリックした位置（赤い枠）だけが違う
+  assert.deepEqual(sameOf(frame(copyImg(base), 95, 95, 210, 40), frame(copyImg(base), 395, 245, 130, 46)), [true, 'marker']);
+  // 線の縁がぼけた枠
+  assert.deepEqual(sameOf(softFrame(copyImg(base), 95, 95, 210, 40), softFrame(copyImg(base), 395, 245, 130, 46)), [true, 'marker']);
+  // 太い枠（画面の拡大率が大きい時）
+  assert.deepEqual(sameOf(frame(copyImg(base), 95, 95, 210, 40, 8), frame(copyImg(base), 395, 245, 130, 46, 8)), [true, 'marker']);
+  // 印がない画像と、丸い印の画像
+  assert.deepEqual(sameOf(base, ring(copyImg(base), 460, 268, 16)), [true, 'marker']);
+  // 同じ所をクリックした（両方に同じ印がある）
+  assert.deepEqual(sameOf(frame(copyImg(base), 95, 95, 210, 40), frame(copyImg(base), 95, 95, 210, 40)), [true, 'same']);
 });
 
-test('compareImages: 入力した値・チェック・赤い文字・開いた項目が違う時は残す', () => {
+test('compareImages: 1 画素でも印のほかに違いがあれば残す（値の 1 字・印の近くの値・縦棒・時計）（12.7.2）', () => {
   const base = screen();
-  // 赤い枠の位置が違い、入力欄の値も違う
   const a = frame(copyImg(base), 95, 95, 210, 40);
-  const b = fill(frame(copyImg(base), 395, 245, 130, 46), 108, 108, 40, 14, [30, 30, 30]);
-  const r = J.compareImages(a, b);
-  assert.equal(r.same, false);
-  assert.equal(r.reason, 'changed');
-  // チェックを 1 つ付けただけ
-  assert.equal(J.compareImages(base, fill(copyImg(base), 300, 200, 10, 10, [20, 20, 20])).same, false);
-  // 赤い文字（小さい赤は赤い枠ではない）
-  assert.equal(J.compareImages(base, fill(copyImg(base), 100, 150, 8, 12, RED)).same, false);
-  // 赤で塗りつぶした大きな範囲も、赤い枠ではない
-  assert.equal(J.compareImages(base, fill(copyImg(base), 100, 150, 60, 30, RED)).same, false);
-  // 開いた項目（メニュー）
+  const moved = () => frame(copyImg(base), 395, 245, 130, 46);
+  // 印の位置が違い、入力欄の値も違う
+  assert.deepEqual(sameOf(a, fill(moved(), 108, 108, 40, 14, [30, 30, 30])), [false, 'changed']);
+  // 値が 1 字だけ違う（幅 1px・高さ 7px の「1」や「l」）
+  assert.deepEqual(sameOf(a, fill(moved(), 250, 112, 1, 7, [30, 30, 30])), [false, 'changed']);
+  // 濁点だけの違い（2 画素）
+  assert.deepEqual(sameOf(a, fill(moved(), 250, 110, 2, 1, [30, 30, 30])), [false, 'changed']);
+  // 前の画像の印の線から 3px 下の値（隣のセルの値）
+  assert.deepEqual(sameOf(a, fill(moved(), 140, 138, 6, 7, [30, 30, 30])), [false, 'changed']);
+  // 後ろの画像の印の線から 3px 内側の値（同じ欄を 2 回クリックした時の 2 回目の値）
+  const twice = frame(copyImg(base), 95, 95, 210, 40);
+  assert.deepEqual(sameOf(a, fill(twice, 101, 108, 6, 7, [30, 30, 30])), [false, 'changed']);
+  // 入力中に点滅する縦棒も、残す
+  assert.deepEqual(sameOf(base, fill(copyImg(base), 110, 107, 1, 16, [0, 0, 0])), [false, 'changed']);
+  // 画面の右下の時計も、残す
+  assert.deepEqual(sameOf(base, fill(copyImg(base), 590, 342, 30, 10, [0, 0, 0])), [false, 'changed']);
+  // 色が少しだけ違う（マウスを重ねた所の色など）
+  assert.deepEqual(sameOf(base, fill(copyImg(base), 60, 200, 200, 20, [228, 236, 246])), [false, 'changed']);
+});
+
+test('compareImages: 録画の印でない赤は、印とみなさずに残す（12.7.2）', () => {
+  const base = screen();
+  const a = frame(copyImg(base), 95, 95, 210, 40);
+  const moved = () => frame(copyImg(base), 395, 245, 130, 46);
+  // 画像の編集で描いた赤い四角（#ff3b30）
+  const annot = (img) => { const R2 = [255, 59, 48]; fill(img, 40, 160, 200, 4, R2); fill(img, 40, 196, 200, 4, R2); fill(img, 40, 160, 4, 40, R2); fill(img, 236, 160, 4, 40, R2); return img; };
+  assert.deepEqual(sameOf(base, annot(copyImg(base))), [false, 'changed']);
+  // 画像の編集をした画像は、印の色でも、印とみなさない
+  const edited = Object.assign(moved(), { edited: true });
+  assert.deepEqual(sameOf(a, edited), [false, 'changed']);
+  // アプリのエラーの細い赤い枠（1px・2px）
+  assert.deepEqual(sameOf(base, frame(copyImg(base), 99, 99, 202, 32, 1)), [false, 'changed']);
+  assert.deepEqual(sameOf(base, frame(copyImg(base), 99, 99, 202, 32, 2)), [false, 'changed']);
+  // 1 枚に印の形が 2 つある（どちらかは録画の印でない）
+  assert.deepEqual(sameOf(a, frame(moved(), 60, 160, 160, 40)), [false, 'changed']);
+  // 赤い文字・赤で塗りつぶした範囲
+  assert.deepEqual(sameOf(base, fill(copyImg(base), 100, 150, 8, 12, RED)), [false, 'changed']);
+  assert.deepEqual(sameOf(base, fill(copyImg(base), 100, 150, 60, 30, RED)), [false, 'changed']);
+  // チェック・開いた項目（メニュー）
+  assert.deepEqual(sameOf(base, fill(copyImg(base), 300, 200, 10, 10, [20, 20, 20])), [false, 'changed']);
   const menu = fill(copyImg(base), 300, 40, 120, 90, [252, 252, 252]);
   for (let i = 0; i < 4; i++) fill(menu, 310, 50 + i * 20, 60, 8, [60, 60, 60]);
-  assert.equal(J.compareImages(base, menu).same, false);
-  // 行を選んだ時の薄い色（マウスを重ねた時の色など）
-  assert.equal(J.compareImages(base, fill(copyImg(base), 60, 200, 200, 20, [215, 232, 250])).same, false);
-  // 画面全体でない画像（正方形）の右下の隅は、時計とみなさない
-  const sq = screen(360, 360);
-  assert.equal(J.compareImages(sq, fill(copyImg(sq), 330, 342, 20, 10, [0, 0, 0])).same, false);
+  assert.deepEqual(sameOf(base, menu), [false, 'changed']);
   // 大きさが違う
-  assert.equal(J.compareImages(base, screen(320, 180)).same, false);
+  assert.deepEqual(sameOf(base, screen(320, 180)), [false, 'size']);
 });
 
 function dedupeState() {
@@ -442,4 +475,41 @@ test('run: 指示の処理で［止める］が押されていたら、次の回
   const r = await J.run(jobOptions(bridge, async () => { asks += 1; return { text: '{"done":true}' }; }, { signal: ctrl.signal }));
   assert.equal(asks, 0);
   assert.equal(r.error.code, 'cancelled');
+});
+
+test('run: 画像は続いて並ぶ 2 枚だけを比べ、離れた位置の同じ画面は残す。1 枚は 1 回だけ読む（12.7.2）', async () => {
+  const base = screen();
+  const other = fill(copyImg(base), 300, 40, 120, 90, [252, 252, 252]); // メニューを開いた画面
+  const px = {
+    'st0#0': frame(copyImg(base), 95, 95, 210, 40),
+    'st1#0': frame(copyImg(other), 395, 245, 130, 46),
+    'st2#0': frame(copyImg(base), 395, 245, 130, 46), // st0 とはクリックした位置だけが違うが、続いて並んでいない → 残す
+    'st3#0': frame(copyImg(base), 95, 95, 210, 40), // st2 とはクリックした位置だけが違う → 削除
+  };
+  const dups = { images: [{ imageIds: ['st0#0', 'st1#0', 'st2#0', 'st3#0'], stepIds: ['st0', 'st1', 'st2', 'st3'] }], texts: [] };
+  const bridge = fakeBridge(dedupeState(), dups);
+  const loaded = [];
+  const r = await J.run(jobOptions(bridge, async () => { throw new Error('送らない'); },
+    { dedupe: true, dedupeOnly: true, loadPixels: async (id) => { loaded.push(id); return px[id]; } }));
+  assert.equal(r.error, null);
+  assert.deepEqual(bridge.state().checklists[0].sections[0].items.map((x) => x.images.length), [1, 1, 1, 0]);
+  assert.deepEqual(loaded, ['st0#0', 'st1#0', 'st2#0', 'st3#0'], '1 枚は 1 回だけ読む');
+});
+
+test('run: 同じ組に画像が 300 枚あっても、1 枚は 1 回だけ読み、比べる回数は枚数より少ない（12.7.2）', async () => {
+  const n = 300;
+  const items = Array.from({ length: n }, (_, i) => ({ id: `s${i}`, text: `手順${i + 1}`, note: '', time: '', body: '', images: [`img-${i}`] }));
+  const state = { checklists: [{ id: 'c1', title: '長い手順書', type: 'template', sections: [{ id: 'sec1', title: '', items }] }] };
+  const ids = items.map((x) => `${x.id}#0`);
+  const dups = { images: [{ imageIds: ids, stepIds: items.map((x) => x.id) }], texts: [] };
+  const small = makeImg(64, 36, 0);
+  let loads = 0;
+  const r = await J.run(jobOptions(fakeBridge(state, dups), async () => { throw new Error('送らない'); }, {
+    dedupe: true, dedupeOnly: true,
+    // 毎回、値が 1 画素ずつ違う画面（すべて残す）
+    loadPixels: async (id) => { loads += 1; const i = Number(id.slice(1, -2)); return fill(copyImg(small), i % 64, Math.floor(i / 64), 1, 1, [0, 0, 0]); },
+  }));
+  assert.equal(r.error, null);
+  assert.equal(loads, n, '1 枚は 1 回だけ読む（比べる回数は n − 1）');
+  assert.equal(r.changes.length, 0, '値が違う画面は、すべて残す');
 });

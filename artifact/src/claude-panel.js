@@ -11,7 +11,6 @@
   const app = () => window.__clmApp;
   // 12 章（決定事項 15）: 指示内容・依頼文の大きさの上限はない。1 回で送れない時は CLMJob（claude-job.js）が分けて送る
   let maxPromptBytes = 262144; // sample.limits().maxPromptBytes（setup で読む）
-  const COMPARE_EDGE = 1280; // 重複の画像を比べる時の長辺（12.7）
   const EDIT_IMAGE_EDGE = 1024; // 画像を編集する時に Claude に見せる画像の長辺（位置を細かく見られるように）
   // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。5.2）
   const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|注釈|マーク|強調/;
@@ -276,28 +275,10 @@
 
     // ---- 送る（12 章: 1 回で送れない時は CLMJob が分けて送る） ----
     // Claude を 1 回呼ぶ。返事は 1 行に 1 件の操作の文字（12.3）なので、sample.json ではなく sample を使う
-    // 重複の画像を比べるため、画像の画素を読む（12.7）。canvas を使えない時と、読み込めない時は null（その画像は残す）
-    const PIXEL_TIMEOUT = 10000; // 1 枚の読み込みを待つ上限（index.html の loadImageEl と同じ）
+    // 重複の画像を比べるため、原寸の画像の画素を読む（12.7.2）。canvas を使えない時と、読み込めない時は null（その画像は残す）
     async function loadPixels(imageId) {
-      let c;
-      let ctx = null;
-      try {
-        c = document.createElement('canvas');
-        ctx = c.getContext('2d', { willReadFrequently: true });
-      } catch (_) { ctx = null; }
-      if (!ctx) return null; // canvas を使えない環境（jsdom など）では、先に打ち切る
-      const r = await app().aiBridge.image(imageId, COMPARE_EDGE);
-      const img = new Image();
-      await new Promise((ok, ng) => {
-        const timer = setTimeout(() => ng(new Error('画像の読み込みが終わりませんでした。')), PIXEL_TIMEOUT);
-        img.onload = () => { clearTimeout(timer); ok(); };
-        img.onerror = () => { clearTimeout(timer); ng(new Error('画像を読み込めませんでした。')); };
-        img.src = `data:${r.mimeType};base64,${r.data}`;
-      });
-      c.width = img.naturalWidth;
-      c.height = img.naturalHeight;
-      ctx.drawImage(img, 0, 0);
-      return ctx.getImageData(0, 0, c.width, c.height);
+      const px = await app().aiBridge.pixels(imageId); // 1 枚の読み込みは 10 秒で打ち切る（index.html の loadImageEl）
+      return px && px.data ? px : null;
     }
     async function askText(prompt, images, opts) {
       const call = { modelTier: (opts && opts.modelTier) || 'complex', cache: false };
