@@ -11,7 +11,8 @@
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win --publish never",
     "manual": "node マニュアル/作成ツール/create-manual.js",
-    "manual:shoot": "node マニュアル/作成ツール/capture.js"
+    "manual:shoot": "node マニュアル/作成ツール/capture.js",
+    "artifact": "node tools/build-artifact.js"
   },
   "author": "",
   "license": "MIT",

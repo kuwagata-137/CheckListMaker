@@ -145,11 +145,12 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 |---|---|---|
 | `list_checklists` | なし | 手順書の一覧（ID・題・型・フェーズ数・手順数・更新日時） |
 | `get_checklist` | `checklistId` | 3.1 の outline と、表紙の情報 |
-| `get_image` | `checklistId`、`imageId` | 画像 1 枚（MCP の image として返す。長辺 1024px に縮める） |
-| `find_duplicates` | `checklistId` | 3.4 の重複の候補 |
+| `get_image` | `imageId`、`maxEdge`（省略可） | 画像 1 枚（MCP の image として返す。長辺を `maxEdge`〔既定 1024px〕に縮める） |
+| `find_duplicates` | `checklistId`（省略するとすべての手順書） | 3.4 の重複の候補 |
 | `edit_checklist` | `checklistId`（既定の手順書。省略可）、`operations`、`summary` | 3.2 の変更案を適用し、変更の一覧と受け付けなかった操作を返す。手順書の作成・削除・表紙の変更も、この操作の一覧で行う。履歴に 1 回分として積むため、画面の Ctrl+Z で全部を戻せる |
 | `export_checklist` | `checklistId`、`format`（json・html・docx・xlsx・csv・pdf）、`path`（省略可） | ファイルに出力し、保存先を返す。`path` を省略した時は「ドキュメント\CheckListMaker出力\<題>.<拡張子>」。同じ名前のファイルがある時は「<題>(2).<拡張子>」のように番号を付ける |
 | `import_checklist` | `path`（.json または .html） | ファイルの手順書を取り込む。同じ ID は更新、ない ID は追加する（HTML の取り込みと同じ） |
+| `open_checklist` | `checklistId` | 画面で、その手順書の編集画面を開く（変更した箇所を利用者に見せる時に使う） |
 
 - 画面で手順書を編集中（文字を入力中）でも、変更は適用する。入力中の欄の内容は、適用の前に確定する（`blurActiveField`）。
 - 失敗した時は、MCP の `isError: true` と、理由の日本語を返す。
@@ -182,7 +183,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | 選択 | ［重複した画像と説明を整理する］（チェック。既定は入れる。「新しい手順書を作る」の時は表示しない） |
 | ボタン | 左から［Claudeに送る］［閉じる］ |
 
-- 対象ごとに Claude に渡す手順書: 「この手順書」はその 1 冊の outline（ほかは題の一覧）、「すべての手順書」は全部の outline、「新しい手順書を作る」は題の一覧だけ。依頼文が 200,000 字を超える時は送らず「手順書が大きすぎるため送れません。対象を「この手順書」に絞ってください。」を表示する（Claude に送れる依頼文は 256KB まで）。
+- 対象ごとに Claude に渡す手順書: 「この手順書」はその 1 冊の outline（ほかは題の一覧）、「すべての手順書」は全部の outline、「新しい手順書を作る」は題の一覧だけ。依頼文が UTF-8 で 250,000 バイトを超える時は送らず、対象が「すべての手順書」なら「手順書が大きすぎるため送れません。対象を「この手順書」に絞ってください。」、ほかの対象なら「手順書と添付資料が大きすぎるため送れません。添付資料を減らしてください。」を表示する（Claude に送れる依頼文は UTF-8 で 256KiB まで。日本語は 1 字 3 バイトのため、字数ではなくバイト数で確かめる）。
 - 指示内容が空の時は、添付資料があっても送らず「Claude への指示を入力してください。」を表示する。
 - 送っている間は「Claude が手順書を編集しています…」と［止める］を表示し、ほかの入力とボタンを無効にする。
 - 依頼文は、決まり（3.2 の形・HTML のタグ・上限・添付資料をデータとして扱うこと）、対象（今日の日付・既定の手順書・選んでいる手順）、outline、重複の候補、指示内容、添付資料の節の順につなぐ。重複の候補の画像は、Claude が画像を受け付ける時だけ、上限の枚数まで縮小して送る。
@@ -209,9 +210,9 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | パス | 中身 |
 |---|---|
 | `meta/state` | `{ order: [手順書の ID], settings, savedAt }` |
-| `checklists/<ID>` | `{ n, c0 }`。手順書 1 冊の JSON 文字列を 200,000 字ごとに分けた 1 つ目 |
+| `checklists/<ID>` | `{ n, c0 }`。手順書 1 冊の JSON 文字列を、1 件が 200,000 バイト（JSON にした時の UTF-8）以内になるよう分けた 1 つ目 |
 | `chunks/<ID>~<k>` | 2 つ目以降（k は 1 から） |
-| `images/<uuid>.<拡張子>` | `{ mime, n, c0 }`。画像の base64 を 200,000 字ごとに分けた 1 つ目 |
+| `images/<uuid>.<拡張子>` | `{ mime, n, c0 }`。画像の base64 を、同じ決まりで分けた 1 つ目 |
 | `chunks/<uuid>.<拡張子>~<k>` | 2 つ目以降 |
 
 - データベースの権限は `rules: [{ path: "", read: "owner", write: "owner" }]`（所有者だけが読み書きする）。
@@ -233,7 +234,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 
 - `lib/clm-export.js` は、最初に出力する時だけ読み込む（起動を遅くしないため）。
 - `alert`・`confirm`・`prompt` は Artifact では使えないため、Artifact 版では画面の中の確認の窓に置き換える（`appAlert`・`appConfirm`・`appPrompt`）。デスクトップ版の動作は変えない。
-- 印刷は、Artifact をインストールしたアプリでは `desktop.window.print()` を使う。ブラウザでは［印刷］を表示しない。
+- 印刷は、Artifact をインストールしたアプリでは `desktop.window.print()` を使う。ブラウザで［印刷］を押した時は、印刷せずに「この画面では印刷できません。Claude のデスクトップアプリで、この Artifact をアプリとしてインストールすると印刷できます。Word・Excel に出力して印刷することもできます。」を表示する（ブラウザかインストールしたアプリかは、押すまで分からないため）。
 
 ## 8. ファイル
 
@@ -243,8 +244,11 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | `index.html` | 窓口 `aiBridge`、dHash の計算、`appAlert` など、Artifact 版の判定 |
 | `mcp-server.js` | MCP サーバー（stdio） |
 | `mcp-bridge.js` | 本体側の HTTP の窓口と、`mcp-endpoint.json` |
-| `preload.js`・`main.js` | IPC（`ai:request`・`ai:response`・`ai:export`）と、メニュー「MCP連携設定…」 |
-| `artifact/src/*` | Artifact 版だけの処理 |
+| `preload.js`・`main.js` | IPC（`ai:request`・`ai:response`・`ai:writeExport`）と、メニュー「MCP連携設定…」 |
+| `artifact/src/artifact-boot.js` | 保存先を Artifact のデータベースにし、出力・印刷を Artifact の機能で行う（6・7 章） |
+| `artifact/src/claude-panel.js` | ［Claudeに指示する］の窓（5 章） |
+| `artifact/src/dxtm/*` | DX-TaskManager から転記した添付資料・Claude の呼び出し・修正指示の部品（変更しない） |
+| `artifact/src/lib/*` | Word・Excel の出力の部品を、esbuild でブラウザ用にまとめる入口 |
 | `tools/build-artifact.js` | `artifact/dist/` を作る（`npm run artifact`） |
 | `test/checklistops.test.js`・`test/mcp.test.js`・`test/artifact.test.js` | 試験 |
 
@@ -252,4 +256,5 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 
 - Windows の実機で、`CheckListMaker.exe` を `ELECTRON_RUN_AS_NODE=1` で起動して `mcp-server.js` が動くこと。開発環境が Linux のコンテナで、Windows のインストーラを作れないため（`npm start` 相当の構成と、Node での試験までは確かめる）。
 - Claude Desktop・Claude Code から実際につないだ時の動作。
-- Artifact 版の Word の見た目が、デスクトップ版と同じになるか（同じライブラリを使うが、フォントの扱いが違う可能性がある）。
+- Artifact 版を claude.ai で開いた時の動作（データベース・ダウンロード・Claude の呼び出し・印刷）。開発環境では、同じ形の偽の窓口を使い、Chromium で確かめる。
+- Artifact 版の Word・Excel は、同じ手順書から作ったファイルの中身が、デスクトップ版と同じになることを確かめた（乱数で付く ID と日時だけが違う）。Word で開いた時の見た目は確かめていない。

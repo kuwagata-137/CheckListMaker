@@ -86,6 +86,8 @@
   .tb-group { display: flex; align-items: center; gap: 4px; }
   .tb-group:empty { display: none; }
   .tb-sep { width: 1px; height: 34px; margin: 0 4px; background: var(--border); flex: none; }
+  /* ［Claudeに指示する］（Artifact 版だけ表示。v1.1.0）。display 指定が [hidden] を上書きしないよう明示する */
+  #topbar .tb-claude[hidden], #topbar .tb-claude-sep[hidden] { display: none; }
   /* メニューバーの線画アイコン（Tabler Icons・MIT の形） */
   .tb-svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -1036,6 +1038,9 @@
   }
   .warn { color: var(--danger); font-size: 0.85rem; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  /* 画面の中の確認の窓（appAlert・appConfirm・appPrompt。v1.1.0） */
+  .app-dialog-msg { white-space: normal; margin: 4px 0 10px; }
+  .app-dialog-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
   /* JSON 取り込みの3択ダイアログ */
   .modal-actions.import-modes { flex-wrap: wrap; }
   .btn.danger { color: var(--danger); border-color: var(--danger); }
@@ -1738,6 +1743,14 @@
       </span>
       <span class="tb-lb">画像インポート</span>
     </button>
+    <!-- Claude 版（Artifact 版）だけ: ［Claudeに指示する］（v1.1.0。docs/spec-claude-edition-mcp.md 5 章）。
+         artifact/src/claude-panel.js が、Claude を使える時に表示し、押した時の処理を付ける。 -->
+    <span class="tb-sep tb-claude-sep" aria-hidden="true" hidden></span>
+    <button class="icon tb-claude" id="tb-claude" type="button" aria-label="Claudeに指示する" hidden
+            data-tip="指示と資料（議事メモなど）を Claude に送り、手順書を編集させます（Ctrl+Shift+K）">
+      <span class="tb-ic"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" fill="#d97757"/><path d="M19 15.5l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z" fill="#d97757" opacity=".7"/></svg></span>
+      <span class="tb-lb">Claudeに指示する</span>
+    </button>
     </div>
   </div>
 
@@ -2296,6 +2309,10 @@
     // -------------------------------------------------------------------------
     const IMG_REF_PREFIX = 'img:';
     const HAS_FILE_IMAGES = !!(window.storageAPI && !window.__CLM_STANDALONE__);
+    // ファイル保存（Artifact 版はデータベース）を初期化できず localStorage で続けている時は true。
+    // その間は、画像も個別に保存せず dataURL のまま手順書に入れる（保存先がないため。v1.1.0）
+    let storageFallback = false;
+    const fileImages = () => HAS_FILE_IMAGES && !storageFallback; // 画像を個別に保存できる時
     const isImgRef = (s) => typeof s === 'string' && s.startsWith(IMG_REF_PREFIX);
     // 読み込み中プレースホルダ（薄いグレーの矩形）
     const IMG_PLACEHOLDER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
@@ -2344,7 +2361,7 @@
     }
     // dataURL を個別ファイルへ保存して参照を返す（ブラウザモードは素通し）
     async function storeImage(dataUrl) {
-      if (!HAS_FILE_IMAGES || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      if (!fileImages() || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
         return dataUrl;
       }
       const res = await window.storageAPI.imageSave(dataUrl);
@@ -2484,6 +2501,9 @@
     // io — JSON のエクスポート/インポートと、URLリンク共有のエンコード/デコード
     // =========================================================================
     function exportStateToFile(state) {
+      const stamp0 = new Date().toISOString().slice(0, 10);
+      // Artifact 版は <a download> が動かないため、downloads で保存する（v1.1.0。仕様 7 章）
+      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(`checklists-${stamp0}.json`, JSON.stringify(state, null, 2));
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2548,6 +2568,7 @@
         .slice(0, 120);
     }
     function downloadHtml(filename, html) {
+      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(/\.html?$/i.test(filename) ? filename : filename + '.html', html);
       const blob = new Blob([html], { type: 'text/html' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2567,14 +2588,14 @@
       if (window.fileAPI && window.fileAPI.saveHtml) {
         try {
           const res = await window.fileAPI.saveHtml({ title: def, html });
-          if (res && res.error) alert('HTML の保存に失敗しました: ' + res.error);
+          if (res && res.error) appAlert('HTML の保存に失敗しました: ' + res.error);
         } catch (e) {
-          alert('HTML の保存に失敗しました: ' + e.message);
+          appAlert('HTML の保存に失敗しました: ' + e.message);
         }
         return;
       }
       // 素のブラウザ: prompt でファイル名を確認してダウンロード。
-      const input = prompt('ファイル名（.html）', def);
+      const input = await appPrompt('ファイル名（.html）', def);
       if (input == null) return; // キャンセル
       downloadHtml(sanitizeFilename(input), html);
     }
@@ -2711,7 +2732,7 @@
     }
     async function saveDocxViaElectron(checklist) {
       if (!window.docxAPI || !window.docxAPI.save) {
-        alert('.docx 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('.docx 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -2730,9 +2751,9 @@
           html,
           meta,
         });
-        if (res && res.error) alert('.docx の出力に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('.docx の出力に失敗しました: ' + res.error);
       } catch (e) {
-        alert('.docx の出力に失敗しました: ' + e.message);
+        appAlert('.docx の出力に失敗しました: ' + e.message);
       }
     }
 
@@ -2938,7 +2959,7 @@
     }
     async function saveXlsxViaElectron(checklist) {
       if (!window.xlsxAPI || !window.xlsxAPI.save) {
-        alert('Excel 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('Excel 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -2950,14 +2971,14 @@
           title: sanitizeFilename(c.title || 'checklist'),
           data,
         });
-        if (res && res.error) alert('Excel の出力に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('Excel の出力に失敗しました: ' + res.error);
       } catch (e) {
-        alert('Excel の出力に失敗しました: ' + e.message);
+        appAlert('Excel の出力に失敗しました: ' + e.message);
       }
     }
     async function saveCsvViaElectron(checklist) {
       if (!window.csvAPI || !window.csvAPI.save) {
-        alert('CSV 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('CSV 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -2965,9 +2986,9 @@
           title: sanitizeFilename(checklist.title || 'checklist'),
           text: buildCsvText(checklist),
         });
-        if (res && res.error) alert('CSV の出力に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('CSV の出力に失敗しました: ' + res.error);
       } catch (e) {
-        alert('CSV の出力に失敗しました: ' + e.message);
+        appAlert('CSV の出力に失敗しました: ' + e.message);
       }
     }
 
@@ -3576,11 +3597,12 @@
       const msg = targets.length >= 2
         ? `選択した ${targets.length} 件の${noun}を削除しますか？`
         : `${noun} ${one.no}「${text}」を削除しますか？`;
-      if (!confirm(msg)) return;
-      const idList = targets.map((it) => it.id);
-      store.commit((s) => M.removeItems(M.findChecklist(s, c.id), idList));
-      setThumbSelection([], null);
-      showToast(`${targets.length}件の${noun}を削除しました（Ctrl+Z で元に戻せます）`);
+      return withConfirm(msg, () => {
+        const idList = targets.map((it) => it.id);
+        store.commit((s) => M.removeItems(M.findChecklist(s, c.id), idList));
+        setThumbSelection([], null);
+        showToast(`${targets.length}件の${noun}を削除しました（Ctrl+Z で元に戻せます）`);
+      });
     }
     // #thumbs のキー操作と空白クリック（ensureThumbsEl から1回だけ配線する）
     function wireThumbsKeys(el) {
@@ -5341,6 +5363,7 @@
         // ファイル保存を初期化できない場合は従来の localStorage で続行
         //（移行マーカーは書いていないので、次回起動時に再試行される）。
         console.error('ファイル保存を初期化できないため localStorage で続行します:', e);
+        storageFallback = true;
         return new Store(new LocalStorageAdapter());
       }
     }
@@ -5395,7 +5418,7 @@
     }
     function toggleRecording() {
       if (!window.recorderAPI) {
-        alert('録画機能はデスクトップ版（Electron）でのみ利用できます。\n「npm start」で起動してください。');
+        appAlert('録画機能はデスクトップ版（Electron）でのみ利用できます。\n「npm start」で起動してください。');
         return;
       }
       if (isRecording) {
@@ -6535,16 +6558,17 @@
       if (route.name !== 'share') return false;
       const checklist = readShareFromHash();
       if (!checklist) { goHome(); return true; }
-      const ok = confirm(`「${checklist.title}」を取り込みますか？`);
-      if (ok) {
+      const take = () => {
         const copy = JSON.parse(JSON.stringify(checklist));
         copy.id = M.createChecklist().id;
         copy.createdAt = copy.updatedAt = Date.now();
         store.commit((s) => M.addChecklist(s, copy));
         goEditor(copy.id);
-      } else {
-        goHome();
-      }
+        return true;
+      };
+      const r = withConfirm(`「${checklist.title}」を取り込みますか？`, take);
+      if (r && typeof r.then === 'function') r.then((ok) => { if (!ok) goHome(); });
+      else if (!r) goHome();
       return true;
     }
 
@@ -7179,7 +7203,7 @@
     // 「ページ N 〜 M」から渡る。ツールバー直下の 📕 PDF は常に全ページ）。
     async function savePdfViaElectron(checklist, pageRanges) {
       if (!window.printAPI || !window.printAPI.savePdf) {
-        alert('PDF 出力はデスクトップ版（Electron）でのみ利用できます。');
+        appAlert('PDF 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
       try {
@@ -7197,9 +7221,9 @@
           scale: 1,
           pageRanges: pageRanges || undefined,
         });
-        if (res && res.error) alert('PDF の保存に失敗しました: ' + res.error);
+        if (res && res.error) appAlert('PDF の保存に失敗しました: ' + res.error);
       } catch (e) {
-        alert('PDF の保存に失敗しました: ' + e.message);
+        appAlert('PDF の保存に失敗しました: ' + e.message);
       } finally {
         clearPrintRoot();
       }
@@ -7215,6 +7239,16 @@
         window.removeEventListener('afterprint', cleanup);
       };
       window.addEventListener('afterprint', cleanup);
+      // Artifact 版は window.print が動かない。インストールしたアプリでは desktop の印刷を使う（仕様 7 章）
+      if (IS_ARTIFACT) {
+        let printed = false;
+        try {
+          await waitForPrintImages(document.getElementById('print-root'));
+          printed = window.__clmArtifactPrint ? await window.__clmArtifactPrint() : false;
+        } catch (_) { printed = false; } finally { cleanup(); }
+        if (!printed) appAlert('この画面では印刷できません。Claude のデスクトップアプリで、この Artifact をアプリとしてインストールすると印刷できます。Word・Excel に出力して印刷することもできます。');
+        return;
+      }
       window.print();
     }
 
@@ -7399,6 +7433,55 @@
       return overlay;
     }
     function closeModal(overlay) { overlay.remove(); }
+
+    // ---- 画面の中の確認の窓（v1.1.0。docs/spec-claude-edition-mcp.md 7 章）----
+    // Artifact では alert・confirm・prompt が動かない（confirm は常に「いいえ」）ため、画面の中の窓にする。
+    // デスクトップ版と素のブラウザは、alert・confirm を今までどおり使う。prompt は Electron で動かないため、
+    // どの版でも画面の中の窓にする。どれも Promise を返す。
+    const IS_ARTIFACT = !!window.__CLM_ARTIFACT__;
+    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null }) {
+      return new Promise((resolve) => {
+        const overlay = buildModal(`
+          ${title ? `<h3>${escapeHtml(title)}</h3>` : ''}
+          <p class="app-dialog-msg">${htmlWithBreaks(message)}</p>
+          ${input ? `<input class="app-dialog-input" type="text" value="${escapeHtml(input.value || '')}" aria-label="${escapeHtml(message)}" />` : ''}
+          <div class="modal-actions">
+            <button class="btn primary" data-dlg="ok">${escapeHtml(ok)}</button>
+            ${cancel ? `<button class="btn" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}
+          </div>`);
+        let done = false;
+        const field = overlay.querySelector('.app-dialog-input');
+        const finish = (v) => { if (done) return; done = true; obs.disconnect(); if (overlay.isConnected) closeModal(overlay); resolve(v); };
+        overlay.querySelector('[data-dlg="ok"]').addEventListener('click', () => finish(field ? field.value : true));
+        const cb = overlay.querySelector('[data-dlg="cancel"]');
+        if (cb) cb.addEventListener('click', () => finish(field ? null : false));
+        overlay.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') { e.preventDefault(); finish(field ? null : (cancel ? false : true)); }
+          else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); finish(field.value); }
+        });
+        // 背景のクリックで閉じた時（buildModal が閉じる）
+        const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(field ? null : (cancel ? false : true)); });
+        obs.observe(document.body, { childList: true });
+        (field || overlay.querySelector('[data-dlg="ok"]')).focus();
+        if (field) field.select();
+      });
+    }
+    function appAlert(message) {
+      if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
+      return appDialog({ message: String(message) });
+    }
+    function appConfirm(message) {
+      if (!IS_ARTIFACT) return Promise.resolve(confirm(message));
+      return appDialog({ message: String(message), ok: 'OK', cancel: 'キャンセル' });
+    }
+    // 確認してから fn を実行する。デスクトップ版・素のブラウザでは今までどおり同期で実行する（confirm は同期のため）。
+    function withConfirm(message, fn) {
+      if (!IS_ARTIFACT) return confirm(message) ? fn() : undefined;
+      return appConfirm(message).then((ok) => (ok ? fn() : undefined));
+    }
+    function appPrompt(message, value = '') {
+      return appDialog({ message: String(message), ok: 'OK', cancel: 'キャンセル', input: { value } });
+    }
 
     // JSON 取り込みの取り込み方をユーザーに選ばせる。
     // 'merge'（既定・既存を壊さない）/ 'replace'（全置換）/ null（キャンセル）を返す。
@@ -7646,7 +7729,7 @@
           try {
             draft.logo = await compressImage(await blobToDataUrl(f), 400, 0.85);
             persist(); refresh();
-          } catch (err) { alert(err.message || '画像の追加に失敗しました'); }
+          } catch (err) { appAlert(err.message || '画像の追加に失敗しました'); }
         });
         inp.click();
       }
@@ -7733,7 +7816,7 @@
     async function storeImagePair(srcDataUrl) {
       const thumb = await storeImage(await compressImage(srcDataUrl));
       let full = null;
-      if (HAS_FILE_IMAGES) full = await storeImage(await makeFullImage(srcDataUrl));
+      if (fileImages()) full = await storeImage(await makeFullImage(srcDataUrl));
       return { thumb, full };
     }
     function findItemLive(checklistId, sectionId, itemId) {
@@ -7764,7 +7847,7 @@
         );
         if (ok && keep) refocusField(itemId, keep);
       } catch (err) {
-        alert(err.message || '画像の追加に失敗しました');
+        appAlert(err.message || '画像の追加に失敗しました');
       }
     }
     async function addImageFromBlob(c, sectionId, itemId, blob) {
@@ -7796,7 +7879,7 @@
         try { res = await window.fileAPI.pickImage(); }
         catch (_) { res = { error: '画像の選択に失敗しました' }; }
         if (!res || res.canceled) return;
-        if (res.error) { alert(res.error); return; }
+        if (res.error) { appAlert(res.error); return; }
         if (res.dataUrl) addImageFromDataUrl(c, sectionId, itemId, res.dataUrl);
         return;
       }
@@ -10763,7 +10846,7 @@
         og.drawImage(annoCanvas, 0, 0);
         drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
         // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
-        const fullQuality = HAS_FILE_IMAGES ? IMG_FULL_QUALITY : IMG_QUALITY;
+        const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
         const composite = out.toDataURL('image/jpeg', fullQuality);
         // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
         // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
@@ -10782,7 +10865,7 @@
           if (edit.base) edit.base = await storeImage(edit.base);
           if (edit.strokes) edit.strokes = await storeImage(edit.strokes);
           let storedThumb, storedFull;
-          if (HAS_FILE_IMAGES) {
+          if (fileImages()) {
             // 原寸合成 → imagesFull、その縮小 → images（表示サムネ）
             storedFull = await storeImage(composite);
             storedThumb = await storeImage(await compressImage(composite));
@@ -10795,7 +10878,7 @@
           );
           if (ok) close();
         } catch (e) {
-          alert('画像の保存に失敗しました: ' + (e.message || e));
+          appAlert('画像の保存に失敗しました: ' + (e.message || e));
         }
       });
     }
@@ -10848,11 +10931,10 @@
       } else if (action === 'add-image') {
         pickAndAddImage(c, sectionId, itemId);
       } else if (action === 'delete-image') {
-        if (confirm('この画像を削除しますか？')) {
+        withConfirm('この画像を削除しますか？', () =>
           store.commit((s) =>
             M.removeItemImage(M.findChecklist(s, c.id), sectionId, itemId, index)
-          );
-        }
+          ));
       } else if (action === 'move-item-up' || action === 'move-item-down') {
         // moveItem は「取り出してから挿入」なので 上=i-1 / 下=i+1 でよい
         const sec = c.sections.find((x) => x.id === sectionId);
@@ -11061,14 +11143,13 @@
           return store.commit((s) => M.duplicateChecklist(s, id));
         case 'rename': {
           const cur = M.findChecklist(store.state, id);
-          const title = prompt('新しい名前', cur ? cur.title : '');
-          if (title != null) store.commit((s) => M.renameChecklist(M.findChecklist(s, id), title));
-          return;
+          return appPrompt('新しい名前', cur ? cur.title : '').then((title) => {
+            if (title != null) store.commit((s) => M.renameChecklist(M.findChecklist(s, id), title));
+          });
         }
         case 'delete': {
           const cur = M.findChecklist(store.state, id);
-          if (confirm(`「${cur ? cur.title : ''}」を削除しますか？`))
-            store.commit((s) => M.removeChecklist(s, id));
+          return withConfirm(`「${cur ? cur.title : ''}」を削除しますか？`, () => store.commit((s) => M.removeChecklist(s, id)));
           return;
         }
         // サムネイルは draggable なので pointerdown では処理できない（上のコメント参照）。
@@ -11161,8 +11242,8 @@
           if (btn.closest('#thumbs')) return deleteThumbItems([itemId]);
           return c && store.commit((s) => M.removeItem(M.findChecklist(s, c.id), sectionId, itemId));
         case 'reset':
-          if (c && confirm('すべての項目を未完了に戻します。よろしいですか？'))
-            store.commit((s) => M.resetChecklist(M.findChecklist(s, c.id)));
+          if (!c) return;
+          return withConfirm('すべての項目を未完了に戻します。よろしいですか？', () => store.commit((s) => M.resetChecklist(M.findChecklist(s, c.id))));
           return;
         case 'clear-completed':
           return c && store.commit((s) => M.clearCompleted(M.findChecklist(s, c.id)));
@@ -11281,7 +11362,7 @@
             if (idx >= 0) s.checklists[idx] = checklist;
             else s.checklists.push(checklist);
           });
-          alert(
+          appAlert(
             existing
               ? `「${checklist.title}」を更新しました。`
               : `「${checklist.title}」を追加しました。`
@@ -11309,7 +11390,7 @@
         }
         goHome();
       } catch (err) {
-        alert(err.message);
+        appAlert(err.message);
       }
     });
 

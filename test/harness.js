@@ -52,8 +52,9 @@ function createMainStorage() {
 //   logs         … 配列を渡すと window.appLogAPI をスタブし、logError の記録を集める
 //   recorder     … 起動前に window.recorderAPI として入れるスタブ（起動時に登録される onState / onDone を拾う）
 //   aiBridgeAPI  … 起動前に window.aiBridgeAPI（MCP の IPC。preload.js）として入れるスタブ
+//   setup        … 起動前に呼ぶ関数 (window) => {}（Artifact 版の試験で、artifact-boot.js などを先に読み込む）
 // 戻り値の api() は window.__test__（起動完了後に埋まる）を待って返す。
-function bootApp({ storage = null, localStorage = null, logs = null, recorder = null, aiBridgeAPI = null, url = 'https://localhost/app/index.html', html = HTML } = {}) {
+function bootApp({ storage = null, localStorage = null, logs = null, recorder = null, aiBridgeAPI = null, setup = null, url = 'https://localhost/app/index.html', html = HTML } = {}) {
   const vc = new VirtualConsole();
   vc.on('error', () => {});
   vc.on('jsdomError', () => {});
@@ -78,6 +79,7 @@ function bootApp({ storage = null, localStorage = null, logs = null, recorder = 
       }
       if (recorder) window.recorderAPI = recorder;
       if (aiBridgeAPI) window.aiBridgeAPI = aiBridgeAPI;
+      if (setup) setup(window);
       if (storage) {
         window.storageAPI = {
           available: true,
