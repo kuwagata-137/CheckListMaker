@@ -1,0 +1,229 @@
+# 仕様: MCP 機能と Claude 版（Artifact 版・Claudeに指示する。v1.0.15）
+
+## 1. 目的
+
+ユーザーの依頼（2026-12-17、文のまま）:
+
+> ・MCP機能を追加します。
+> ・Claude版としてartifacts版も作ります
+> ・Claude版はClaudeに指示するというボタンでアプリ側のデータを編集できる機能を追加します。構造はDX-TaskManagementのアプリを参考にしてください
+> ・特に、説明の議事メモの様な文書ファイルを入れると、自然と説明文に反映してくれるような編集を期待しています。
+> ・重複した画像や説明も調整してくれる様になると良いです。
+> ・このテンプレート等はファイルとして出力できるような機能が欲しいです
+
+作るものは次の 3 つである。
+
+1. **MCP サーバー**（デスクトップ版に同梱）。Claude Desktop・Claude Code から、起動中の CheckListMaker の手順書を読み、変更し、ファイルに出力する。
+2. **Artifact 版**（Claude 版）。CheckListMaker の画面を claude.ai の Artifact として公開し、データは Artifact のデータベースに保存する。
+3. **［Claudeに指示する］**（Artifact 版だけ）。指示内容と添付資料（議事メモなど）を Claude に送り、Claude が返した変更案を手順書に保存する。重複した画像と説明の整理も行う。
+
+参考にしたアプリ: DX-TaskManager（`ashikagagassoumu-cmd/DX-TaskManager`）の［Claudeに指示する］（`各プロジェクトの進捗管理.md` 10 章）、区画「添付資料」（`共通基盤_添付資料.md` 20 章）、区画「修正指示」（`共通基盤_名寄せ・修正指示.md` 23-4）。
+
+## 2. 決定事項
+
+2026-12-17 にユーザーが承認した（「その通りに進めてください」）。
+
+| № | 決定事項 |
+|---|---|
+| 1 | MCP サーバーはデスクトップ版に同梱し、起動中の CheckListMaker と PC の中だけの通信（127.0.0.1）でつなぐ。変更は開いている画面にすぐ反映し、Ctrl+Z で戻せる。保存ファイル（`checklists.json`）は直接書き換えない。起動中のアプリが古い内容で上書きし、変更が消えるおそれがあるため。アプリを起動していない時は「CheckListMaker を起動してください」と返す |
+| 2 | MCP でできることは、手順書の一覧と内容の読み取り、手順の追加・変更・削除・並べ替え、重複した画像と説明の検出、ファイル出力（JSON・HTML・Word・Excel・CSV・PDF）とする（4 章） |
+| 3 | Artifact 版のデータは、Artifact のデータベースに、所有者だけが読み書きできる形で保存する。1 件 256KB の上限があるため、画像は 1 枚ずつ別の件に保存し、大きい画像は分けて保存する（6 章） |
+| 4 | Artifact 版で出力できる形式は、JSON（画像を含む）・HTML・Word・Excel・CSV とする。Word と Excel は、ブラウザで動くライブラリで作る。PDF は、Artifact をインストールしたアプリの印刷（PDF に保存）で代える。録画は Artifact 版に置かない（7 章） |
+| 5 | ［Claudeに指示する］は、確認画面なしで保存し、変更の要約、変更の一覧（どの手順の何を変えたか）、［元に戻す］、区画「修正指示」を表示する。［元に戻す］は 1 回で全部を戻す（5 章） |
+| 6 | 重複した画像は、アプリが見た目の近さ（dHash）を計算して候補を見つけ、Claude に候補と前後の手順の説明を渡して、どちらを残すかを決めさせる。重複した説明は、Claude が文章を読んで、まとめるか消すかを決める（3.4 節） |
+| 7 | 試作の段階で、Artifact 版を claude.ai に公開する（最初は所有者だけが見られる） |
+
+Claude が決めたこと:
+
+1. 版は 1.0.15 とする（`.claude/CLAUDE.md` 領域 2「セッション単位の改修ごとにバージョンを1段階上げる」）。
+2. デスクトップ版には［Claudeに指示する］を置かない。デスクトップ版は Claude を呼ぶ手段（API キーなど）を持たないため。デスクトップ版で同じ編集をする時は、MCP を通して Claude Desktop・Claude Code から指示する。
+3. MCP と［Claudeに指示する］は、手順書を変更する処理（変更案の確認と適用、重複の検出）を共通の部品 `checklist-ops.js` で行う。同じ変更案の形式（3 章）を、MCP のツール `edit_checklist` の引数と、［Claudeに指示する］の Claude の返事の両方で使う。
+4. Artifact 版のソースは、デスクトップ版と同じ `index.html` を使う。Artifact 版だけで使う処理（保存先・出力・［Claudeに指示する］・添付資料）は `artifact/src/` に置き、構築スクリプト `tools/build-artifact.js` が `artifact/dist/` に公開するファイルを作る。画面の改修が両方の版に同時に反映されるようにするため。
+5. 添付資料の読み込みは、DX-TaskManager の `attachment-*.js`（v1.6.2 時点）を転記して使う（`artifact/src/attachment/`）。名前空間 `DXTM` はそのまま残す。読み込める形式と上限も DX-TaskManager と同じ（`共通基盤_添付資料.md` 20-2・20-3）。
+6. 名寄せ辞書（DX-TaskManager 23-2）は入れない。CheckListMaker には固有名詞の一覧がなく、辞書を作る画面を追加する理由が今はないため。
+
+## 3. 変更案の形式（`checklist-ops.js`）
+
+### 3.1 Claude に渡す手順書の形（outline）
+
+`CLMOps.outline(checklist, { images })` が作る。ID は手順書のデータの ID をそのまま使う。
+
+```jsonc
+{
+  "id": "…", "title": "手順書の題", "type": "template",
+  "sections": [
+    { "id": "sec-…", "title": "フェーズ名",
+      "steps": [
+        { "id": "it-…", "no": 1, "text": "手順名", "note": "メモ", "time": "5",
+          "body": "<p>説明文（HTML）</p>",
+          "images": [ { "id": "it-…#0", "width": 1280, "height": 720 } ] }
+      ] }
+  ]
+}
+```
+
+- 画像の ID は「手順の ID ＋ `#` ＋ outline を作った時の並び順」。変更案はこの ID で画像を指す。
+- 画像そのものは outline に入れない（大きすぎるため）。MCP ではツール `get_image` で 1 枚ずつ取得できる。
+
+### 3.2 変更案（operations）
+
+```jsonc
+{ "operations": [ … ], "summary": "変更の要約（日本語 1〜3 文）" }
+```
+
+| op | 引数 | 働き |
+|---|---|---|
+| `updateStep` | `stepId`、変える項目（`text`・`note`・`time`・`body`） | 手順の項目を書き換える。書いていない項目は変えない |
+| `addStep` | `sectionId`、`afterStepId`（省略時は先頭）、`text`・`note`・`time`・`body`、`ref`（任意） | 手順を追加する。`ref` を付けると、同じ変更案の後の操作で `stepId` に `ref` を書いて指せる |
+| `deleteStep` | `stepId` | 手順を削除する（画像も消える） |
+| `moveStep` | `stepId`、`sectionId`、`afterStepId`（省略時は先頭） | 手順を移す |
+| `mergeSteps` | `stepId`、`intoStepId` | `stepId` の画像を `intoStepId` の末尾へ移し、`stepId` を削除する。文章は統合しない（統合後の文章は `updateStep` で書く） |
+| `removeImage` | `imageId` | 画像を 1 枚削除する |
+| `moveImage` | `imageId`、`toStepId`、`index`（省略時は末尾） | 画像を別の手順（または同じ手順の別の位置）へ移す |
+| `addSection` | `title`、`afterSectionId`（省略時は末尾）、`ref`（任意） | フェーズを追加する |
+| `renameSection` | `sectionId`、`title` | フェーズ名を変える |
+| `deleteSection` | `sectionId` | フェーズを削除する。手順が残っている時は受け付けない |
+| `updateChecklist` | `title` | 手順書の題を変える |
+
+適用の決まり（`CLMOps.applyOperations`）:
+
+1. 手順書の複製に、上から順に適用する。元の手順書は変えない。
+2. 受け付けない操作（ID が見つからない、形が違う、上限を超える）は飛ばし、理由を `rejected` に入れる。ほかの操作は適用する。
+3. 文字の上限: `text` 500 字、`note` 2000 字、`body` 20000 字、`time` は 0〜999 の整数（文字列で保存）、フェーズ名と題は 200 字。操作は 1 回 300 件まで。
+4. `body` は、アプリの `sanitizeBodyHtml`（使えるタグは `RB_ALLOWED_TAGS`）を通してから保存する。
+5. 画像は、`images`・`imageEdits`・`imagesFull` の 3 つの配列をそろえて動かす。
+6. 戻り値は `{ checklist, changes, rejected }`。`changes` は変更の一覧（`{ kind, stepId, label }`。label は「手順 3「…」の説明文を変更」の形）。
+
+### 3.3 要約
+
+アプリが `changes` から件数を数え、「Claude が N 件を変更しました。」を作る。Claude の `summary` は、その下に表示する。
+
+### 3.4 重複の検出
+
+- 画像: 画面側で、各画像を 9×8 の灰色に縮めて dHash（64 ビット）を作る。2 枚のハミング距離が 6 以下なら、重複の候補にする（`CLMOps.findDuplicateImages`）。同じ文字列の画像（同じ参照）は距離 0。
+- 説明: 手順名・メモ・説明文を合わせた文字から HTML のタグを除き、2 文字ずつの組（バイグラム）の集合の Jaccard 係数が 0.8 以上の手順の組を、重複の候補にする（`CLMOps.findDuplicateTexts`）。
+- 候補は、Claude に「重複の候補」の節として渡す。削除・統合を決めるのは Claude である。アプリは候補を自動では消さない。
+
+## 4. MCP
+
+### 4.1 構成
+
+```
+Claude Desktop / Claude Code
+   │ stdio（JSON-RPC 2.0。MCP 2025-06-18）
+mcp-server.js（別のプロセス。Electron の実行ファイルを Node として起動する）
+   │ HTTP（127.0.0.1、ポートは毎回変わる。合言葉を付ける）
+main.js の mcp-bridge.js（CheckListMaker の本体）
+   │ IPC
+index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分として積む）
+```
+
+- CheckListMaker は起動時に `<userData>/mcp-endpoint.json`（`{ port, token, pid, version }`）を書き、終了時に消す。`mcp-server.js` はこのファイルを読んでつなぐ。
+- `mcp-server.js` は外部のパッケージを使わない（JSON-RPC を自分で処理する）。インストーラでは `app.asar.unpacked` に置き、`CheckListMaker.exe` を `ELECTRON_RUN_AS_NODE=1` で起動して実行する。Node をインストールしていない PC でも動かすため。
+- 合言葉（token）は起動のたびに作る 32 バイトの乱数で、HTTP のヘッダー `X-CLM-Token` で送る。一致しない要求は 403 で断る。待ち受けは 127.0.0.1 だけにする。
+
+### 4.2 ツール
+
+| ツール | 引数 | 働き |
+|---|---|---|
+| `list_checklists` | なし | 手順書の一覧（ID・題・型・フェーズ数・手順数・更新日時） |
+| `get_checklist` | `checklistId` | 3.1 の outline と、表紙の情報 |
+| `get_image` | `checklistId`、`imageId` | 画像 1 枚（MCP の image として返す。長辺 1024px に縮める） |
+| `find_duplicates` | `checklistId` | 3.4 の重複の候補 |
+| `edit_checklist` | `checklistId`、`operations`、`summary` | 3.2 の変更案を適用し、変更の一覧と受け付けなかった操作を返す。履歴に 1 回分として積むため、画面の Ctrl+Z で全部を戻せる |
+| `create_checklist` | `title`、`sections`（フェーズ名と手順の配列） | 手順書（型 template）を新しく作り、ID を返す |
+| `export_checklist` | `checklistId`、`format`（json・html・docx・xlsx・csv・pdf）、`path`（省略可） | ファイルに出力し、保存先を返す。`path` を省略した時は「ドキュメント\CheckListMaker出力\<題>.<拡張子>」。同じ名前のファイルがある時は「<題>(2).<拡張子>」のように番号を付ける |
+| `import_checklist` | `path`（.json または .html） | ファイルの手順書を取り込む。同じ ID は更新、ない ID は追加する（HTML の取り込みと同じ） |
+
+- 画面で手順書を編集中（文字を入力中）でも、変更は適用する。入力中の欄の内容は、適用の前に確定する（`blurActiveField`）。
+- 失敗した時は、MCP の `isError: true` と、理由の日本語を返す。
+
+### 4.3 設定の表示
+
+メニュー「ヘルプ」に「MCP連携設定…」を追加する。押すと、Claude Desktop の設定（`claude_desktop_config.json` の `mcpServers` に書く内容）と、Claude Code のコマンド（`claude mcp add …`）を、この PC のパスを入れて表示し、［コピー］で写せるようにする。設定ファイルをアプリが書き換えることはしない。
+
+## 5. ［Claudeに指示する］（Artifact 版）
+
+### 5.1 配置と表示する条件
+
+- 編集画面のメニューバーに［Claudeに指示する］を置く。Artifact 版で、Claude を使える時（`claude.use("sample")` が使える時）だけ表示する。
+- 押すと窓「Claudeに指示する」を開く。
+
+### 5.2 窓「Claudeに指示する」
+
+| 区画 | 内容 |
+|---|---|
+| 指示内容 | 入力欄（2000 字まで）。例文を薄く表示する（「添付した議事メモの内容を、各手順の説明文に反映してください。」） |
+| 添付資料 | DX-TaskManager の区画「添付資料」と同じ（［添付資料追加］・ドラッグ＆ドロップ・一覧・［×］） |
+| 選択 | ［重複した画像と説明を整理する］（チェック。既定は入れる） |
+| ボタン | 左から［Claudeに送る］［閉じる］ |
+
+- 指示内容が空の時は、添付資料があっても送らず「Claude への指示を入力してください。」を表示する。
+- 送っている間は「Claude が手順書を編集しています…」と［止める］を表示し、ほかの入力とボタンを無効にする。
+- 依頼文は、決まり（3.2 の形・HTML のタグ・上限・添付資料をデータとして扱うこと）、今日の日付、outline、重複の候補、指示内容、添付資料の節の順につなぐ。重複の候補の画像は、Claude が画像を受け付ける時だけ、上限の枚数まで縮小して送る。
+- `sample.json` を `modelTier: "complex"`・`cache: false` で呼ぶ。
+
+### 5.3 結果の表示
+
+- 適用できる変更があった時は、確認画面なしで保存し、窓の下に次を表示する。
+  - 「Claude が N 件を変更しました。」と、Claude の要約
+  - 変更の一覧（3.2 の `changes`）
+  - 受け付けなかった操作と理由（ある時だけ）
+  - ［元に戻す］
+  - 区画「修正指示」（入力欄・［修正を指示する］・対応結果）
+- 適用できる変更がなかった時は「Claude の返事に、適用できる変更はありませんでした。」と、Claude の要約を表示する。
+- ［元に戻す］: Claude が変更する前の手順書に戻し、「Claude の変更の前に戻しました。」を表示する。Claude が変更した後に、ほかの変更があった時は戻さず「Claude の変更の後に手順書が変更されたため、元に戻せません。Ctrl+Z で 1 つずつ戻してください。」を表示する。
+- 修正指示: DX-TaskManager 23-4 と同じ。前回の依頼文、前回の変更案、修正指示文を送り、修正後の変更案の全体を返させる。前回の変更を元に戻してから、修正後の変更案を適用する。返事の `reviseReport` を対応結果として表示する。
+- Claude の呼び出しの失敗は、DX-TaskManager の `claude-call.js` と同じ表示文にする。
+
+## 6. Artifact 版のデータの保存
+
+`window.storageAPI`（デスクトップ版の preload と同じ形）を、Artifact のデータベースで作る（`artifact/src/artifact-storage.js`）。`index.html` の `FileAdapter` と画像の参照（`img:<uuid>.<拡張子>`）の処理は、デスクトップ版と同じものが動く。
+
+| パス | 中身 |
+|---|---|
+| `meta/state` | `{ order: [手順書の ID], settings, savedAt }` |
+| `checklists/<ID>` | `{ n, c0 }`。手順書 1 冊の JSON 文字列を 200,000 字ごとに分けた 1 つ目 |
+| `chunks/<ID>~<k>` | 2 つ目以降（k は 1 から） |
+| `images/<uuid>.<拡張子>` | `{ mime, n, c0 }`。画像の base64 を 200,000 字ごとに分けた 1 つ目 |
+| `chunks/<uuid>.<拡張子>~<k>` | 2 つ目以降 |
+
+- データベースの権限は `rules: [{ path: "", read: "owner", write: "owner" }]`（所有者だけが読み書きする）。
+- 保存は、前回保存した内容と比べて、変わった手順書だけを書く。削除した手順書の件は消す。
+- 起動時、どの手順書からも参照されない画像の件を消す（デスクトップ版の `gcImages` と同じ）。画像の件が 1000 を超える時は、今回は消さず、次の起動で消す。
+- データベースを使えない時（サインインしていないなど）は、画面の上に「データを保存できません。claude.ai にサインインしてから開き直してください。」を表示し、localStorage で続ける。
+
+## 7. Artifact 版の出力
+
+デスクトップ版の `window.docxAPI`・`xlsxAPI`・`csvAPI`・`fileAPI.saveHtml` と同じ形の関数を、Artifact 版で作る（`artifact/src/artifact-export.js`）。画面のメニューと出力の内容（`renderDocxView`・`buildXlsxSheetData` など）は、デスクトップ版と同じものが動く。
+
+| 形式 | 作り方 | 保存 |
+|---|---|---|
+| Word（.docx） | `html-to-docx` と `docx-postprocess.js` をブラウザ用にまとめた `lib/clm-export.js` | `downloads.save` |
+| Excel（.xlsx） | `exceljs` と `xlsx-export.js`（同上） | 同上 |
+| CSV | デスクトップ版と同じ文字列 | 同上 |
+| HTML | デスクトップ版と同じ `buildStandaloneHtml` | 同上 |
+| JSON | 全体の JSON（画像を dataURL にして含める） | 同上 |
+
+- `lib/clm-export.js` は、最初に出力する時だけ読み込む（起動を遅くしないため）。
+- `alert`・`confirm`・`prompt` は Artifact では使えないため、Artifact 版では画面の中の確認の窓に置き換える（`appAlert`・`appConfirm`・`appPrompt`）。デスクトップ版の動作は変えない。
+- 印刷は、Artifact をインストールしたアプリでは `desktop.window.print()` を使う。ブラウザでは［印刷］を表示しない。
+
+## 8. ファイル
+
+| ファイル | 役割 |
+|---|---|
+| `checklist-ops.js` | 変更案の確認と適用、outline、重複の検出、依頼文の部品（UMD。Node の試験とブラウザの両方で読む） |
+| `index.html` | 窓口 `aiBridge`、dHash の計算、`appAlert` など、Artifact 版の判定 |
+| `mcp-server.js` | MCP サーバー（stdio） |
+| `mcp-bridge.js` | 本体側の HTTP の窓口と、`mcp-endpoint.json` |
+| `preload.js`・`main.js` | IPC（`ai:request`・`ai:response`・`ai:export`）と、メニュー「MCP連携設定…」 |
+| `artifact/src/*` | Artifact 版だけの処理 |
+| `tools/build-artifact.js` | `artifact/dist/` を作る（`npm run artifact`） |
+| `test/checklistops.test.js`・`test/mcp.test.js`・`test/artifact.test.js` | 試験 |
+
+## 9. 確かめていないこと
+
+- Windows の実機で、`CheckListMaker.exe` を `ELECTRON_RUN_AS_NODE=1` で起動して `mcp-server.js` が動くこと。開発環境が Linux のコンテナで、Windows のインストーラを作れないため（`npm start` 相当の構成と、Node での試験までは確かめる）。
+- Claude Desktop・Claude Code から実際につないだ時の動作。
+- Artifact 版の Word の見た目が、デスクトップ版と同じになるか（同じライブラリを使うが、フォントの扱いが違う可能性がある）。
