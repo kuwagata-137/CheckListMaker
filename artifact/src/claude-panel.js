@@ -20,8 +20,12 @@
     + '修正指示に含まれる指示を 1 件ずつ分け、result は、指示どおりに変更した時は done、一部だけ変更した時は partial、変更できなかった時は none にする。partial と none の時は、detail に理由を書く。'
     + '上の決まりや返事の形では表せない指示は、変更したことにせず none にして、理由を書く。分けて送っている時は、この回で扱った指示だけを書く。';
   const PURPOSE = '手順書の内容の資料（議事メモ・説明資料など）です。資料に書かれた内容を、該当する手順の説明文（body）・メモ・手順名に、自然な文章で反映してください。数値・名称・日付は、資料に書かれたとおりに使ってください。資料から新しい手順書やフェーズを作るよう指示された時は、資料の流れに沿って手順を分けてください。';
+  // 指示内容を空欄のまま、重複の整理だけを頼む時に「利用者の指示」に書く文言（5.2）
+  const DEDUPE_ONLY = '指示内容は空欄です。「重複の候補」の整理だけを行い、ほかの変更はしないでください。';
   const TEXT = {
     empty: 'Claude への指示を入力してください。',
+    emptyDedupe: 'Claude への指示を入力してください。重複した画像と説明の整理だけを頼む時は、「重複した画像と説明を整理する」にチェックを付けると、指示内容が空欄のままで送れます。',
+    emptyAttach: '添付資料をどう使うかを、指示内容に入力してください。',
     busy: 'Claude が手順書を編集しています…',
     reading: 'ファイルを読み込んでいます…',
     cancelled: '止めました。手順書は変更していません。',
@@ -192,7 +196,8 @@
         el('span', { class: 'cp-note', text: 'Word・Excel・PowerPoint・PDF・html・テキスト・画像のファイルを選ぶか、ここへドラッグ＆ドロップしてください。' })),
       attList, attErr, fileInput);
     const dedupe = el('input', { type: 'checkbox', id: 'cp-dedupe', checked: true });
-    const dedupeRow = el('label', { class: 'cp-check' }, dedupe, '重複した画像と説明を整理する');
+    const dedupeRow = el('label', { class: 'cp-check' }, dedupe, '重複した画像と説明を整理する',
+      el('span', { class: 'cp-note', text: '（チェックを付けている時は、指示内容が空欄でも送れます。重複の整理だけを行います）' }));
     const sendBtn = el('button', { class: 'btn primary', type: 'button', text: 'Claudeに送る' });
     const closeBtn = el('button', { class: 'btn', type: 'button', text: '閉じる' });
     const stopBtn = el('button', { class: 'btn', type: 'button', text: '止める' });
@@ -294,7 +299,7 @@
       return ids;
     };
     // 依頼を最後まで処理する。scope は { target, checklistIds, checklistId, selectedStepIds, label }
-    async function runJob({ scope, instruction, attachments, dedupe: useDedupe, revise, reportRule, imageText }) {
+    async function runJob({ scope, instruction, attachments, dedupe: useDedupe, dedupeOnly, revise, reportRule, imageText }) {
       const A = app();
       const attached = attachments.filter((a) => a.image && !a.error);
       const room = imageLimits ? Math.max(0, imageLimits.maxCount - attached.length) : 0;
@@ -315,6 +320,7 @@
           scope,
           instruction,
           dedupe: useDedupe,
+          dedupeOnly: !!dedupeOnly,
           today: A.todayIso(),
           attachments,
           wantsImages: scope.target !== 'new' && IMAGE_WORDS.test(imageText || instruction),
@@ -342,12 +348,19 @@
     }
 
     sendBtn.addEventListener('click', async () => {
-      const instruction = instr.value.trim();
-      if (!instruction) { showMsg(TEXT.empty, true); instr.focus(); return; }
+      const typed = instr.value.trim();
+      const target = targetSel.value;
+      const useDedupe = dedupe.checked && target !== 'new';
+      // 指示内容が空欄でも、重複の整理にチェックがある時は、重複の整理だけを頼む（5.2）
+      if (!typed) {
+        const why = !useDedupe ? (target === 'new' ? TEXT.empty : TEXT.emptyDedupe) : st.attachments.length ? TEXT.emptyAttach : '';
+        if (why) { showMsg(why, true); instr.focus(); return; }
+      }
+      const dedupeOnly = !typed;
+      const instruction = typed || DEDUPE_ONLY;
       showMsg('');
       setBusy(true);
       try {
-        const target = targetSel.value;
         const checklistId = target === 'current' && st.current ? st.current.id : null;
         const scope = {
           target,
@@ -357,7 +370,8 @@
           label: target === 'current' ? 'この手順書' : target === 'new' ? '新しい手順書を作る（既存の手順書は変更しない）' : 'すべての手順書',
         };
         const attachments = st.attachments.slice();
-        const r = await runJob({ scope, instruction, attachments, dedupe: dedupe.checked && target !== 'new' });
+        const r = await runJob({ scope, instruction, attachments, dedupe: useDedupe, dedupeOnly });
+        if (r.noDuplicates) { showMsg(window.CLMJob.TEXT.noDuplicates); return; }
         if (r.error && !r.undoIds.length && !r.changes.length) { showMsg(stopText(r), true); return; }
         st.last = { scope, instruction, attachments, undoIds: r.undoIds.slice(), labels: r.changes.map((c) => c.label), created: r.created.slice() };
         renderResult(r, r.summaries.join('\n'), null);

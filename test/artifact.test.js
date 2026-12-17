@@ -197,10 +197,13 @@ test('claude-panel: 送る → 確認画面なしで保存 → 結果・変更�
   assert.ok(panel);
   assert.equal(d.getElementById('cp-target').value, 'current');
 
-  // 空の指示は送らない
+  // 空の指示は、重複の整理にチェックがない時は送らない
+  const dedupeBox = panel.querySelector('#cp-dedupe');
+  dedupeBox.checked = false;
   click(panel.querySelector('.btn.primary'));
-  assert.equal(panel.querySelector('.cp-msg').textContent, 'Claude への指示を入力してください。');
+  assert.match(panel.querySelector('.cp-msg').textContent, /^Claude への指示を入力してください。重複した画像と説明の整理だけを頼む時は/);
   assert.equal(fake.prompts.length, 0);
+  dedupeBox.checked = true;
 
   fake.answers.push({ summary: '重複した手順を統合しました。', operations: [
     { op: 'mergeSteps', stepId: steps[1], intoStepId: steps[0] },
@@ -245,6 +248,34 @@ test('claude-panel: 送る → 確認画面なしで保存 → 結果・変更�
   click(panel.querySelector('.btn.primary'));
   await waitFor(() => panel.querySelector('.cp-msg.is-error'), { label: '失敗の表示' });
   assert.match(panel.querySelector('.cp-msg').textContent, /使用量の上限/);
+  app.close();
+});
+
+test('claude-panel: 重複の整理にチェックがあれば、指示内容が空欄でも重複の整理だけを送る', async () => {
+  const fake = fakeClaude();
+  const app = bootArtifact(fake);
+  await app.api();
+  const d = app.document;
+  const A = app.window.__clmApp;
+  const r0 = await A.aiBridge.apply([{ op: 'createChecklist', title: '月次締め', sections: [{ title: '準備', steps: [{ text: '請求書を集める' }, { text: '請求書を集める' }, { text: '金額を確かめる' }] }] }]);
+  A.goEditor(r0.created[0]);
+  const steps = A.currentChecklist().sections[0].items.map((x) => x.id);
+  const btn = await waitFor(() => { const b = d.getElementById('tb-claude'); return b && !b.hidden && b; }, { label: 'ボタン' });
+  click(btn);
+  const panel = d.querySelector('.cp-panel');
+  assert.equal(panel.querySelector('#cp-dedupe').checked, true);
+  fake.answers.push({ summary: '重複した手順をまとめました。', operations: [{ op: 'mergeSteps', stepId: steps[1], intoStepId: steps[0] }] });
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
+  assert.equal(fake.prompts.length, 1);
+  assert.match(fake.prompts[0].prompt, /# 重複の候補/);
+  assert.match(fake.prompts[0].prompt, /# 利用者の指示\n指示内容は空欄です。「重複の候補」の整理だけを行い、ほかの変更はしないでください。/);
+  assert.equal(A.currentChecklist().sections[0].items.length, 2);
+
+  // 重複の候補がない時は、Claude に送らずに通知する
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => /重複の候補は見つかりませんでした/.test(panel.querySelector('.cp-msg').textContent), { label: '候補なし' });
+  assert.equal(fake.prompts.length, 1);
   app.close();
 });
 

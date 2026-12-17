@@ -82,7 +82,7 @@ function makeState(n, bodyLen) {
   return { checklists: [{ id: 'c1', title: '長い手順書', type: 'template', sections: [{ id: 'sec1', title: '準備', items }] }] };
 }
 // checklist-ops.js で state に直接適用する偽の aiBridge（［元に戻す］の記録も持つ）
-function fakeBridge(state) {
+function fakeBridge(state, dups) {
   const undo = new Map();
   let seq = 0;
   const calls = [];
@@ -99,7 +99,7 @@ function fakeBridge(state) {
       calls.push({ kind: 'getMany', ids, stepIds: opts && opts.stepIds });
       return ops.outlineState(state, { checklistIds: ids });
     },
-    async duplicates() { return { images: [], texts: [] }; },
+    async duplicates() { return dups || { images: [], texts: [] }; },
     async apply(list, o) {
       const before = JSON.stringify(state);
       const r = ops.applyOperations(state, list, { checklistId: o.checklistId, now: Date.now() });
@@ -221,5 +221,20 @@ test('run: 添付資料が長い時は、行の切れ目で区切って送る', 
   assert.match(prompts[0], /この回の添付資料は 1\/\d+ 番目の区切りです/);
   const sent = prompts.map((p) => p.slice(p.indexOf('# 添付資料'))).join('\n');
   for (const i of [0, 999, 1999]) assert.ok(sent.includes(`議事 ${i}: 決定事項を記録する。`), `行 ${i}`);
+  assert.equal(r.error, null);
+});
+
+test('run: 重複の整理だけの時、候補がなければ送らず、長い手順書は候補のある区切りだけを送る', async () => {
+  const none = await J.run(jobOptions(fakeBridge(makeState(3, 10)), async () => { throw new Error('送らない'); },
+    { dedupe: true, dedupeOnly: true }));
+  assert.equal(none.noDuplicates, true);
+  assert.equal(none.rounds, 0);
+
+  const dups = { images: [], texts: [{ stepIds: ['st50', 'st51'], similarity: 0.9 }] };
+  const prompts = [];
+  const r = await J.run(jobOptions(fakeBridge(makeState(60, 100), dups), async (p) => { prompts.push(p); return { text: '{"done":true,"summary":""}' }; },
+    { maxPromptBytes: 40000, dedupe: true, dedupeOnly: true }));
+  assert.equal(prompts.length, 1, '候補のある区切りだけ');
+  assert.ok(stepIdsOf(prompts[0]).includes('st50'));
   assert.equal(r.error, null);
 });

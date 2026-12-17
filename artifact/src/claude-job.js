@@ -206,6 +206,7 @@
   const TEXT = {
     cutoff: 'Claude の返事が途中で切れ、続きを受け取れませんでした。',
     tooLarge: '1 つの手順が大きすぎて、Claude に送れませんでした。',
+    noDuplicates: '重複の候補は見つかりませんでした。手順書は変更していません。',
   };
 
   // o: {
@@ -216,10 +217,10 @@
   //   editEdge・dupEdge（Claude に見せる画像の長辺。編集のための画像・重複の候補の画像）
   //   maxPromptBytes, imageRoom（編集と重複の候補に使える枚数。添付資料の画像を除いた数）, attachmentBlobs, attachedNames
   //   scope: { target（current・all・new）, checklistIds（対象の手順書。all は全部）, checklistId（既定の手順書）, selectedStepIds, label }
-  //   instruction, dedupe, today, attachments, wantsImages（画像の中身を見せるか）, selectedImages（選んだ手順の画像を見せる時の ID）
+  //   instruction, dedupe, dedupeOnly（重複の整理だけ。候補がない時は送らず noDuplicates を返す）, today, attachments, wantsImages（画像の中身を見せるか）, selectedImages（選んだ手順の画像を見せる時の ID）
   //   revise（修正指示の節。ない時は null）, reportRule, onProgress({ round, rounds, again, changed }), notes（固定の注記）
   // }
-  // 結果: { changes, rejected, created, deleted, undoIds, summaries, reviseReport, error（止めた時のエラー）, rounds }
+  // 結果: { changes, rejected, created, deleted, undoIds, summaries, reviseReport, error（止めた時のエラー）, rounds, noDuplicates }
   async function run(o) {
     const ops = o.ops;
     const maxPrompt = o.maxPromptBytes || DEFAULT_MAX;
@@ -233,6 +234,10 @@
 
     const first = await o.bridge.getMany(scopeIds());
     const dups = useDedupe ? await o.bridge.duplicates(scopeIds()) : null;
+    // 重複の整理だけを頼まれた時（dedupeOnly）、候補がなければ Claude に送らない（5.2）
+    const hasGroups = (d) => !!d && ((d.images || []).length + (d.texts || []).length) > 0;
+    const dedupeOnly = !!o.dedupeOnly && useDedupe;
+    if (dedupeOnly && !hasGroups(dups)) { res.noDuplicates = true; return res; }
     const list = stepList(first);
     const imageIdsOf = (ids) => { const k = new Set(ids); return list.filter((x) => k.has(x.id)).flatMap((x) => x.images); };
     // 画像の中身を見せる画像（3.5）: 選んでいる手順の画像か、指示が画像のことなら対象の画像
@@ -267,6 +272,8 @@
       const counted = list.map((x) => Object.assign({}, x, { images: x.images.filter((id) => editSet.has(id)) }));
       parts = splitSteps(counted, stepMax, editAll.length ? Math.max(1, room) : Infinity);
       if (!parts.length) parts = [[]];
+      // 重複の整理だけの時は、重複の候補がある区切りだけを送る
+      if (dedupeOnly) parts = parts.filter((ids) => hasGroups(partDuplicates(dups, ids)));
     }
     const rounds = parts.length * chunks.length;
     let k = 0;
