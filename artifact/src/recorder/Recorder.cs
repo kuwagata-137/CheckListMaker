@@ -252,6 +252,12 @@ namespace ClmRecorder
         public static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")]
         public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        public static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        public static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hwnd, int cmd);
 
         public static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
@@ -694,6 +700,7 @@ namespace ClmRecorder
         public int Count;
         public string SessionName = "";
         public bool MarkerOn = true, DragOn;
+        public bool OnTop = true; // keep the gadget in front of other windows (docs/spec-gadget-always-on-top.md)
         public string Warn;
         public bool AllowClose;
         public Action<string, bool> OnButton; // id, on
@@ -707,7 +714,7 @@ namespace ClmRecorder
         int flashUntil;
         int blinkCount;
 
-        const int W = 320, H = 340, WarnH = 52;
+        const int W = 320, H = 362, WarnH = 52;
         static readonly Color Bg = Color.FromArgb(22, 24, 30);
         static readonly Color Border = Color.FromArgb(52, 54, 62);
         static readonly Color Fg = Color.FromArgb(243, 244, 246);
@@ -761,7 +768,8 @@ namespace ClmRecorder
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x80; // WS_EX_TOOLWINDOW: no taskbar button, no Alt+Tab
+                // in front: WS_EX_TOOLWINDOW (no taskbar button, no Alt+Tab). Not in front: WS_EX_APPWINDOW, so a hidden gadget can be brought back
+                cp.ExStyle |= OnTop ? 0x80 : 0x40000;
                 return cp;
             }
         }
@@ -800,6 +808,23 @@ namespace ClmRecorder
                 Region = new Region(p);
                 if (old != null) old.Dispose();
             }
+        }
+
+        // switch "keep in front". The taskbar button follows the window style only when the window is shown again
+        public void SetOnTop(bool on)
+        {
+            OnTop = on;
+            Text = T("title", "");
+            TopMost = on;
+            if (!IsHandleCreated) return;
+            int ex = Native.GetWindowLong(Handle, -20 /* GWL_EXSTYLE */);
+            int next = on ? (ex | 0x80) & ~0x40000 : (ex & ~0x80) | 0x40000;
+            if (next == ex) return;
+            bool shown = Visible;
+            if (shown) Native.ShowWindow(Handle, 0 /* SW_HIDE */);
+            Native.SetWindowLong(Handle, -20, next);
+            if (shown) Native.ShowWindow(Handle, 5 /* SW_SHOW */);
+            TopMost = on;
         }
 
         public void SetWarn(string text)
@@ -850,10 +875,11 @@ namespace ClmRecorder
         }
         Rectangle MarkerR { get { return R(14, 204, W - 28, 18); } }
         Rectangle DragR { get { return R(14, 226, W - 28, 18); } }
-        Rectangle ToggleR { get { return R(14, 252, W - 28, 36); } }
-        Rectangle SnapR { get { return R(14, 294, (W - 28 - 6) / 2, 32); } }
-        Rectangle FinishR { get { return R(14 + (W - 28 - 6) / 2 + 6, 294, (W - 28 - 6) / 2, 32); } }
-        Rectangle WarnR { get { return R(14, 334, W - 28, WarnH - 8); } }
+        Rectangle OnTopR { get { return R(14, 248, W - 28, 18); } }
+        Rectangle ToggleR { get { return R(14, 274, W - 28, 36); } }
+        Rectangle SnapR { get { return R(14, 316, (W - 28 - 6) / 2, 32); } }
+        Rectangle FinishR { get { return R(14 + (W - 28 - 6) / 2 + 6, 316, (W - 28 - 6) / 2, 32); } }
+        Rectangle WarnR { get { return R(14, 356, W - 28, WarnH - 8); } }
 
         string HitTest(Point p)
         {
@@ -861,6 +887,7 @@ namespace ClmRecorder
             if (GridR.Contains(p)) return "openDir";
             if (MarkerR.Contains(p)) return "marker";
             if (DragR.Contains(p)) return "drag";
+            if (OnTopR.Contains(p)) return "ontop";
             if (ToggleR.Contains(p)) return "toggle";
             if (SnapR.Contains(p)) return "snap";
             if (FinishR.Contains(p)) return Count > 0 ? "finish" : "";
@@ -914,6 +941,7 @@ namespace ClmRecorder
             if (h == "" || h != p || OnButton == null) return;
             if (h == "marker") { MarkerOn = !MarkerOn; OnButton(h, MarkerOn); }
             else if (h == "drag") { DragOn = !DragOn; OnButton(h, DragOn); }
+            else if (h == "ontop") { SetOnTop(!OnTop); OnButton(h, OnTop); }
             else OnButton(h, false);
         }
 
@@ -1006,6 +1034,7 @@ namespace ClmRecorder
             // options
             DrawCheck(g, MarkerR, MarkerOn, T("marker", ""));
             DrawCheck(g, DragR, DragOn, T("drag", ""));
+            DrawCheck(g, OnTopR, OnTop, T("ontop", ""));
 
             // toggle
             bool greenMode = Mode != "recording";
@@ -1076,7 +1105,7 @@ namespace ClmRecorder
                 Stroke(g, box, Muted, P(3), 1);
             }
             DrawStr(g, text, fOpt, new Rectangle(box.Right + I(6), r.Y, r.Width - box.Width - I(6), r.Height),
-                hover == (r == MarkerR ? "marker" : "drag") ? Fg : Sub, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter);
+                hover == (r == MarkerR ? "marker" : r == DragR ? "drag" : "ontop") ? Fg : Sub, TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter);
         }
 
         void DrawCamera(Graphics g, Rectangle r)
@@ -1228,6 +1257,8 @@ namespace ClmRecorder
                         gadget.SessionName = Json.GetStr(cmd, "name") ?? "";
                         gadget.MarkerOn = Json.GetBool(cmd, "markerOn");
                         gadget.DragOn = Json.GetBool(cmd, "dragOn");
+                        if (Json.Has(cmd, "onTop")) gadget.SetOnTop(Json.GetBool(cmd, "onTop"));
+                        else gadget.SetOnTop(true); // sets the title for the taskbar
                         gadget.Count = (int)Json.GetNum(cmd, "count", 0);
                         gadget.Invalidate();
                         break;
@@ -1256,6 +1287,10 @@ namespace ClmRecorder
                         break;
                     case "focus":
                         gadget.Activate();
+                        break;
+                    case "onTop":
+                        gadget.SetOnTop(Json.GetBool(cmd, "on"));
+                        gadget.Invalidate();
                         break;
                     case "confirm":
                         ShowConfirm(cmd);

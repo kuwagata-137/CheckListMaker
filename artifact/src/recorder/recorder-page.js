@@ -46,12 +46,15 @@ const LABELS = {
   countUnit: '枚',
   marker: 'クリック位置を赤で強調する',
   drag: 'ドラッグを記録する',
+  ontop: '常に手前に表示する',
+  title: '録画ガジェット', // 手前に固定しない時に、タスクバーのボタンに表示する名前
   snap: '1枚撮影',
   snapKey: SNAP_KEY.label,
   finish: '取り込みへ進む →',
   tip_close: '閉じる（撮った画像があれば、取り込むかどうかを確認します）',
   tip_openDir: 'クリックで保存フォルダを開く',
   tip_snap: 'マウスのある画面を1枚撮ります。F9 キーでも撮れます（ほかのアプリのメニューを開いたまま撮れます）',
+  tip_ontop: 'チェックを外すと、ほかの窓の後ろに隠れます。隠れた時は、タスクバーの「録画ガジェット」で手前に戻せます',
   tip_finish: '撮った画像を手順として取り込みます（ガジェットを閉じて、取り込み画面を開きます）',
 };
 const WARN_SAVE = 'スクリーンショットを保存できません。保存先を確認してください。';
@@ -206,6 +209,31 @@ function createRecorder(opts) {
   let lastSnapAt = 0;
   let clickMarkerOn = true;
   let dragRecordOn = false;
+  // 録画ガジェットを常に手前に表示するか。デスクトップ版と同じ gadget-settings.json に覚える（docs/spec-gadget-always-on-top.md）
+  let gadgetOnTop = true;
+  const settingsPath = () => (opts.userDataDir ? join(opts.userDataDir, 'gadget-settings.json') : null);
+  async function readGadgetSettings() {
+    const p = settingsPath();
+    if (!p) return {};
+    try {
+      const v = JSON.parse(await fs.readFile(p, 'utf8'));
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch (_) {
+      return {}; // ない・読めない時は既定
+    }
+  }
+  async function saveGadgetOnTop(on) {
+    const p = settingsPath();
+    if (!p) return;
+    try {
+      const v = await readGadgetSettings();
+      v.alwaysOnTop = on;
+      await fs.mkdir(opts.userDataDir, { recursive: true });
+      await fs.writeFile(p, JSON.stringify(v, null, 2), 'utf8');
+    } catch (e) {
+      console.warn('[recorder] 録画ガジェットの設定を保存できませんでした', e);
+    }
+  }
   let recordName = '記録';
   let sess = null; // { dir, name, startedAt(Date), seq, last }
   let sessionPending = false; // セッションフォルダを作っている間
@@ -399,7 +427,7 @@ function createRecorder(opts) {
     hostReady = true;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
     if (msg.pictures && /^([A-Za-z]:\\|\\\\)/.test(msg.pictures)) picturesDir = String(msg.pictures).replace(/[\\]+$/, '');
-    send({ cmd: 'init', labels: LABELS, name: recordName, markerOn: clickMarkerOn, dragOn: dragRecordOn, count: sessionShots });
+    send({ cmd: 'init', labels: LABELS, name: recordName, markerOn: clickMarkerOn, dragOn: dragRecordOn, onTop: gadgetOnTop, count: sessionShots });
     sendGadgetState();
     // 準備段階から本体を最小化して撮影対象から退ける（main.js の openGadget と同じ）
     try { desktop.window.hide().catch(() => {}); } catch (_) { /* noop */ }
@@ -427,6 +455,10 @@ function createRecorder(opts) {
         break;
       case 'drag':
         dragRecordOn = !!msg.on;
+        break;
+      case 'ontop':
+        gadgetOnTop = !!msg.on;
+        saveGadgetOnTop(gadgetOnTop);
         break;
       case 'openDir':
         openShotsDir();
@@ -630,6 +662,13 @@ function createRecorder(opts) {
     dragRecordOn = false;
     recordName = sanitizeName(rawName);
     gadgetOpen = true;
+    // 常に手前に表示するかは、前に選んだ状態で開く。録画ガジェットの準備ができた後に読めた時は、命令で伝える
+    readGadgetSettings().then((v) => {
+      const on = typeof v.alwaysOnTop === 'boolean' ? v.alwaysOnTop : true;
+      if (on === gadgetOnTop) return;
+      gadgetOnTop = on;
+      if (hostReady) send({ cmd: 'onTop', on });
+    });
     hostReady = false;
     persistChain = Promise.resolve();
     host = spawnHost({

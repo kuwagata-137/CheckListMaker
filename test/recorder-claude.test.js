@@ -305,6 +305,43 @@ test('何も撮らずに閉じた時は、空のセッションフォルダを�
   assert.deepEqual(fs.readdirSync(desktop.real(WIN_HOME + '\\Pictures\\CheckListMaker')), []);
 });
 
+test('常に手前に表示する: 既定はオン。外すと gadget-settings.json に覚え、次に開く時はその状態で開く', async () => {
+  const { desktop, host, api } = setup();
+  const file = WIN_HOME + '\\AppData\\Roaming\\CheckListMaker\\gadget-settings.json';
+  await api.startRecording('手順');
+  await settle(api);
+  host.ready();
+  const init1 = host.sent.find((c) => c.cmd === 'init');
+  assert.equal(init1.onTop, true, '設定のファイルがない時は、手前に表示する');
+  assert.equal(init1.labels.ontop, '常に手前に表示する');
+  assert.equal(init1.labels.title, '録画ガジェット');
+  host.emit({ ev: 'button', id: 'ontop', on: false });
+  await settle(api);
+  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: false });
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+
+  // 開き直す: 前に選んだ状態（オフ）で開く
+  host.sent.length = 0;
+  await api.startRecording('手順');
+  await settle(api);
+  host.ready();
+  assert.equal(host.sent.find((c) => c.cmd === 'init').onTop, false);
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+
+  // ほかの項目があるファイル（デスクトップ版が書いたもの）は、その項目を残して書き換える
+  fs.writeFileSync(desktop.real(file), JSON.stringify({ alwaysOnTop: false, other: 1 }));
+  await api.startRecording('手順');
+  await settle(api);
+  host.ready();
+  host.emit({ ev: 'button', id: 'ontop', on: true });
+  await settle(api);
+  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: true, other: 1 });
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+});
+
 test('PowerShell を起動できない時は、録画ガジェットを開かずに通知する', async () => {
   const { host, api, states, notices } = setup();
   await api.startRecording('手順');

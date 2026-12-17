@@ -428,6 +428,7 @@ Claude 版のページは、画面の撮影とクリック・キーの検知が�
 | F9 | ショートカットとして登録する | キーのフックで受け取り、ほかのアプリには渡さない（ガジェットが開いている間） |
 | 撮影から外す窓 | 録画ガジェット・ガイド小窓・前面にある本体の窓 | 録画ガジェット・✕ の確認の窓と、前面にある Claude のアプリの窓（PowerShell を起動したプロセスと、同じプログラム名の親。エクスプローラーなど、Claude のアプリの親は含めない） |
 | 録画ガジェットが写らないようにする | `setContentProtection` | `SetWindowDisplayAffinity`（Windows 10 2004 以降は写らない。それより前の Windows では黒く写る） |
+| 「常に手前に表示する」（2026-12-17 追加） | `setAlwaysOnTop`・`setSkipTaskbar` を切り替える | `TopMost` と、タスクバーのボタン（`WS_EX_TOOLWINDOW`・`WS_EX_APPWINDOW`）を切り替える。選んだ状態は、デスクトップ版と同じ `gadget-settings.json` に覚える（`docs/spec-gadget-always-on-top.md`） |
 | 録画ガジェットが表示されるまで | すぐ | 1〜3 秒ほど（C# のコンパイルのため。予測。確かめていない） |
 
 ### 11.4 使えない時

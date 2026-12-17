@@ -196,6 +196,7 @@
     </div>
     <label class="opt"><input type="checkbox" id="marker" checked />クリック位置を赤で強調する</label>
     <label class="opt"><input type="checkbox" id="drag" />ドラッグを記録する</label>
+    <label class="opt" title="チェックを外すと、ほかの窓の後ろに隠れます。隠れた時は、タスクバーの「録画ガジェット」で手前に戻せます"><input type="checkbox" id="ontop" checked />常に手前に表示する</label>
     <button class="toggle" id="toggle">● 録画開始</button>
     <div class="actions">
       <button class="snap" id="snap" title="マウスのある画面を1枚撮ります。F9 キーでも撮れます（ほかのアプリのメニューを開いたまま撮れます）">📷 1枚撮影 <span class="kbd" id="snapKey">F9</span></button>
@@ -216,6 +217,7 @@
       const gridImgs = [...elGrid.querySelectorAll('img')];
       const elMarker = document.getElementById('marker');
       const elDrag = document.getElementById('drag');
+      const elOnTop = document.getElementById('ontop');
       const elWarn = document.getElementById('warn');
       const btnToggle = document.getElementById('toggle');
       const btnSnap = document.getElementById('snap');
@@ -286,6 +288,7 @@
           if (d && d.snapKey) elSnapKey.textContent = d.snapKey;
           if (d && typeof d.markerOn === 'boolean') elMarker.checked = d.markerOn;
           if (d && typeof d.dragOn === 'boolean') elDrag.checked = d.dragOn;
+          if (d && typeof d.onTop === 'boolean') elOnTop.checked = d.onTop;
           refreshUI();
         });
         // 本体のツールバーから停止したときなど、ガジェットの外で状態が変わったとき
@@ -337,6 +340,8 @@
         elMarker.addEventListener('change', () => api.setMarker(elMarker.checked));
         // ドラッグの記録（始点終点2枚・2-R2b ④）ON/OFF。既定 OFF
         elDrag.addEventListener('change', () => api.setDrag(elDrag.checked));
+        // 常に手前に表示する（docs/spec-gadget-always-on-top.md）。選んだ状態は次に開く時も使う
+        if (api.setOnTop) elOnTop.addEventListener('change', () => api.setOnTop(elOnTop.checked));
       }
       // ✕: ウインドウを閉じる。撮った画像があれば、メイン側が取り込むかどうかを確認する。
       btnClose.addEventListener('click', () => window.close());
