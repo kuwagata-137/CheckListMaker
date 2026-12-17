@@ -11,7 +11,7 @@
   const app = () => window.__clmApp;
   // 12 章（決定事項 15）: 指示内容・依頼文の大きさの上限はない。1 回で送れない時は CLMJob（claude-job.js）が分けて送る
   let maxPromptBytes = 262144; // sample.limits().maxPromptBytes（setup で読む）
-  const DUP_IMAGE_EDGE = 512;
+  const COMPARE_EDGE = 1280; // 重複の画像を比べる時の長辺（12.7）
   const EDIT_IMAGE_EDGE = 1024; // 画像を編集する時に Claude に見せる画像の長辺（位置を細かく見られるように）
   // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。5.2）
   const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|注釈|マーク|強調/;
@@ -135,8 +135,8 @@
     return new Blob([buf], { type: m[1] });
   }
 
-  // 画像を、Claude が受け付ける枚数（room）まで縮小して用意する（5.2）。skip は既に用意した画像の ID
-  async function prepareImages(idList, room, maxEdge, skip) {
+  // 画像を、Claude が受け付ける枚数（room）まで縮小して用意する（5.2）
+  async function prepareImages(idList, room, maxEdge) {
     if (!imageLimits || room <= 0) return { blobs: [], ids: [] };
     const A = app();
     const ids = [];
@@ -144,7 +144,6 @@
     {
       for (const id of idList) {
         if (blobs.length >= room) break;
-        if (skip && skip.includes(id)) continue;
         try {
           const r = await A.aiBridge.image(id, maxEdge);
           const blob = dataUrlToBlob(`data:${r.mimeType};base64,${r.data}`);
@@ -277,8 +276,31 @@
 
     // ---- 送る（12 章: 1 回で送れない時は CLMJob が分けて送る） ----
     // Claude を 1 回呼ぶ。返事は 1 行に 1 件の操作の文字（12.3）なので、sample.json ではなく sample を使う
-    async function askText(prompt, images) {
-      const call = { modelTier: 'complex', cache: false };
+    // 重複の画像を比べるため、画像の画素を読む（12.7）。canvas を使えない時と、読み込めない時は null（その画像は残す）
+    const PIXEL_TIMEOUT = 10000; // 1 枚の読み込みを待つ上限（index.html の loadImageEl と同じ）
+    async function loadPixels(imageId) {
+      let c;
+      let ctx = null;
+      try {
+        c = document.createElement('canvas');
+        ctx = c.getContext('2d', { willReadFrequently: true });
+      } catch (_) { ctx = null; }
+      if (!ctx) return null; // canvas を使えない環境（jsdom など）では、先に打ち切る
+      const r = await app().aiBridge.image(imageId, COMPARE_EDGE);
+      const img = new Image();
+      await new Promise((ok, ng) => {
+        const timer = setTimeout(() => ng(new Error('画像の読み込みが終わりませんでした。')), PIXEL_TIMEOUT);
+        img.onload = () => { clearTimeout(timer); ok(); };
+        img.onerror = () => { clearTimeout(timer); ng(new Error('画像を読み込めませんでした。')); };
+        img.src = `data:${r.mimeType};base64,${r.data}`;
+      });
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      ctx.drawImage(img, 0, 0);
+      return ctx.getImageData(0, 0, c.width, c.height);
+    }
+    async function askText(prompt, images, opts) {
+      const call = { modelTier: (opts && opts.modelTier) || 'complex', cache: false };
       if (st.ctrl) call.signal = st.ctrl.signal;
       if (images && images.length) call.images = images;
       const r = await sample(prompt, call);
@@ -312,7 +334,6 @@
           attachmentSection: (list) => D().attachmentPrompt.section(list, PURPOSE),
           prepareImages,
           editEdge: EDIT_IMAGE_EDGE,
-          dupEdge: DUP_IMAGE_EDGE,
           maxPromptBytes,
           imageRoom: room,
           attachmentBlobs: attached.map((a) => a.image),
@@ -321,13 +342,16 @@
           instruction,
           dedupe: useDedupe,
           dedupeOnly: !!dedupeOnly,
+          loadPixels,
+          signal: st.ctrl.signal,
           today: A.todayIso(),
           attachments,
           wantsImages: scope.target !== 'new' && IMAGE_WORDS.test(imageText || instruction),
           selectedImages: scope.target === 'current' && scope.selectedStepIds.length ? imageIdsOfSteps(scope.checklistId, scope.selectedStepIds) : [],
           revise,
           reportRule,
-          onProgress: ({ round, rounds, changed }) => {
+          onProgress: ({ round, rounds, changed, label }) => {
+            if (label) { statusText.textContent = `${label}…`; return; }
             const parts = [];
             if (rounds > 1) parts.push(`${round}/${rounds} 回目`);
             if (changed) parts.push(`ここまでに ${changed} 件を変更`);
@@ -360,6 +384,7 @@
       const instruction = typed || DEDUPE_ONLY;
       showMsg('');
       setBusy(true);
+      const t0 = Date.now();
       try {
         const checklistId = target === 'current' && st.current ? st.current.id : null;
         const scope = {
@@ -374,7 +399,7 @@
         if (r.noDuplicates) { showMsg(window.CLMJob.TEXT.noDuplicates); return; }
         if (r.error && !r.undoIds.length && !r.changes.length) { showMsg(stopText(r), true); return; }
         st.last = { scope, instruction, attachments, undoIds: r.undoIds.slice(), labels: r.changes.map((c) => c.label), created: r.created.slice() };
-        renderResult(r, r.summaries.join('\n'), null);
+        renderResult(r, r.summaries.join('\n'), null, Date.now() - t0);
         if (r.error) showMsg(stopText(r), true);
       } catch (e) {
         showMsg(errorOf(e), true);
@@ -384,11 +409,14 @@
     });
 
     // ---- 結果の表示（5.3・12.4） ----
-    function renderResult(r, summary, report) {
+    const secondsText = (ms) => (ms < 10000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.round(ms / 1000)} 秒`);
+    function renderResult(r, summary, report, elapsedMs) {
       const A = app();
       result.hidden = false;
-      const kids = [el('p', { class: 'cp-notice', text: window.CLMOps.summaryText(r.changes) })];
+      const notice = r.dedupeOnly ? (r.changes.length ? `重複の整理で ${r.changes.length} 件を変更しました。` : '重複の整理で変更したものはありませんでした。') : window.CLMOps.summaryText(r.changes);
+      const kids = [el('p', { class: 'cp-notice', text: notice })];
       if (summary) kids.push(el('p', { class: 'cp-summary', text: summary }));
+      if (Number.isFinite(elapsedMs)) kids.push(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${secondsText(elapsedMs)}` }));
       if (r.changes.length) kids.push(el('ol', { class: 'cp-changes' }, ...r.changes.map((c) => el('li', { text: c.label }))));
       if (r.rejected.length) {
         kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }));
@@ -441,6 +469,7 @@
       const instruction = text.trim();
       showMsg('');
       setBusy(true);
+      const t0 = Date.now();
       try {
         const prev = last.scope;
         const ids = prev.target === 'all' ? undefined : (prev.checklistIds || []).concat(last.created);
@@ -465,9 +494,9 @@
           created: last.created.concat(r.created),
         });
         const report = R.reportOf({ instruction, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: error || undefined, rejected: r.rejected });
-        renderResult(r, r.summaries.join('\n'), report);
+        renderResult(r, r.summaries.join('\n'), report, Date.now() - t0);
       } catch (e) {
-        renderResult({ changes: [], rejected: [], created: [] }, '', R.reportOf({ instruction, error: errorOf(e) }));
+        renderResult({ changes: [], rejected: [], created: [] }, '', R.reportOf({ instruction, error: errorOf(e) }), Date.now() - t0);
       } finally {
         setBusy(false);
       }

@@ -1062,14 +1062,6 @@
     '- 同じ画像の editImage は 1 つにまとめる。画像の中身が見えていない画像（添付されていない画像）には、図形を描かない。',
     '- 囲む・指す時は、対象を隠さないよう、四角は対象より少し大きく、矢印は対象の外から対象に向けて描く。',
   ];
-  const DEDUPE_RULES = [
-    '# 重複の整理',
-    '「重複の候補」に、見た目がほぼ同じ画像の組と、文章がほぼ同じ手順の組を挙げています。アプリが機械的に見つけた候補で、本当に重複かどうかはあなたが判断してください。',
-    '- 同じ画面の画像が複数の手順にある時は、その画面を説明している手順に 1 枚だけ残し、ほかを removeImage で削除する。同じ手順の中の同じ画像は 1 枚にする。',
-    '- 手順の流れの説明に必要な画像（同じ画面でも、操作の前と後を示す画像など）は削除しない。',
-    '- 同じ内容の手順が重なる時は、mergeSteps で 1 つにまとめ、残す手順の文章を updateStep で整える。',
-    '- 説明文の中で同じ内容を繰り返している時は、1 回にまとめる。',
-  ];
   // scope: { checklistId（既定の手順書。ない時は null）, selectedStepIds（利用者が選んでいる手順）, label（対象の説明） }
   // attachedImages: 利用者が添付した画像のファイル名の並び（addImage の attachment の番号は 1 から）
   // 返事を 1 行に 1 件の操作で書かせる時の「返事の形」（仕様 12.3）。途中で切れても、切れる前の行を使えるようにするため
@@ -1079,7 +1071,8 @@
   ];
   // lineFormat: 返事を 1 行に 1 件の操作で書かせる（仕様 12.3）。job: 分けて送る時の説明（12.2）。applied: 前の返事で適用した変更（12.3）。
   // revise: 前回の依頼の節（修正指示の時。12.5）。reportRule: 最後の行に入れる項目の説明（修正指示の reviseReport）
-  function editPrompt({ outline: ol, scope, instruction, duplicates, dedupe, today, attachments, notes, attachedImages, lineFormat, job, applied, revise, reportRule }) {
+  // 重複の整理は、この依頼文では頼まない（Claude 版の claude-job.js が、指示の処理の前に決まった手順で行う。仕様 12.7）
+  function editPrompt({ outline: ol, scope, instruction, today, attachments, notes, attachedImages, lineFormat, job, applied, revise, reportRule }) {
     const sc = scope || {};
     const parts = lineFormat ? RULES.flatMap((line) => {
       if (line.startsWith('{"operations":')) return LINE_RULES.concat(reportRule ? [reportRule] : []);
@@ -1088,7 +1081,6 @@
       return [line];
     }) : RULES.slice();
     parts.push('', ...IMAGE_RULES);
-    if (dedupe) parts.push('', ...DEDUPE_RULES);
     parts.push('', '# 対象');
     parts.push(`今日の日付: ${str(today)}`);
     parts.push(sc.checklistId ? `既定の手順書: ${sc.checklistId}` : '既定の手順書: なし（手順書を指す操作には checklistId を書く）');
@@ -1098,10 +1090,6 @@
     }
     if (job) parts.push('', '# 分けて送っていること', str(job));
     parts.push('', '# 手順書', JSON.stringify(ol));
-    if (dedupe) {
-      const d = duplicates || { images: [], texts: [] };
-      parts.push('', '# 重複の候補', JSON.stringify({ images: d.images || [], texts: d.texts || [] }));
-    }
     if (notes) parts.push('', '# 添付した画像', str(notes));
     if (applied) parts.push('', '# 前の返事で適用した変更', str(applied));
     parts.push('', '# 利用者の指示', str(instruction).trim());
@@ -1123,7 +1111,7 @@
   return {
     LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
-    editPrompt, normalizeAnswer, RULES, DEDUPE_RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
+    editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE,
   };
 });

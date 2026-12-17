@@ -16,7 +16,7 @@
   else (root.DXTM = root.DXTM || {}).claudeRevise = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
-  // CheckListMaker の転記では、修正指示の字数と対応結果の件数・字数の上限をなくした（CheckListMaker の仕様 12.7）
+  // CheckListMaker の転記では、修正指示の字数と対応結果の件数・字数の上限をなくした（CheckListMaker の仕様 12.8）
   const MAX = Infinity;
   const LIMIT = Object.freeze({ items: Infinity, request: Infinity, detail: Infinity });
   const RESULT_LABEL = Object.freeze({ done: "対応済み", partial: "一部対応", none: "対応不可", unknown: "内容確認" });

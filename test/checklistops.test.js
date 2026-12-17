@@ -280,16 +280,17 @@ test('htmlToText', () => {
   assert.equal(O.htmlToText('<p>a&amp;b</p><table><tr><td>1</td><td>2</td></tr></table>'), 'a&b\n1\t2');
 });
 
-test('editPrompt: 決まり・対象・手順書・重複の候補・指示・添付資料の順', () => {
+test('editPrompt: 決まり・対象・手順書・指示・添付資料の順。重複の整理は頼まない（仕様 12.7）', () => {
   const p = O.editPrompt({
     outline: { checklists: [] }, scope: { checklistId: 'c1', selectedStepIds: ['a'], label: 'この手順書' },
-    instruction: '  議事メモを反映して  ', dedupe: true, duplicates: { images: [{ imageIds: ['a#0', 'b#0'] }], texts: [] },
-    today: '2026-12-17', attachments: '# 添付資料\n...',
+    instruction: '  議事メモを反映して  ', today: '2026-12-17', attachments: '# 添付資料\n...',
   });
-  const order = ['\n# 返事の形\n', '\n# 重複の整理\n', '\n# 対象\n', '既定の手順書: c1', '利用者が画面で選んでいる手順: a', '\n# 手順書\n', '\n# 重複の候補\n', '\n# 利用者の指示\n', '議事メモを反映して', '\n# 添付資料'];
+  const order = ['\n# 返事の形\n', '\n# 対象\n', '既定の手順書: c1', '利用者が画面で選んでいる手順: a', '\n# 手順書\n', '\n# 利用者の指示\n', '議事メモを反映して', '\n# 添付資料'];
   let at = -1;
   for (const k of order) { const j = p.indexOf(k); assert.ok(j > at, k); at = j; }
-  assert.ok(!O.editPrompt({ outline: {}, instruction: 'x', dedupe: false }).includes('# 重複の整理'));
+  // 以前の呼び方（dedupe・duplicates）で呼んでも、重複の整理の節を入れない
+  const old = O.editPrompt({ outline: {}, instruction: 'x', dedupe: true, duplicates: { images: [{ imageIds: ['a#0', 'b#0'] }], texts: [] } });
+  assert.ok(!old.includes('# 重複の整理') && !old.includes('# 重複の候補'));
 });
 
 test('normalizeAnswer', () => {
@@ -354,7 +355,7 @@ test('outline: 画像の大きさと図形（imageInfo）、依頼文に画像�
   const o = O.outline(c1(sample()), { imageInfo: (it, i) => (it.id === 'a' && i === 0 ? { width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] } : null) });
   assert.deepEqual(o.sections[0].steps[0].images[0], { id: 'a#0', width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] });
   assert.deepEqual(o.sections[0].steps[0].images[1], { id: 'a#1' });
-  const p = O.editPrompt({ outline: o, instruction: '矢印を描いて', dedupe: false, notes: '次の画像を添付しています: a#0' });
+  const p = O.editPrompt({ outline: o, instruction: '矢印を描いて', notes: '次の画像を添付しています: a#0' });
   assert.ok(p.includes('# 画像の編集（editImage）'));
   assert.ok(p.indexOf('# 添付した画像') > p.indexOf('# 手順書') && p.indexOf('# 添付した画像') < p.indexOf('# 利用者の指示'));
 });

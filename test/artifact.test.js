@@ -2,8 +2,9 @@
 // Claude 版（Artifact 版）の試験（v1.1.0。docs/spec-claude-edition-mcp.md 5〜8 章）
 //   - tools/build-artifact.js が作る index.html の形
 //   - artifact-boot.js の保存（Artifact のデータベースに分けて保存し、読み戻す）と出力
-//   - claude-panel.js の［Claudeに指示する］（送る → 適用 → 結果の表示 → 元に戻す・修正指示）
+//   - claude-panel.js の［Claudeに指示する］（送る → 重複の整理（12.7）→ 指示の処理・適用 → 結果の表示 → 元に戻す・修正指示）
 // Claude（sample）・データベース（db）・ダウンロード（downloads）は、同じ形の偽の窓口を使う。
+// 偽の Claude は呼ばれた順に答える。重複の整理で Claude に聞く時（説明文の組がある時）は、その呼び出しが指示の処理より先に来る。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -178,8 +179,15 @@ test('artifact-boot: CSV・HTML の出力はダウンロードで保存し、保
 
 const click = (el) => el.dispatchEvent(new el.ownerDocument.defaultView.MouseEvent('click', { bubbles: true }));
 const setValue = (el, v) => { el.value = v; el.dispatchEvent(new el.ownerDocument.defaultView.Event('input', { bubbles: true })); };
+// 依頼文の「# 手順書」の JSON（outline）
+const outlineOf = (prompt) => JSON.parse(/\n# 手順書\n(.+)\n/.exec(prompt)[1]);
+// 重複の整理の依頼文（12.7）の「# 文章が似ている手順の組」の組（1 行 1 組の JSON）
+const dedupeGroupsOf = (prompt) => prompt.split('\n# 文章が似ている手順の組\n')[1].split('\n').map((line) => JSON.parse(line));
+const ELAPSED = /^処理時間 \d+\.\d 秒$/;
+// 開いている手順書の最初のフェーズの手順の ID（窓の中の配列は、試験の側の配列に写して比べる）
+const idsOf = (A) => [...A.currentChecklist().sections[0].items].map((x) => x.id);
 
-test('claude-panel: 送る → 確認画面なしで保存 → 結果・変更の一覧 → 修正指示 → 元に戻す', async () => {
+test('claude-panel: 送る → 重複の整理 → 指示の処理 → 確認画面なしで保存 → 結果・変更の一覧 → 修正指示 → 元に戻す', async () => {
   const fake = fakeClaude();
   const app = bootArtifact(fake);
   await app.api();
@@ -205,53 +213,90 @@ test('claude-panel: 送る → 確認画面なしで保存 → 結果・変更�
   assert.equal(fake.prompts.length, 0);
   dedupeBox.checked = true;
 
-  fake.answers.push({ summary: '重複した手順を統合しました。', operations: [
-    { op: 'mergeSteps', stepId: steps[1], intoStepId: steps[0] },
-    { op: 'updateStep', stepId: steps[0], note: '毎月5日まで' },
-    { op: 'unknownOp' },
-  ] });
-  setValue(d.getElementById('cp-instr'), '重複を整理して、メモに締め日を書いてください。');
+  // 偽の Claude は呼ばれた順に答える。1 回目は重複の整理（説明文の組の判断）、2 回目は指示の処理
+  fake.answers.push(
+    '{"g":1,"same":true}\n{"done":true}',
+    { summary: 'メモに締め日を書きました。', operations: [
+      { op: 'updateStep', stepId: steps[0], note: '毎月5日まで' },
+      { op: 'unknownOp' },
+    ] });
+  setValue(d.getElementById('cp-instr'), 'メモに締め日を書いてください。');
   click(panel.querySelector('.btn.primary'));
   await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
-  assert.equal(fake.prompts[0].opts.modelTier, 'complex');
-  assert.match(fake.prompts[0].prompt, /# 重複の候補/);
-  assert.match(fake.prompts[0].prompt, /重複を整理して、メモに締め日を書いてください。/);
+  assert.equal(fake.prompts.length, 2);
+  // 重複の整理: 文章が似ている手順の組だけを、標準のモデルで聞く。画像は添付せず、手順書全体も送らない
+  const dd = fake.prompts[0];
+  assert.equal(dd.opts.modelTier, 'default');
+  assert.equal(dd.opts.cache, false);
+  assert.equal(dd.opts.images, undefined, '重複の整理では画像を添付しない');
+  assert.doesNotMatch(dd.prompt, /# 手順書/);
+  assert.doesNotMatch(dd.prompt, /メモに締め日を書いてください。/, '利用者の指示は入れない');
+  assert.deepEqual(dedupeGroupsOf(dd.prompt).map((g) => [g.g, g.steps.map((s) => s.id)]), [[1, [steps[0], steps[1]]]]);
+  // 指示の処理: 重複の整理を適用した後の手順書を、これまでどおりのモデルで送る。重複の候補は入れない
+  const ins = fake.prompts[1];
+  assert.equal(ins.opts.modelTier, 'complex');
+  assert.doesNotMatch(ins.prompt, /# 重複の候補/);
+  assert.doesNotMatch(ins.prompt, /# 重複の整理/);
+  assert.match(ins.prompt, /# 利用者の指示\nメモに締め日を書いてください。/);
+  assert.deepEqual(outlineOf(ins.prompt).checklists[0].sections[0].steps.map((s) => s.id), [steps[0]], '統合した後の手順書を送る');
+  // 結果: 重複の整理と指示の処理の変更を合わせて表示する
   assert.equal(panel.querySelector('.cp-notice').textContent, 'Claude が 2 件を変更しました。');
+  assert.equal(panel.querySelector('.cp-summary').textContent,
+    '重複の整理: 候補 1 組を確かめ、画像を 0 枚削除し、手順を 1 件統合しました。\nメモに締め日を書きました。');
+  assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED);
   assert.equal(panel.querySelectorAll('.cp-changes li').length, 2);
   assert.equal(panel.querySelectorAll('.cp-rejected li').length, 1);
   assert.equal(A.currentChecklist().sections[0].items.length, 1);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '毎月5日まで');
 
-  // 修正指示（12.5）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る
+  // 修正指示（12.5）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る（重複の整理はしない）
   fake.answers.push({ summary: '修正しました。', operations: [
     { op: 'updateStep', stepId: steps[0], note: '毎月5日（土日は前日）まで' },
   ], reviseReport: [{ request: '土日の扱いを入れる', result: 'done', detail: 'メモを変更' }] });
   setValue(panel.querySelector('.cp-revise textarea'), 'メモに土日の扱いを入れてください。');
   click(panel.querySelector('.cp-revise .btn'));
   await waitFor(() => panel.querySelector('.cp-report'), { label: '修正指示の結果' });
-  assert.match(fake.prompts[1].prompt, /# 前回の依頼\n[^]*重複を整理して、メモに締め日を書いてください。/);
-  assert.match(fake.prompts[1].prompt, /# 利用者の指示\nメモに土日の扱いを入れてください。/);
-  assert.match(fake.prompts[1].prompt, /reviseReport/);
+  assert.equal(fake.prompts.length, 3);
+  assert.equal(fake.prompts[2].opts.modelTier, 'complex');
+  assert.match(fake.prompts[2].prompt, /# 前回の依頼\n[^]*メモに締め日を書いてください。/);
+  assert.match(fake.prompts[2].prompt, /# 利用者の指示\nメモに土日の扱いを入れてください。/);
+  assert.match(fake.prompts[2].prompt, /reviseReport/);
+  assert.doesNotMatch(fake.prompts[2].prompt, /# 重複の候補/);
   assert.match(panel.querySelector('.cp-report').textContent, /対応済み/);
+  assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED, '修正指示の結果にも処理時間を表示する');
   assert.equal(A.currentChecklist().sections[0].items.length, 1);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '毎月5日（土日は前日）まで');
 
-  // 元に戻す: 前回の依頼と修正指示の変更を、まとめて戻す
+  // 修正指示が Claude を呼ぶ前に失敗した時も、結果の欄に理由と処理時間を表示する
+  const getMany = A.aiBridge.getMany;
+  A.aiBridge.getMany = async () => { throw new Error('読めない'); };
+  setValue(panel.querySelector('.cp-revise textarea'), 'もう一度直してください。');
+  click(panel.querySelector('.cp-revise .btn'));
+  await waitFor(() => /うまくいきませんでした/.test((panel.querySelector('.cp-report') || {}).textContent || ''), { label: '修正指示の失敗' });
+  assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED, '失敗した時も処理時間を表示する');
+  assert.equal(fake.prompts.length, 3, 'Claude は呼ばない');
+  A.aiBridge.getMany = getMany;
+
+  // 元に戻す: 重複の整理・前回の依頼・修正指示の変更を、まとめて戻す
   const undo = [...panel.querySelectorAll('.cp-result-actions .btn')].find((b) => b.textContent === '元に戻す');
   click(undo);
   assert.equal(A.currentChecklist().sections[0].items.length, 2);
+  assert.deepEqual(idsOf(A), [...steps]);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '');
   assert.equal(panel.querySelector('.cp-msg').textContent, 'Claude の変更の前に戻しました。');
 
-  // Claude の呼び出しに失敗した時は、理由を表示する
+  // Claude の呼び出しに失敗した時は、理由を表示する（ここでは最初の呼び出し＝重複の整理で失敗し、指示は送らない）
   fake.answers.push(Object.assign(new Error('x'), { code: 'rate_limited' }));
   click(panel.querySelector('.btn.primary'));
   await waitFor(() => panel.querySelector('.cp-msg.is-error'), { label: '失敗の表示' });
   assert.match(panel.querySelector('.cp-msg').textContent, /使用量の上限/);
+  assert.equal(fake.prompts.length, 4);
+  assert.equal(fake.prompts[3].opts.modelTier, 'default');
+  assert.equal(A.currentChecklist().sections[0].items.length, 2, '手順書は変更しない');
   app.close();
 });
 
-test('claude-panel: 重複の整理にチェックがあれば、指示内容が空欄でも重複の整理だけを送る', async () => {
+test('claude-panel: 重複の整理にチェックがあれば、指示内容が空欄でも重複の整理だけを行う', async () => {
   const fake = fakeClaude();
   const app = bootArtifact(fake);
   await app.api();
@@ -264,18 +309,76 @@ test('claude-panel: 重複の整理にチェックがあれば、指示内容が
   click(btn);
   const panel = d.querySelector('.cp-panel');
   assert.equal(panel.querySelector('#cp-dedupe').checked, true);
-  fake.answers.push({ summary: '重複した手順をまとめました。', operations: [{ op: 'mergeSteps', stepId: steps[1], intoStepId: steps[0] }] });
+  assert.equal(d.getElementById('cp-instr').value, '');
+
+  // 説明文の組の判断（同じ）どおりに、後ろの手順を前の手順へ統合する
+  fake.answers.push('{"g":1,"same":true}\n{"done":true}');
   click(panel.querySelector('.btn.primary'));
   await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
-  assert.equal(fake.prompts.length, 1);
-  assert.match(fake.prompts[0].prompt, /# 重複の候補/);
-  assert.match(fake.prompts[0].prompt, /# 利用者の指示\n指示内容は空欄です。「重複の候補」の整理だけを行い、ほかの変更はしないでください。/);
-  assert.equal(A.currentChecklist().sections[0].items.length, 2);
+  assert.equal(fake.prompts.length, 1, '重複の整理の 1 回だけ（指示は送らない）');
+  const p = fake.prompts[0];
+  assert.equal(p.opts.modelTier, 'default');
+  assert.equal(p.opts.images, undefined, '画像は添付しない');
+  assert.doesNotMatch(p.prompt, /# 手順書/);
+  assert.doesNotMatch(p.prompt, /# 重複の候補/);
+  assert.doesNotMatch(p.prompt, /# 利用者の指示/);
+  const groups = dedupeGroupsOf(p.prompt);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].g, 1);
+  assert.deepEqual(groups[0].steps.map((s) => [s.id, s.step, s.prev, s.next]), [
+    [steps[0], '1. 請求書を集める', '', '2. 請求書を集める'],
+    [steps[1], '2. 請求書を集める', '1. 請求書を集める', '3. 金額を確かめる'],
+  ], '前後の手順も見せる');
+  assert.deepEqual(idsOf(A), [steps[0], steps[2]]);
+  assert.equal(panel.querySelector('.cp-notice').textContent, '重複の整理で 1 件を変更しました。');
+  assert.equal(panel.querySelector('.cp-summary').textContent, '重複の整理: 候補 1 組を確かめ、画像を 0 枚削除し、手順を 1 件統合しました。');
+  assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED);
+  assert.equal(panel.querySelectorAll('.cp-changes li').length, 1);
+
+  // 重複の整理の変更も［元に戻す］で戻せる
+  click([...panel.querySelectorAll('.cp-result-actions .btn')].find((b) => b.textContent === '元に戻す'));
+  assert.deepEqual(idsOf(A), [...steps]);
+  assert.equal(panel.querySelector('.cp-msg').textContent, 'Claude の変更の前に戻しました。');
+
+  // Claude が別の手順と答えた時は、統合しない
+  fake.answers.push('{"g":1,"same":false}\n{"done":true}');
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => !panel.querySelector('.cp-result').hidden, { label: '2 回目の結果' });
+  assert.equal(fake.prompts.length, 2);
+  assert.equal(panel.querySelector('.cp-notice').textContent, '重複の整理で変更したものはありませんでした。');
+  assert.equal(A.currentChecklist().sections[0].items.length, 3);
 
   // 重複の候補がない時は、Claude に送らずに通知する
+  A.store.commit((s) => { s.checklists.find((c) => c.id === r0.created[0]).sections[0].items[1].text = '書類を棚に戻す'; });
   click(panel.querySelector('.btn.primary'));
   await waitFor(() => /重複の候補は見つかりませんでした/.test(panel.querySelector('.cp-msg').textContent), { label: '候補なし' });
-  assert.equal(fake.prompts.length, 1);
+  assert.equal(panel.querySelector('.cp-msg').textContent, '重複の候補は見つかりませんでした。手順書は変更していません。');
+  assert.equal(fake.prompts.length, 2);
+  app.close();
+});
+
+test('claude-panel: 重複の整理で画像を読み込めない時は、Claude に聞かず、画像を削除せずに残す', async () => {
+  const { PX_PNG } = require('./harness');
+  const fake = fakeClaude();
+  const app = bootArtifact(fake);
+  await app.api();
+  const d = app.document;
+  const A = app.window.__clmApp;
+  const r0 = await A.aiBridge.apply([{ op: 'createChecklist', title: '画像あり', sections: [{ title: '', steps: [{ text: '申請する' }, { text: '確かめる' }] }] }]);
+  A.store.commit((s) => { s.checklists.find((x) => x.id === r0.created[0]).sections[0].items.forEach((it) => { it.images = [PX_PNG]; }); });
+  A.goEditor(r0.created[0]);
+  // jsdom には canvas がない。画素を読む処理（loadPixels）は canvas を先に確かめて打ち切り、画像は読み込めない画像として残す
+  const btn = await waitFor(() => { const b = d.getElementById('tb-claude'); return b && !b.hidden && b; }, { label: 'ボタン' });
+  click(btn);
+  const panel = d.querySelector('.cp-panel');
+  click(panel.querySelector('.btn.primary'));
+  await waitFor(() => panel.querySelector('.cp-notice'), { label: '結果' });
+  assert.equal(fake.prompts.length, 0, '画像の重複は Claude に聞かない');
+  assert.equal(panel.querySelector('.cp-notice').textContent, '重複の整理で変更したものはありませんでした。');
+  assert.equal(panel.querySelector('.cp-summary').textContent,
+    '重複の整理: 候補 1 組を確かめ、画像を 0 枚削除し、手順を 0 件統合しました。画像 2 枚は読み込めなかったため、残しています。');
+  assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED);
+  assert.deepEqual([...A.currentChecklist().sections[0].items].map((x) => x.images.length), [1, 1]);
   app.close();
 });
 
