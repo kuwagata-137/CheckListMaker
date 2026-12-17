@@ -759,12 +759,18 @@ function createRecorder(opts) {
   }
 
   // ── 保存（main.js の persist* と同じ）─────────────────────
+  // 撮った時: C# が 0.1 秒ごとに撮り置いた画面から選んだ 1 枚は preclick（age はクリックまでのミリ秒）、
+  // その場で撮った 1 枚は grab（age は -1）。デスクトップ版の capture と同じ形。
+  function captureOf(frame) {
+    if (frame && Number.isFinite(frame.age) && frame.age >= 0) return { source: 'preclick', ageMs: frame.age };
+    return { source: 'grab', ageMs: null };
+  }
   function imageOrigin(frame) {
     return { x: frame.ox, y: frame.oy };
   }
 
   async function persistShot(shot) {
-    const { frame, physX, physY, button, clicks, uiaPromise, source } = shot;
+    const { frame, physX, physY, button, clicks, uiaPromise } = shot;
     const origin = imageOrigin(frame);
     const relX = physX - origin.x;
     const relY = physY - origin.y;
@@ -795,7 +801,7 @@ function createRecorder(opts) {
       imagePoint: { x: relX, y: relY },
       marker,
       zoomRect: plan.zoom,
-      capture: { source, ageMs: source === 'preclick' ? 0 : null },
+      capture: captureOf(frame),
       appChange: takeAppChange(uiaInfo),
     });
   }
@@ -833,7 +839,7 @@ function createRecorder(opts) {
         imagePoint: plan.frame ? { x: relX, y: relY } : null,
         marker,
         zoomRect: plan.zoom && plan.zoom.source === 'element' ? plan.zoom : null,
-        capture: { source: givenFrame ? 'preclick' : 'grab', ageMs: givenFrame ? 0 : null },
+        capture: captureOf(givenFrame),
         appChange: takeAppChange(uiaInfo),
       });
     } finally {
@@ -852,7 +858,7 @@ function createRecorder(opts) {
         keys: { type: 'shortcut', combo },
         text: keyStepText(combo),
         uia: uiaInfo,
-        capture: { source: givenFrame ? 'preclick' : 'grab', ageMs: givenFrame ? 0 : null },
+        capture: captureOf(givenFrame),
         appChange: takeAppChange(uiaInfo),
       });
     } finally {
@@ -861,7 +867,7 @@ function createRecorder(opts) {
   }
 
   async function persistDrag(shot, end) {
-    const { frame, physX, physY, source, uiaPromise } = shot;
+    const { frame, physX, physY, uiaPromise } = shot;
     const startUia = normalizeUia(uiaPromise ? await uiaPromise : null);
     const endUia = normalizeUia(end.uiaPromise ? await end.uiaPromise : null);
     const endFrame = await end.framePromise;
@@ -892,7 +898,7 @@ function createRecorder(opts) {
         y: physY,
         imagePoint: { x: sRelX, y: sRelY },
         marker,
-        capture: { source, ageMs: source === 'preclick' ? 0 : null },
+        capture: captureOf(frame),
         drag: {
           from: { x: physX, y: physY },
           to: { x: end.x, y: end.y },

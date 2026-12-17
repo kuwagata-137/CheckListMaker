@@ -55,7 +55,7 @@ function fakeHost(desktop) {
   h.frame = (x = 0, y = 0) => {
     const id = h.nextFrame++;
     h.frames.add(id);
-    return { id, w: 1920, h: 1080, ox: 0, oy: 0, scale: 1 };
+    return { id, w: 1920, h: 1080, ox: 0, oy: 0, scale: 1, age: x === 0 && y === 0 ? -1 : 40 };
   };
   h.spawn = (ctx) => {
     h.ctx = ctx;
@@ -213,6 +213,7 @@ test('録画ガジェットを開き、クリック・ダブルクリック・�
   assert.equal(sc[0].zoom.image, '001z.png');
   assert.equal(sc[0].zoom.source, 'element');
   assert.equal(sc[0].capture.source, 'preclick');
+  assert.equal(sc[0].capture.ageMs, 40, 'C# が撮り置いた画面からの経過時間');
   assert.equal(sc[0].version, 5);
   assert.equal(sc[1].text, '「ファイル」を右クリック');
   assert.equal(sc[2].text, '「件名」欄に入力');

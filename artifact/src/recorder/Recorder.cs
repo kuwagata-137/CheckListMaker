@@ -236,6 +236,23 @@ namespace ClmRecorder
         [DllImport("kernel32.dll")]
         public static extern bool CloseHandle(IntPtr h);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+        [DllImport("user32.dll")]
+        public static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+        [DllImport("user32.dll")]
+        public static extern bool TranslateMessage(ref MSG msg);
+        [DllImport("user32.dll")]
+        public static extern IntPtr DispatchMessage(ref MSG msg);
+        [DllImport("user32.dll")]
+        public static extern bool PostThreadMessage(uint threadId, int msg, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")]
+        public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
         public static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
         public static IntPtr RootOf(IntPtr hwnd)
@@ -272,7 +289,9 @@ namespace ClmRecorder
             return 1.0;
         }
 
-        // This process and its ancestors (the Claude app that started PowerShell).
+        // This process and the Claude app that started PowerShell: the parent processes that have the
+        // same program name as the first one (Claude.exe), skipping a shell in between. The parents of
+        // the Claude app (explorer.exe) are not ours: their windows are recorded.
         public static HashSet<uint> OwnPids()
         {
             HashSet<uint> set = new HashSet<uint>();
@@ -281,6 +300,7 @@ namespace ClmRecorder
             try
             {
                 Dictionary<uint, uint> parent = new Dictionary<uint, uint>();
+                Dictionary<uint, string> name = new Dictionary<uint, string>();
                 IntPtr snap = CreateToolhelp32Snapshot(2 /* PROCESS */, 0);
                 if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return set;
                 try
@@ -289,21 +309,41 @@ namespace ClmRecorder
                     pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
                     if (Process32FirstW(snap, ref pe))
                     {
-                        do { parent[pe.th32ProcessID] = pe.th32ParentProcessID; } while (Process32NextW(snap, ref pe));
+                        do
+                        {
+                            parent[pe.th32ProcessID] = pe.th32ParentProcessID;
+                            name[pe.th32ProcessID] = (pe.szExeFile ?? "").ToLowerInvariant();
+                        } while (Process32NextW(snap, ref pe));
                     }
                 }
                 finally { CloseHandle(snap); }
-                uint cur = self;
-                for (int i = 0; i < 8; i++)
+                uint cur;
+                if (!parent.TryGetValue(self, out cur)) return set;
+                for (int i = 0; i < 4 && name.ContainsKey(cur) && IsShell(name[cur]); i++)
                 {
                     uint p;
-                    if (!parent.TryGetValue(cur, out p) || p == 0 || set.Contains(p)) break;
-                    set.Add(p);
+                    if (!parent.TryGetValue(cur, out p) || p == 0) return set;
+                    cur = p;
+                }
+                string app;
+                if (!name.TryGetValue(cur, out app) || app == "explorer.exe" || IsShell(app)) return set;
+                for (int i = 0; i < 8 && !set.Contains(cur); i++)
+                {
+                    string n;
+                    if (!name.TryGetValue(cur, out n) || n != app) break;
+                    set.Add(cur);
+                    uint p;
+                    if (!parent.TryGetValue(cur, out p) || p == 0) break;
                     cur = p;
                 }
             }
             catch (Exception) { }
             return set;
+        }
+
+        static bool IsShell(string exe)
+        {
+            return exe == "cmd.exe" || exe == "conhost.exe" || exe == "powershell.exe" || exe == "pwsh.exe";
         }
     }
 
@@ -314,11 +354,12 @@ namespace ClmRecorder
         public Bitmap Image;
         public int OriginX, OriginY;
         public double Scale;
+        public int AgeMs = -1; // ms from the picture to the input; -1: taken on the spot
 
         public string ToJson()
         {
             return "{\"id\":" + Id + ",\"w\":" + Image.Width + ",\"h\":" + Image.Height +
-                ",\"ox\":" + OriginX + ",\"oy\":" + OriginY + ",\"scale\":" + Json.Num(Scale) + "}";
+                ",\"ox\":" + OriginX + ",\"oy\":" + OriginY + ",\"scale\":" + Json.Num(Scale) + ",\"age\":" + AgeMs + "}";
         }
     }
 
@@ -1102,13 +1143,13 @@ namespace ClmRecorder
         static Worker worker;
         static IntPtr mouseHook = IntPtr.Zero, keyHook = IntPtr.Zero;
         static Native.HookProc mouseProc, keyProc; // keep the delegates alive
-        static bool recording;
+        static volatile bool recording;
         static int frameSeq, reqSeq = 1000000; // page requests use small numbers; ours start high
         static HashSet<uint> ownPids;
         static readonly HashSet<uint> pressedKeys = new HashSet<uint>();
         static int lastDownButton, lastDownTime, lastDownX, lastDownY, clickCount;
         static bool dpiAware;
-        static bool exiting;
+        static volatile bool exiting;
 
         public static void Run()
         {
@@ -1131,16 +1172,16 @@ namespace ClmRecorder
             };
             gadget.Load += delegate
             {
-                InstallKeyHook();
+                StartInput();
                 Thread reader = new Thread(ReadLoop);
                 reader.IsBackground = true;
                 reader.Start();
                 Out.Line("{\"ev\":\"ready\",\"pictures\":" + Json.Str(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)) +
                     ",\"dpiAware\":" + Json.Bool(dpiAware) + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
             };
-            gadget.FormClosed += delegate { Unhook(); };
+            gadget.FormClosed += delegate { StopInput(); };
             Application.Run(gadget);
-            Unhook();
+            StopInput();
             Out.Line("{\"ev\":\"exit\"}");
         }
 
@@ -1234,7 +1275,7 @@ namespace ClmRecorder
         {
             if (exiting) return;
             exiting = true;
-            Unhook();
+            StopInput();
             if (confirm != null) { try { confirm.Close(); } catch (Exception) { } }
             gadget.AllowClose = true;
             gadget.Close();
@@ -1250,7 +1291,9 @@ namespace ClmRecorder
                 if (!Native.SetWindowDisplayAffinity(confirm.Handle, 0x11)) Native.SetWindowDisplayAffinity(confirm.Handle, 0x01);
             }
             catch (Exception) { }
+            confirmHandle = confirm.Handle;
             confirm.ShowDialog(gadget);
+            confirmHandle = IntPtr.Zero;
             int answer = confirm.Answer;
             confirm.Dispose();
             confirm = null;
@@ -1267,7 +1310,7 @@ namespace ClmRecorder
             string frame = "null", err = "";
             try
             {
-                Frame f = Imaging.Capture(x, y, ++frameSeq);
+                Frame f = Imaging.Capture(x, y, Interlocked.Increment(ref frameSeq));
                 worker.Add(f);
                 frame = f.ToJson();
             }
@@ -1279,7 +1322,7 @@ namespace ClmRecorder
         {
             try
             {
-                Frame f = Imaging.Capture(x, y, ++frameSeq);
+                Frame f = Imaging.Capture(x, y, Interlocked.Increment(ref frameSeq));
                 worker.Add(f);
                 return f.ToJson();
             }
@@ -1294,49 +1337,113 @@ namespace ClmRecorder
         static bool IsOwnRoot(IntPtr root)
         {
             if (root == IntPtr.Zero) return false;
-            if (gadget != null && root == gadget.Handle) return true;
-            if (confirm != null && root == confirm.Handle) return true;
+            if (gadget != null && root == gadgetHandle) return true;
+            Confirm c = confirm;
+            if (c != null && root == confirmHandle) return true;
             return false;
         }
 
-        static bool IsOwnAt(int x, int y, out IntPtr root)
+        // fg: the foreground window when the hook saw the input (before the click changes it)
+        static bool IsOwnAt(int x, int y, IntPtr fg, out IntPtr root)
         {
             Native.POINT p; p.x = x; p.y = y;
             root = Native.RootOf(Native.WindowFromPoint(p));
             if (IsOwnRoot(root)) return true;
-            IntPtr fg = Native.RootOf(Native.GetForegroundWindow());
-            return root == fg && ownPids.Contains(Native.PidOf(root));
+            IntPtr f = Native.RootOf(fg);
+            return root == f && ownPids.Contains(Native.PidOf(root));
         }
 
-        static bool IsOwnFocus()
+        static bool IsOwnFocus(IntPtr fg)
         {
-            IntPtr fg = Native.RootOf(Native.GetForegroundWindow());
-            return IsOwnRoot(fg) || ownPids.Contains(Native.PidOf(fg));
+            IntPtr f = Native.RootOf(fg);
+            return IsOwnRoot(f) || ownPids.Contains(Native.PidOf(f));
         }
 
-        // ---- hooks
-        static void SetRecording(bool on)
+        // ---- input
+        // Windows removes a low-level hook without telling, when its procedure takes too long
+        // (LowLevelHooksTimeout, about 0.3 s). So the hooks only note the input and return; the input
+        // thread does the rest, and the screen is taken by the ring thread every 0.1 s beforehand
+        // (as the desktop edition does). The hooks live on their own thread with its own message loop,
+        // so that the gadget's drawing and the confirm dialog cannot delay them.
+        class InputEvent
         {
-            recording = on;
-            pressedKeys.Clear();
-            if (on && mouseHook == IntPtr.Zero)
+            public bool Mouse, Reset;
+            public int Msg, X, Y, Tick;
+            public IntPtr Fg;
+            public uint Vk, Scan, Flags;
+            public bool Ctrl, Alt, Shift, Win;
+        }
+
+        class RingShot
+        {
+            public Frame F;
+            public int Tick;
+        }
+
+        static readonly BlockingCollection<InputEvent> inputs = new BlockingCollection<InputEvent>();
+        static readonly List<RingShot> ring = new List<RingShot>();
+        static readonly object ringGate = new object();
+        static readonly AutoResetEvent ringWake = new AutoResetEvent(false);
+        const int RingMax = 3, RingIntervalMs = 100, RingMaxAgeMs = 1500;
+        const int WM_QUIT = 0x12, WM_APP_REHOOK = 0x8001;
+        static uint hookThreadId;
+        static volatile int lastMouseHookTick, lastKeyHookTick;
+        static IntPtr gadgetHandle, confirmHandle;
+
+        static void StartInput()
+        {
+            gadgetHandle = gadget.Handle;
+            lastMouseHookTick = lastKeyHookTick = Environment.TickCount;
+            Thread h = new Thread(HookLoop);
+            h.IsBackground = true;
+            h.Name = "clm-hooks";
+            h.Start();
+            Thread i = new Thread(InputLoop);
+            i.IsBackground = true;
+            i.Name = "clm-input";
+            i.Start();
+            Thread r = new Thread(RingLoop);
+            r.IsBackground = true;
+            r.Name = "clm-ring";
+            r.Start();
+        }
+
+        static void StopInput()
+        {
+            recording = false;
+            if (hookThreadId != 0) Native.PostThreadMessage(hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+            ringWake.Set();
+        }
+
+        static void HookLoop()
+        {
+            hookThreadId = Native.GetCurrentThreadId();
+            InstallHooks();
+            Native.MSG msg;
+            while (!exiting && Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
             {
-                mouseProc = MouseProc;
-                mouseHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, mouseProc, Native.GetModuleHandle(null), 0);
-                if (mouseHook == IntPtr.Zero)
-                    Out.Line("{\"ev\":\"hookError\",\"kind\":\"mouse\",\"code\":" + Marshal.GetLastWin32Error() + "}");
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_APP_REHOOK)
+                {
+                    Unhook();
+                    InstallHooks();
+                    continue;
+                }
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessage(ref msg);
             }
-            else if (!on && mouseHook != IntPtr.Zero)
-            {
-                Native.UnhookWindowsHookEx(mouseHook);
-                mouseHook = IntPtr.Zero;
-            }
+            Unhook();
         }
 
-        static void InstallKeyHook()
+        static void InstallHooks()
         {
+            IntPtr mod = Native.GetModuleHandle(null);
+            mouseProc = MouseProc;
             keyProc = KeyProc;
-            keyHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, keyProc, Native.GetModuleHandle(null), 0);
+            lastMouseHookTick = lastKeyHookTick = Environment.TickCount;
+            mouseHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, mouseProc, mod, 0);
+            if (mouseHook == IntPtr.Zero)
+                Out.Line("{\"ev\":\"hookError\",\"kind\":\"mouse\",\"code\":" + Marshal.GetLastWin32Error() + "}");
+            keyHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, keyProc, mod, 0);
             if (keyHook == IntPtr.Zero)
                 Out.Line("{\"ev\":\"hookError\",\"kind\":\"keyboard\",\"code\":" + Marshal.GetLastWin32Error() + "}");
         }
@@ -1347,72 +1454,160 @@ namespace ClmRecorder
             if (keyHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(keyHook); keyHook = IntPtr.Zero; }
         }
 
+        static void SetRecording(bool on)
+        {
+            recording = on;
+            InputEvent r = new InputEvent();
+            r.Reset = true;
+            try { inputs.Add(r); } catch (Exception) { }
+            ringWake.Set();
+        }
+
         static IntPtr MouseProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && recording)
+            if (nCode >= 0)
             {
+                lastMouseHookTick = Environment.TickCount;
+                if (recording)
+                {
+                    int msg = wParam.ToInt32();
+                    if (msg == Native.WM_LBUTTONDOWN || msg == Native.WM_RBUTTONDOWN || msg == Native.WM_MBUTTONDOWN ||
+                        msg == Native.WM_LBUTTONUP || msg == Native.WM_RBUTTONUP || msg == Native.WM_MBUTTONUP)
+                    {
+                        try
+                        {
+                            Native.MSLLHOOKSTRUCT m = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                            InputEvent e = new InputEvent();
+                            e.Mouse = true;
+                            e.Msg = msg;
+                            e.X = m.pt.x;
+                            e.Y = m.pt.y;
+                            e.Tick = Environment.TickCount;
+                            e.Fg = Native.GetForegroundWindow();
+                            inputs.Add(e);
+                        }
+                        catch (Exception) { }
+                    }
+                }
+            }
+            return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        }
+
+        static IntPtr KeyProc(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                lastKeyHookTick = Environment.TickCount;
                 try
                 {
                     int msg = wParam.ToInt32();
-                    Native.MSLLHOOKSTRUCT m = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                    int button = 0;
-                    bool down = false;
-                    if (msg == Native.WM_LBUTTONDOWN) { button = 1; down = true; }
-                    else if (msg == Native.WM_RBUTTONDOWN) { button = 2; down = true; }
-                    else if (msg == Native.WM_MBUTTONDOWN) { button = 3; down = true; }
-                    else if (msg == Native.WM_LBUTTONUP) button = 1;
-                    else if (msg == Native.WM_RBUTTONUP) button = 2;
-                    else if (msg == Native.WM_MBUTTONUP) button = 3;
-                    if (button != 0)
+                    bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
+                    bool up = msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP;
+                    if (down || up)
                     {
-                        int x = m.pt.x, y = m.pt.y;
-                        IntPtr root;
-                        bool own = IsOwnAt(x, y, out root);
-                        if (down)
+                        Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                        InputEvent e = new InputEvent();
+                        e.Msg = down ? Native.WM_KEYDOWN : Native.WM_KEYUP;
+                        e.Vk = k.vkCode;
+                        e.Scan = k.scanCode;
+                        e.Flags = k.flags;
+                        e.Ctrl = Native.Down(0x11);
+                        e.Alt = Native.Down(0x12) || (k.flags & 0x20) != 0;
+                        e.Shift = Native.Down(0x10);
+                        e.Win = Native.Down(0x5B) || Native.Down(0x5C);
+                        // F9 alone takes one picture while the gadget is open; other apps do not get it
+                        // (the desktop edition registers F9 as a global shortcut).
+                        bool snap = k.vkCode == 0x78 && !e.Ctrl && !e.Alt && !e.Shift && !e.Win;
+                        if (snap || recording)
                         {
-                            // click count (uiohook "clicks"): same button, within the double-click time and box
-                            int dt = unchecked((int)m.time - lastDownTime);
-                            int bx = Math.Max(1, Native.GetSystemMetrics(36 /* SM_CXDOUBLECLK */) / 2);
-                            int by = Math.Max(1, Native.GetSystemMetrics(37 /* SM_CYDOUBLECLK */) / 2);
-                            if (button == lastDownButton && dt >= 0 && dt <= Native.GetDoubleClickTime() &&
-                                Math.Abs(x - lastDownX) <= bx && Math.Abs(y - lastDownY) <= by) clickCount++;
-                            else clickCount = 1;
-                            lastDownButton = button; lastDownTime = (int)m.time; lastDownX = x; lastDownY = y;
-                            string frame = "null", uia = "null";
-                            if ((button == 1 || button == 2) && !own)
-                            {
-                                // before the click reaches the app: the screen as it is now
-                                frame = CaptureJson(x, y);
-                                int req = ++reqSeq;
-                                Uia.ResolveAt(req, x, y, root);
-                                uia = req.ToString();
-                            }
-                            Out.Line("{\"ev\":\"down\",\"button\":" + button + ",\"x\":" + x + ",\"y\":" + y + ",\"clicks\":" + clickCount +
-                                ",\"own\":" + Json.Bool(own) + ",\"frame\":" + frame + ",\"uiaReq\":" + uia + "}");
+                            Native.POINT p;
+                            Native.GetCursorPos(out p);
+                            e.X = p.x;
+                            e.Y = p.y;
+                            e.Tick = Environment.TickCount;
+                            e.Fg = Native.GetForegroundWindow();
+                            inputs.Add(e);
                         }
-                        else
-                        {
-                            string frame = "null", uia = "null";
-                            // the end of a drag: the page uses it only when "record drags" is on
-                            if (button == 1 && !own && gadget.DragOn)
-                            {
-                                double dist = Math.Sqrt((double)(x - lastDownX) * (x - lastDownX) + (double)(y - lastDownY) * (y - lastDownY));
-                                if (dist > 5)
-                                {
-                                    frame = CaptureJson(x, y);
-                                    int req = ++reqSeq;
-                                    Uia.ResolveAt(req, x, y, root);
-                                    uia = req.ToString();
-                                }
-                            }
-                            Out.Line("{\"ev\":\"up\",\"button\":" + button + ",\"x\":" + x + ",\"y\":" + y + ",\"clicks\":" + clickCount +
-                                ",\"own\":" + Json.Bool(own) + ",\"frame\":" + frame + ",\"uiaReq\":" + uia + "}");
-                        }
+                        if (snap) return new IntPtr(1);
                     }
                 }
                 catch (Exception) { }
             }
-            return Native.CallNextHookEx(mouseHook, nCode, wParam, lParam);
+            return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        }
+
+        static void InputLoop()
+        {
+            foreach (InputEvent e in inputs.GetConsumingEnumerable())
+            {
+                try
+                {
+                    if (e.Reset) pressedKeys.Clear();
+                    else if (e.Mouse) OnMouse(e);
+                    else OnKey(e);
+                }
+                catch (Exception ex)
+                {
+                    Out.Line("{\"ev\":\"log\",\"msg\":" + Json.Str("input: " + ex.Message) + "}");
+                }
+            }
+        }
+
+        static void OnMouse(InputEvent e)
+        {
+            if (!recording) return;
+            int msg = e.Msg;
+            int button = 0;
+            bool down = false;
+            if (msg == Native.WM_LBUTTONDOWN) { button = 1; down = true; }
+            else if (msg == Native.WM_RBUTTONDOWN) { button = 2; down = true; }
+            else if (msg == Native.WM_MBUTTONDOWN) { button = 3; down = true; }
+            else if (msg == Native.WM_LBUTTONUP) button = 1;
+            else if (msg == Native.WM_RBUTTONUP) button = 2;
+            else if (msg == Native.WM_MBUTTONUP) button = 3;
+            if (button == 0) return;
+            int x = e.X, y = e.Y;
+            IntPtr root;
+            bool own = IsOwnAt(x, y, e.Fg, out root);
+            string frame = "null", uia = "null";
+            if (down)
+            {
+                // click count (uiohook "clicks"): same button, within the double-click time and box
+                int dt = unchecked(e.Tick - lastDownTime);
+                int bx = Math.Max(1, Native.GetSystemMetrics(36 /* SM_CXDOUBLECLK */) / 2);
+                int by = Math.Max(1, Native.GetSystemMetrics(37 /* SM_CYDOUBLECLK */) / 2);
+                if (button == lastDownButton && dt >= 0 && dt <= Native.GetDoubleClickTime() &&
+                    Math.Abs(x - lastDownX) <= bx && Math.Abs(y - lastDownY) <= by) clickCount++;
+                else clickCount = 1;
+                lastDownButton = button; lastDownTime = e.Tick; lastDownX = x; lastDownY = y;
+                if ((button == 1 || button == 2) && !own)
+                {
+                    // the screen just before the click (taken by the ring thread)
+                    frame = FrameBefore(x, y, e.Tick);
+                    int req = Interlocked.Increment(ref reqSeq);
+                    Uia.ResolveAt(req, x, y, root);
+                    uia = req.ToString();
+                }
+                Out.Line("{\"ev\":\"down\",\"button\":" + button + ",\"x\":" + x + ",\"y\":" + y + ",\"clicks\":" + clickCount +
+                    ",\"own\":" + Json.Bool(own) + ",\"frame\":" + frame + ",\"uiaReq\":" + uia + "}");
+            }
+            else
+            {
+                // the end of a drag: the page uses it only when "record drags" is on
+                if (button == 1 && !own && gadget.DragOn)
+                {
+                    double dist = Math.Sqrt((double)(x - lastDownX) * (x - lastDownX) + (double)(y - lastDownY) * (y - lastDownY));
+                    if (dist > 5)
+                    {
+                        frame = FrameBefore(x, y, e.Tick);
+                        int req = Interlocked.Increment(ref reqSeq);
+                        Uia.ResolveAt(req, x, y, root);
+                        uia = req.ToString();
+                    }
+                }
+                Out.Line("{\"ev\":\"up\",\"button\":" + button + ",\"x\":" + x + ",\"y\":" + y + ",\"clicks\":" + clickCount +
+                    ",\"own\":" + Json.Bool(own) + ",\"frame\":" + frame + ",\"uiaReq\":" + uia + "}");
+            }
         }
 
         static bool IsModifierVk(uint vk)
@@ -1421,50 +1616,140 @@ namespace ClmRecorder
                 vk == 0xA4 || vk == 0xA5 || vk == 0x5B || vk == 0x5C;
         }
 
-        static IntPtr KeyProc(int nCode, IntPtr wParam, IntPtr lParam)
+        static void OnKey(InputEvent e)
         {
-            if (nCode >= 0)
+            bool down = e.Msg == Native.WM_KEYDOWN;
+            uint vk = e.Vk;
+            if (vk == 0x78 && !e.Ctrl && !e.Alt && !e.Shift && !e.Win)
             {
+                if (down && !pressedKeys.Contains(vk))
+                {
+                    pressedKeys.Add(vk);
+                    Out.Line("{\"ev\":\"button\",\"id\":\"snap\",\"on\":false,\"key\":true}");
+                }
+                if (!down) pressedKeys.Remove(vk);
+                return;
+            }
+            if (!down) { pressedKeys.Remove(vk); return; }
+            if (!recording || pressedKeys.Contains(vk)) return;
+            pressedKeys.Add(vk); // key repeat is ignored
+            bool ext = (e.Flags & 0x01) != 0;
+            bool own = IsOwnFocus(e.Fg);
+            string frame = "null";
+            bool important = e.Ctrl || e.Alt || e.Win || vk == 0x0D || vk == 0x09 || (vk >= 0x70 && vk <= 0x7B);
+            if (!own && important && !IsModifierVk(vk)) frame = FrameBefore(e.X, e.Y, e.Tick);
+            Out.Line("{\"ev\":\"key\",\"vk\":" + vk + ",\"scan\":" + e.Scan + ",\"ext\":" + Json.Bool(ext) +
+                ",\"ctrl\":" + Json.Bool(e.Ctrl) + ",\"alt\":" + Json.Bool(e.Alt) + ",\"shift\":" + Json.Bool(e.Shift) +
+                ",\"win\":" + Json.Bool(e.Win) + ",\"own\":" + Json.Bool(own) + ",\"x\":" + e.X + ",\"y\":" + e.Y +
+                ",\"frame\":" + frame + "}");
+        }
+
+        // ---- the ring: the screen under the cursor, every 0.1 s while recording
+        static void RingLoop()
+        {
+            bool logged = false;
+            int lastWatch = Environment.TickCount, lastRehook = 0;
+            while (!exiting)
+            {
+                int start = Environment.TickCount;
+                if (unchecked(start - lastWatch) >= 500)
+                {
+                    lastWatch = start;
+                    lastRehook = WatchHooks(lastRehook);
+                }
+                if (!recording)
+                {
+                    ClearRing();
+                    ringWake.WaitOne(500);
+                    continue;
+                }
                 try
                 {
-                    int msg = wParam.ToInt32();
-                    Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
-                    bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
-                    bool up = msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP;
-                    bool ctrl = Native.Down(0x11), alt = Native.Down(0x12) || (k.flags & 0x20) != 0, shift = Native.Down(0x10);
-                    bool win = Native.Down(0x5B) || Native.Down(0x5C);
-                    // F9 alone takes one picture while the gadget is open; other apps do not get it
-                    // (the desktop edition registers F9 as a global shortcut).
-                    if (k.vkCode == 0x78 && !ctrl && !alt && !shift && !win)
+                    Native.POINT p;
+                    Native.GetCursorPos(out p);
+                    RingShot s = new RingShot();
+                    s.Tick = start;
+                    s.F = Imaging.Capture(p.x, p.y, 0);
+                    lock (ringGate)
                     {
-                        if (down && !pressedKeys.Contains(k.vkCode))
-                        {
-                            pressedKeys.Add(k.vkCode);
-                            Out.Line("{\"ev\":\"button\",\"id\":\"snap\",\"on\":false,\"key\":true}");
-                        }
-                        if (up) pressedKeys.Remove(k.vkCode);
-                        return new IntPtr(1);
-                    }
-                    if (up) pressedKeys.Remove(k.vkCode);
-                    else if (down && recording && !pressedKeys.Contains(k.vkCode))
-                    {
-                        pressedKeys.Add(k.vkCode); // key repeat is ignored
-                        bool ext = (k.flags & 0x01) != 0;
-                        bool own = IsOwnFocus();
-                        Native.POINT p; Native.GetCursorPos(out p);
-                        string frame = "null";
-                        uint vk = k.vkCode;
-                        bool important = ctrl || alt || win || vk == 0x0D || vk == 0x09 || (vk >= 0x70 && vk <= 0x7B);
-                        if (!own && important && !IsModifierVk(vk)) frame = CaptureJson(p.x, p.y);
-                        Out.Line("{\"ev\":\"key\",\"vk\":" + vk + ",\"scan\":" + k.scanCode + ",\"ext\":" + Json.Bool(ext) +
-                            ",\"ctrl\":" + Json.Bool(ctrl) + ",\"alt\":" + Json.Bool(alt) + ",\"shift\":" + Json.Bool(shift) +
-                            ",\"win\":" + Json.Bool(win) + ",\"own\":" + Json.Bool(own) + ",\"x\":" + p.x + ",\"y\":" + p.y +
-                            ",\"frame\":" + frame + "}");
+                        ring.Add(s);
+                        while (ring.Count > RingMax) { ring[0].F.Image.Dispose(); ring.RemoveAt(0); }
                     }
                 }
-                catch (Exception) { }
+                catch (Exception ex)
+                {
+                    if (!logged) { logged = true; Out.Line("{\"ev\":\"log\",\"msg\":" + Json.Str("ring: " + ex.Message) + "}"); }
+                }
+                int spent = unchecked(Environment.TickCount - start);
+                // a slow screen still leaves the processor some rest
+                ringWake.WaitOne(Math.Max(30, RingIntervalMs - spent));
             }
-            return Native.CallNextHookEx(keyHook, nCode, wParam, lParam);
+            ClearRing();
+        }
+
+        static void ClearRing()
+        {
+            lock (ringGate)
+            {
+                foreach (RingShot s in ring) s.F.Image.Dispose();
+                ring.Clear();
+            }
+        }
+
+        // The newest ring picture taken before tick on the monitor that holds (x, y): a copy of it
+        // becomes a frame of its own. Without one (just started, another monitor, the ring stalled),
+        // the screen as it is now.
+        static string FrameBefore(int x, int y, int tick)
+        {
+            Frame copy = null;
+            int age = 0;
+            lock (ringGate)
+            {
+                for (int i = ring.Count - 1; i >= 0; i--)
+                {
+                    RingShot s = ring[i];
+                    Frame f = s.F;
+                    int a = unchecked(tick - s.Tick);
+                    if (a < 0 || a > RingMaxAgeMs) continue;
+                    if (x < f.OriginX || y < f.OriginY || x >= f.OriginX + f.Image.Width || y >= f.OriginY + f.Image.Height) continue;
+                    copy = new Frame();
+                    copy.Image = f.Image.Clone(new Rectangle(0, 0, f.Image.Width, f.Image.Height), PixelFormat.Format32bppRgb);
+                    copy.OriginX = f.OriginX;
+                    copy.OriginY = f.OriginY;
+                    copy.Scale = f.Scale;
+                    age = a;
+                    break;
+                }
+            }
+            if (copy == null) return CaptureJson(x, y);
+            copy.Id = Interlocked.Increment(ref frameSeq);
+            copy.AgeMs = age;
+            worker.Add(copy);
+            return copy.ToJson();
+        }
+
+        // Windows may have removed a hook (see above). Input that the hooks did not see means that:
+        // put them back.
+        static int WatchHooks(int lastRehook)
+        {
+            try
+            {
+                Native.LASTINPUTINFO li = new Native.LASTINPUTINFO();
+                li.cbSize = (uint)Marshal.SizeOf(typeof(Native.LASTINPUTINFO));
+                if (!Native.GetLastInputInfo(ref li)) return lastRehook;
+                int lastInput = unchecked((int)li.dwTime);
+                int m = lastMouseHookTick, k = lastKeyHookTick;
+                int seen = unchecked(m - k) > 0 ? m : k;
+                int now = Environment.TickCount;
+                if (unchecked(lastInput - seen) > 1000 && unchecked(now - lastRehook) > 3000 && hookThreadId != 0)
+                {
+                    Native.PostThreadMessage(hookThreadId, WM_APP_REHOOK, IntPtr.Zero, IntPtr.Zero);
+                    Out.Line("{\"ev\":\"log\",\"msg\":\"hooks reinstalled\"}");
+                    return now;
+                }
+            }
+            catch (Exception) { }
+            return lastRehook;
         }
 
         // ---- self test (development machine, Mono): drawing, cutting and saving without Win32.
@@ -1511,6 +1796,29 @@ namespace ClmRecorder
                 if (z.Width != 600 || z.Height != 400) failures++;
             if (previews != 1) failures++;
             if (Json.Str("a\u3042\"") != "\"a\\u3042\\\"\"") failures++;
+            // the ring: the newest picture before the input, on the monitor that holds the point
+            worker = w;
+            lock (ringGate)
+            {
+                int[] ticks = { 1000, 1100, 1200 };
+                int[] origins = { 0, 0, 800 };
+                for (int i = 0; i < 3; i++)
+                {
+                    RingShot rs = new RingShot();
+                    rs.Tick = ticks[i];
+                    rs.F = new Frame();
+                    rs.F.Image = new Bitmap(800, 500, PixelFormat.Format32bppRgb);
+                    rs.F.OriginX = origins[i];
+                    rs.F.Scale = 1;
+                    ring.Add(rs);
+                }
+            }
+            string j1 = FrameBefore(100, 100, 1150); // the 1100 one (1200 is after; another monitor anyway)
+            string j2 = FrameBefore(900, 100, 1250); // the 1200 one, on the second monitor
+            if (j1.IndexOf("\"age\":50") < 0 || j1.IndexOf("\"ox\":0") < 0) failures++;
+            if (j2.IndexOf("\"age\":50") < 0 || j2.IndexOf("\"ox\":800") < 0) failures++;
+            if (j1 == j2 || j1.Substring(0, 10) == j2.Substring(0, 10)) failures++; // each input gets a frame of its own
+            ClearRing();
             Console.WriteLine(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED " + failures);
             return failures;
         }
