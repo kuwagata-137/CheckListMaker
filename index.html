@@ -5470,7 +5470,8 @@
       if (!btn) return;
       if (!window.recorderAPI) {
         btn.disabled = true;
-        btn.title = '録画はデスクトップ版（Electron）でのみ利用できます';
+        // Claude 版は、使えない理由を artifact-boot.js が決める（docs/spec-claude-edition-mcp.md 11.1）
+        btn.title = window.recorderUnavailableReason || '録画はデスクトップ版（Electron）でのみ利用できます';
         return;
       }
       btn.classList.toggle('recording', isRecording);
@@ -5483,7 +5484,7 @@
     }
     function toggleRecording() {
       if (!window.recorderAPI) {
-        appAlert('録画機能はデスクトップ版（Electron）でのみ利用できます。\n「npm start」で起動してください。');
+        appAlert(window.recorderUnavailableReason || '録画機能はデスクトップ版（Electron）でのみ利用できます。\n「npm start」で起動してください。');
         return;
       }
       if (isRecording) {

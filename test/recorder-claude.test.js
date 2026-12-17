@@ -1,0 +1,360 @@
+'use strict';
+// Claude 版のキャプチャ撮影の試験（v1.1.0。docs/spec-claude-edition-mcp.md 11 章）
+//   - artifact/src/recorder/recorder-page.js（ページ側）を、偽の C# のプログラムにつなぐ。
+//     偽のプログラムは Recorder.cs と同じ JSON を返し、保存の指示で小さな PNG を書く。
+//   - できたセッションフォルダを、デスクトップ版の session.readSession で読めることを確かめる。
+//   - Recorder.cs は、Mono（mcs）がある時だけ、C# 5 の文法として通ることと、描き込み・切り出し・保存を確かめる。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync, spawnSync } = require('child_process');
+const { createRecorder, launcherScript, asciiJson } = require('../artifact/src/recorder/recorder-page');
+const session = require('../session');
+
+const ROOT = path.join(__dirname, '..');
+const WIN_HOME = 'C:\\Users\\u';
+const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+
+// Windows のパスを、試験用の一時フォルダに置き換える偽の desktop
+function fakeDesktop(root) {
+  const real = (p) => {
+    const s = String(p);
+    if (!s.startsWith(WIN_HOME)) throw new Error('EACCES: outside home ' + s);
+    return path.join(root, ...s.slice(WIN_HOME.length).split('\\').filter(Boolean));
+  };
+  const calls = { hide: 0, show: 0, opened: [] };
+  const desktop = {
+    calls,
+    real,
+    fs: {
+      async readFile(p, enc) { return fs.promises.readFile(real(p), enc === 'base64' ? 'base64' : 'utf8'); },
+      async writeFile(p, data) { await fs.promises.mkdir(path.dirname(real(p)), { recursive: true }); return fs.promises.writeFile(real(p), data); },
+      async readdir(p) {
+        const ents = await fs.promises.readdir(real(p), { withFileTypes: true });
+        return ents.map((e) => ({ name: e.name, isFile: e.isFile(), isDirectory: e.isDirectory(), isSymbolicLink: false }));
+      },
+      async exists(p) { return fs.existsSync(real(p)); },
+      async mkdir(p, o) { return fs.promises.mkdir(real(p), o); },
+      async rm(p, o) { return fs.promises.rm(real(p), o); },
+      async rmdir(p) { return fs.promises.rmdir(real(p)); },
+    },
+    window: { async hide() { calls.hide++; }, async show() { calls.show++; } },
+    shell: { async openPath(p) { calls.opened.push(p); } },
+    childProcess: {
+      async exec() { throw new Error('ENOSYS: not in this test'); },
+    },
+  };
+  return desktop;
+}
+
+// 偽の C# のプログラム。page → host の指示を記録し、Recorder.cs と同じ形の返事をする。
+function fakeHost(desktop) {
+  const h = { sent: [], frames: new Set(), dropped: new Set(), nextFrame: 1, nextReq: 1000000, uiaFocus: null, alive: true };
+  h.frame = (x = 0, y = 0) => {
+    const id = h.nextFrame++;
+    h.frames.add(id);
+    return { id, w: 1920, h: 1080, ox: 0, oy: 0, scale: 1 };
+  };
+  h.spawn = (ctx) => {
+    h.ctx = ctx;
+    return {
+      send(cmd) {
+        h.sent.push(cmd);
+        if (cmd.cmd === 'save') {
+          setTimeout(async () => {
+            if (!h.frames.has(cmd.frame) || h.dropped.has(cmd.frame)) {
+              ctx.onMessage({ ev: 'saved', req: cmd.req, ok: false, error: 'frame not found' });
+              return;
+            }
+            await desktop.fs.writeFile(cmd.path, PNG);
+            if (cmd.zoom) await desktop.fs.writeFile(cmd.zoom.path, PNG);
+            ctx.onMessage({ ev: 'saved', req: cmd.req, ok: true, zoom: !!cmd.zoom });
+          }, 1);
+        } else if (cmd.cmd === 'drop') {
+          h.dropped.add(cmd.frame);
+        } else if (cmd.cmd === 'grab') {
+          setTimeout(() => ctx.onMessage({ ev: 'grabbed', req: cmd.req, frame: h.frame(cmd.x, cmd.y) }), 1);
+        } else if (cmd.cmd === 'uiaFocus') {
+          setTimeout(() => ctx.onMessage({ ev: 'uia', req: cmd.req, ...(h.uiaFocus || { ok: false }) }), 1);
+        } else if (cmd.cmd === 'exit') {
+          h.alive = false;
+          setTimeout(() => ctx.onExit(0, null), 1);
+        }
+      },
+      kill() { h.alive = false; },
+    };
+  };
+  h.emit = (msg) => h.ctx.onMessage(msg);
+  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1 });
+  h.uia = (req, o) => h.emit({ ev: 'uia', req, ok: true, controlType: 50000, localizedType: '', className: '', frameworkId: 'Win32', windowTitle: 'メモ帳', appName: 'notepad.exe', elapsedMs: 3, error: '', ...o });
+  // クリック（押す → UIA の返事 → 離す）
+  h.click = (x, y, o = {}) => {
+    const req = h.nextReq++;
+    h.emit({ ev: 'down', button: o.button || 1, x, y, clicks: o.clicks || 1, own: !!o.own, frame: o.own ? null : h.frame(x, y), uiaReq: o.own ? null : req });
+    if (!o.own && o.uia !== null) h.uia(req, o.uia || { name: '保存', controlTypeName: 'Button', rect: [x - 30, y - 10, 60, 20] });
+    h.emit({ ev: 'up', button: o.button || 1, x: o.upX != null ? o.upX : x, y: o.upY != null ? o.upY : y, clicks: o.clicks || 1, own: !!o.own, frame: o.upFrame ? h.frame() : null, uiaReq: o.upUiaReq != null ? o.upUiaReq : null });
+  };
+  h.key = (scan, o = {}) => h.emit({
+    ev: 'key', vk: o.vk || 0, scan, ext: !!o.ext, ctrl: !!o.ctrl, alt: !!o.alt, shift: !!o.shift, win: false,
+    own: !!o.own, x: 500, y: 400, frame: o.frame ? h.frame() : null,
+  });
+  return h;
+}
+
+function setup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-rec-'));
+  const desktop = fakeDesktop(root);
+  const host = fakeHost(desktop);
+  let t = Date.parse('2026-12-17T10:00:00Z');
+  const clock = { now: () => t, advance: (ms) => { t += ms; } };
+  const notices = [];
+  const api = createRecorder({
+    desktop, sep: '\\', userDataDir: WIN_HOME + '\\AppData\\Roaming\\CheckListMaker', homeDir: WIN_HOME,
+    csSource: '// cs', notify: (s) => notices.push(s), spawnHost: host.spawn, now: clock.now,
+  });
+  const states = [];
+  const done = [];
+  api.onState((d) => states.push(d));
+  api.onDone((d) => done.push(d));
+  return { root, desktop, host, clock, api, states, done, notices };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 15));
+async function settle(api) {
+  for (let i = 0; i < 5; i++) {
+    await tick();
+    await api.__idle();
+  }
+}
+function readSidecars(dir) {
+  return fs.readdirSync(dir).filter((n) => /^\d{3}\.json$/.test(n)).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')));
+}
+
+test('録画ガジェットを開き、クリック・ダブルクリック・右クリック・入力・キー操作・ドラッグ・1枚撮影を手順として残す', async () => {
+  const { desktop, host, clock, api, states, done } = setup();
+  await api.startRecording('経費 精算/手順');
+  assert.equal(host.ctx.workDir, WIN_HOME + '\\AppData\\Roaming\\CheckListMaker\\claude-recorder');
+  assert.equal(states.at(-1).active, true);
+  host.ready();
+  const init = host.sent.find((c) => c.cmd === 'init');
+  assert.equal(init.name, '経費_精算_手順');
+  assert.equal(init.labels.mode_ready, '録画準備');
+  assert.equal(desktop.calls.hide, 1, '本体の窓を最小化する');
+
+  // 録画開始
+  host.emit({ ev: 'button', id: 'toggle' });
+  assert.deepEqual(host.sent.filter((c) => c.cmd === 'record').at(-1), { cmd: 'record', on: true });
+  assert.equal(states.at(-1).recording, true);
+  await settle(api);
+
+  // 1) ボタンのクリック → 2) 同じ所をすぐもう一度（ダブルクリックへ昇格）
+  host.click(300, 200);
+  await settle(api);
+  clock.advance(100);
+  host.emit({ ev: 'down', button: 1, x: 301, y: 200, clicks: 2, own: false, frame: host.frame(), uiaReq: 999 });
+  host.emit({ ev: 'up', button: 1, x: 301, y: 200, clicks: 2, own: false, frame: null, uiaReq: null });
+  await settle(api);
+  clock.advance(1000);
+  // 3) 右クリック
+  host.click(800, 600, { button: 2, uia: { name: 'ファイル', controlTypeName: 'ListItem', rect: [700, 590, 200, 20] } });
+  await settle(api);
+  clock.advance(1000);
+  // 4) 文字入力（A）→ Tab で確定
+  host.uiaFocus = { ok: true, name: '件名', controlTypeName: 'Edit', rect: [100, 100, 300, 24], windowTitle: 'メモ帳', appName: 'notepad.exe' };
+  host.key(0x1e);
+  host.key(0x30);
+  host.key(0x0f, { frame: true });
+  await settle(api);
+  clock.advance(1000);
+  // 5) Ctrl+S
+  host.key(0x1f, { ctrl: true, frame: true });
+  await settle(api);
+  clock.advance(1000);
+  // 6) Enter 単独
+  host.key(0x1c, { frame: true });
+  await settle(api);
+  clock.advance(1000);
+  // 7) ドラッグ（記録を ON にしてから）
+  host.emit({ ev: 'button', id: 'drag', on: true });
+  host.click(100, 100, { upX: 400, upY: 300, upFrame: true, uia: { name: 'a.txt', controlTypeName: 'ListItem', rect: [80, 90, 60, 20] }, upUiaReq: 555 });
+  host.uia(555, { name: 'ごみ箱', controlTypeName: 'ListItem', rect: [380, 280, 60, 40] });
+  await settle(api);
+  clock.advance(1000);
+  // 8) 自分の窓（録画ガジェット）のクリックは撮らない
+  host.click(1500, 50, { own: true });
+  await settle(api);
+  // 9) 1枚撮影（F9）
+  host.emit({ ev: 'button', id: 'snap', key: true });
+  await settle(api);
+  assert.ok(host.sent.some((c) => c.cmd === 'flash'), '撮れた時はボタンを光らせる');
+  clock.advance(100);
+  host.emit({ ev: 'button', id: 'snap', key: true }); // 押しっぱなし（400ms 以内）は間引く
+  await settle(api);
+
+  // 取り込みへ進む
+  host.emit({ ev: 'button', id: 'finish' });
+  await settle(api);
+  assert.equal(done.length, 1);
+  assert.equal(done[0].import, true);
+  assert.equal(done[0].shots, 7);
+  assert.equal(desktop.calls.show, 1, '本体の窓を戻す');
+  assert.ok(host.sent.some((c) => c.cmd === 'exit'));
+  assert.equal(states.at(-1).active, false);
+
+  const dir = desktop.real(done[0].dir);
+  assert.match(done[0].dir, /^C:\\Users\\u\\Pictures\\CheckListMaker\\経費_精算_手順_\d{8}_\d{6}$/);
+  const sc = readSidecars(dir);
+  assert.deepEqual(sc.map((s) => s.kind), ['click', 'click', 'input', 'key', 'key', 'drag', 'snap']);
+  assert.equal(sc[0].text, '「保存」をダブルクリック');
+  assert.equal(sc[0].click.clicks, 2);
+  assert.equal(sc[0].marker.shape, 'rect');
+  assert.equal(sc[0].zoom.image, '001z.png');
+  assert.equal(sc[0].zoom.source, 'element');
+  assert.equal(sc[0].capture.source, 'preclick');
+  assert.equal(sc[0].version, 5);
+  assert.equal(sc[1].text, '「ファイル」を右クリック');
+  assert.equal(sc[2].text, '「件名」欄に入力');
+  assert.deepEqual(sc[2].keys, { type: 'input', enter: false });
+  assert.equal(sc[3].text, 'Ctrl+S で保存');
+  assert.equal(sc[4].text, 'Enter キーを押す');
+  assert.equal(sc[4].keys.combo, 'Enter');
+  assert.equal(sc[5].text, '「a.txt」から「ごみ箱」へドラッグ');
+  assert.equal(sc[5].drag.endImage, '006e.png');
+  assert.ok(fs.existsSync(path.join(dir, '006e.png')));
+  assert.equal(sc[6].kind, 'snap');
+  assert.equal(sc[6].text, '');
+  assert.equal(sc.length, 7, '自分の窓のクリックと、間引いた 1 枚撮影は残さない');
+
+  // デスクトップ版の session.js で読める（取り込みの画面がそのまま動く）
+  const read = session.readSession(dir);
+  assert.equal(read.info.endedAt != null, true);
+  assert.equal(read.info.shots, 7);
+  assert.deepEqual(read.steps.map((s) => s.seq), [1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(read.steps[0].zoomImage, '001z.png');
+  assert.equal(read.steps[5].drag.endImage, '006e.png');
+
+  // C# に渡した 1 枚は、すべて捨てる指示を出している（使い終わった画面を C# が持ち続けない）
+  for (const id of host.frames) assert.ok(host.dropped.has(id), `frame ${id} が捨てられていない`);
+
+  // 保存の指示: 赤枠は角丸の半径を添える、ASCII 以外は \u にする
+  const save = host.sent.find((c) => c.cmd === 'save');
+  assert.equal(save.marker.corner, 6);
+  assert.ok(/^[\x00-\x7e]*$/.test(asciiJson(save)));
+});
+
+test('取り込みの画面: 一覧・読み込み・画像・取り込み済み・フォルダを開く', async () => {
+  const { desktop, host, api, done } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  host.emit({ ev: 'button', id: 'toggle' });
+  await settle(api);
+  host.click(10, 10);
+  await settle(api);
+  host.emit({ ev: 'button', id: 'finish' });
+  await settle(api);
+  const dir = done[0].dir;
+  const list = await api.listSessions();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].dir, dir);
+  assert.equal(list[0].shots, 1);
+  const data = await api.loadSession(dir);
+  assert.equal(data.steps.length, 1);
+  assert.equal(data.steps[0].text, '「保存」ボタンをクリック');
+  assert.match(await api.readImage(dir, '001.png'), /^data:image\/png;base64,iVBOR/);
+  assert.equal(await api.readImage(dir, '../x.png'), null, 'セッションの画像以外は読まない');
+  assert.equal(await api.loadSession(WIN_HOME + '\\Documents\\x'), null, 'ピクチャの CheckListMaker の直下以外は読まない');
+  assert.equal(await api.markImported(dir), true);
+  assert.ok((await api.listSessions())[0].importedAt);
+  await api.openShotsDir(dir);
+  assert.equal(desktop.calls.opened.at(-1), dir);
+});
+
+test('✕ の確認: 撮った画像がある時は窓で聞き、「取り込まずに閉じる」で取り込みの画面を開かない', async () => {
+  const { host, api, done } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  host.emit({ ev: 'button', id: 'snap' });
+  await settle(api);
+  host.emit({ ev: 'button', id: 'close' });
+  const ask = host.sent.find((c) => c.cmd === 'confirm');
+  assert.equal(ask.message, '撮った画像が 1 枚あります。取り込みますか？');
+  assert.deepEqual(ask.buttons, ['取り込む', '取り込まずに閉じる', 'やめる']);
+  host.emit({ ev: 'confirm', answer: 2 }); // やめる
+  await settle(api);
+  assert.equal(done.length, 0);
+  host.emit({ ev: 'button', id: 'close' });
+  host.emit({ ev: 'confirm', answer: 1 });
+  await settle(api);
+  assert.equal(done.length, 1);
+  assert.equal(done[0].import, false);
+  assert.equal(done[0].shots, 1);
+});
+
+test('何も撮らずに閉じた時は、空のセッションフォルダを残さない', async () => {
+  const { desktop, host, api, done } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  host.emit({ ev: 'button', id: 'toggle' });
+  await settle(api);
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+  assert.deepEqual(done, [{ dir: null, shots: 0, import: false }]);
+  assert.deepEqual(fs.readdirSync(desktop.real(WIN_HOME + '\\Pictures\\CheckListMaker')), []);
+});
+
+test('PowerShell を起動できない時は、録画ガジェットを開かずに通知する', async () => {
+  const { host, api, states, notices } = setup();
+  await api.startRecording('手順');
+  host.emit({ ev: 'fatal', b64: Buffer.from('Add-Type : 言語モードのため実行できません', 'utf8').toString('base64') });
+  assert.equal(states.at(-1).active, false);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^キャプチャ撮影を始められませんでした。会社の設定で Windows PowerShell が使えないことがあります。（詳細: Add-Type : 言語モードのため実行できません）$/);
+});
+
+test('録画中にプログラムが終わった時は、セッションを確定して通知する', async () => {
+  const { host, api, done, notices, desktop } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  host.emit({ ev: 'button', id: 'toggle' });
+  await settle(api);
+  host.click(10, 10);
+  await settle(api);
+  host.ctx.onExit(1, null);
+  await settle(api);
+  assert.equal(done.length, 1);
+  assert.equal(done[0].import, false);
+  assert.equal(done[0].shots, 1);
+  assert.match(notices[0], /^録画ガジェットが終了しました。撮った画像（1枚）は保存しました。/);
+  assert.equal(desktop.calls.show, 1);
+});
+
+test('起動部: Recorder.cs をコンパイルして動かし、失敗は fatal の行で返す', () => {
+  const s = launcherScript("C:\\Users\\o'neil\\AppData\\Roaming\\CheckListMaker\\claude-recorder\\Recorder.cs");
+  assert.match(s, /ReadAllText\('C:\\Users\\o''neil\\AppData/);
+  assert.match(s, /Add-Type -TypeDefinition \$src -Language CSharp -ReferencedAssemblies \$refs/);
+  assert.match(s, /\[ClmRecorder\.Program\]::Run\(\)/);
+  assert.match(s, /"ev":"fatal","b64":"/);
+  const pwsh = spawnSync('pwsh', ['-NoProfile', '-Command', '$null'], { encoding: 'utf8' });
+  if (pwsh.error) return; // pwsh が無い環境では文法の確認を省く
+  const parse = spawnSync('pwsh', ['-NoProfile', '-Command',
+    '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); $e.Count'],
+  { input: s, encoding: 'utf8' });
+  assert.equal(parse.stdout.trim(), '0', parse.stdout + parse.stderr);
+});
+
+test('Recorder.cs: C# 5 の文法で通り、赤枠の描き込み・拡大の切り出し・PNG の保存ができる（Mono がある時だけ）', (t) => {
+  const mcs = spawnSync('mcs', ['--version'], { encoding: 'utf8' });
+  if (mcs.error) { t.skip('mcs がない'); return; }
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-cs-'));
+  const fx = path.join(ROOT, 'test', 'fixtures', 'recorder');
+  execFileSync('mcs', ['-langversion:5', '-target:library', '-out:' + path.join(work, 'UIAutomationClient.dll'), '-r:WindowsBase', path.join(fx, 'UiaStub.cs')]);
+  execFileSync('mcs', ['-langversion:5', '-warnaserror+', '-nowarn:618', '-out:' + path.join(work, 'selftest.exe'),
+    '-r:System.Windows.Forms', '-r:System.Drawing', '-r:System.Web.Extensions', '-r:WindowsBase', '-r:' + path.join(work, 'UIAutomationClient.dll'),
+    path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs'), path.join(fx, 'SelfTestMain.cs')]);
+  const out = execFileSync('mono', [path.join(work, 'selftest.exe'), path.join(work, 'out')], { encoding: 'utf8', timeout: 60000 });
+  assert.match(out, /SELFTEST OK/);
+  // C# のソースは ASCII だけ（PowerShell が読む文字コードに左右されないため）
+  assert.ok(/^[\x00-\x7e]*$/.test(fs.readFileSync(path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs'), 'utf8')));
+});

@@ -437,10 +437,40 @@
     }
     try {
       const { dir, sep } = await desktopDataDir(desktop);
+      recorderPlan = { desktop, dir, sep };
       return makeFileStorage(desktop.fs, dir, sep);
     } catch (e) {
       notice = { kind: 'error', detail: errText(e), desktop };
       return dbStorage;
+    }
+  }
+
+  // ---- キャプチャ撮影（11 章）: パソコンのフォルダに保存する Windows の画面だけ ----------------
+  // window.recorderAPI（デスクトップ版の preload と同じ形）を作る。index.html はこれがある時だけ［キャプチャ撮影］を押せる。
+  const RECORDER_NEEDS_FILES = 'キャプチャ撮影は、アプリとしてインストールし、パソコンのファイルを使う許可をした時に使えます。';
+  const RECORDER_NEEDS_WINDOWS = 'Claude 版のキャプチャ撮影は Windows で使えます。';
+  window.recorderUnavailableReason = RECORDER_NEEDS_FILES;
+  let recorderPlan = null;
+  async function setupRecorder() {
+    if (!recorderPlan) return;
+    const { desktop, dir, sep } = recorderPlan;
+    try {
+      if ((await desktop.os.platform()) !== 'win32') {
+        window.recorderUnavailableReason = RECORDER_NEEDS_WINDOWS;
+        return;
+      }
+      if (!window.CLMRecorder) return;
+      let homeDir = '';
+      try { homeDir = String(await desktop.os.homedir()).replace(/[\\/]+$/, ''); } catch (_) { /* 空のまま */ }
+      window.recorderAPI = window.CLMRecorder.create({
+        desktop,
+        sep,
+        userDataDir: dir.slice(0, dir.lastIndexOf(sep)), // ...\CheckListMaker\data の 1 つ上
+        homeDir,
+        notify: (text) => noticeBar(text, { warn: true }),
+      });
+    } catch (e) {
+      console.error('キャプチャ撮影を準備できませんでした:', e);
     }
   }
 
@@ -451,7 +481,10 @@
       backend = await chooseStorage();
       if (backend !== dbStorage) {
         const r = await backend.load();
-        if (r.ok) return r;
+        if (r.ok) {
+          await setupRecorder();
+          return r;
+        }
         notice = { kind: 'error', detail: r.error };
         backend = dbStorage;
       }

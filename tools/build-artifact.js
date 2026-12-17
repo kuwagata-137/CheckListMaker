@@ -6,7 +6,7 @@
 // デスクトップ版の index.html をそのまま使い、次を加える:
 //   - <title> を「CheckListMaker（Claude 版）」にし、直後に <meta name="claude:search"> と、
 //     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
-//   - checklist-ops.js より前に artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
+//   - checklist-ops.js より前に recorder.js（キャプチャ撮影）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
 //   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
 // Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
 'use strict';
@@ -44,7 +44,7 @@ function buildHtml() {
   html = replaceOnce(html, '<title>CheckListMaker</title>',
     `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
-    '<script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
+    '<script src="recorder.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
   const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-panel.js"></script>').join('\n');
   // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
   const at = html.lastIndexOf('</body>');
@@ -76,6 +76,24 @@ async function buildExportLib() {
   });
 }
 
+// Claude 版のキャプチャ撮影（docs/spec-claude-edition-mcp.md 11 章）。recorder-page.js と、デスクトップ版と同じ
+// steptext.js・keys.js・zoomcrop.js をまとめ、Recorder.cs を文字列として埋め込む。
+async function buildRecorder() {
+  const esbuild = require('esbuild');
+  await esbuild.build({
+    entryPoints: [path.join(SRC, 'recorder', 'recorder-entry.js')],
+    outfile: path.join(OUT, 'recorder.js'),
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: ['chrome110'],
+    charset: 'utf8',
+    legalComments: 'none',
+    logLevel: 'warning',
+    loader: { '.cs': 'text' },
+  });
+}
+
 async function main() {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
@@ -84,6 +102,7 @@ async function main() {
   for (const f of ['artifact-boot.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
   await buildExportLib();
+  await buildRecorder();
   const files = [];
   (function walk(dir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -99,4 +118,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e.message || e); process.exit(1); });
 }
 
-module.exports = { buildHtml, DXTM, TITLE, MANIFEST };
+module.exports = { buildHtml, buildRecorder, DXTM, TITLE, MANIFEST };
