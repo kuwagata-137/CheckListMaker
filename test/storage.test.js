@@ -78,6 +78,21 @@ test('storage.js — 保存基盤', async (t) => {
     assert.equal(r.json, a);
   });
 
+  await t.test('読み込んだ後にほかのアプリ（Claude 版）が保存していたら書かず、force で上書きする（v1.1.0）', async () => {
+    await st.ipc('storage:load');
+    await new Promise((r) => setTimeout(r, 20));
+    const file = path.join(st.dataDir, 'checklists.json');
+    fs.writeFileSync(file, state1().replace('"a"', '"other"')); // ほかのアプリの保存
+    const r = await st.ipc('storage:save', state1());
+    assert.equal(r.ok, false);
+    assert.equal(r.conflict, true);
+    assert.match(fs.readFileSync(file, 'utf8'), /"other"/, 'ほかのアプリの内容を残す');
+    const f = await st.ipc('storage:save', state1(), { force: true });
+    assert.equal(f.ok, true);
+    assert.equal(fs.readFileSync(file, 'utf8'), state1());
+    assert.equal((await st.ipc('storage:save', state1())).ok, true, '上書きした後はふつうに保存する');
+  });
+
   await t.test('image:delete で画像ファイルが消える', async () => {
     const r = await st.ipc('image:save', PX_PNG);
     const d = await st.ipc('image:delete', r.ref);

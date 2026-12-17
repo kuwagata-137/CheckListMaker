@@ -88,6 +88,10 @@ function bootArtifact(fake) {
 test('build-artifact: 題・検索用の説明・部品の読み込み順', () => {
   const html = buildHtml();
   assert.match(html, /<title>CheckListMaker（Claude 版）<\/title>\s*<meta name="claude:search" content="[^"]+" \/>/);
+  // パソコンのファイルを使う許可の宣言（6.1）
+  const m = /<script type="application\/json" id="claude-artifacts-manifest">([^<]+)<\/script>/.exec(html);
+  assert.ok(m, '許可の宣言');
+  assert.deepEqual(JSON.parse(m[1]), { permissions: ['full-access'] });
   const boot = html.indexOf('<script src="artifact-boot.js"></script>');
   const ops = html.indexOf('<script src="checklist-ops.js"></script>');
   assert.ok(boot > 0 && boot < ops, 'artifact-boot.js は checklist-ops.js より前');
@@ -141,7 +145,7 @@ test('artifact-boot: データベースを使えない時は、画面の上に�
   fake.runtime.use = async (name) => { if (name === 'db') throw new Error('not signed in'); return null; };
   const app = bootArtifact(fake);
   await app.api();
-  await waitFor(() => app.document.querySelector('.artifact-db-warning'), { label: '知らせ' });
+  await waitFor(() => app.document.querySelector('.artifact-db-warning'), { label: '通知' });
   assert.match(app.document.querySelector('.artifact-db-warning').textContent, /データを保存できません/);
   // 保存先がない間は、画像も dataURL のまま手順書に入れる（データベースに保存しようとして失敗しない）
   const t = await app.api();
@@ -316,5 +320,212 @@ test('claude-panel: 画像のことを指示した時は、手順書の画像を
   assert.match(p1.prompt, /# 画像の編集（editImage）/);
   const p2 = await send('手順名を丁寧な言い方に直してください。');
   assert.equal((p2.opts.images || []).length, 0, '画像のことを書いていない時は添付しない');
+  app.close();
+});
+
+// ---- パソコンのファイル（6.1・6.3） ---------------------------------------------------
+// 偽の desktop。fs は Node の fs に渡す。win32 の時は C:\Users\u\AppData\Roaming 以下を root の下に読み替える
+const WIN_APPDATA = 'C:\\Users\\u\\AppData\\Roaming';
+function fakeDesktop({ root, platform = 'linux', state = 'granted', answer = 'granted', installState = 'installed' }) {
+  const fsp = require('fs').promises;
+  const calls = { request: 0, exec: [] };
+  const map = (p) => {
+    p = String(p);
+    if (platform !== 'win32') return p;
+    if (!p.startsWith(WIN_APPDATA)) throw new Error('EPERM: 想定外の場所 ' + p);
+    return path.join(root, p.slice(WIN_APPDATA.length).split('\\').join('/'));
+  };
+  const wrap = (fn) => async (...a) => {
+    try { return await fn(...a); } catch (e) { throw new Error(`${e.code || 'EIO'}: ${e.message}`); }
+  };
+  const perms = { state };
+  const desktop = {
+    calls,
+    perms,
+    install: { state: async () => installState, request: async () => 'installed', open: async () => 'opened' },
+    permissions: {
+      state: async () => perms.state,
+      request: async () => { calls.request++; perms.state = answer; return { 'full-access': answer }; },
+      manage: async () => {},
+    },
+    app: { dock: { setIcon: async () => ({ written: true }) } },
+    os: {
+      platform: async () => platform,
+      homedir: async () => (platform === 'win32' ? 'C:\\Users\\u' : root),
+    },
+    childProcess: {
+      exec: async (cmd) => { calls.exec.push(cmd); return { stdout: WIN_APPDATA + '\r\n', stderr: '', code: 0 }; },
+    },
+    fs: {
+      readFile: wrap((p, enc) => fsp.readFile(map(p), enc)),
+      writeFile: wrap((p, data, enc) => fsp.writeFile(map(p), data, enc)),
+      readdir: wrap(async (p) => (await fsp.readdir(map(p), { withFileTypes: true }))
+        .map((d) => ({ name: d.name, isFile: d.isFile(), isDirectory: d.isDirectory(), isSymbolicLink: false }))),
+      stat: wrap(async (p) => { const s = await fsp.stat(map(p)); return { size: s.size, mtimeMs: s.mtimeMs, isFile: s.isFile(), isDirectory: s.isDirectory() }; }),
+      exists: async (p) => { try { await fsp.stat(map(p)); return true; } catch (_) { return false; } },
+      mkdir: wrap((p, o) => fsp.mkdir(map(p), o)),
+      rm: wrap((p, o) => fsp.rm(map(p), o)),
+      rename: wrap((a, b) => fsp.rename(map(a), map(b))),
+    },
+  };
+  return desktop;
+}
+function withDesktop(fake, desktop) {
+  const use = fake.runtime.use;
+  fake.runtime.use = async (name) => (name === 'desktop' ? desktop : use(name));
+  return fake;
+}
+// デスクトップ版の保存（storage.js）で、画像つきの手順書を 1 冊作る
+async function desktopData(st) {
+  const { PX_PNG } = require('./harness');
+  await st.ipc('storage:load');
+  const img = await st.ipc('image:save', PX_PNG);
+  const state = { checklists: [{ id: 'd1', title: 'デスクトップ版の手順書', mode: 'template', sections: [{ id: 's1', title: '', items: [{ id: 'i1', text: '画面を開く', done: false, note: '', time: '', images: [img.ref], body: '' }] }] }], settings: { theme: 'auto' } };
+  await st.ipc('storage:save', JSON.stringify(state));
+  return { ref: img.ref, PX_PNG };
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('artifact-boot: アプリとしてインストールした画面では、デスクトップ版と同じフォルダの手順書と画像を読み書きする（6.1）', async () => {
+  // <home>/.config/CheckListMaker/data（Linux のデスクトップ版のフォルダ）に、デスクトップ版の保存（storage.js）で作る
+  const { initStorage } = require(path.join(ROOT, 'storage.js'));
+  const home = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-home-'));
+  const desktopDir = path.join(home, '.config', 'CheckListMaker', 'data');
+  const handlers = {};
+  initStorage({ getPath: () => path.join(home, '.config', 'CheckListMaker') }, { handle: (ch, fn) => { handlers[ch] = fn; } });
+  const desk = { ipc: (ch, ...a) => handlers[ch](null, ...a) };
+  const { ref, PX_PNG } = await desktopData(desk);
+
+  const fake = withDesktop(fakeClaude(), fakeDesktop({ root: home }));
+  const app = bootArtifact(fake);
+  const t = await app.api();
+  const w = app.window;
+  assert.equal(w.storageAPI.kind, 'files');
+  assert.equal(w.storageAPI.dir, desktopDir);
+  const c = w.__clmApp.M.findChecklist(w.__clmApp.store.state, 'd1');
+  assert.ok(c, 'デスクトップ版の手順書を読む');
+  assert.equal(c.sections[0].items[0].images[0], ref);
+  assert.equal((await t.materializeChecklist(c)).sections[0].items[0].images[0], PX_PNG, 'デスクトップ版の画像を読む');
+  assert.equal(fake.db.docs.size, 0, 'データベースには書かない');
+  assert.equal(app.document.querySelector('.artifact-storage-notice'), null, '通知は表示しない');
+
+  // Claude 版で画像を足して保存すると、デスクトップ版のフォルダに入り、デスクトップ版が読める
+  const ref2 = await t.storeImage(PX_PNG);
+  assert.ok(fs.existsSync(path.join(desktopDir, 'images', ref2.slice(4))));
+  w.__clmApp.store.commit((s) => { s.checklists[0].title = 'Claude 版で直した'; s.checklists[0].sections[0].items[0].images.push(ref2); });
+  await w.__clmApp.store.flushPending();
+  const back = JSON.parse((await desk.ipc('storage:load')).json);
+  assert.equal(back.checklists[0].title, 'Claude 版で直した');
+  assert.equal((await desk.ipc('image:get', ref2)).dataUrl, PX_PNG);
+  assert.ok(fs.existsSync(path.join(desktopDir, 'checklists.json.bak')), '直前の内容を .bak に残す');
+  app.close();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('artifact-boot: 読み込んだ後にデスクトップ版が保存していた時は、保存を止めて選んでもらう（6.3）', async () => {
+  const { initStorage } = require(path.join(ROOT, 'storage.js'));
+  const home = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-home-'));
+  const handlers = {};
+  initStorage({ getPath: () => path.join(home, '.config', 'CheckListMaker') }, { handle: (ch, fn) => { handlers[ch] = fn; } });
+  const desk = { ipc: (ch, ...a) => handlers[ch](null, ...a) };
+  await desktopData(desk);
+  const file = path.join(home, '.config', 'CheckListMaker', 'data', 'checklists.json');
+
+  const fake = withDesktop(fakeClaude(), fakeDesktop({ root: home }));
+  const app = bootArtifact(fake);
+  await app.api();
+  const w = app.window;
+  const d = app.document;
+  // デスクトップ版で保存する（デスクトップ版は Claude 版より前に読み込んでいるので、そのまま保存できる）
+  await pause(20);
+  const deskState = JSON.parse(fs.readFileSync(file, 'utf8'));
+  deskState.checklists[0].title = 'デスクトップ版で直した';
+  assert.equal((await desk.ipc('storage:save', JSON.stringify(deskState))).ok, true);
+  // Claude 版で保存しようとすると止まり、通知を表示する
+  w.__clmApp.store.commit((s) => { s.checklists[0].title = 'Claude 版で直した'; });
+  await w.__clmApp.store.flushPending();
+  const bar = await waitFor(() => d.querySelector('.save-conflict-bar'), { label: '保存を止めた通知' });
+  assert.match(bar.textContent, /保存を止めました/);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).checklists[0].title, 'デスクトップ版で直した', 'デスクトップ版の内容を消さない');
+  // 止めている間の変更も書かない
+  w.__clmApp.store.commit((s) => { s.checklists[0].title = 'Claude 版でもう一度直した'; });
+  await w.__clmApp.store.flushPending();
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).checklists[0].title, 'デスクトップ版で直した');
+  // ［この画面の内容で上書きする］で、最新の内容を書く
+  click([...bar.querySelectorAll('button')].find((b) => b.textContent === 'この画面の内容で上書きする'));
+  await waitFor(() => !d.querySelector('.save-conflict-bar'), { label: '上書き' });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).checklists[0].title, 'Claude 版でもう一度直した');
+  // 上書きした後は、ふつうに保存する
+  w.__clmApp.store.commit((s) => { s.checklists[0].title = '続けて直した'; });
+  await w.__clmApp.store.flushPending();
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).checklists[0].title, '続けて直した');
+  // 今度はデスクトップ版が止まる（Claude 版が保存したため）
+  const r = await desk.ipc('storage:save', JSON.stringify(deskState));
+  assert.equal(r.conflict, true);
+  app.close();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('artifact-boot: Windows では %APPDATA%\\CheckListMaker\\data を使う', async () => {
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-win-'));
+  const desktop = fakeDesktop({ root, platform: 'win32' });
+  const fake = withDesktop(fakeClaude(), desktop);
+  const app = bootArtifact(fake);
+  const t = await app.api();
+  assert.equal(app.window.storageAPI.dir, WIN_APPDATA + '\\CheckListMaker\\data');
+  assert.deepEqual(desktop.calls.exec, ['echo %APPDATA%']);
+  const ref = await t.storeImage(require('./harness').PX_JPEG);
+  assert.ok(fs.existsSync(path.join(root, 'CheckListMaker', 'data', 'images', ref.slice(4))));
+  app.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('artifact-boot: 許可がまだない時は、何に使うかを示してから許可を求める。許可しない時はデータベースに保存する', async () => {
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-perm-'));
+  // 許可する
+  const d1 = fakeDesktop({ root, state: 'prompt', answer: 'granted' });
+  const app = bootArtifact(withDesktop(fakeClaude(), d1));
+  const box = await waitFor(() => app.document.querySelector('.artifact-access-box'), { label: '許可を求める窓' });
+  assert.equal(d1.calls.request, 0, 'ボタンを押すまで求めない');
+  assert.match(box.textContent, /デスクトップ版の CheckListMaker と同じデータ/);
+  click([...box.querySelectorAll('button')].find((b) => b.textContent === '許可する'));
+  await app.api();
+  assert.equal(d1.calls.request, 1);
+  assert.equal(app.window.storageAPI.kind, 'files');
+  assert.equal(app.document.querySelector('.artifact-access-overlay'), null);
+  app.close();
+  // 許可しないで開く
+  const d2 = fakeDesktop({ root, state: 'prompt' });
+  const fake2 = withDesktop(fakeClaude(), d2);
+  const app2 = bootArtifact(fake2);
+  const box2 = await waitFor(() => app2.document.querySelector('.artifact-access-box'), { label: '許可を求める窓' });
+  click([...box2.querySelectorAll('button')].find((b) => b.textContent === '許可しないで開く'));
+  await app2.api();
+  assert.equal(app2.window.storageAPI.kind, 'db');
+  const n = await waitFor(() => app2.document.querySelector('.artifact-storage-notice'), { label: '通知' });
+  assert.match(n.textContent, /Claude のデータベースに保存しています/);
+  assert.ok([...n.querySelectorAll('button')].some((b) => b.textContent === '許可する'));
+  app2.close();
+  // 断った後（denied）は、許可を変更するボタン
+  const app3 = bootArtifact(withDesktop(fakeClaude(), fakeDesktop({ root, state: 'denied' })));
+  await app3.api();
+  const n3 = await waitFor(() => app3.document.querySelector('.artifact-storage-notice'), { label: '通知' });
+  assert.ok([...n3.querySelectorAll('button')].some((b) => b.textContent === '許可を変更する'));
+  app3.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('artifact-boot: インストールしていない画面では、データベースに保存し、インストールのボタンを表示する', async () => {
+  const fake = fakeClaude();
+  const use = fake.runtime.use;
+  fake.runtime.use = async (name) => (name === 'desktop' ? { install: { state: async () => 'available', request: async () => 'installed' } } : use(name));
+  const app = bootArtifact(fake);
+  await app.api();
+  assert.equal(app.window.storageAPI.kind, 'db');
+  const n = await waitFor(() => app.document.querySelector('.artifact-storage-notice'), { label: '通知' });
+  assert.match(n.textContent, /アプリとしてインストールしてください/);
+  const b = [...n.querySelectorAll('button')].find((x) => x.textContent === 'アプリとしてインストール');
+  click(b);
+  await waitFor(() => /インストールしました/.test(n.textContent), { label: 'インストール後の表示' });
   app.close();
 });

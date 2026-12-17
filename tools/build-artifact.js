@@ -4,8 +4,9 @@
 //   npm run artifact
 //
 // デスクトップ版の index.html をそのまま使い、次を加える:
-//   - <title> を「CheckListMaker（Claude 版）」にし、直後に <meta name="claude:search"> を置く
-//   - checklist-ops.js より前に artifact-boot.js（保存先を Artifact の db にする・出力の代わり）を読み込む
+//   - <title> を「CheckListMaker（Claude 版）」にし、直後に <meta name="claude:search"> と、
+//     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
+//   - checklist-ops.js より前に artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
 //   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
 // Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
 'use strict';
@@ -18,6 +19,8 @@ const SRC = path.join(ROOT, 'artifact', 'src');
 const OUT = path.join(ROOT, 'artifact', 'dist');
 const TITLE = 'CheckListMaker（Claude 版）';
 const SEARCH = '手順書・チェックリストを作成・編集するアプリ。議事メモなどの資料を Claude に渡して、手順の説明文に反映できる。Word・Excel・html・JSON に出力できる。';
+// アプリとしてインストールした画面で、パソコンのファイル（デスクトップ版と同じデータのフォルダ）を読み書きする許可（6.1）
+const MANIFEST = '<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>';
 // DX-TaskManager の部品は、この順で読み込む（後の部品が前の部品を使う）
 const DXTM = [
   'attachment-zip.js', 'attachment-text.js', 'attachment-office.js', 'attachment-pdf.js',
@@ -39,7 +42,7 @@ function escapeAttr(s) {
 function buildHtml() {
   let html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   html = replaceOnce(html, '<title>CheckListMaker</title>',
-    `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />`, 'title');
+    `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
     '<script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
   const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-panel.js"></script>').join('\n');
@@ -96,4 +99,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e.message || e); process.exit(1); });
 }
 
-module.exports = { buildHtml, DXTM, TITLE };
+module.exports = { buildHtml, DXTM, TITLE, MANIFEST };

@@ -186,10 +186,14 @@ Claude の 1 回の編集は、アプリの「元に戻す」1 回でまとめ�
 
 ### Claude 版（claude.ai の Artifact）
 
-`npm run artifact` で `artifact/dist/` に Claude 版を作ります。`index.html` に、保存先（claude.ai の
-データベース）・出力・［Claudeに指示する］の窓を加えたものです。データは本人専用の保存先に保存し、
-ほかの人には見えません。出力は JSON・HTML・Word・Excel・CSV で、PDF は Claude のデスクトップアプリで
-アプリとしてインストールしたときの印刷から作ります。キャプチャ撮影は使えません。
+`npm run artifact` で `artifact/dist/` に Claude 版を作ります。`index.html` に、保存先・出力・
+［Claudeに指示する］の窓を加えたものです。Claude のデスクトップアプリでアプリとしてインストールし、
+パソコンのファイルを使う許可をすると、デスクトップ版と同じフォルダ（Windows では
+`%APPDATA%\CheckListMaker\data`）に保存し、デスクトップ版の手順書と画像をそのまま使えます。
+ブラウザで開いたときと許可しないときは、claude.ai の本人専用のデータベースに保存し、ほかの人には
+見えません。両方の版を開いて編集したときは、後から保存しようとした方で保存を止め、読み込み直すか
+上書きするかを選びます。出力は JSON・HTML・Word・Excel・CSV で、PDF はアプリとしてインストールした
+ときの印刷から作ります。キャプチャ撮影は使えません。
 
 ## 構成
 

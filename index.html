@@ -1702,6 +1702,18 @@
   .toast.error { border-left-color: var(--danger); }
   @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
   @media print { #toast-host { display: none !important; } }
+
+  /* 画面の上に表示する通知（保存を止めた時・Claude 版の保存先。v1.1.0） */
+  .app-notice-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 8px 14px; font-size: 0.88rem; line-height: 1.5;
+    background: var(--surface); color: var(--text);
+    border-bottom: 1px solid var(--border); border-left: 4px solid var(--accent);
+  }
+  .app-notice-bar.warn, .save-conflict-bar { border-left-color: var(--danger); }
+  .app-notice-bar .app-notice-text { flex: 1 1 320px; }
+  .app-notice-bar .btn { flex: 0 0 auto; }
+  @media print { .app-notice-bar { display: none !important; } }
 </style>
 </head>
 <body>
@@ -2272,20 +2284,34 @@
     // load() は起動時に await 済みの初期 state を返す（Store の同期IFを変えない）。
     // save() は JSON を直列キューで storage:save へ流し、楽観的に true を返す。
     // 失敗は console＋トースト＋ローカルログ（1-3）。
+    // 読み込んだ後に、ほかのアプリ（デスクトップ版と Claude 版は同じファイルを使う）が保存していた時は、
+    // storageAPI.save が { conflict: true } を返す。その時は保存を止め、使う人が［読み込み直す］か
+    //［この画面の内容で上書きする］を選ぶまで書かない（v1.1.0・計画外。docs/spec-claude-edition-mcp.md 6.3）。
     class FileAdapter {
       constructor(initialState) {
         this.initialState = initialState || null;
         this.queue = Promise.resolve();
         this.lastError = null;
+        this.conflict = false; // 保存を止めている
+        this.latestJson = null; // 止めている間の最新の内容（上書きする時に使う）
       }
       load() {
         return this.initialState;
       }
       save(state) {
         const json = JSON.stringify(state);
+        this.latestJson = json;
         this.queue = this.queue
-          .then(() => window.storageAPI.save(json))
+          .then(() => (this.conflict ? { ok: false, conflict: true } : window.storageAPI.save(json)))
           .then((res) => {
+            if (res && res.conflict) {
+              this.lastError = new Error(SAVE_CONFLICT_TEXT);
+              if (!this.conflict) {
+                this.conflict = true;
+                showSaveConflict(this);
+              }
+              return;
+            }
             if (!res || !res.ok) throw new Error((res && res.error) || '不明なエラー');
             this.lastError = null;
           })
@@ -2297,6 +2323,45 @@
           });
         return true;
       }
+    }
+
+    const SAVE_CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリ（CheckListMaker のデスクトップ版または Claude 版）が手順書のデータを保存したため、保存を止めました。';
+    // 保存を止めたことを画面の上に表示し、［読み込み直す］か［この画面の内容で上書きする］を選んでもらう
+    function showSaveConflict(adapter) {
+      logError('save-conflict', SAVE_CONFLICT_TEXT);
+      document.querySelector('.save-conflict-bar')?.remove();
+      const bar = document.createElement('div');
+      bar.className = 'app-notice-bar save-conflict-bar';
+      bar.setAttribute('role', 'alert');
+      const msg = document.createElement('span');
+      msg.className = 'app-notice-text';
+      msg.textContent = SAVE_CONFLICT_TEXT +
+        '［読み込み直す］を押すと、ほかのアプリが保存した内容を表示し、この画面で保存していない変更は消えます。' +
+        '［この画面の内容で上書きする］を押すと、ほかのアプリで保存した変更が消えます。';
+      const reload = document.createElement('button');
+      reload.className = 'btn';
+      reload.textContent = '読み込み直す';
+      reload.addEventListener('click', () => location.reload());
+      const over = document.createElement('button');
+      over.className = 'btn';
+      over.textContent = 'この画面の内容で上書きする';
+      over.addEventListener('click', async () => {
+        over.disabled = true;
+        reload.disabled = true;
+        const res = await window.storageAPI.save(adapter.latestJson, { force: true }).catch((e) => ({ ok: false, error: e.message || String(e) }));
+        if (res && res.ok) {
+          adapter.conflict = false;
+          adapter.lastError = null;
+          bar.remove();
+          showToast('この画面の内容で保存しました。');
+        } else {
+          over.disabled = false;
+          reload.disabled = false;
+          notifySaveError('データのファイル保存に失敗しました: ' + ((res && res.error) || '不明なエラー'), { force: true });
+        }
+      });
+      bar.append(msg, reload, over);
+      document.body.insertBefore(bar, document.body.firstChild);
     }
 
     const clone = (obj) => JSON.parse(JSON.stringify(obj));
@@ -12102,6 +12167,8 @@
         cropIconRects, hitCropIcon, cropIsWhole, cropDragMode, cropDragRect, cropDragEndRect, cropCursor,
         // 吹き出しの行組みと文字の位置（仕様 26章）
         calloutLayout, calloutTextOffset,
+        // 同時に開いた時の保存（docs/spec-claude-edition-mcp.md 6.3。操作マニュアルの画面）
+        showSaveConflict,
         // PDF出力の倍率・用紙・向き
         clampPdfScale, pdfPaperDims, pdfPageStyleCss, pdfOutSettings, setPdfOutSettings,
         paginateBreaks, parsePdfPageRange, pdfPageRangeString,

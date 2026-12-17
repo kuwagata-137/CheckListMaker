@@ -32,7 +32,6 @@
 
   // ---- 見た目 ----------------------------------------------------------------------
   const CSS = `
-  .artifact-db-warning { background: var(--danger); color: #fff; padding: 8px 14px; font-size: 0.9rem; }
   .cp-overlay .modal.cp-panel { max-width: 760px; max-height: 92vh; overflow: auto; display: grid; gap: 12px; }
   .cp-panel h3 { margin: 0; }
   .modal.cp-panel p { margin: 0; color: var(--text); }

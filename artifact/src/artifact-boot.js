@@ -3,7 +3,8 @@
 // 仕様: docs/spec-claude-edition-mcp.md 6・7 章。
 // index.html の本体のスクリプトより前に読み込む（tools/build-artifact.js が入れる）。
 // デスクトップ版の preload.js と同じ形の窓口を、Artifact の機能（db・downloads・desktop）で作る:
-//   window.storageAPI   … 手順書と画像を Artifact のデータベースに保存する（6 章）
+//   window.storageAPI   … 手順書と画像を保存する（6 章）。アプリとしてインストールした画面では、デスクトップ版と同じ
+//                         パソコンのフォルダ（desktop.fs）に、それ以外では Artifact のデータベースに保存する
 //   window.docxAPI・xlsxAPI・csvAPI・fileAPI.saveHtml … 出力を downloads で保存する（7 章）
 //   window.__clmArtifactDownload(filename, data) … JSON・HTML の保存（index.html の exportStateToFile・downloadHtml）
 //   window.__clmArtifactPrint() … インストールしたアプリの印刷（使えない時は false）
@@ -111,8 +112,7 @@
     }
   }
 
-  const storageAPI = {
-    available: true,
+  const dbStorage = {
     async load() {
       try {
         const d = await getDb();
@@ -205,17 +205,365 @@
       }
     },
   };
+  // ---- パソコンのファイル（6.1）: アプリとしてインストールした時 ---------------------------
+  // デスクトップ版（storage.js）と同じフォルダの checklists.json と images/ を、同じ形で読み書きする。
+  // 読み込んだ後にほかのアプリが保存していた時は書かずに { conflict: true } を返す（6.3。index.html の FileAdapter が受ける）。
+  const CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリが手順書のデータを保存したため、保存を止めました。';
+  const GC_MIN_AGE = 24 * 60 * 60 * 1000; // これより新しい画像は、参照されていなくても消さない（デスクトップ版が保存した直後の画像を消さないため）
+
+  // デスクトップ版（Electron の userData）のデータのフォルダ
+  async function desktopDataDir(desktop) {
+    const platform = await desktop.os.platform();
+    const trim = (p) => String(p || '').trim().replace(/[\\/]+$/, '');
+    if (platform === 'win32') {
+      let base = '';
+      try {
+        const r = await desktop.childProcess.exec('echo %APPDATA%', { timeout: 5000 });
+        base = trim(r && r.stdout);
+      } catch (_) { /* 下の既定の場所を使う */ }
+      if (!/^([A-Za-z]:\\|\\\\)/.test(base) || base.includes('%')) base = trim(await desktop.os.homedir()) + '\\AppData\\Roaming';
+      return { dir: base + '\\CheckListMaker\\data', sep: '\\' };
+    }
+    const home = trim(await desktop.os.homedir());
+    if (platform === 'darwin') return { dir: home + '/Library/Application Support/CheckListMaker/data', sep: '/' };
+    return { dir: home + '/.config/CheckListMaker/data', sep: '/' };
+  }
+
+  function makeFileStorage(fs, dir, sep) {
+    const join = (...p) => p.join(sep);
+    const imagesDir = join(dir, 'images');
+    const stateFile = join(dir, 'checklists.json');
+    const missing = (e) => /^ENOENT/.test(errText(e));
+    const mtimeOf = async (p) => {
+      try { return (await fs.stat(p)).mtimeMs; } catch (e) { if (missing(e)) return null; throw e; }
+    };
+    const imageName = (ref) => {
+      const name = String(ref || '').replace(/^img:/, '');
+      return IMG_NAME_RE.test(name) ? name : null;
+    };
+    let known = null; // 読み込んだ時・保存した時の checklists.json の更新日時（なければ null）
+    let chain = Promise.resolve();
+
+    async function readStateJson() {
+      for (const file of [stateFile, stateFile + '.bak']) {
+        try {
+          const text = await fs.readFile(file, 'utf8');
+          JSON.parse(text); // 壊れた JSON なら次の候補へ
+          return text;
+        } catch (_) { /* ない・壊れている */ }
+      }
+      return null;
+    }
+    async function gcImages(stateJson) {
+      try {
+        const referenced = new Set();
+        for (const m of stateJson.matchAll(IMG_REF_SCAN_RE)) referenced.add(m[1]);
+        for (const e of await fs.readdir(imagesDir)) {
+          if (!e.isFile || !IMG_NAME_RE.test(e.name) || referenced.has(e.name)) continue;
+          const p = join(imagesDir, e.name);
+          const st = await fs.stat(p);
+          if (Date.now() - st.mtimeMs < GC_MIN_AGE) continue;
+          await fs.rm(p);
+        }
+      } catch (e) {
+        console.warn('使っていない画像の削除に失敗しました（次の起動で再試行します）:', e);
+      }
+    }
+
+    return {
+      dir,
+      async load() {
+        try {
+          await fs.mkdir(imagesDir, { recursive: true });
+          known = await mtimeOf(stateFile);
+          const json = await readStateJson();
+          if (json != null) setTimeout(() => gcImages(json), 3000);
+          return { ok: true, json };
+        } catch (e) {
+          return { ok: false, error: errText(e) };
+        }
+      },
+      save(json, opts) {
+        if (typeof json !== 'string' || !json) return Promise.resolve({ ok: false, error: '保存データが不正です。' });
+        const task = chain.then(async () => {
+          const now = await mtimeOf(stateFile);
+          if (now !== known && !(opts && opts.force)) return { ok: false, conflict: true, error: CONFLICT_TEXT };
+          await fs.mkdir(dir, { recursive: true });
+          const tmp = stateFile + '.tmp';
+          await fs.writeFile(tmp, json, 'utf8');
+          if (now !== null) {
+            try { await fs.rename(stateFile, stateFile + '.bak'); } catch (_) { /* 下の rename で置き換える */ }
+          }
+          await fs.rename(tmp, stateFile);
+          known = await mtimeOf(stateFile);
+          return { ok: true };
+        });
+        chain = task.catch(() => {});
+        return task.catch((e) => ({ ok: false, error: errText(e) }));
+      },
+      async imageSave(dataUrl) {
+        try {
+          const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(String(dataUrl || ''));
+          if (!m) return { ok: false, error: '対応していない画像形式です。' };
+          await fs.mkdir(imagesDir, { recursive: true });
+          const name = crypto.randomUUID() + '.' + (m[1] === 'png' ? 'png' : 'jpg');
+          await fs.writeFile(join(imagesDir, name), m[2], 'base64');
+          return { ok: true, ref: 'img:' + name };
+        } catch (e) {
+          return { ok: false, error: errText(e) };
+        }
+      },
+      async imageGet(ref) {
+        try {
+          const name = imageName(ref);
+          if (!name) return { ok: false, error: '画像参照が不正です。' };
+          const b64 = await fs.readFile(join(imagesDir, name), 'base64');
+          return { ok: true, dataUrl: `data:${name.endsWith('.png') ? 'image/png' : 'image/jpeg'};base64,${b64}` };
+        } catch (e) {
+          return { ok: false, error: errText(e) };
+        }
+      },
+      async imageDelete(ref) {
+        try {
+          const name = imageName(ref);
+          if (!name) return { ok: false, error: '画像参照が不正です。' };
+          await fs.rm(join(imagesDir, name));
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: errText(e) };
+        }
+      },
+    };
+  }
+
+  // 許可を求める窓の見た目（本体の .btn を使う）
+  const ACCESS_CSS = `
+  .artifact-access-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.35); padding: 16px; }
+  .artifact-access-box { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: var(--shadow); max-width: 520px; padding: 20px 22px; display: grid; gap: 12px; line-height: 1.6; }
+  .artifact-access-box h2 { margin: 0; font-size: 1.1rem; }
+  .artifact-access-box p { margin: 0; }
+  .artifact-access-box .artifact-access-error { color: var(--danger); }
+  .artifact-access-box .artifact-access-error:empty { display: none; }
+  .artifact-access-buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  `;
+  function addAccessCss() {
+    if (document.getElementById('artifact-access-css')) return;
+    const st = document.createElement('style');
+    st.id = 'artifact-access-css';
+    st.textContent = ACCESS_CSS;
+    document.head.appendChild(st);
+  }
+
+  // ---- 保存先を選ぶ（6 章） -----------------------------------------------------------
+  // アプリとしてインストールした画面で、パソコンのファイルを使う許可がある時はパソコンのファイル（6.1）、
+  // それ以外はデータベース（6.2）。データベースにした時は、理由と次にできることを画面の上に表示する。
+  let desktopPromise = null;
+  const getDesktop = () => {
+    if (!desktopPromise) desktopPromise = withTimeout(use('desktop'), 20000, 'timeout').catch(() => null);
+    return desktopPromise;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 'unavailable' は、アプリがサインイン中などで、まだ分からない時にも返るため、少し待って確かめ直す
+  async function fullAccessState(desktop) {
+    let st = 'unavailable';
+    for (let i = 0; i < 10; i++) {
+      try { st = await desktop.permissions.state('full-access'); } catch (_) { st = 'unavailable'; }
+      if (st !== 'unavailable') return st;
+      await sleep(500);
+    }
+    return st;
+  }
+  // 許可を求める前に、何に使うかを示し、使う人がボタンを押してから Claude の確認の窓を開く
+  function askFullAccess(desktop) {
+    addAccessCss();
+    return new Promise((resolve) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'artifact-access-overlay';
+      const box = document.createElement('div');
+      box.className = 'artifact-access-box';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      const h = document.createElement('h2');
+      h.textContent = 'パソコンのファイルを使う許可';
+      const p = document.createElement('p');
+      p.textContent = 'デスクトップ版の CheckListMaker と同じデータ（手順書と画像）を、このパソコンのフォルダから読み書きします。［許可する］を押すと、Claude が許可を確かめる窓を開きます。';
+      const err = document.createElement('p');
+      err.className = 'artifact-access-error';
+      const row = document.createElement('div');
+      row.className = 'artifact-access-buttons';
+      const ok = document.createElement('button');
+      ok.className = 'btn primary';
+      ok.textContent = '許可する';
+      const skip = document.createElement('button');
+      skip.className = 'btn';
+      skip.textContent = '許可しないで開く';
+      const done = (st) => { wrap.remove(); resolve(st); };
+      ok.addEventListener('click', async () => {
+        ok.disabled = skip.disabled = true;
+        try {
+          const map = await desktop.permissions.request(['full-access']);
+          const st = map && map['full-access'];
+          if (st === 'granted' || st === 'denied' || st === 'unavailable') return done(st);
+          err.textContent = '許可を確かめられませんでした。もう一度、［許可する］を押してください。';
+        } catch (e) {
+          err.textContent = `許可を確かめられませんでした（${errText(e)}）。もう一度、［許可する］を押してください。`;
+        }
+        ok.disabled = skip.disabled = false;
+      });
+      skip.addEventListener('click', () => done('prompt'));
+      row.append(ok, skip);
+      box.append(h, p, err, row);
+      wrap.append(box);
+      document.body.appendChild(wrap);
+      ok.focus();
+    });
+  }
+
+  let notice = null; // データベースにした理由（clm:ready の後に画面の上に表示する）
+  async function chooseStorage() {
+    const desktop = await getDesktop();
+    if (!desktop || !desktop.fs || !desktop.permissions) {
+      notice = { kind: 'install', desktop };
+      return dbStorage;
+    }
+    setAppIcon(desktop);
+    let st = await fullAccessState(desktop);
+    if (st === 'prompt') st = await askFullAccess(desktop);
+    if (st !== 'granted') {
+      notice = { kind: st, desktop };
+      return dbStorage;
+    }
+    try {
+      const { dir, sep } = await desktopDataDir(desktop);
+      return makeFileStorage(desktop.fs, dir, sep);
+    } catch (e) {
+      notice = { kind: 'error', detail: errText(e), desktop };
+      return dbStorage;
+    }
+  }
+
+  let backend = dbStorage;
+  const storageAPI = {
+    available: true,
+    async load() {
+      backend = await chooseStorage();
+      if (backend !== dbStorage) {
+        const r = await backend.load();
+        if (r.ok) return r;
+        notice = { kind: 'error', detail: r.error };
+        backend = dbStorage;
+      }
+      return dbStorage.load();
+    },
+    save: (json, opts) => backend.save(json, opts),
+    imageSave: (dataUrl) => backend.imageSave(dataUrl),
+    imageGet: (ref) => backend.imageGet(ref),
+    imageDelete: (ref) => backend.imageDelete(ref),
+    // 今の保存先（試験と画面の表示用）: 'files' か 'db'
+    get kind() { return backend === dbStorage ? 'db' : 'files'; },
+    get dir() { return backend.dir || ''; },
+  };
   window.storageAPI = storageAPI;
 
-  // データベースを使えなかった時は、画面の上に知らせる（本体は localStorage で続ける。6 章）
-  document.addEventListener('clm:ready', () => {
-    if (!loadFailed) return;
+  // ---- 画面の上に表示する通知（6 章） -----------------------------------------------------
+  const DB_NOTE = '今は、デスクトップ版とは別に、Claude のデータベースに保存しています。';
+  function noticeBar(text, { warn = false, closable = true, cls = 'artifact-storage-notice' } = {}) {
     const bar = document.createElement('div');
-    bar.className = 'artifact-db-warning';
-    bar.setAttribute('role', 'alert');
-    bar.textContent = `${DB_UNAVAILABLE}（${loadFailed}）この画面で編集した内容は、このブラウザの中にだけ残ります。`;
+    bar.className = 'app-notice-bar ' + cls + (warn ? ' warn' : '');
+    bar.setAttribute('role', warn ? 'alert' : 'status');
+    const msg = document.createElement('span');
+    msg.className = 'app-notice-text';
+    msg.textContent = text;
+    bar.append(msg);
+    if (closable) {
+      const x = document.createElement('button');
+      x.className = 'btn';
+      x.textContent = '閉じる';
+      x.addEventListener('click', () => bar.remove());
+      bar.append(x);
+    }
     document.body.insertBefore(bar, document.body.firstChild);
+    return { bar, msg, add(label, fn) {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = label;
+      b.addEventListener('click', () => fn(b));
+      bar.insertBefore(b, msg.nextSibling);
+      return b;
+    } };
+  }
+  async function showInstallNotice(desktop) {
+    const install = desktop && desktop.install;
+    let st = 'unavailable';
+    try { if (install) st = await install.state(); } catch (_) { /* 'unavailable' のまま */ }
+    if (st === 'installed' && install.open) {
+      const n = noticeBar('デスクトップ版と同じデータ（手順書と画像）は、インストールしたアプリで開くと使えます。' + DB_NOTE);
+      n.add('アプリを開く', (b) => install.open().catch(() => { b.disabled = true; }));
+    } else if (st === 'available') {
+      const n = noticeBar('デスクトップ版と同じデータ（手順書と画像）を使うには、この画面をアプリとしてインストールしてください。' + DB_NOTE);
+      n.add('アプリとしてインストール', async (b) => {
+        const r = await install.request().catch(() => 'failed');
+        if (r === 'installed') {
+          n.msg.textContent = 'インストールしました。インストールしたアプリで開くと、デスクトップ版と同じデータを使えます。';
+          b.remove();
+        } else if (r === 'failed' || r === 'unavailable') {
+          n.msg.textContent = 'インストールできませんでした。Claude のデスクトップアプリで、この画面のメニューの「アプリとしてインストール」を選んでください。' + DB_NOTE;
+        }
+      });
+    } else {
+      noticeBar('デスクトップ版と同じデータ（手順書と画像）を使うには、Claude のデスクトップアプリでこの画面を開き、アプリとしてインストールしてください。' + DB_NOTE);
+    }
+  }
+  document.addEventListener('clm:ready', () => {
+    // データベースも使えなかった時（本体は localStorage で続ける。6.2）
+    if (loadFailed) {
+      noticeBar(`${DB_UNAVAILABLE}（${loadFailed}）この画面で編集した内容は、このブラウザの中にだけ残ります。`, { warn: true, closable: false, cls: 'artifact-db-warning' });
+    }
+    if (!notice) return;
+    const { kind, desktop } = notice;
+    const reloadIfGranted = (st) => { if (st === 'granted') location.reload(); };
+    if (kind === 'install') {
+      showInstallNotice(desktop);
+    } else if (kind === 'prompt') {
+      const n = noticeBar('パソコンのファイルを使う許可がないため、デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
+      n.add('許可する', () => desktop.permissions.request(['full-access']).then((m) => reloadIfGranted(m && m['full-access'])).catch(() => {}));
+    } else if (kind === 'denied') {
+      const n = noticeBar('パソコンのファイルを使う許可がないため、デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
+      n.add('許可を変更する', () => desktop.permissions.manage().then(() => desktop.permissions.state('full-access')).then(reloadIfGranted).catch(() => {}));
+    } else if (kind === 'unavailable') {
+      noticeBar('この画面では、パソコンのファイルを使う許可を設定できません（組織の設定などによる）。デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
+    } else if (kind === 'error') {
+      noticeBar(`デスクトップ版のデータのフォルダを読み書きできませんでした（${notice.detail}）。` + DB_NOTE, { warn: true });
+    }
   });
+
+  // インストールしたアプリのアイコン（チェックの印）
+  function setAppIcon(desktop) {
+    try {
+      const dock = desktop.app && desktop.app.dock;
+      if (!dock || typeof dock.setIcon !== 'function') return;
+      const c = document.createElement('canvas');
+      c.width = c.height = 256;
+      const g = c.getContext('2d');
+      if (!g) return;
+      g.fillStyle = '#2f6feb';
+      g.beginPath();
+      if (g.roundRect) g.roundRect(16, 16, 224, 224, 48); else g.rect(16, 16, 224, 224);
+      g.fill();
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 30;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(70, 132);
+      g.lineTo(112, 174);
+      g.lineTo(190, 88);
+      g.stroke();
+      dock.setIcon(c.toDataURL('image/png')).catch(() => {});
+    } catch (_) { /* アイコンは付かなくても動く */ }
+  }
 
   // ---- 出力（7 章） ---------------------------------------------------------------
   const DL_TEXT = {
