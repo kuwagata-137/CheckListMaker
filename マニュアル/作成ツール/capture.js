@@ -550,10 +550,11 @@ CH.m02 = async () => {
   await shot('m02_home', {
     anno: [
       { box: '#topbar', n: 1, pad: -2, at: 'bl', bdx: 16 },
-      { box: '.home-actions [data-action="new"]', n: 2, at: 'b' },
-      { box: '.home-actions [data-action="import"]', n: 3, at: 'b' },
-      { box: '.home-actions [data-action="export"]', n: 4, at: 'b' },
-      { box: { sel: '.card', i: 0 }, n: 5 },
+      { box: '.home-sort', n: 2, at: 'b' },
+      { box: '.home-actions [data-action="new"]', n: 3, at: 'b' },
+      { box: '.home-actions [data-action="import"]', n: 4, at: 'b' },
+      { box: '.home-actions [data-action="export"]', n: 5, at: 'b' },
+      { box: { sel: '.card', i: 0 }, n: 6 },
     ],
   });
   await shot('m02_card', { clip: { sel: '.card', i: 0 }, pad: 12,
