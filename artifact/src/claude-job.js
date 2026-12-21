@@ -205,7 +205,8 @@
   //   違う所が小さい組は、違う所を切り出して Claude に見せ、見た目の状態だけの違い（state）か、
   //   入力した値だけの違い（input）か、それ以外（change）かを答えさせる。
   //   同じ・state・input でつながった画像の並びは、最後の 1 枚を残し、前の画像を削除する。
-  // 説明文: 続いて並ぶ手順のうち、後ろの文章が前の文章に含まれ、後ろに画像が残らない組だけを Claude に全文で見せ、
+  //   画像をすべて削除した手順は、メモ・説明文・標準時間がなければ、最後の画像を残した手順へ統合する。
+  // 説明文: 続いて並ぶ手順のうち、後ろの文章が前の文章に含まれ、後ろの画面が前の画面と同じ組だけを Claude に全文で見せ、
   //   同じ作業を誤って重ねて書いたものかを組ごとに 1 行で答えさせる。同じなら、後ろの手順を前の手順へ統合する（12.7.3）。
   const COMPARE = {
     diff: 8, // 違う画素とみなす差（R・G・B のうち最大の差）。原寸の画像は、変わっていない所の差が 0 になる
@@ -789,6 +790,7 @@
     const linkIn = new Map(); // 画像の ID → 直前の画像との違いの種類（same・state・input・change・missing）
     // 同じ・state・input でつながった並びは、最後の 1 枚を残し、前の画像を削除する
     const removeIds = [];
+    const nextOf = new Map(); // 削除する画像 → その次の画像（同じ・state・input でつながった画像）
     if (imageGroups && typeof o.loadPixels === 'function') {
       const r = await compareRun(dups, info, o, (k, n) => {
         if (o.onProgress) o.onProgress({ label: `画像の重複を比べています（${k}/${n} 枚）`, changed: 0 });
@@ -804,16 +806,37 @@
       for (const [id, l] of r.links) {
         const kind = l.kind === 'ask' ? kinds.get(l.p) || 'missing' : l.kind;
         linkIn.set(id, kind);
-        if (JOIN.has(kind)) removeIds.push(l.prev);
+        if (JOIN.has(kind)) { removeIds.push(l.prev); nextOf.set(l.prev, id); }
       }
       // 判断を受け取れなかった組の数（止めた時は数えない）
       if (!out.stopped) out.imageMissing = [...linkIn.values()].filter((k) => k === 'missing').length;
     }
-    // 説明文（12.7.3）。後ろの手順の画面が前の手順の画面と違う組は、別の操作であるため、聞かずに残す。同時に DEDUPE_PARALLEL 回まで聞く
+    // 画像をすべて削除した手順は、並びの最後の画像を残した手順へ統合する（12.7.2）。
+    // メモ・説明文・標準時間がある手順は、その文章が失われるため、統合せずに残す
+    const removed = new Set(removeIds);
+    const imageMerges = []; // [{ stepId, intoStepId }]
+    const mergedByImage = new Set();
+    if (removed.size) {
+      const stepOf = new Map();
+      for (const [sid, x] of info) for (const id of x.images || []) stepOf.set(id, sid);
+      const keptOf = (id) => { let y = nextOf.get(id); while (y && removed.has(y)) y = nextOf.get(y); return y; };
+      for (const [sid, x] of [...info].sort((p, q) => p[1].order - q[1].order)) {
+        const imgs = x.images || [];
+        if (!imgs.length || !imgs.every((id) => removed.has(id))) continue;
+        if (normText(x.note) || normText(x.body) || normText(x.time)) continue;
+        const into = stepOf.get(keptOf(imgs[imgs.length - 1]));
+        if (!into || into === sid) continue;
+        imageMerges.push({ stepId: sid, intoStepId: into });
+        mergedByImage.add(sid);
+      }
+    }
+    // 説明文（12.7.3）。後ろの手順の画面が前の手順の画面と違う組は、別の操作であるため、聞かずに残す。
+    // 画像の決まりで統合する手順を含む組は、聞かない。同時に DEDUPE_PARALLEL 回まで聞く
     const budget = (o.maxPromptBytes || DEFAULT_MAX) - MARGIN;
     const head = bytes(dedupePrompt([]));
     const fits = (grp) => head + bytes(grp.line) + 1 <= budget;
     const tGroups = tAll.filter((grp) => {
+      if (grp.stepIds.some((id) => mergedByImage.has(id))) return false;
       const a = info.get(grp.stepIds[0]).images || [];
       const b = info.get(grp.stepIds[1]).images || [];
       return !b.length || (a.length > 0 && b.every((id) => SAME_SCREEN.has(linkIn.get(id))));
@@ -856,10 +879,14 @@
       }
     }
     out.missing = tGroups.filter((x) => fits(x) && !decisions.has(x.g)).length;
-    // 操作を作る。画像の削除を先に、手順の統合を後に行う（画像の ID は、統合しても変わらない）
+    // 操作を作る。画像の削除、画像の決まりでの統合、説明文の決まりでの統合の順に行う（画像の ID は、統合しても変わらない）
     const operations = removeIds.map((id) => ({ op: 'removeImage', imageId: id }));
     const alias = new Map(); // 統合した手順 → 統合先
     const top = (id) => { let x = id; while (alias.has(x)) x = alias.get(x); return x; };
+    for (const m of imageMerges) {
+      operations.push({ op: 'mergeSteps', stepId: m.stepId, intoStepId: m.intoStepId });
+      alias.set(m.stepId, m.intoStepId);
+    }
     for (const grp of tGroups) {
       const d = decisions.get(grp.g);
       if (!d || d.same !== true) continue;

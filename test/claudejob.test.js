@@ -377,6 +377,10 @@ function dedupeAsk(kindOf, calls, textAnswer = '{"done":true}') {
   };
 }
 const imagesOf = (bridge) => bridge.state().checklists[0].sections[0].items.map((x) => x.images.length);
+// 手順の ID と画像の枚数（「st1:1」の形）
+const stepsOf = (bridge) => bridge.state().checklists.flatMap((c) => c.sections.flatMap((s) => s.items.map((x) => `${x.id}:${x.images.length}`)));
+// 手順にメモを書く（画像の決まりで統合しない手順にする）
+const withNote = (state, ids) => { for (const it of state.checklists[0].sections[0].items) if (ids.includes(it.id)) it.note = 'メモ'; return state; };
 
 test('diffRegions: 違う所が小さい時だけ、まわりを広げた範囲を返す（12.7.2）', () => {
   const base = makeImg(1366, 768, 0);
@@ -457,7 +461,7 @@ test('parseKinds: 組の番号と種類を読み、知らない種類と壊れ�
   assert.equal(J.parseKinds('{"p":1,"kind":"state"}').done, false);
 });
 
-test('run: 重複の整理だけの時、違う所が小さい組だけを切り出して標準のモデルに見せ、つながった画像は最後の 1 枚を残す', async () => {
+test('run: 重複の整理だけの時、違う所が小さい組だけを切り出して標準のモデルに見せ、つながった画像は最後の 1 枚を残し、画像がなくなった手順は統合する', async () => {
   const px = dedupePixels();
   const dups = { images: [{ imageIds: ['st0#0', 'st1#0', 'st2#0', 'st3#0'], stepIds: ['st0', 'st1', 'st2', 'st3'] }], texts: [] };
   const bridge = fakeBridge(dedupeState(['手順1', '手順2', '手順3', '手順3']), dups);
@@ -468,26 +472,38 @@ test('run: 重複の整理だけの時、違う所が小さい組だけを切り
   }));
   assert.equal(r.error, null);
   assert.equal(r.dedupeOnly, true);
-  assert.equal(calls.length, 2, '画像の組を 1 回、説明文の組を 1 回聞く');
   // 画像: st1 → st2 の 1 組だけを聞く（st0 → st1 と st2 → st3 は、クリックした位置の印だけが違う）
+  assert.equal(calls.length, 1, '画像の組を 1 回聞く。説明文の組（st2 と st3）は、st2 を画像の決まりで統合するため聞かない');
   assert.equal(calls[0].opts.modelTier, 'default');
   assert.equal(calls[0].images.length, 1);
   assert.deepEqual(pairsInPrompt(calls[0].p), [[1]]);
   assert.match(calls[0].p, /"state"[\s\S]*"input"[\s\S]*"change"/);
   const sheet = calls[0].images[0].img;
   assert.ok(sheet.width < 640 && sheet.height < 360, '画像の全体は送らず、違う所だけを切り出す');
-  // 説明文: st2 と st3 は、後ろの画像が直前の画像と「同じ」なので聞く
-  assert.equal(calls[1].opts.modelTier, 'default');
-  assert.deepEqual(calls[1].images, []);
-  assert.match(calls[1].p, /"steps":\[\{"id":"st2","step":"3\. 手順3"[^\n]*\{"id":"st3","step":"4\. 手順3"/);
-  assert.doesNotMatch(calls[1].p, /# 手順書/, '手順書全体は送らない');
-  const items = bridge.state().checklists[0].sections[0].items;
-  assert.deepEqual(items.map((x) => x.id), ['st0', 'st1', 'st2'], '後ろの手順（st3）を前の手順（st2）へ統合');
-  assert.deepEqual(items.map((x) => x.images.length), [0, 0, 1], '同じ・input でつながった 4 枚は、最後の 1 枚だけを残す');
+  assert.deepEqual(stepsOf(bridge), ['st3:1'], '同じ・input でつながった 4 枚は最後の 1 枚だけを残し、画像がなくなった手順は、最後の画像の手順へ統合する');
+  assert.deepEqual(r.changes.filter((c) => c.kind === 'mergeSteps').map((c) => c.stepId), ['st3', 'st3', 'st3']);
   assert.equal(r.undoIds.length, 1, '［元に戻す］は 1 回');
-  assert.match(r.summaries[0], /画像を 3 枚削除し、手順を 1 件統合しました。$/);
+  assert.match(r.summaries[0], /画像を 3 枚削除し、手順を 3 件統合しました。$/);
   assert.ok(progress.some((x) => /画像の重複を比べています/.test(x.label)));
   assert.ok(progress.some((x) => /画像の違う所 1 組を Claude が確認しています/.test(x.label)));
+});
+
+test('run: 画像がなくなった手順でも、メモ・説明文・標準時間がある手順は、文章が消えないよう統合せずに残す（12.7.2）', async () => {
+  const base = screen();
+  const v = (x) => fill(copyImg(base), 108 + x * 10, 108, 6, 14, [30, 30, 30]);
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const px = Object.fromEntries(ids.map((id, i) => [`${id}#0`, v(i)]));
+  const items = ids.map((id) => ({ id, text: `手順${id}`, note: '', time: '', body: '', images: [`img-${id}`] }));
+  items[1].note = '月末は締め日を確かめる';
+  items[2].time = '1';
+  items[3].body = '<p>確認画面が表示される。</p>';
+  const state = { checklists: [{ id: 'c1', title: '手順書', type: 'template', sections: [{ id: 'sec1', title: '', items }] }] };
+  const dups = { images: [{ imageIds: Object.keys(px), stepIds: ids }], texts: [] };
+  const bridge = fakeBridge(state, dups);
+  const r = await J.run(jobOptions(bridge, dedupeAsk(() => 'input', []), { dedupe: true, dedupeOnly: true, loadPixels: async (id) => px[id], encodeSheet, sheetMax: 20 }));
+  assert.equal(r.error, null);
+  assert.deepEqual(stepsOf(bridge), ['b:0', 'c:0', 'd:0', 'f:1'], 'a と e を f へ統合し、メモの b・標準時間の c・説明文の d は残す');
+  assert.match(r.summaries[0], /画像を 5 枚削除し、手順を 2 件統合しました。$/);
 });
 
 test('run: state・input は最後の 1 枚を残し、change と大きい違いは両方を残す。フェーズをまたいで比べない（12.7.2）', async () => {
@@ -510,8 +526,8 @@ test('run: state・input は最後の 1 枚を残し、change と大きい違い
   assert.equal(r.error, null);
   assert.deepEqual(pairsInPrompt(calls[0].p).flat(), [1, 2, 3], 'e → f（メニューを開いた）・f → g（大きい違い）は聞かない。別のフェーズの g → h は比べない');
   const all = bridge.state().checklists[0].sections.flatMap((s) => s.items.map((x) => `${x.id}:${x.images.length}`));
-  assert.deepEqual(all, ['a:0', 'b:0', 'c:1', 'd:0', 'e:1', 'f:1', 'g:1', 'h:1'], 'a→b（state）・b→c（input）は c を、d→e（同じ）は e を残す');
-  assert.match(r.summaries[0], /画像を 3 枚削除し/);
+  assert.deepEqual(all, ['c:1', 'e:1', 'f:1', 'g:1', 'h:1'], 'a→b（state）・b→c（input）は c を、d→e（同じ）は e を残し、画像がなくなった a・b・d を統合する');
+  assert.match(r.summaries[0], /画像を 3 枚削除し、手順を 3 件統合しました。$/);
 });
 
 test('run: Claude の判断を受け取れない組は 1 回だけ送り直し、それでも受け取れない組と画像を作れない組は残す（12.7.2）', async () => {
@@ -529,7 +545,7 @@ test('run: Claude の判断を受け取れない組は 1 回だけ送り直し�
   let n = 0;
   const b2 = fakeBridge(dedupeState(), dups);
   await J.run(jobOptions(b2, dedupeAsk(() => (++n > 1 ? 'input' : null), []), { dedupe: true, dedupeOnly: true, loadPixels: async (id) => px[id], encodeSheet, sheetMax: 20 }));
-  assert.deepEqual(imagesOf(b2), [1, 0, 1, 1]);
+  assert.deepEqual(stepsOf(b2), ['st0:1', 'st2:1', 'st3:1']);
   // 画像を送れない画面（encodeSheet がない・sheetMax が 0）と、画像を作れない時は、Claude に聞かずに残す
   for (const extra of [{}, { encodeSheet, sheetMax: 0 }, { encodeSheet: async () => null, sheetMax: 20 }]) {
     const b = fakeBridge(dedupeState(), dups);
@@ -582,7 +598,7 @@ test('run: 重複の整理だけで聞く組がない時は、Claude に送ら�
   const r = await J.run(jobOptions(bridge, async () => { throw new Error('送らない'); },
     { dedupe: true, dedupeOnly: true, loadPixels: async (id) => px[id], encodeSheet, sheetMax: 20 }));
   assert.equal(r.error, null);
-  assert.deepEqual(imagesOf(bridge), [0, 1, 1, 1], 'クリックした位置だけが違う 2 枚は、後ろを残す');
+  assert.deepEqual(stepsOf(bridge), ['st1:1', 'st2:1', 'st3:1'], 'クリックした位置だけが違う 2 枚は、後ろを残し、画像がなくなった st0 を st1 へ統合する');
   const none = await J.run(jobOptions(fakeBridge(dedupeState()), async () => { throw new Error('送らない'); },
     { dedupe: true, dedupeOnly: true, loadPixels: async (id) => px[id] }));
   assert.equal(none.noDuplicates, true);
@@ -603,7 +619,7 @@ test('run: 指示内容がある時は、重複の整理を先に行い、指示
   assert.equal(r.error, null);
   assert.equal(calls.length, 1);
   assert.doesNotMatch(calls[0].p, /# 重複の候補/);
-  assert.deepEqual(imagesOf(bridge), [0, 1, 1, 1]);
+  assert.deepEqual(stepsOf(bridge), ['st1:1', 'st2:1', 'st3:1']);
   assert.equal(r.summaries.length, 2);
 });
 
@@ -620,11 +636,9 @@ test('run: 画像を比べている途中で［止める］を押すと、比べ
   }));
   assert.ok(r.error && r.error.code === 'cancelled' && r.error.name === 'AbortError', '画面が「止めました」と見分けられるエラー');
   assert.deepEqual(loaded, ['st0#0', 'st1#0'], '2 組目は比べない');
-  const items = bridge.state().checklists[0].sections[0].items;
-  assert.deepEqual(items.map((x) => x.images.length), [0, 1, 1, 1], '止めるまでに決めた削除だけを適用する');
-  assert.equal(items.length, 4, '説明文の組は Claude に聞かず、統合しない');
+  assert.deepEqual(stepsOf(bridge), ['st1:1', 'st2:1', 'st3:1'], '止めるまでに決めた削除と、画像がなくなった手順の統合だけを適用する');
   assert.equal(r.undoIds.length, 1, '適用した分は［元に戻す］で戻せる');
-  assert.match(r.summaries[0], /途中で止めたため、止めるまでに決めた分だけ、画像を 1 枚削除し、手順を 0 件統合しました。$/);
+  assert.match(r.summaries[0], /途中で止めたため、止めるまでに決めた分だけ、画像を 1 枚削除し、手順を 1 件統合しました。$/);
   // 1 枚目を読む前に止めた時は、何も変えない
   const ctrl2 = new AbortController();
   ctrl2.abort();
@@ -639,7 +653,8 @@ test('run: 画像の違う所を聞いている途中で［止める］を押し
   const px = dedupePixels();
   const dups = { images: [{ imageIds: ['st0#0', 'st1#0', 'st2#0'], stepIds: ['st0', 'st1', 'st2'] }], texts: [] };
   for (const fail of [Object.assign(new Error('aborted'), { name: 'AbortError' }), Object.assign(new Error('upstream'), { code: 'upstream_error' })]) {
-    const bridge = fakeBridge(dedupeState(['手順1', '手順1', '手順3', '手順4']), dups);
+    // st0 と st1 は同じ手順名・同じメモ（説明文の候補の組。メモがあるため、画像の決まりでは統合しない）
+    const bridge = fakeBridge(withNote(dedupeState(['手順1', '手順1', '手順3', '手順4']), ['st0', 'st1']), dups);
     const ctrl = new AbortController();
     let asks = 0;
     const r = await J.run(jobOptions(bridge, async () => {
@@ -658,7 +673,7 @@ test('run: 画像の違う所を聞いている途中で［止める］を押し
 test('run: 説明文を聞いている途中で［止める］を押すと、画像の削除を適用し、指示は送らない（12.7.4）', async () => {
   const px = dedupePixels();
   const dups = { images: [{ imageIds: ['st0#0', 'st1#0'], stepIds: ['st0', 'st1'] }], texts: [{ stepIds: ['st3', 'st2'], similarity: 0.9 }] };
-  const bridge = fakeBridge(dedupeState(['手順1', '手順1', '手順3', '手順4']), dups);
+  const bridge = fakeBridge(withNote(dedupeState(['手順1', '手順1', '手順3', '手順4']), ['st0', 'st1']), dups);
   const ctrl = new AbortController();
   let asks = 0;
   const r = await J.run(jobOptions(bridge, async () => {
@@ -699,7 +714,7 @@ test('run: 画像は続いて並ぶ 2 枚だけを比べ、離れた位置の同
   const r = await J.run(jobOptions(bridge, async () => { throw new Error('送らない'); },
     { dedupe: true, dedupeOnly: true, encodeSheet, sheetMax: 20, loadPixels: async (id) => { loaded.push(id); return px[id]; } }));
   assert.equal(r.error, null);
-  assert.deepEqual(imagesOf(bridge), [1, 1, 0, 1]);
+  assert.deepEqual(stepsOf(bridge), ['st0:1', 'st1:1', 'st3:1'], 'st2 の画像を削除し、st2 を st3 へ統合する');
   assert.deepEqual(loaded, ['st0#0', 'st1#0', 'st2#0', 'st3#0'], '1 枚は 1 回だけ読む');
 });
 
@@ -768,8 +783,8 @@ test('run: 説明文は、後ろの画像が前の画像と同じか見た目の
     { id: 'st1', text: '「登録」をクリック', note: '', time: '', body: long, images: ['img-st1'] }, // st0 とクリックした位置だけが違う → 聞く
     { id: 'st2', text: '値を入力', note: '', time: '', body: '', images: ['img-st2'] }, // 値を入力した（組 1: change）
     { id: 'st3', text: '値を入力', note: '', time: '', body: '', images: ['img-st3'] }, // 値を消した画面（組 2: input）→ 聞かない
-    { id: 'st4', text: '保存する', note: '', time: '', body: '', images: ['img-st4'] }, // 組 3: state
-    { id: 'st5', text: '保存する', note: '', time: '', body: '', images: ['img-st5'] }, // 前の画像と state → 聞く
+    { id: 'st4', text: '保存する', note: '', time: '', body: 'メモ', images: ['img-st4'] }, // 組 3: state
+    { id: 'st5', text: '保存する', note: '', time: '', body: 'メモ', images: ['img-st5'] }, // 前の画像と state（組 4）→ 聞く
   ];
   const state = { checklists: [{ id: 'c1', title: '手順書', type: 'template', sections: [{ id: 'sec1', title: '', items }] }] };
   const caret = fill(copyImg(px['st0#0']), 120, 107, 1, 16, [0, 0, 0]);
@@ -786,10 +801,9 @@ test('run: 説明文は、後ろの画像が前の画像と同じか見た目の
   assert.match(text, /末尾の注意書き/, '説明文は先頭で切らずに全文を送る');
   assert.match(text, /"id":"st1"/);
   assert.match(text, /"id":"st5"/);
-  assert.doesNotMatch(text, /"id":"st3"/, '後ろの画像が入力した値だけ違う組は聞かない');
-  const after = bridge.state().checklists[0].sections[0].items;
-  assert.deepEqual(after.map((x) => x.id), ['st0', 'st2', 'st3', 'st4'], 'st1 を st0 へ、st5 を st4 へ統合する');
-  // st0（同じ）・st2（input）・st3・st4（state）の画像を削除する。統合した手順に残る画像（最後の 1 枚）は、前の手順へ移る
-  assert.deepEqual(after.map((x) => x.images.length), [1, 0, 0, 1]);
-  assert.match(r.summaries[0], /画像を 4 枚削除し、手順を 2 件統合しました/);
+  assert.doesNotMatch(text, /"id":"st3"/, '画像の決まりで統合する手順（st2・st3）の組は聞かない');
+  // 画像: st0（同じ）・st2（input）・st3・st4（state）を削除する。画像がなくなった st2・st3 は、最後の画像（st5）の手順へ統合する。
+  // 説明文: st1 を st0 へ、st5 を st4 へ統合する（st5 の画像は st4 へ移る）
+  assert.deepEqual(stepsOf(bridge), ['st0:1', 'st4:1']);
+  assert.match(r.summaries[0], /画像を 4 枚削除し、手順を 4 件統合しました/);
 });
