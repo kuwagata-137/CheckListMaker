@@ -1019,6 +1019,26 @@ async function frameBefore(tick, physX, physY) {
   }
 }
 
+// 【撮影 v1.1.0】入力の確定（tick = 確定のきっかけの time）の画像。最後に打った字がまだ画面に表示されて
+// いない時は、表示された後の1枚（source: 'input'。ageMs は確定の何 ms 後に撮り始めたかを負の数で）。
+// それ以外は今までどおり確定より前に撮り終えた1枚。撮影プロセスが返せなければ frameBefore に任せる。
+// 仕様は docs/spec-preclick-capture.md の「入力の画像の時機」。
+async function inputFrameAt(tick, physX, physY) {
+  if (!capture.isActive()) return null;
+  if (!Number.isFinite(tick)) {
+    capture.endTyping();
+    return frameBefore(tick, physX, physY);
+  }
+  try {
+    const f = await capture.inputFrame(tick, physX, physY);
+    if (f && f.source === 'input') return { ...frameToShot(f, physX, physY), source: 'input', ageMs: tickDiff(tick, f.start) };
+    if (f) return { ...frameToShot(f, physX, physY), source: 'preclick', ageMs: tickDiff(tick, f.end) };
+  } catch (err) {
+    console.error('撮影プロセスの入力の画像を使えませんでした（今までどおりの1枚で続行します）:', err);
+  }
+  return frameBefore(tick, physX, physY);
+}
+
 // 撮影プロセスでその場の1枚（ドラッグの終点など）。使えなければ従来の screenshot-desktop。
 async function grabNow(physX, physY) {
   const g = await capture.grab(physX, physY);
@@ -1362,11 +1382,12 @@ async function persistDrag(shot, end) {
 // タイピングバーストを確定し、入力ステップとして保存キューへ積む（②）。
 // バーストが無ければ何もしない。enter = Enter キーでの確定か。tick = 確定のきっかけ
 //（クリック・Tab・Enter・ショートカット）のイベント時刻。その前に撮り終えた1枚を今すぐ頼む（v1.0.8）。
+// 最後に打った字がまだ画面に表示されていない時は、表示された後の1枚になる（v1.1.0。inputFrameAt）。
 function finalizeTyping({ enter = false, tick } = {}) {
   if (!typing) return;
   const t = typing;
   typing = null;
-  const framePromise = frameBefore(tick, lastCursor.x, lastCursor.y).catch(() => null);
+  const framePromise = inputFrameAt(tick, lastCursor.x, lastCursor.y).catch(() => null);
   persistChain = persistChain
     .then(() => persistInput(t.uiaPromise, enter, framePromise))
     .catch((err) => {
@@ -1403,10 +1424,16 @@ function onKeyDown(e) {
   if (BrowserWindow.getFocusedWindow()) return;
   if (c.type === 'typing') {
     // バースト開始時に一度だけフォーカス要素（＝入力先）を解決する。
-    if (!typing) typing = { uiaPromise: uia.resolveFocused() };
+    // 撮影プロセスへは、印字キーの時刻を知らせる（入力の画像の時機 v1.1.0）。
+    const first = !typing;
+    if (first) typing = { uiaPromise: uia.resolveFocused() };
+    capture.typed(e.time, first);
     return;
   }
-  if (c.type === 'edit') return; // バースト中の編集はそのまま継続（開始はしない）
+  if (c.type === 'edit') { // バースト中の編集はそのまま継続（開始はしない）
+    if (typing) capture.typed(e.time, false);
+    return;
+  }
   // 画像はキーを押した瞬間（e.time）より前に撮り終えた1枚を使う（v1.0.8）
   if (c.type === 'tab') { finalizeTyping({ tick: e.time }); return; } // フォーカス移動＝入力の区切り
   if (c.type === 'enter') {

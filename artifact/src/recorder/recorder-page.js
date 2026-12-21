@@ -29,6 +29,9 @@ const MARKER_COLOR = '#ef4444';
 const MARKER_CORNER = 6; // drawMarker の角丸半径（scaleFactor 比例前）
 const SNAP_GUARD_MS = 400;
 const UIA_TIMEOUT_MS = 2000; // uia.js と同じ
+// 入力の画像は、最後に打った字が画面に表示されるまで、C# が確定から最大 0.5 秒待って送る（v1.1.0。
+// docs/spec-preclick-capture.md の「入力の画像の時機」）。届かない時は、確定の前の 1 枚を使う。
+const INPUT_WAIT_TIMEOUT_MS = 1500;
 const CALL_TIMEOUT_MS = 20000; // 撮影・保存の返事を待つ上限
 const START_TIMEOUT_MS = 60000; // C# のコンパイルを含めて、録画ガジェットが表示されるまでの上限
 
@@ -326,6 +329,17 @@ function createRecorder(opts) {
       waiters.set(req, { resolve, timer });
     });
   }
+  // 入力の画像を待つ（C# が key・down の行に inputWait を付けた時）。届かなければ null。
+  function waitInput(req) {
+    if (req == null) return null;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        waiters.delete(req);
+        resolve(null);
+      }, INPUT_WAIT_TIMEOUT_MS);
+      waiters.set(req, { resolve, timer });
+    });
+  }
   function resolveFocused() {
     return call('uiaFocus', {}, UIA_TIMEOUT_MS).then((r) => r || null);
   }
@@ -380,6 +394,11 @@ function createRecorder(opts) {
       case 'grabbed':
       case 'saved':
         settle(msg.req, msg);
+        break;
+      case 'inputFrame':
+        // 入力の画像（後から届く 1 枚）。待っていなければ捨てる
+        retain(msg.frame || null);
+        if (!settle(msg.req, msg.frame || null)) release(msg.frame || null);
         break;
       case 'confirm':
         onConfirmAnswer(msg.answer);
@@ -801,6 +820,7 @@ function createRecorder(opts) {
   // 撮った時: C# が 0.1 秒ごとに撮り置いた画面から選んだ 1 枚は preclick（age はクリックまでのミリ秒）、
   // その場で撮った 1 枚は grab（age は -1）。デスクトップ版の capture と同じ形。
   function captureOf(frame) {
+    if (frame && frame.src === 'input' && Number.isFinite(frame.age)) return { source: 'input', ageMs: frame.age };
     if (frame && Number.isFinite(frame.age) && frame.age >= 0) return { source: 'preclick', ageMs: frame.age };
     return { source: 'grab', ageMs: null };
   }
@@ -845,7 +865,14 @@ function createRecorder(opts) {
     });
   }
 
-  async function persistInput(uiaPromise, enter, givenFrame) {
+  // laterPromise: 最後に打った字が表示された後の 1 枚（waitInput）。届けば givenFrame の代わりに使う。
+  async function persistInput(uiaPromise, enter, givenFrame, laterPromise) {
+    const later = laterPromise ? await laterPromise : null;
+    let shotFrame = givenFrame;
+    if (later) {
+      release(givenFrame);
+      shotFrame = later;
+    }
     const uiaInfo = normalizeUia(uiaPromise ? await uiaPromise : null);
     const text = inputText(uiaInfo, { enter });
     let px = lastCursor.x;
@@ -855,7 +882,7 @@ function createRecorder(opts) {
       px = Math.round(uiaInfo.rect[0] + uiaInfo.rect[2] / 2);
       py = Math.round(uiaInfo.rect[1] + uiaInfo.rect[3] / 2);
     }
-    const frame = givenFrame || (await grab(px, py));
+    const frame = shotFrame || (await grab(px, py));
     if (!frame) return;
     try {
       const sc = frame.scale || 1;
@@ -878,7 +905,7 @@ function createRecorder(opts) {
         imagePoint: plan.frame ? { x: relX, y: relY } : null,
         marker,
         zoomRect: plan.zoom && plan.zoom.source === 'element' ? plan.zoom : null,
-        capture: captureOf(givenFrame),
+        capture: captureOf(shotFrame),
         appChange: takeAppChange(uiaInfo),
       });
     } finally {
@@ -989,13 +1016,15 @@ function createRecorder(opts) {
   }
 
   // ── キーボード（main.js の onKeyDown と同じ判定）───────────────
-  function finalizeTyping({ enter = false, frame = null } = {}) {
+  // inputReq: C# が入力の画像を後から送る時の番号（key・down の行の inputWait）。待つのは今すぐ始める。
+  function finalizeTyping({ enter = false, frame = null, inputReq = null } = {}) {
     if (!typing) return;
     const t = typing;
     typing = null;
     const f = retain(frame);
+    const later = waitInput(inputReq);
     persistChain = persistChain
-      .then(() => persistInput(t.uiaPromise, enter, f))
+      .then(() => persistInput(t.uiaPromise, enter, f, later))
       .catch((err) => {
         console.error('入力ステップの保存に失敗しました:', err);
       });
@@ -1032,14 +1061,15 @@ function createRecorder(opts) {
         return;
       }
       if (c.type === 'edit') return;
-      if (c.type === 'tab') { finalizeTyping({ frame }); return; }
+      const inputReq = e.inputWait == null ? null : e.inputWait;
+      if (c.type === 'tab') { finalizeTyping({ frame, inputReq }); return; }
       if (c.type === 'enter') {
-        if (typing) { finalizeTyping({ enter: true, frame }); return; }
+        if (typing) { finalizeTyping({ enter: true, frame, inputReq }); return; }
         recordKeyStep('Enter', frame);
         return;
       }
       if (c.type === 'shortcut') {
-        finalizeTyping({ frame });
+        finalizeTyping({ frame, inputReq });
         recordKeyStep(c.combo, frame);
       }
     } finally {
@@ -1080,8 +1110,9 @@ function createRecorder(opts) {
     try {
       if (!recording) return;
       lastCursor = { x: e.x, y: e.y };
-      // 入力中の文字はクリックで区切る。入力の画像もクリックより前の 1 枚（同じ frame を使う）
-      finalizeTyping({ frame });
+      // 入力中の文字はクリックで区切る。入力の画像もクリックより前の 1 枚（同じ frame を使う）。
+      // 最後に打った字がまだ表示されていない時は、C# が後から送る 1 枚（inputWait）を使う
+      finalizeTyping({ frame, inputReq: e.inputWait == null ? null : e.inputWait });
       pendingDown = { button: e.button, x: e.x, y: e.y };
       dropPending();
       if (!isShootableButton(e.button)) return;

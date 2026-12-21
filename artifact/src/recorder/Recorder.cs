@@ -361,11 +361,13 @@ namespace ClmRecorder
         public int OriginX, OriginY;
         public double Scale;
         public int AgeMs = -1; // ms from the picture to the input; -1: taken on the spot
+        public string Src;     // "input": taken after the input was confirmed (AgeMs < 0); null otherwise
 
         public string ToJson()
         {
             return "{\"id\":" + Id + ",\"w\":" + Image.Width + ",\"h\":" + Image.Height +
-                ",\"ox\":" + OriginX + ",\"oy\":" + OriginY + ",\"scale\":" + Json.Num(Scale) + ",\"age\":" + AgeMs + "}";
+                ",\"ox\":" + OriginX + ",\"oy\":" + OriginY + ",\"scale\":" + Json.Num(Scale) + ",\"age\":" + AgeMs +
+                (Src != null ? ",\"src\":" + Json.Str(Src) : "") + "}";
         }
     }
 
@@ -1165,6 +1167,187 @@ namespace ClmRecorder
     }
 
     // ---------------------------------------------------------------- program
+    // ---------------------------------------------------------------- keys (same tables as keys.js)
+    // The page classifies the keys with keys.js; the input timing below needs the same answer here.
+    // test/recorder-claude.test.js compares the two for every scan code.
+    public static class Keys
+    {
+        static readonly HashSet<int> Modifier = new HashSet<int>(new int[] { 29, 3613, 56, 3640, 42, 54, 3675, 3676 });
+        static readonly HashSet<int> Typing = new HashSet<int>(new int[] {
+            57, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+            30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44,
+            12, 13, 26, 27, 39, 40, 41, 43, 51, 52, 53,
+            82, 79, 80, 81, 75, 76, 77, 71, 72, 73, 55, 78, 74, 83, 3637 });
+        static readonly HashSet<int> Editing = new HashSet<int>(new int[] { 14, 3667, 57419, 57416, 57421, 57424, 3655, 3663, 3657, 3665, 3666 });
+        static readonly HashSet<int> Enter = new HashSet<int>(new int[] { 28, 3612 });
+        static readonly HashSet<int> Function = new HashSet<int>(new int[] { 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88 });
+        const int Tab = 15;
+        // the keys that have a label (KEY_LABELS): a shortcut with any other key is not recorded
+        static readonly HashSet<int> Labeled = new HashSet<int>(new int[] {
+            1, 14, 15, 28, 57, 58, 3612, 3657, 3665, 3663, 3655, 57419, 57416, 57421, 57424, 3666, 3667,
+            2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+            30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44,
+            12, 13, 26, 27, 39, 40, 41, 43, 51, 52, 53,
+            82, 79, 80, 81, 75, 76, 77, 71, 72, 73, 55, 78, 74, 83, 3637,
+            59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88 });
+        static readonly int[] Letters = { 30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44 };
+        static readonly Dictionary<uint, int> VkFallback = new Dictionary<uint, int>();
+
+        static Keys()
+        {
+            uint[] vks = { 0x08, 0x09, 0x0d, 0x1b, 0x20, 0x2e, 0x25, 0x26, 0x27, 0x28,
+                0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b };
+            int[] codes = { 14, 15, 28, 1, 57, 3667, 57419, 57416, 57421, 57424,
+                59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88 };
+            for (int i = 0; i < vks.Length; i++) VkFallback[vks[i]] = codes[i];
+        }
+
+        // keycodeFromScan of keys.js: the libuiohook key code of a low-level hook key
+        public static int FromScan(uint scan, bool extended, uint vk)
+        {
+            int sc = (int)(scan & 0xff);
+            if (sc != 0)
+            {
+                if (!extended) return sc;
+                bool arrow = sc == 0x48 || sc == 0x4b || sc == 0x4d || sc == 0x50;
+                return (arrow ? 0xe000 : 0x0e00) | sc;
+            }
+            int code;
+            if (VkFallback.TryGetValue(vk, out code)) return code;
+            if (vk >= 0x41 && vk <= 0x5a) return Letters[vk - 0x41];
+            if (vk >= 0x31 && vk <= 0x39) return (int)(vk - 0x31) + 2;
+            if (vk == 0x30) return 11;
+            return 0;
+        }
+
+        // classifyKeydown of keys.js: modifier, shortcut, enter, tab, typing, edit or other
+        public static string Classify(int keycode, bool ctrl, bool alt, bool win)
+        {
+            if (Modifier.Contains(keycode)) return "modifier";
+            if (ctrl || alt || win) return Labeled.Contains(keycode) ? "shortcut" : "other";
+            if (Enter.Contains(keycode)) return "enter";
+            if (Function.Contains(keycode)) return "shortcut";
+            if (keycode == Tab) return "tab";
+            if (Typing.Contains(keycode)) return "typing";
+            if (Editing.Contains(keycode)) return "edit";
+            return "other";
+        }
+    }
+
+    // ---------------------------------------------------------------- the picture of an input
+    // The picture taken before Enter (or Tab, a click) may not show the last character yet: over a
+    // remote desktop the characters reach the screen late. The time from the first key to the first
+    // change of the screen is taken as that delay, and the picture is the first one started that long
+    // after the last key. Same rules as preclick-frames.js (docs/spec-preclick-capture.md, "input timing").
+    public class Burst
+    {
+        public int T1, Tk;
+        public bool HasBase, GaveUp;
+        public int Lag = -1;          // ms; -1 until the screen changed
+        public int[] Base;            // the pixels of the base picture (until the delay is known)
+        public int BaseW, BaseH, BaseOx, BaseOy;
+    }
+
+    public static class InputTiming
+    {
+        public const int DenseIntervalMs = 30, DenseMinRestMs = 10, DenseHoldMs = 1000;
+        public const int LagMaxMs = 500, WaitMaxMs = 500, CaretMaxWidth = 3, CaretMaxHeight = 200;
+        public const int Pick = 0, Wait = 1, After = 2;
+        public const int Same = 0, Caret = 1, Change = 2;
+
+        public static Burst NewBurst(int tick)
+        {
+            Burst b = new Burst();
+            b.T1 = tick;
+            b.Tk = tick;
+            return b;
+        }
+
+        public static void NoteKey(Burst b, int tick)
+        {
+            if (b != null && unchecked(tick - b.Tk) > 0) b.Tk = tick;
+        }
+
+        public static bool NeedsCompare(Burst b, int start, int ox, int oy, int w, int h)
+        {
+            if (b == null || !b.HasBase || b.Lag >= 0 || b.GaveUp) return false;
+            return unchecked(start - b.T1) > 0 && ox == b.BaseOx && oy == b.BaseOy && w == b.BaseW && h == b.BaseH;
+        }
+
+        // A picture started after the first key: the first one that changed sets the delay.
+        public static bool NoteFrame(Burst b, int start, int ox, int oy, int w, int h, int change)
+        {
+            if (!NeedsCompare(b, start, ox, oy, w, h)) return false;
+            int d = unchecked(start - b.T1);
+            if (d > LagMaxMs) { b.GaveUp = true; b.Base = null; return false; }
+            if (change != Change) return false;
+            b.Lag = d;
+            b.Base = null;
+            return true;
+        }
+
+        // Same, a caret (only a vertical line up to 3 px wide and 200 px high differs) or another change.
+        public static int FrameChange(int[] a, int[] b, int w, int h)
+        {
+            if (a == null || b == null || a.Length != b.Length || w <= 0 || h <= 0 || a.Length < w * h) return Change;
+            int y0 = 0, y1 = h - 1;
+            while (y0 < h && RowSame(a, b, y0, w)) y0++;
+            if (y0 == h) return Same;
+            while (y1 > y0 && RowSame(a, b, y1, w)) y1--;
+            if (y1 - y0 + 1 > CaretMaxHeight) return Change;
+            int x0 = w, x1 = -1;
+            for (int y = y0; y <= y1; y++)
+            {
+                int row = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    if (((a[row + x] ^ b[row + x]) & 0x00ffffff) == 0) continue;
+                    if (x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                    if (x1 - x0 + 1 > CaretMaxWidth) return Change;
+                }
+            }
+            return x1 < 0 ? Same : Caret;
+        }
+
+        static bool RowSame(int[] a, int[] b, int y, int w)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x++) if (((a[row + x] ^ b[row + x]) & 0x00ffffff) != 0) return false;
+            return true;
+        }
+
+        // planInputShot of preclick-frames.js: Pick (as before), Wait (the delay is not known yet) or
+        // After (the first picture started at or after "at").
+        public static int Plan(Burst b, int te, int now, out int at)
+        {
+            at = 0;
+            if (b == null || !b.HasBase || b.GaveUp) return Pick;
+            if (b.Lag < 0) return unchecked(now - b.T1) >= LagMaxMs ? Pick : Wait;
+            at = unchecked(b.Tk + b.Lag);
+            if (unchecked(at - te) <= 0) return Pick;
+            return After;
+        }
+
+        public static bool Expired(int te, int now)
+        {
+            return unchecked(now - te) >= WaitMaxMs;
+        }
+
+        public static int[] Pixels(Bitmap bmp)
+        {
+            int w = bmp.Width, h = bmp.Height;
+            int[] px = new int[w * h];
+            BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                for (int y = 0; y < h; y++) Marshal.Copy(new IntPtr(d.Scan0.ToInt64() + (long)y * d.Stride), px, y * w, w);
+            }
+            finally { bmp.UnlockBits(d); }
+            return px;
+        }
+    }
+
     public static class Program
     {
         static Gadget gadget;
@@ -1412,14 +1595,28 @@ namespace ClmRecorder
         class RingShot
         {
             public Frame F;
-            public int Tick;
+            public int Tick;   // started
+            public int End;    // finished
+            public int[] Px;   // pixels, read only while the delay of an input is measured
+        }
+
+        // An input that waits for its picture (see InputTiming). Only touched under ringGate.
+        class InputWaiter
+        {
+            public int Req, Te, X, Y;
+            public Burst B;
+            public Frame Fallback; // the picture before the confirmation, kept in case the wait fails
         }
 
         static readonly BlockingCollection<InputEvent> inputs = new BlockingCollection<InputEvent>();
         static readonly List<RingShot> ring = new List<RingShot>();
         static readonly object ringGate = new object();
         static readonly AutoResetEvent ringWake = new AutoResetEvent(false);
-        const int RingMax = 3, RingIntervalMs = 100, RingMaxAgeMs = 1500;
+        const int RingMax = 3, RingIntervalMs = 100, RingMaxAgeMs = 1500, BaseMaxAgeMs = 1000;
+        static Burst burst;                                            // the input being typed (under ringGate)
+        static readonly List<InputWaiter> inputWaiters = new List<InputWaiter>(); // under ringGate
+        static int lastTyped;
+        static bool typedEver;
         const int WM_QUIT = 0x12, WM_APP_REHOOK = 0x8001;
         static uint hookThreadId;
         static volatile int lastMouseHookTick, lastKeyHookTick;
@@ -1492,6 +1689,18 @@ namespace ClmRecorder
         static void SetRecording(bool on)
         {
             recording = on;
+            if (!on)
+            {
+                // the page ends its input without a picture; the waiting ones get the picture before
+                // their confirmation
+                List<string> lines;
+                lock (ringGate)
+                {
+                    burst = null;
+                    lines = SettleInputs(true);
+                }
+                foreach (string l in lines) Out.Line(l);
+            }
             InputEvent r = new InputEvent();
             r.Reset = true;
             try { inputs.Add(r); } catch (Exception) { }
@@ -1604,9 +1813,13 @@ namespace ClmRecorder
             int x = e.X, y = e.Y;
             IntPtr root;
             bool own = IsOwnAt(x, y, e.Fg, out root);
-            string frame = "null", uia = "null";
+            string frame = "null", uia = "null", inputWait = "null";
+            InputWaiter iw = null;
             if (down)
             {
+                // a click ends the input being typed (the page does the same)
+                iw = CloseBurst(e.Tick, x, y);
+                if (iw != null) inputWait = iw.Req.ToString();
                 // click count (uiohook "clicks"): same button, within the double-click time and box
                 int dt = unchecked(e.Tick - lastDownTime);
                 int bx = Math.Max(1, Native.GetSystemMetrics(36 /* SM_CXDOUBLECLK */) / 2);
@@ -1624,7 +1837,8 @@ namespace ClmRecorder
                     uia = req.ToString();
                 }
                 Out.Line("{\"ev\":\"down\",\"button\":" + button + ",\"x\":" + x + ",\"y\":" + y + ",\"clicks\":" + clickCount +
-                    ",\"own\":" + Json.Bool(own) + ",\"frame\":" + frame + ",\"uiaReq\":" + uia + "}");
+                    ",\"own\":" + Json.Bool(own) + ",\"frame\":" + frame + ",\"uiaReq\":" + uia + ",\"inputWait\":" + inputWait + "}");
+                if (iw != null) AddInputWaiter(iw);
             }
             else
             {
@@ -1660,6 +1874,7 @@ namespace ClmRecorder
                 if (down && !pressedKeys.Contains(vk))
                 {
                     pressedKeys.Add(vk);
+                    lock (ringGate) burst = null; // the page ends the input without a picture
                     Out.Line("{\"ev\":\"button\",\"id\":\"snap\",\"on\":false,\"key\":true}");
                 }
                 if (!down) pressedKeys.Remove(vk);
@@ -1673,10 +1888,186 @@ namespace ClmRecorder
             string frame = "null";
             bool important = e.Ctrl || e.Alt || e.Win || vk == 0x0D || vk == 0x09 || (vk >= 0x70 && vk <= 0x7B);
             if (!own && important && !IsModifierVk(vk)) frame = FrameBefore(e.X, e.Y, e.Tick);
+            // the input being typed: the same classification as the page (keys.js)
+            InputWaiter iw = null;
+            if (!own)
+            {
+                string kind = Keys.Classify(Keys.FromScan(e.Scan, ext, vk), e.Ctrl, e.Alt, e.Win);
+                if (kind == "typing") NoteTyped(e.Tick, true);
+                else if (kind == "edit") NoteTyped(e.Tick, false);
+                else if (kind == "tab" || kind == "enter" || kind == "shortcut") iw = CloseBurst(e.Tick, e.X, e.Y);
+            }
             Out.Line("{\"ev\":\"key\",\"vk\":" + vk + ",\"scan\":" + e.Scan + ",\"ext\":" + Json.Bool(ext) +
                 ",\"ctrl\":" + Json.Bool(e.Ctrl) + ",\"alt\":" + Json.Bool(e.Alt) + ",\"shift\":" + Json.Bool(e.Shift) +
                 ",\"win\":" + Json.Bool(e.Win) + ",\"own\":" + Json.Bool(own) + ",\"x\":" + e.X + ",\"y\":" + e.Y +
-                ",\"frame\":" + frame + "}");
+                ",\"frame\":" + frame + ",\"inputWait\":" + (iw != null ? iw.Req.ToString() : "null") + "}");
+            if (iw != null) AddInputWaiter(iw);
+        }
+
+        // ---- the picture of an input (InputTiming; docs/spec-preclick-capture.md, "input timing")
+        // A typing key starts the input (or goes on with it); an editing key goes on with it.
+        static void NoteTyped(int tick, bool typing)
+        {
+            bool wake = false;
+            lock (ringGate)
+            {
+                if (!typing && burst == null) return;
+                lastTyped = tick;
+                typedEver = true;
+                if (burst != null) { InputTiming.NoteKey(burst, tick); return; }
+                burst = InputTiming.NewBurst(tick);
+                RingShot b = BaseShot(tick);
+                if (b != null)
+                {
+                    try
+                    {
+                        burst.Base = b.Px != null ? b.Px : InputTiming.Pixels(b.F.Image);
+                        burst.HasBase = true;
+                        burst.BaseW = b.F.Image.Width; burst.BaseH = b.F.Image.Height;
+                        burst.BaseOx = b.F.OriginX; burst.BaseOy = b.F.OriginY;
+                    }
+                    catch (Exception) { burst.HasBase = false; burst.Base = null; }
+                }
+                // pictures taken since the key
+                foreach (RingShot r in ring) Observe(burst, r);
+                wake = true;
+            }
+            if (wake) ringWake.Set(); // take one now
+        }
+
+        // The newest ring picture finished before the first key (not older than 1 s). Under ringGate.
+        static RingShot BaseShot(int t1)
+        {
+            RingShot best = null;
+            foreach (RingShot r in ring)
+            {
+                int a = unchecked(t1 - r.End);
+                if (a < 0 || a > BaseMaxAgeMs) continue;
+                if (best == null || unchecked(r.End - best.End) > 0) best = r;
+            }
+            return best;
+        }
+
+        // Show a ring picture to an input that measures its delay. Under ringGate.
+        static void Observe(Burst b, RingShot r)
+        {
+            Frame f = r.F;
+            if (!InputTiming.NeedsCompare(b, r.Tick, f.OriginX, f.OriginY, f.Image.Width, f.Image.Height)) return;
+            int change = InputTiming.Same;
+            if (unchecked(r.Tick - b.T1) <= InputTiming.LagMaxMs)
+            {
+                try
+                {
+                    if (r.Px == null) r.Px = InputTiming.Pixels(f.Image);
+                    change = InputTiming.FrameChange(b.Base, r.Px, f.Image.Width, f.Image.Height);
+                }
+                catch (Exception) { change = InputTiming.Same; }
+            }
+            InputTiming.NoteFrame(b, r.Tick, f.OriginX, f.OriginY, f.Image.Width, f.Image.Height, change);
+        }
+
+        // Enter, Tab, a shortcut or a click ends the input. When its picture has to wait, the event line
+        // gets "inputWait" and the picture follows in an "inputFrame" line; null when the picture before
+        // the event will do (as before).
+        static InputWaiter CloseBurst(int te, int x, int y)
+        {
+            lock (ringGate)
+            {
+                Burst b = burst;
+                burst = null;
+                if (b == null) return null;
+                int at;
+                if (InputTiming.Plan(b, te, Environment.TickCount, out at) == InputTiming.Pick) return null;
+                InputWaiter w = new InputWaiter();
+                w.Req = Interlocked.Increment(ref reqSeq);
+                w.Te = te; w.X = x; w.Y = y; w.B = b;
+                RingShot s = ShotBefore(x, y, te);
+                if (s != null)
+                {
+                    w.Fallback = CloneShot(s);
+                    w.Fallback.AgeMs = unchecked(te - s.Tick);
+                }
+                return w;
+            }
+        }
+
+        // after the event line is out (the "inputFrame" line must come after it)
+        static void AddInputWaiter(InputWaiter w)
+        {
+            List<string> lines;
+            lock (ringGate)
+            {
+                inputWaiters.Add(w);
+                lines = SettleInputs(false);
+            }
+            foreach (string l in lines) Out.Line(l);
+            ringWake.Set();
+        }
+
+        // The waiting inputs whose picture is decided; their lines. Under ringGate.
+        static List<string> SettleInputs(bool all)
+        {
+            List<string> lines = new List<string>();
+            int now = Environment.TickCount;
+            for (int i = 0; i < inputWaiters.Count; i++)
+            {
+                InputWaiter w = inputWaiters[i];
+                int at;
+                int plan = InputTiming.Plan(w.B, w.Te, now, out at);
+                Frame result = null;
+                bool done = false;
+                if (plan == InputTiming.After && !all)
+                {
+                    RingShot s = ShotFrom(at, w.X, w.Y);
+                    if (s != null)
+                    {
+                        result = CloneShot(s);
+                        result.AgeMs = unchecked(w.Te - s.Tick); // negative: after the confirmation
+                        result.Src = "input";
+                        done = true;
+                    }
+                }
+                if (!done && (all || plan == InputTiming.Pick || InputTiming.Expired(w.Te, now)))
+                {
+                    result = w.Fallback;
+                    w.Fallback = null;
+                    done = true;
+                }
+                if (!done) continue;
+                if (w.Fallback != null) { w.Fallback.Image.Dispose(); w.Fallback = null; }
+                string json = "null";
+                if (result != null)
+                {
+                    result.Id = Interlocked.Increment(ref frameSeq);
+                    worker.Add(result);
+                    json = result.ToJson();
+                }
+                lines.Add("{\"ev\":\"inputFrame\",\"req\":" + w.Req + ",\"frame\":" + json + "}");
+                inputWaiters.RemoveAt(i);
+                i--;
+            }
+            return lines;
+        }
+
+        // The first ring picture started at or after "at" on the monitor that holds (x, y). Under ringGate.
+        static RingShot ShotFrom(int at, int x, int y)
+        {
+            RingShot best = null;
+            foreach (RingShot r in ring)
+            {
+                if (unchecked(r.Tick - at) < 0 || !OnShot(r, x, y)) continue;
+                if (best == null || unchecked(r.Tick - best.Tick) < 0) best = r;
+            }
+            return best;
+        }
+
+        static bool InputDense()
+        {
+            lock (ringGate)
+            {
+                if (inputWaiters.Count > 0) return true;
+                return typedEver && unchecked(Environment.TickCount - lastTyped) < InputTiming.DenseHoldMs;
+            }
         }
 
         // ---- the ring: the screen under the cursor, every 0.1 s while recording
@@ -1705,19 +2096,26 @@ namespace ClmRecorder
                     RingShot s = new RingShot();
                     s.Tick = start;
                     s.F = Imaging.Capture(p.x, p.y, 0);
+                    s.End = Environment.TickCount;
                     lock (ringGate)
                     {
                         ring.Add(s);
                         while (ring.Count > RingMax) { ring[0].F.Image.Dispose(); ring.RemoveAt(0); }
+                        Observe(burst, s);
+                        foreach (InputWaiter w in inputWaiters) if (w.B != burst) Observe(w.B, s);
                     }
                 }
                 catch (Exception ex)
                 {
                     if (!logged) { logged = true; Out.Line("{\"ev\":\"log\",\"msg\":" + Json.Str("ring: " + ex.Message) + "}"); }
                 }
+                List<string> lines;
+                lock (ringGate) lines = SettleInputs(false);
+                foreach (string l in lines) Out.Line(l);
                 int spent = unchecked(Environment.TickCount - start);
-                // a slow screen still leaves the processor some rest
-                ringWake.WaitOne(Math.Max(30, RingIntervalMs - spent));
+                // a slow screen still leaves the processor some rest; while typing, every 0.03 s
+                if (InputDense()) ringWake.WaitOne(Math.Max(InputTiming.DenseMinRestMs, InputTiming.DenseIntervalMs - spent));
+                else ringWake.WaitOne(Math.Max(30, RingIntervalMs - spent));
             }
             ClearRing();
         }
@@ -1740,20 +2138,11 @@ namespace ClmRecorder
             int age = 0;
             lock (ringGate)
             {
-                for (int i = ring.Count - 1; i >= 0; i--)
+                RingShot s = ShotBefore(x, y, tick);
+                if (s != null)
                 {
-                    RingShot s = ring[i];
-                    Frame f = s.F;
-                    int a = unchecked(tick - s.Tick);
-                    if (a < 0 || a > RingMaxAgeMs) continue;
-                    if (x < f.OriginX || y < f.OriginY || x >= f.OriginX + f.Image.Width || y >= f.OriginY + f.Image.Height) continue;
-                    copy = new Frame();
-                    copy.Image = f.Image.Clone(new Rectangle(0, 0, f.Image.Width, f.Image.Height), PixelFormat.Format32bppRgb);
-                    copy.OriginX = f.OriginX;
-                    copy.OriginY = f.OriginY;
-                    copy.Scale = f.Scale;
-                    age = a;
-                    break;
+                    copy = CloneShot(s);
+                    age = unchecked(tick - s.Tick);
                 }
             }
             if (copy == null) return CaptureJson(x, y);
@@ -1761,6 +2150,38 @@ namespace ClmRecorder
             copy.AgeMs = age;
             worker.Add(copy);
             return copy.ToJson();
+        }
+
+        // The newest ring picture started before tick (not older than 1.5 s) on the monitor that holds
+        // (x, y). Under ringGate.
+        static RingShot ShotBefore(int x, int y, int tick)
+        {
+            for (int i = ring.Count - 1; i >= 0; i--)
+            {
+                RingShot s = ring[i];
+                int a = unchecked(tick - s.Tick);
+                if (a < 0 || a > RingMaxAgeMs) continue;
+                if (!OnShot(s, x, y)) continue;
+                return s;
+            }
+            return null;
+        }
+
+        static bool OnShot(RingShot s, int x, int y)
+        {
+            Frame f = s.F;
+            return x >= f.OriginX && y >= f.OriginY && x < f.OriginX + f.Image.Width && y < f.OriginY + f.Image.Height;
+        }
+
+        static Frame CloneShot(RingShot s)
+        {
+            Frame f = s.F;
+            Frame copy = new Frame();
+            copy.Image = f.Image.Clone(new Rectangle(0, 0, f.Image.Width, f.Image.Height), PixelFormat.Format32bppRgb);
+            copy.OriginX = f.OriginX;
+            copy.OriginY = f.OriginY;
+            copy.Scale = f.Scale;
+            return copy;
         }
 
         // Windows may have removed a hook (see above). Input that the hooks did not see means that:
@@ -1785,6 +2206,101 @@ namespace ClmRecorder
             }
             catch (Exception) { }
             return lastRehook;
+        }
+
+        // ---- self test of the picture of an input (InputTiming)
+        static Bitmap TestScreen(int chars, bool caretOn, int caretX)
+        {
+            Bitmap b = new Bitmap(200, 100, PixelFormat.Format32bppRgb);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.White);
+                for (int i = 0; i < chars; i++) g.FillRectangle(Brushes.Black, 10 + 8 * i, 20, 6, 12);
+                if (caretOn) g.FillRectangle(Brushes.Black, caretX, 18, 1, 16);
+            }
+            return b;
+        }
+
+        static void TestShot(int start, Bitmap img)
+        {
+            RingShot rs = new RingShot();
+            rs.Tick = start;
+            rs.End = unchecked(start + 5);
+            rs.F = new Frame();
+            rs.F.Image = img;
+            rs.F.Scale = 1;
+            lock (ringGate)
+            {
+                ring.Add(rs);
+                while (ring.Count > RingMax) { ring[0].F.Image.Dispose(); ring.RemoveAt(0); }
+                Observe(burst, rs);
+                foreach (InputWaiter w in inputWaiters) if (w.B != burst) Observe(w.B, rs);
+            }
+        }
+
+        static List<string> TestSettle(InputWaiter add, bool all)
+        {
+            lock (ringGate)
+            {
+                if (add != null) inputWaiters.Add(add);
+                return SettleInputs(all);
+            }
+        }
+
+        static int SelfTestInput()
+        {
+            int failures = 0;
+            // keys (the whole table is compared with keys.js by test/recorder-claude.test.js)
+            if (Keys.Classify(Keys.FromScan(0x1e, false, 0x41), false, false, false) != "typing") failures++;
+            if (Keys.Classify(Keys.FromScan(0x1c, true, 0x0d), false, false, false) != "enter") failures++;
+            if (Keys.Classify(Keys.FromScan(0x4b, true, 0x25), false, false, false) != "edit") failures++;
+            if (Keys.Classify(Keys.FromScan(0, false, 0x41), true, false, false) != "shortcut") failures++;
+            if (Keys.Classify(Keys.FromScan(0x0f, false, 0x09), false, false, false) != "tab") failures++;
+            // the change of the screen
+            int[] p0 = InputTiming.Pixels(TestScreen(0, false, 10));
+            if (InputTiming.FrameChange(p0, InputTiming.Pixels(TestScreen(0, false, 10)), 200, 100) != InputTiming.Same) failures++;
+            if (InputTiming.FrameChange(p0, InputTiming.Pixels(TestScreen(0, true, 10)), 200, 100) != InputTiming.Caret) failures++;
+            if (InputTiming.FrameChange(p0, InputTiming.Pixels(TestScreen(1, true, 18)), 200, 100) != InputTiming.Change) failures++;
+            // the flow: base, a caret blink, the first character on the screen 60 ms after the key
+            int now = Environment.TickCount;
+            lock (ringGate) { burst = null; inputWaiters.Clear(); }
+            TestShot(unchecked(now - 200), TestScreen(0, false, 10));
+            NoteTyped(unchecked(now - 100), true);
+            Burst b1;
+            lock (ringGate) b1 = burst;
+            if (b1 == null || !b1.HasBase) failures++;
+            TestShot(unchecked(now - 80), TestScreen(0, true, 10));
+            if (b1 != null && b1.Lag >= 0) failures++; // the caret does not count
+            TestShot(unchecked(now - 40), TestScreen(1, true, 18));
+            if (b1 == null || b1.Lag != 60) failures++;
+            NoteTyped(unchecked(now - 20), true);
+            NoteTyped(unchecked(now - 15), false);
+            if (b1 == null || b1.Tk != unchecked(now - 15)) failures++;
+            // Enter 5 ms after the last key: the first picture started at the last key + 60 ms or later
+            InputWaiter w1 = CloseBurst(unchecked(now - 10), 10, 10);
+            if (w1 == null || w1.Fallback == null) { failures++; return failures; }
+            List<string> l1 = TestSettle(w1, false);
+            if (l1.Count != 0) failures++; // nothing started that late yet
+            TestShot(unchecked(now + 30), TestScreen(2, true, 26));
+            if (TestSettle(null, false).Count != 0) failures++; // started 15 ms too early
+            TestShot(unchecked(now + 50), TestScreen(3, true, 34));
+            List<string> l2 = TestSettle(null, false);
+            if (l2.Count != 1 || l2[0].IndexOf("\"req\":" + w1.Req) < 0 || l2[0].IndexOf("\"age\":-60") < 0 ||
+                l2[0].IndexOf("\"src\":\"input\"") < 0) failures++;
+            // Enter long after the last key: the picture before Enter, at once
+            NoteTyped(unchecked(now + 40), true);
+            lock (ringGate) { if (burst != null) burst.Lag = 30; }
+            if (CloseBurst(unchecked(now + 200), 10, 10) != null) failures++;
+            // the screen never changed: waits, then the picture before the confirmation
+            lock (ringGate) { burst = InputTiming.NewBurst(unchecked(now + 40)); burst.HasBase = true; burst.BaseW = 200; burst.BaseH = 100; }
+            InputWaiter w2 = CloseBurst(unchecked(now + 60), 10, 10);
+            if (w2 == null) { failures++; return failures; }
+            if (TestSettle(w2, false).Count != 0) failures++;
+            List<string> l3 = TestSettle(null, true); // recording paused
+            if (l3.Count != 1 || l3[0].IndexOf("\"req\":" + w2.Req) < 0 || l3[0].IndexOf("\"src\"") >= 0) failures++;
+            lock (ringGate) { burst = null; inputWaiters.Clear(); }
+            ClearRing();
+            return failures;
         }
 
         // ---- self test (development machine, Mono): drawing, cutting and saving without Win32.
@@ -1854,6 +2370,7 @@ namespace ClmRecorder
             if (j2.IndexOf("\"age\":50") < 0 || j2.IndexOf("\"ox\":800") < 0) failures++;
             if (j1 == j2 || j1.Substring(0, 10) == j2.Substring(0, 10)) failures++; // each input gets a frame of its own
             ClearRing();
+            failures += SelfTestInput();
             Console.WriteLine(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED " + failures);
             return failures;
         }

@@ -98,8 +98,14 @@ function fakeHost(desktop) {
   };
   h.key = (scan, o = {}) => h.emit({
     ev: 'key', vk: o.vk || 0, scan, ext: !!o.ext, ctrl: !!o.ctrl, alt: !!o.alt, shift: !!o.shift, win: false,
-    own: !!o.own, x: 500, y: 400, frame: o.frame ? h.frame() : null,
+    own: !!o.own, x: 500, y: 400, frame: o.frame ? h.frame(500, 400) : null, inputWait: o.inputWait == null ? null : o.inputWait,
   });
+  // 入力の画像（C# が確定の後に送る 1 枚。src: 'input'、age は確定より後なので負）
+  h.inputFrame = (req, o = {}) => {
+    const fr = o.none ? null : { ...h.frame(), age: o.age != null ? o.age : -60, ...(o.preclick ? { age: 30 } : { src: 'input' }) };
+    h.emit({ ev: 'inputFrame', req, frame: fr });
+    return fr;
+  };
   return h;
 }
 
@@ -245,6 +251,75 @@ test('録画ガジェットを開き、クリック・ダブルクリック・�
   assert.ok(/^[\x00-\x7e]*$/.test(asciiJson(save)));
 });
 
+test('入力の画像の時機: C# が後から送る 1 枚（inputWait → inputFrame）を入力の画像にする', async () => {
+  const { desktop, host, clock, api, done } = setup();
+  await api.startRecording('入力');
+  host.ready();
+  host.emit({ ev: 'button', id: 'toggle' });
+  await settle(api);
+  host.uiaFocus = { ok: true, name: '件名', controlTypeName: 'Edit', rect: [100, 100, 300, 24], windowTitle: 'メモ帳', appName: 'notepad.exe' };
+
+  // 1) Enter で確定。C# が待ち、後から最後の字が写った 1 枚を送る
+  host.key(0x1e);
+  host.key(0x30);
+  host.key(0x1c, { frame: true, inputWait: 2000001 });
+  const given1 = host.nextFrame - 1;
+  await tick();
+  const later1 = host.inputFrame(2000001, { age: -60 });
+  await settle(api);
+  clock.advance(1000);
+  // 2) Tab で確定。後から届いた知らせに画像が無い（待ちきれなかった・録画を止めた）：確定の前の 1 枚
+  host.key(0x1e);
+  host.key(0x0f, { frame: true, inputWait: 2000002 });
+  const given2 = host.nextFrame - 1;
+  host.inputFrame(2000002, { none: true });
+  await settle(api);
+  clock.advance(1000);
+  // 3) クリックで確定。C# が待たない時（inputWait なし）は今までどおりクリックの前の 1 枚
+  host.key(0x1e);
+  host.click(300, 200);
+  await settle(api);
+  clock.advance(1000);
+  // 4) 待っていない番号の 1 枚は捨てる
+  const stray = host.inputFrame(2000999);
+  await settle(api);
+
+  host.emit({ ev: 'button', id: 'finish' });
+  await settle(api);
+  const sc = readSidecars(desktop.real(done[0].dir));
+  assert.deepEqual(sc.map((x) => x.kind), ['input', 'input', 'input', 'click']);
+  assert.deepEqual(sc[0].capture, { source: 'input', ageMs: -60 });
+  assert.deepEqual(sc[0].keys, { type: 'input', enter: true });
+  assert.ok(host.sent.some((c) => c.cmd === 'save' && c.frame === later1.id), '後から届いた 1 枚を保存する');
+  assert.ok(!host.sent.some((c) => c.cmd === 'save' && c.frame === given1), '確定の前の 1 枚は保存しない');
+  assert.deepEqual(sc[1].capture, { source: 'preclick', ageMs: 40 });
+  assert.ok(host.sent.some((c) => c.cmd === 'save' && c.frame === given2));
+  assert.equal(sc[2].capture.source, 'preclick');
+  assert.ok(host.dropped.has(stray.id));
+  for (const id of host.frames) assert.ok(host.dropped.has(id), `frame ${id} が捨てられていない`);
+});
+
+test('入力の画像の時機: 後から送る 1 枚が届かない時は、1.5 秒で確定の前の 1 枚を使う', async () => {
+  const { desktop, host, api, done } = setup();
+  await api.startRecording('入力');
+  host.ready();
+  host.emit({ ev: 'button', id: 'toggle' });
+  await settle(api);
+  host.uiaFocus = { ok: true, name: '件名', controlTypeName: 'Edit', rect: [100, 100, 300, 24], windowTitle: 'メモ帳', appName: 'notepad.exe' };
+  host.key(0x1e);
+  host.key(0x1c, { frame: true, inputWait: 2000005 });
+  await new Promise((r) => setTimeout(r, 1700));
+  await settle(api);
+  const late = host.inputFrame(2000005); // 待ちきった後に届いた 1 枚は捨てる
+  await settle(api);
+  host.emit({ ev: 'button', id: 'finish' });
+  await settle(api);
+  const sc = readSidecars(desktop.real(done[0].dir));
+  assert.equal(sc.length, 1);
+  assert.deepEqual(sc[0].capture, { source: 'preclick', ageMs: 40 });
+  assert.ok(host.dropped.has(late.id));
+});
+
 test('取り込みの画面: 一覧・読み込み・画像・取り込み済み・フォルダを開く', async () => {
   const { desktop, host, api, done } = setup();
   await api.startRecording('手順');
@@ -382,16 +457,69 @@ test('起動部: Recorder.cs をコンパイルして動かし、失敗は fatal
   assert.equal(parse.stdout.trim(), '0', parse.stdout + parse.stderr);
 });
 
-test('Recorder.cs: C# 5 の文法で通り、赤枠の描き込み・拡大の切り出し・PNG の保存ができる（Mono がある時だけ）', (t) => {
+// Recorder.cs を Mono でコンパイルする（mcs がない時は null）。1 回だけ作って使い回す。
+let selftestExe;
+function compileSelfTest() {
+  if (selftestExe !== undefined) return selftestExe;
   const mcs = spawnSync('mcs', ['--version'], { encoding: 'utf8' });
-  if (mcs.error) { t.skip('mcs がない'); return; }
+  if (mcs.error) { selftestExe = null; return null; }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-cs-'));
   const fx = path.join(ROOT, 'test', 'fixtures', 'recorder');
   execFileSync('mcs', ['-langversion:5', '-target:library', '-out:' + path.join(work, 'UIAutomationClient.dll'), '-r:WindowsBase', path.join(fx, 'UiaStub.cs')]);
   execFileSync('mcs', ['-langversion:5', '-warnaserror+', '-nowarn:618', '-out:' + path.join(work, 'selftest.exe'),
     '-r:System.Windows.Forms', '-r:System.Drawing', '-r:System.Web.Extensions', '-r:WindowsBase', '-r:' + path.join(work, 'UIAutomationClient.dll'),
     path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs'), path.join(fx, 'SelfTestMain.cs')]);
-  const out = execFileSync('mono', [path.join(work, 'selftest.exe'), path.join(work, 'out')], { encoding: 'utf8', timeout: 60000 });
+  selftestExe = path.join(work, 'selftest.exe');
+  return selftestExe;
+}
+
+test('Recorder.cs: 入力の画像の時機の判定（キーの分類・選び方の表）が、ページ（keys.js）・デスクトップ版（preclick-frames.js）と同じ（Mono がある時だけ）', (t) => {
+  const exe = compileSelfTest();
+  if (!exe) { t.skip('mcs がない'); return; }
+  const { classifyKeydown, keycodeFromScan } = require('../keys');
+  const { planInputShot, newInputBurst } = require('../preclick-frames');
+  // キーの分類：すべてのスキャンコード（拡張・修飾キーの有無）と、スキャンコードが 0 の時の仮想キー
+  const lines = execFileSync('mono', [exe, 'keys'], { encoding: 'utf8', timeout: 60000 }).trim().split('\n');
+  assert.ok(lines.length > 1000);
+  for (const line of lines) {
+    const [scan, ext, vk, m, kind] = line.trim().split(' ');
+    const ke = { keycode: keycodeFromScan(Number(scan), ext === '1', Number(vk)), ctrlKey: m === '1', altKey: m === '2', metaKey: m === '3', shiftKey: false };
+    assert.equal(kind, classifyKeydown(ke).type, line);
+  }
+  // 選び方の表：乱数の場面 2000 件（ティックが一周をまたぐ場面を含む）
+  let seed = 12345;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const cases = [];
+  for (let i = 0; i < 2000; i++) {
+    const t1 = (i % 4 === 0 ? 0xffffff00 + rnd(200) : rnd(100000)) >>> 0;
+    const tk = (t1 + rnd(800)) >>> 0;
+    const te = (tk + rnd(400)) >>> 0;
+    const now = (te + rnd(700)) >>> 0;
+    const hasBase = rnd(5) !== 0;
+    const lag = rnd(3) === 0 ? -1 : rnd(500);
+    const gaveUp = rnd(10) === 0;
+    cases.push({ t1, tk, hasBase, lag, gaveUp, te, now });
+  }
+  const input = cases.map((c) => [c.t1, c.tk, c.hasBase ? 1 : 0, c.lag, c.gaveUp ? 1 : 0, c.te, c.now].join(' ')).join('\n') + '\n';
+  const out = execFileSync('mono', [exe, 'plan'], { input, encoding: 'utf8', timeout: 60000 }).trim().split('\n');
+  assert.equal(out.length, cases.length);
+  const KIND = { pick: '0', wait: '1', after: '2' };
+  cases.forEach((c, i) => {
+    const b = newInputBurst(c.t1, c.hasBase ? { start: 0, end: 0, rect: { x: 0, y: 0, w: 1, h: 1 } } : null);
+    b.tk = c.tk;
+    b.lag = c.lag < 0 ? null : c.lag;
+    b.gaveUp = c.gaveUp;
+    const p = planInputShot(b, c.te, c.now);
+    const [kind, at] = out[i].split(' ');
+    assert.equal(kind, KIND[p.kind], JSON.stringify(c));
+    if (p.kind === 'after') assert.equal(Number(at), p.at, JSON.stringify(c));
+  });
+});
+
+test('Recorder.cs: C# 5 の文法で通り、赤枠の描き込み・拡大の切り出し・PNG の保存ができる（Mono がある時だけ）', (t) => {
+  const exe = compileSelfTest();
+  if (!exe) { t.skip('mcs がない'); return; }
+  const out = execFileSync('mono', [exe, path.join(path.dirname(exe), 'out')], { encoding: 'utf8', timeout: 60000 });
   assert.match(out, /SELFTEST OK/);
   // C# のソースは ASCII だけ（PowerShell が読む文字コードに左右されないため）
   assert.ok(/^[\x00-\x7e]*$/.test(fs.readFileSync(path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs'), 'utf8')));
