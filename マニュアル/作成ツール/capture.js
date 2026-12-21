@@ -560,9 +560,10 @@ CH.m02 = async () => {
     anno: [
       { box: { sel: '.card .badge', i: 0 }, n: 1, at: 'r', pad: 2 },
       { box: { sel: '.card .progress', i: 0 }, n: 2, at: 'r', pad: 3 },
-      { box: { sel: '.card [data-action="duplicate"]', i: 0 }, n: 3, at: 'b', pad: 2 },
-      { box: { sel: '.card [data-action="rename"]', i: 0 }, n: 4, at: 'b', pad: 2 },
-      { box: { sel: '.card [data-action="delete"]', i: 0 }, n: 5, at: 'b', pad: 2 },
+      { box: { sel: '.card .card-dates', i: 0 }, n: 3, at: 'r', pad: 2 },
+      { box: { sel: '.card [data-action="duplicate"]', i: 0 }, n: 4, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="rename"]', i: 0 }, n: 5, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="delete"]', i: 0 }, n: 6, at: 'b', pad: 2 },
     ] });
   await openList('交通費を精算する手順');
   await shot('m02_editor', {
@@ -1134,7 +1135,15 @@ CH.m11 = async () => {
       { box: '.cp-notice', n: 1, pad: 2, at: 'r' },
       { box: '.cp-changes', n: 2, pad: 2, at: 'r' },
       { box: { sel: '.cp-result-actions .btn', text: '元に戻す' }, n: 3, pad: 2, at: 'r' },
-      { box: '.cp-revise', n: 4, pad: 2, at: 'r' },
+    ],
+  });
+  // 結果を表示した後の指示内容の欄（空にして、修正指示に使う。v1.1.1）
+  await scrollTo('#cp-instr-row');
+  await shot('m11_claude_revise', {
+    clip: '#cp-instr-row', pad: 8,
+    anno: [
+      { box: '#cp-instr', n: 1, pad: 2, at: 'r' },
+      { box: '.cp-revise-row', n: 2, pad: 2, at: 'r' },
     ],
   });
 
