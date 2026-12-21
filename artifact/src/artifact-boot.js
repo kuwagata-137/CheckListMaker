@@ -7,7 +7,8 @@
 //                         パソコンのフォルダ（desktop.fs）に、それ以外では Artifact のデータベースに保存する
 //   window.docxAPI・xlsxAPI・csvAPI・fileAPI.saveHtml … 出力を downloads で保存する（7 章）
 //   window.__clmArtifactDownload(filename, data) … JSON・HTML の保存（index.html の exportStateToFile・downloadHtml）
-//   window.__clmArtifactPrint() … インストールしたアプリの印刷（使えない時は false）
+//   window.__clmArtifactPrint(title) … インストールしたアプリの印刷（使えない時は false）
+//   window.printAPI.savePdf … ［PDFに保存］（7.1。パソコンのファイルを使う画面だけに置く。artifact-pdf.js）
 // 本体（index.html）はこれらを見て、デスクトップ版と同じ処理で動く。
 (function () {
   'use strict';
@@ -438,12 +439,15 @@
     try {
       const { dir, sep } = await desktopDataDir(desktop);
       recorderPlan = { desktop, dir, sep };
+      filesDesktop = desktop;
       return makeFileStorage(desktop.fs, dir, sep);
     } catch (e) {
       notice = { kind: 'error', detail: errText(e), desktop };
       return dbStorage;
     }
   }
+
+  let filesDesktop = null; // パソコンのファイルを使う許可がある時の desktop（PDF に保存で Edge を動かす。7.1）
 
   // ---- キャプチャ撮影（11 章）: パソコンのフォルダに保存する Windows の画面だけ ----------------
   // window.recorderAPI（デスクトップ版の preload と同じ形）を作る。index.html はこれがある時だけ［キャプチャ撮影］を押せる。
@@ -483,6 +487,7 @@
         const r = await backend.load();
         if (r.ok) {
           await setupRecorder();
+          setupPdf();
           return r;
         }
         notice = { kind: 'error', detail: r.error };
@@ -670,12 +675,35 @@
   window.csvAPI = { available: true, save: ({ title, text }) => download(fileName(title, 'csv'), text) };
   window.fileAPI = { available: true, saveHtml: ({ title, html }) => download(fileName(title, 'html'), html) };
 
+  // ---- PDF に保存（7.1）: パソコンのファイルを使う画面だけ ------------------------------
+  // window.printAPI がある時だけ、本体は印刷プレビューと［ファイルで出力］に［PDFに保存］を置く
+  const PDF_NEEDS_APP = 'PDF に保存は、Claude のデスクトップアプリでこの画面をアプリとしてインストールし、パソコンのファイルを使う許可をした時に使えます。';
+  function setupPdf() {
+    if (!window.CLMArtifactPdf || !filesDesktop) return;
+    const saver = window.CLMArtifactPdf.create({
+      getDesktop: () => filesDesktop,
+      needsApp: PDF_NEEDS_APP,
+      download,
+      fileName,
+      loadLib: loadExportLib,
+      doc: document,
+    });
+    window.printAPI = { savePdf: (opts) => saver.savePdf(opts) };
+  }
+
   // ---- 印刷（7 章）: インストールしたアプリだけ ------------------------------------
-  window.__clmArtifactPrint = async () => {
+  // 印刷の窓で PDF のプリンターを選んだ時に、手順書の名称がファイル名に入るよう、印刷の間だけ題を手順書の名称にする
+  window.__clmArtifactPrint = async (title) => {
     const desktop = await use('desktop');
     const w = desktop && desktop.window;
     if (!w || typeof w.print !== 'function') return false;
-    await w.print();
+    const before = document.title;
+    if (title) document.title = String(title);
+    try {
+      await w.print();
+    } finally {
+      document.title = before;
+    }
     return true;
   };
 })();

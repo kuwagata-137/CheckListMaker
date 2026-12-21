@@ -7310,7 +7310,7 @@
         let printed = false;
         try {
           await waitForPrintImages(document.getElementById('print-root'));
-          printed = window.__clmArtifactPrint ? await window.__clmArtifactPrint() : false;
+          printed = window.__clmArtifactPrint ? await window.__clmArtifactPrint(sanitizeFilename(checklist.title || 'checklist')) : false;
         } catch (_) { printed = false; } finally { cleanup(); }
         if (!printed) appAlert('この画面では印刷できません。Claude のデスクトップアプリで、この Artifact をアプリとしてインストールすると印刷できます。Word・Excel に出力して印刷することもできます。');
         return;
@@ -7370,8 +7370,9 @@
             <span class="pp-unit">列</span>
           </span>
           <span class="pp-spacer"></span>
+          ${window.printAPI && IS_ARTIFACT ? '<button type="button" class="btn" data-pp-pdf>📄 PDFに保存</button>' : ''}
           <button type="button" class="btn primary" data-pp-print>🖨 印刷</button>
-          ${window.printAPI ? '<button type="button" class="btn" data-pp-pdf>📄 PDFに保存</button>' : ''}
+          ${window.printAPI && !IS_ARTIFACT ? '<button type="button" class="btn" data-pp-pdf>📄 PDFに保存</button>' : ''}
           <button type="button" class="btn" data-close>閉じる</button>
         </div>
         <div class="print-preview-bar pp-out">
