@@ -4,7 +4,7 @@
 //   npm run artifact
 //
 // デスクトップ版の index.html をそのまま使い、次を加える:
-//   - <title> を「CheckListMaker（Claude 版）」にし、直後に <meta name="claude:search"> と、
+//   - <title> を「CheckListMaker（Claude 版）v1.1.0」（版は package.json の version）にし、直後に <meta name="claude:search"> と、
 //     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
 //   - checklist-ops.js より前に recorder.js（キャプチャ撮影）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
 //   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
@@ -17,7 +17,10 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'artifact', 'src');
 const OUT = path.join(ROOT, 'artifact', 'dist');
-const TITLE = 'CheckListMaker（Claude 版）';
+// 題（claude.ai の一覧・タブ・インストールしたアプリの名前）。版は package.json から入れる。
+// Artifact を更新する時は、この題も渡す（版を上げた時に、Artifact の題が古い版のまま残らないように）
+const VERSION = require(path.join(ROOT, 'package.json')).version;
+const TITLE = `CheckListMaker（Claude 版）v${VERSION}`;
 const SEARCH = '手順書・チェックリストを作成・編集するアプリ。議事メモなどの資料を Claude に渡して、手順の説明文に反映できる。Word・Excel・html・JSON に出力できる。';
 // アプリとしてインストールした画面で、パソコンのファイル（デスクトップ版と同じデータのフォルダ）を読み書きする許可（6.1）
 const MANIFEST = '<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>';
@@ -110,7 +113,7 @@ async function main() {
       if (e.isDirectory()) walk(p); else files.push([path.relative(OUT, p).split(path.sep).join('/'), fs.statSync(p).size]);
     }
   })(OUT);
-  console.log(`artifact/dist に ${files.length} 件のファイルを作成しました。`);
+  console.log(`artifact/dist に ${files.length} 件のファイルを作成しました。題: ${TITLE}`);
   for (const [f, size] of files) console.log(`  ${f}  ${(size / 1024).toFixed(1)} KB`);
 }
 

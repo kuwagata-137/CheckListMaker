@@ -633,7 +633,7 @@ module.exports = ({ APP_VERSION, LAST_UPDATED }) => {
     BL('Claude が出力したファイルは、指定がなければ「ドキュメント」の CheckListMaker出力 フォルダに保存されます。'),
     N('CheckListMaker を閉じている間は、Claude から手順書を読み書きできません。Claude が「CheckListMaker を起動してください」と答えた時は、アプリを起動してから、もう一度頼んでください。'),
     H(2, '11.7 Claude 版で使う（Claudeに指示する）'),
-    P(['CheckListMaker には、claude.ai の中で開いて使う Claude 版もあります。Claude 版では、メニューバーの右端に ', I('claude'), ' ', B('Claudeに指示する'), '（Ctrl+Shift+K）があり、指示と資料を送って、Claude に手順書を編集させられます。']),
+    P(['CheckListMaker には、claude.ai の中で開いて使う Claude 版もあります。名前は「CheckListMaker（Claude 版）' + APP_VERSION + '」で、デスクトップ版と同じ版を付けています。Claude 版では、メニューバーの右端に ', I('claude'), ' ', B('Claudeに指示する'), '（Ctrl+Shift+K）があり、指示と資料を送って、Claude に手順書を編集させられます。']),
     P(['Claude のデスクトップアプリで Claude 版を開き、メニューの「アプリとしてインストール」を選ぶと、Claude 版をアプリとして使えます。アプリとして使う時は、デスクトップ版と同じフォルダ（11.1）に保存するため、デスクトップ版の手順書と画像をそのまま使えます。初めて開く時と、Claude 版が新しくなった時は、次の窓が表示されます。', B('許可する'), ' を押し、Claude の確認の窓で許可してください。']),
     FIG('m11_claude_access', 'パソコンのファイルを使う許可を求める窓'),
     P(['ブラウザや Claude の画面の中で開いた時と、許可しなかった時は、claude.ai のあなた専用の保存先に保存します（ほかの人には見えません）。この時はデスクトップ版とは別のデータになり、画面の上にその通知と、', B('アプリとしてインストール'), ' や ', B('許可する'), ' のボタンを表示します。']),

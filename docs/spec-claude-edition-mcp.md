@@ -377,7 +377,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | `artifact/src/claude-job.js` | ［Claudeに指示する］の依頼を、1 回で送れない時に分けて送る処理（12 章）と、重複の整理（12.7） |
 | `artifact/src/dxtm/*` | DX-TaskManager から転記した添付資料・Claude の呼び出し・修正指示の部品（12.8 の 3 つを除き、変更しない） |
 | `artifact/src/lib/*` | Word・Excel の出力の部品を、esbuild でブラウザ用にまとめる入口 |
-| `tools/build-artifact.js` | `artifact/dist/` を作る（`npm run artifact`） |
+| `tools/build-artifact.js` | `artifact/dist/` を作る（`npm run artifact`）。題（claude.ai の一覧・タブ・インストールしたアプリの名前）を「CheckListMaker（Claude 版）v1.1.0」のように、`package.json` の `version` を付けた名前にする（ユーザー指示 2026-12-21）。Artifact を更新する時は、この題も渡す |
 | `storage.js`・`preload.js` | デスクトップ版の保存。同時に開いた時の保存（6.3）を加えた |
 | `artifact/src/recorder/Recorder.cs` | Claude 版のキャプチャ撮影の、Windows 側のプログラム（11 章） |
 | `artifact/src/recorder/recorder-page.js`・`recorder-entry.js` | Claude 版のキャプチャ撮影の、ページ側の処理。`npm run artifact` で `artifact/dist/recorder.js` にまとめる |

@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { TextEncoder } = require('util');
 const { ROOT, bootApp, waitFor } = require('./harness');
-const { buildHtml, DXTM } = require('../tools/build-artifact');
+const { buildHtml, DXTM, TITLE } = require('../tools/build-artifact');
 
 const SRC = path.join(ROOT, 'artifact', 'src');
 const read = (p) => fs.readFileSync(p, 'utf8');
@@ -98,7 +98,11 @@ function bootArtifact(fake) {
 
 test('build-artifact: 題・検索用の説明・部品の読み込み順', () => {
   const html = buildHtml();
-  assert.match(html, /<title>CheckListMaker（Claude 版）<\/title>\s*<meta name="claude:search" content="[^"]+" \/>/);
+  // 題には、package.json の版を付ける
+  const version = require('../package.json').version;
+  assert.equal(TITLE, `CheckListMaker（Claude 版）v${version}`);
+  assert.ok(html.includes(`<title>${TITLE}</title>`));
+  assert.match(html, /<title>CheckListMaker（Claude 版）v\d+\.\d+\.\d+<\/title>\s*<meta name="claude:search" content="[^"]+" \/>/);
   // パソコンのファイルを使う許可の宣言（6.1）
   const m = /<script type="application\/json" id="claude-artifacts-manifest">([^<]+)<\/script>/.exec(html);
   assert.ok(m, '許可の宣言');
