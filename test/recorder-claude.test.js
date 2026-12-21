@@ -134,6 +134,14 @@ async function settle(api) {
     await api.__idle();
   }
 }
+// 終了・閉じる時の知らせ（onDone）は、セッションのファイルを書き終えてから届く。この書き込みは
+// __idle の待ちに入らないため、決まった時間だけ待つと、遅いマシン（CI）では知らせが届く前に確かめてしまう。
+// 知らせが n 件届くまで待つ（届かない時は 5 秒で打ち切り、続く assert で失敗させる）。
+async function settleDone(api, done, n = 1) {
+  await settle(api);
+  const end = Date.now() + 5000;
+  while (done.length < n && Date.now() < end) await tick();
+}
 function readSidecars(dir) {
   return fs.readdirSync(dir).filter((n) => /^\d{3}\.json$/.test(n)).sort().map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')));
 }
@@ -201,7 +209,7 @@ test('録画ガジェットを開き、クリック・ダブルクリック・�
 
   // 取り込みへ進む
   host.emit({ ev: 'button', id: 'finish' });
-  await settle(api);
+  await settleDone(api, done);
   assert.equal(done.length, 1);
   assert.equal(done[0].import, true);
   assert.equal(done[0].shots, 7);
@@ -285,7 +293,7 @@ test('入力の画像の時機: C# が後から送る 1 枚（inputWait → inpu
   await settle(api);
 
   host.emit({ ev: 'button', id: 'finish' });
-  await settle(api);
+  await settleDone(api, done);
   const sc = readSidecars(desktop.real(done[0].dir));
   assert.deepEqual(sc.map((x) => x.kind), ['input', 'input', 'input', 'click']);
   assert.deepEqual(sc[0].capture, { source: 'input', ageMs: -60 });
@@ -313,7 +321,7 @@ test('入力の画像の時機: 後から送る 1 枚が届かない時は、1.5
   const late = host.inputFrame(2000005); // 待ちきった後に届いた 1 枚は捨てる
   await settle(api);
   host.emit({ ev: 'button', id: 'finish' });
-  await settle(api);
+  await settleDone(api, done);
   const sc = readSidecars(desktop.real(done[0].dir));
   assert.equal(sc.length, 1);
   assert.deepEqual(sc[0].capture, { source: 'preclick', ageMs: 40 });
@@ -329,7 +337,7 @@ test('取り込みの画面: 一覧・読み込み・画像・取り込み済み
   host.click(10, 10);
   await settle(api);
   host.emit({ ev: 'button', id: 'finish' });
-  await settle(api);
+  await settleDone(api, done);
   const dir = done[0].dir;
   const list = await api.listSessions();
   assert.equal(list.length, 1);
@@ -362,7 +370,7 @@ test('✕ の確認: 撮った画像がある時は窓で聞き、「取り込�
   assert.equal(done.length, 0);
   host.emit({ ev: 'button', id: 'close' });
   host.emit({ ev: 'confirm', answer: 1 });
-  await settle(api);
+  await settleDone(api, done);
   assert.equal(done.length, 1);
   assert.equal(done[0].import, false);
   assert.equal(done[0].shots, 1);
@@ -375,7 +383,7 @@ test('何も撮らずに閉じた時は、空のセッションフォルダを�
   host.emit({ ev: 'button', id: 'toggle' });
   await settle(api);
   host.emit({ ev: 'button', id: 'close' });
-  await settle(api);
+  await settleDone(api, done);
   assert.deepEqual(done, [{ dir: null, shots: 0, import: false }]);
   assert.deepEqual(fs.readdirSync(desktop.real(WIN_HOME + '\\Pictures\\CheckListMaker')), []);
 });
@@ -435,7 +443,7 @@ test('録画中にプログラムが終わった時は、セッションを確�
   host.click(10, 10);
   await settle(api);
   host.ctx.onExit(1, null);
-  await settle(api);
+  await settleDone(api, done);
   assert.equal(done.length, 1);
   assert.equal(done[0].import, false);
   assert.equal(done[0].shots, 1);
