@@ -163,7 +163,9 @@
     margin-bottom: 18px;
   }
   .home-head h1 { margin: 0; font-size: 1.6rem; }
-  .home-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .home-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .home-sort { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; color: var(--muted); }
+  .home-sort select { font: inherit; color: var(--text); padding: 6px 8px; border: 1px solid var(--border-strong, var(--border)); border-radius: 8px; background: var(--surface); }
 
   .cards {
     display: grid;
@@ -3119,16 +3121,51 @@
     }
     const modeLabel = (type) => (type === MODES.TEMPLATE ? 'テンプレート' : 'ToDo');
 
+    // ---- 一覧の並び順（v1.1.1。docs/spec-home-card-dates.md） ----
+    // 日付がない古いデータは、新しい順・古い順のどちらでも最後に置く。値が同じ時は、保存している順序を保つ
+    const HOME_SORTS = [
+      { key: 'created-desc', label: '作成日（新しい順）', field: 'createdAt', dir: -1 },
+      { key: 'created-asc', label: '作成日（古い順）', field: 'createdAt', dir: 1 },
+      { key: 'updated-desc', label: '最終更新日（新しい順）', field: 'updatedAt', dir: -1 },
+      { key: 'updated-asc', label: '最終更新日（古い順）', field: 'updatedAt', dir: 1 },
+      { key: 'title-asc', label: '名前（昇順）', field: 'title', dir: 1 },
+      { key: 'title-desc', label: '名前（降順）', field: 'title', dir: -1 },
+    ];
+    function homeSortKey(settings) {
+      const k = settings && settings.homeSort;
+      return HOME_SORTS.some((o) => o.key === k) ? k : 'created-desc';
+    }
+    function sortHomeChecklists(list, key) {
+      const o = HOME_SORTS.find((x) => x.key === key) || HOME_SORTS[0];
+      const rows = list.map((c, i) => ({ c, i }));
+      if (o.field === 'title') {
+        rows.sort((x, y) => o.dir * String(x.c.title || '').localeCompare(String(y.c.title || ''), 'ja', { numeric: true }) || x.i - y.i);
+      } else {
+        const t = (c) => (Number(c[o.field]) > 0 ? Number(c[o.field]) : null);
+        rows.sort((x, y) => {
+          const a = t(x.c), b = t(y.c);
+          if (a == null || b == null) return (a == null) - (b == null) || x.i - y.i;
+          return o.dir * (a - b) || x.i - y.i;
+        });
+      }
+      return rows.map((x) => x.c);
+    }
     function renderHome(state) {
       const { checklists } = state;
+      // 並び順は［並び順］で選ぶ（既定は作成日の新しい順。v1.1.1）。表示の並びだけで、保存している順序は変えない
+      const sortKey = homeSortKey(state.settings);
       const cards = checklists.length
-        ? checklists.map((c) => renderCard(c)).join('')
+        ? sortHomeChecklists(checklists, sortKey).map((c) => renderCard(c)).join('')
         : `<p class="empty">まだチェックリストがありません。「新規作成」から始めましょう。</p>`;
       return `
         <section class="home">
           <div class="home-head">
             <h1>チェックリスト</h1>
             <div class="home-actions">
+              <label class="home-sort"><span>並び順</span>
+                <select data-home-sort aria-label="一覧の並び順">${HOME_SORTS.map((o) =>
+                  `<option value="${o.key}"${o.key === sortKey ? ' selected' : ''}>${o.label}</option>`).join('')}</select>
+              </label>
               <button class="btn primary" data-action="new">＋ 新規作成</button>
               <button class="btn" data-action="import">インポート</button>
               <button class="btn" data-action="export">エクスポート</button>
@@ -11358,6 +11395,12 @@
 
     document.addEventListener('change', (e) => {
       const el = e.target;
+      // 一覧の並び順（v1.1.1）。設定に保存し、元に戻すの履歴には積まない
+      if (el.matches && el.matches('[data-home-sort]')) {
+        const v = el.value;
+        store.commit((s) => { s.settings = s.settings || {}; s.settings.homeSort = v; }, { history: false });
+        return;
+      }
       const c = currentChecklist();
       if (el.matches('[data-action="toggle"]') && c) {
         store.commit((s) =>
