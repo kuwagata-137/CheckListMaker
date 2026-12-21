@@ -280,6 +280,25 @@
       const px = await app().aiBridge.pixels(imageId); // 1 枚の読み込みは 10 秒で打ち切る（index.html の loadImageEl）
       return px && px.data ? px : null;
     }
+    // 違う所を切り出した画像（12.7.2）を、Claude に送れる形式のファイルにする。PNG を送れない時と大きすぎる時は JPEG。送れない時は null
+    async function encodeSheet(img) {
+      if (!imageLimits) return null;
+      try {
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+        ctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+        const toBlob = (type, q) => new Promise((done) => c.toBlob((b) => done(b), type, q));
+        for (const [type, q] of [['image/png'], ['image/jpeg', 0.9]]) {
+          if (!imageLimits.mediaTypes.includes(type)) continue;
+          const b = await toBlob(type, q);
+          if (b && b.type === type && (!imageLimits.maxInputBytes || b.size <= imageLimits.maxInputBytes)) return b;
+        }
+      } catch (_) { /* canvas を使えない画面では、画像を作らない（その組は残す） */ }
+      return null;
+    }
     async function askText(prompt, images, opts) {
       const call = { modelTier: (opts && opts.modelTier) || 'complex', cache: false };
       if (st.ctrl) call.signal = st.ctrl.signal;
@@ -324,6 +343,8 @@
           dedupe: useDedupe,
           dedupeOnly: !!dedupeOnly,
           loadPixels,
+          encodeSheet,
+          sheetMax: imageLimits ? imageLimits.maxCount : 0,
           signal: st.ctrl.signal,
           today: A.todayIso(),
           attachments,

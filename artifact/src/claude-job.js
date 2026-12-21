@@ -200,9 +200,11 @@
   const aborted = (signal) => !!(signal && signal.aborted);
 
   // ---- 重複の整理（12.7）: 決まった手順で行う ----
-  // 画像: 手順書の中で続いて並ぶ 2 枚を、原寸の画素で比べる（Claude には聞かない）。
-  //   違う所がない、または違う所がクリックした位置の印（録画で描いた赤い枠・赤い輪）の線の上だけなら重複とし、
-  //   前の画像を残して後ろの画像を削除する。それ以外の違いが 1 画素でもあれば残す（12.7.2）。
+  // 画像: 同じフェーズの中で続いて並ぶ 2 枚を、原寸の画素で比べる（12.7.2）。
+  //   違う所がない、または違う所がクリックした位置の印（録画で描いた赤い枠・赤い輪）の線の上だけなら「同じ」。
+  //   違う所が小さい組は、違う所を切り出して Claude に見せ、見た目の状態だけの違い（state）か、
+  //   入力した値だけの違い（input）か、それ以外（change）かを答えさせる。
+  //   同じ・state・input でつながった画像の並びは、最後の 1 枚を残し、前の画像を削除する。
   // 説明文: 続いて並ぶ手順のうち、後ろの文章が前の文章に含まれ、後ろに画像が残らない組だけを Claude に全文で見せ、
   //   同じ作業を誤って重ねて書いたものかを組ごとに 1 行で答えさせる。同じなら、後ろの手順を前の手順へ統合する（12.7.3）。
   const COMPARE = {
@@ -214,6 +216,18 @@
     thick: [3, 12], // 印の線の太さ（縁のぼかしを含む）。録画の印は 4px × 画面の拡大率
     thickGap: 2, // 左の辺と上の辺の太さの差の上限
     edge: 2, // 印の線から、縁のぼかしとして除く幅
+    // 違う所が小さい組（Claude に見せる組）の条件と、見せる画像の形
+    askArea: 0.01, // 違う画素の割合の上限
+    cell: 8, // 違う所を探す升の大きさ（px）
+    join: 2, // この升の数より近い違う所は、1 か所にまとめる
+    pad: 24, // 違う所のまわりに広げて切り出す幅（px）
+    maxRegions: 10, // 違う所の数の上限
+    maxW: 680, // 1 か所の幅の上限（px）
+    maxH: 300, // 1 か所の高さの上限（px）
+    zoomW: 340, // この幅・高さ以下の範囲は、2 倍に拡大して見せる
+    zoomH: 150,
+    sheet: 1400, // Claude に見せる 1 枚の幅・高さの上限（px）
+    area: 1150000, // Claude に見せる 1 枚の画素数の上限（Claude の側で縮められない大きさ）
   };
   // 8 方向につながった画素のまとまり。mask: Uint8Array（1 が対象）。戻り値: [{ x0, y0, x1, y1, n, px（画素の番号） }]
   function components(mask, w, h) {
@@ -348,6 +362,225 @@
     return { same: true, reason: 'marker', changed: [] };
   }
 
+  // 違う所（12.7.2）。違う所が小さい時は、切り出す範囲 [{ x, y, w, h }] を返す。大きい時は null。
+  // ex（markerExclusion の戻り値）がある時は、クリックした位置の印の違いを数えない
+  function diffRegions(a, b, ex) {
+    const w = a.width;
+    const h = a.height;
+    const da = a.data;
+    const db = b.data;
+    const S = COMPARE.cell;
+    const cw = Math.ceil(w / S);
+    const ch = Math.ceil(h / S);
+    const cells = new Uint8Array(cw * ch);
+    const limit = w * h * COMPARE.askArea;
+    let count = 0;
+    for (let y = 0; y < h; y++) {
+      const crow = Math.floor(y / S) * cw;
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (ex && ex[i]) continue;
+        const k = i * 4;
+        if (Math.max(Math.abs(da[k] - db[k]), Math.abs(da[k + 1] - db[k + 1]), Math.abs(da[k + 2] - db[k + 2])) <= COMPARE.diff) continue;
+        count += 1;
+        if (count > limit) return null;
+        cells[crow + Math.floor(x / S)] = 1;
+      }
+    }
+    if (!count) return [];
+    // 近い升をつなぐ（升を COMPARE.join だけ広げてから、つながりを見る）
+    const J = COMPARE.join;
+    const grown = new Uint8Array(cw * ch);
+    for (let cy = 0; cy < ch; cy++) {
+      for (let cx = 0; cx < cw; cx++) {
+        if (!cells[cy * cw + cx]) continue;
+        for (let yy = Math.max(0, cy - J); yy <= Math.min(ch - 1, cy + J); yy++) {
+          for (let xx = Math.max(0, cx - J); xx <= Math.min(cw - 1, cx + J); xx++) grown[yy * cw + xx] = 1;
+        }
+      }
+    }
+    let boxes = [];
+    for (const c of components(grown, cw, ch)) {
+      // 広げる前の升の範囲に、まわりを足す
+      let x0 = cw, y0 = ch, x1 = -1, y1 = -1;
+      for (const q of c.px) {
+        if (!cells[q]) continue;
+        const qx = q % cw;
+        const qy = (q - qx) / cw;
+        if (qx < x0) x0 = qx;
+        if (qx > x1) x1 = qx;
+        if (qy < y0) y0 = qy;
+        if (qy > y1) y1 = qy;
+      }
+      const P = COMPARE.pad;
+      boxes.push({ x0: Math.max(0, x0 * S - P), y0: Math.max(0, y0 * S - P), x1: Math.min(w, (x1 + 1) * S + P), y1: Math.min(h, (y1 + 1) * S + P) });
+    }
+    // 重なる範囲を 1 つにまとめる
+    for (let merged = true; merged;) {
+      merged = false;
+      for (let i = 0; i < boxes.length && !merged; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const p = boxes[i];
+          const q = boxes[j];
+          if (p.x0 < q.x1 && q.x0 < p.x1 && p.y0 < q.y1 && q.y0 < p.y1) {
+            boxes[i] = { x0: Math.min(p.x0, q.x0), y0: Math.min(p.y0, q.y0), x1: Math.max(p.x1, q.x1), y1: Math.max(p.y1, q.y1) };
+            boxes.splice(j, 1);
+            merged = true;
+            break;
+          }
+        }
+      }
+    }
+    boxes = boxes.map((r) => ({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 })).sort((p, q) => p.y - q.y || p.x - q.x);
+    if (boxes.length > COMPARE.maxRegions || boxes.some((r) => r.w > COMPARE.maxW || r.h > COMPARE.maxH)) return null;
+    return boxes;
+  }
+  // 続いて並ぶ 2 枚の決め方（12.7.2）。戻り値: { kind（same・ask・change）, regions（ask の時、切り出す範囲）, reason }
+  function pairDiff(a, b) {
+    const c = compareImages(a, b);
+    if (c.same) return { kind: 'same', reason: c.reason };
+    if (c.reason === 'size') return { kind: 'change', reason: 'size' };
+    if (a.edited || b.edited) return { kind: 'change', reason: 'edited' };
+    const regions = diffRegions(a, b, markerExclusion(a, b));
+    return regions && regions.length ? { kind: 'ask', regions, reason: 'small' } : { kind: 'change', reason: 'large' };
+  }
+
+  // ---- Claude に見せる画像（12.7.2）: 組の番号と、前後の画像から切り出した違う所を並べる ----
+  const SHEET_BG = [64, 64, 64];
+  const LABEL_BG = [255, 215, 0];
+  const LABEL_H = 30; // 組の番号の帯の高さ
+  const PAIR_GAP = 24; // 前と後ろの間（向きを示す矢印を描く）
+  const ROW_GAP = 6; // 違う所どうしの間
+  const PANEL_GAP = 16; // 組どうしの間
+  // 組の番号を書く 5×7 の字
+  const FONT = {
+    '#': ['.#.#.', '#####', '.#.#.', '.#.#.', '#####', '.#.#.', '.....'],
+    0: ['.###.', '#...#', '#..##', '#.#.#', '##..#', '#...#', '.###.'],
+    1: ['..#..', '.##..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+    2: ['.###.', '#...#', '....#', '...#.', '..#..', '.#...', '#####'],
+    3: ['#####', '...#.', '..#..', '...#.', '....#', '#...#', '.###.'],
+    4: ['...#.', '..##.', '.#.#.', '#..#.', '#####', '...#.', '...#.'],
+    5: ['#####', '#....', '####.', '....#', '....#', '#...#', '.###.'],
+    6: ['..##.', '.#...', '#....', '####.', '#...#', '#...#', '.###.'],
+    7: ['#####', '....#', '...#.', '..#..', '.#...', '.#...', '.#...'],
+    8: ['.###.', '#...#', '#...#', '.###.', '#...#', '#...#', '.###.'],
+    9: ['.###.', '#...#', '#...#', '.####', '....#', '...#.', '.##..'],
+  };
+  const blank = (w, h, color) => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) { data[i * 4] = color[0]; data[i * 4 + 1] = color[1]; data[i * 4 + 2] = color[2]; data[i * 4 + 3] = 255; }
+    return { width: w, height: h, data };
+  };
+  const fillRect = (img, x, y, w, h, color) => {
+    for (let yy = y; yy < Math.min(img.height, y + h); yy++) {
+      for (let xx = x; xx < Math.min(img.width, x + w); xx++) {
+        const k = (yy * img.width + xx) * 4;
+        img.data[k] = color[0]; img.data[k + 1] = color[1]; img.data[k + 2] = color[2]; img.data[k + 3] = 255;
+      }
+    }
+  };
+  // src の範囲 r を、dst の (dx, dy) に、s 倍に拡大して写す
+  const blit = (dst, src, r, dx, dy, s) => {
+    for (let y = 0; y < r.h * s; y++) {
+      const sy = r.y + Math.floor(y / s);
+      for (let x = 0; x < r.w * s; x++) {
+        const k = ((sy * src.width) + r.x + Math.floor(x / s)) * 4;
+        const o = ((dy + y) * dst.width + dx + x) * 4;
+        dst.data[o] = src.data[k]; dst.data[o + 1] = src.data[k + 1]; dst.data[o + 2] = src.data[k + 2]; dst.data[o + 3] = 255;
+      }
+    }
+  };
+  const drawText = (img, x, y, text, scale) => {
+    let cx = x;
+    for (const ch of String(text)) {
+      const g = FONT[ch];
+      if (g) g.forEach((row, gy) => { for (let gx = 0; gx < 5; gx++) if (row[gx] === '#') fillRect(img, cx + gx * scale, y + gy * scale, scale, scale, [0, 0, 0]); });
+      cx += 6 * scale;
+    }
+  };
+  const fitsSheet = (w, h) => w <= COMPARE.sheet && h <= COMPARE.sheet && w * h <= COMPARE.area;
+  // 1 組分の画像。上に組の番号、下に違う所ごとに「左: 前の画像・右: 後ろの画像」を並べる。
+  // 小さい範囲は 2 倍に拡大する。拡大して大きすぎる時は拡大せずに作り、それでも大きすぎる時は null
+  function makePanel(p, a, b, regions, zoom = true) {
+    const rows = regions.map((r) => {
+      const s = zoom && r.w <= COMPARE.zoomW && r.h <= COMPARE.zoomH ? 2 : 1;
+      return { r, s, w: r.w * s, h: r.h * s };
+    });
+    const label = '#' + p;
+    const labelW = label.length * 18 + 12;
+    const col = Math.max(...rows.map((x) => x.w)); // 前の画像の列の幅。後ろの画像は、どの行も同じ位置から並べる
+    const width = Math.max(labelW, col * 2 + PAIR_GAP);
+    const height = LABEL_H + rows.reduce((k, x) => k + ROW_GAP + x.h, 0);
+    if (!fitsSheet(width, height)) return zoom ? makePanel(p, a, b, regions, false) : null;
+    const img = blank(width, height, SHEET_BG);
+    fillRect(img, 0, 0, labelW, LABEL_H - 4, LABEL_BG);
+    drawText(img, 6, 2, label, 3);
+    let y = LABEL_H;
+    for (const x of rows) {
+      y += ROW_GAP;
+      blit(img, a, x.r, 0, y, x.s);
+      blit(img, b, x.r, col + PAIR_GAP, y, x.s);
+      // 前から後ろへの矢印
+      const my = y + (x.h >> 1);
+      for (let k = 0; k < 10; k++) fillRect(img, col + 7 + k, my - 9 + k, 1, (9 - k) * 2 + 1, LABEL_BG);
+      y += x.h;
+    }
+    return img;
+  }
+  // panels に next を足しても 1 枚に収まるか
+  const panelsFit = (panels, next) => fitsSheet(
+    Math.max(next.width, ...panels.map((x) => x.width)),
+    panels.reduce((k, x) => k + x.height + PANEL_GAP, 0) + next.height,
+  );
+  // 何組かを、縦に並べて 1 枚にする
+  function stackPanels(panels) {
+    const width = Math.max(...panels.map((x) => x.width));
+    const height = panels.reduce((k, x) => k + x.height, 0) + PANEL_GAP * (panels.length - 1);
+    const img = blank(width, height, SHEET_BG);
+    let y = 0;
+    for (const x of panels) {
+      blit(img, x, { x: 0, y: 0, w: x.width, h: x.height }, 0, y, 1);
+      y += x.height + PANEL_GAP;
+    }
+    return img;
+  }
+
+  const DEDUPE_IMAGE_RULES = [
+    'あなたは、操作の手順書に貼る画面の画像を見比べる担当者です。続けて撮った 2 枚の画面から、違う所だけを切り出して並べています。各組は、左の列が前の画面、右の列が後ろの画面です（間の黄色い矢印は、前から後ろへの向きです）。組の番号（#1 など）は、組の左上の黄色い帯に書いています。組ごとに、違いの種類を 1 行の JSON で返してください。前置きや説明は書かないでください。',
+    '',
+    '# 違いの種類',
+    '- "state": 値は同じで、見た目の状態だけが違う。文字を選んだ時の色、入力欄の枠（フォーカス）、入力中の縦棒（カーソル）、ボタンやメニューにマウスを重ねた時の色、ツールチップ、時計の表示、クリックした位置の赤い丸・赤い枠。',
+    '- "input": 同じ画面で、入力した値だけが違う。入力欄・選択欄・チェックボックス・ラジオボタンの値と、その入力で隣の欄に表示された名前などの違い。"state" の違いが一緒にあってもよい。',
+    '- "change": それ以外。一覧（表）の行が増えた・減った、メッセージやダイアログが表示された・消えた、別の画面やタブになった、など。',
+    '- 迷う時は "change"。',
+    '',
+    '# 返事の形',
+    '1 行に 1 組を書く。例: {"p":1,"kind":"state"}',
+    'すべての組を書いた後、最後の行に {"done":true} を書く。',
+  ];
+  const KINDS = new Set(['state', 'input', 'change']);
+  const JOIN = new Set(['same', 'state', 'input']); // この違いでつながった画像は、最後の 1 枚を残す
+  const SAME_SCREEN = new Set(['same', 'state']); // 説明文の組を聞く、画面が同じとみなす違い（12.7.3）
+  const DEDUPE_SHEETS = 4; // 1 回に送る画像の枚数の上限（images.maxCount が少ない時は、その数まで）
+  // sheets: [{ pairs（組の番号） }]（送る画像の順）
+  function imagePrompt(sheets) {
+    return DEDUPE_IMAGE_RULES.concat(['', '# 画像と組'], sheets.map((x, i) => `画像 ${i + 1}: ${x.pairs.map((p) => '#' + p).join('・')}`)).join('\n');
+  }
+  function parseKinds(text) {
+    const out = new Map();
+    let done = false;
+    for (const raw of str(text).split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line.startsWith('{')) continue;
+      let v;
+      try { v = JSON.parse(line); } catch (_) { continue; }
+      if (!v || typeof v !== 'object') continue;
+      if (v.done === true) { done = true; continue; }
+      if (Number.isInteger(v.p) && KINDS.has(v.kind)) out.set(v.p, v.kind);
+    }
+    return { kinds: out, done };
+  }
+
   const DEDUPE_BATCH = 150; // 1 回に送る組の数の目安（返事が長くなりすぎないように）
   const DEDUPE_PARALLEL = 4; // 同時に送る回数
   const DEDUPE_TIER = 'default';
@@ -428,36 +661,62 @@
     }
     return { decisions: out, done };
   }
-  // 続いて並ぶ画像を比べて、重複の画像を決める（12.7.2）。
-  // 手順書ごとに、手順の並び（同じ手順の中は画像の並び）で前から 1 枚ずつ、直前に残した画像と比べる。
-  // 2 枚が見た目の近さ（dHash）の候補の同じ組に入っている時だけ、画素を読んで比べる。1 枚は 1 回だけ読み、
-  // 手元には直前に残した画像の画素だけを持つ。
-  // 戻り値: { remove（画像の ID）, compared（比べた回数）, failed（読めなかった画像の数）, stopped（［止める］で止めた） }
-  // signal が中止になったら、それまでに決めた分を返す（12.7.4）
-  async function imageDuplicates(dups, info, loadPixels, onProgress, signal) {
-    const remove = [];
+  // 続いて並ぶ画像を比べる（12.7.2）。
+  // 同じフェーズの中で、手順の並び（同じ手順の中は画像の並び）で続く 2 枚を、前から順に比べる。前の画像を削除すると決めても、
+  // 次の画像は、その前の画像と比べる。2 枚が見た目の近さ（dHash）の候補の同じ組に入っている時だけ、画素を読む。
+  // 1 枚は 1 回だけ読み、手元には直前の画像の画素だけを持つ。違う所が小さい組は、切り出した画像を作り、
+  // 1 枚分がそろうたびに、o.encodeSheet で画像のファイルにする。
+  // 戻り値: { links（後ろの画像の ID → { prev（前の画像の ID）, kind（same・ask・change）, p（ask の組の番号） }）,
+  //   asks（Claude に聞く組の数）, sheets（[{ blob, pairs（組の番号） }]）, unsent（画像を作れなかった組の番号）,
+  //   compared（比べた回数）, failed（読めなかった画像の数）, stopped（［止める］で止めた） }
+  async function compareRun(dups, info, o, onProgress) {
+    const links = new Map();
+    const sheets = [];
+    const unsent = [];
+    let asks = 0;
     let failed = 0;
     let compared = 0;
+    const canSend = typeof o.encodeSheet === 'function' && (o.sheetMax || 0) > 0;
     const groupOf = new Map();
     ((dups && dups.images) || []).forEach((d, gi) => { for (const id of d.imageIds || []) groupOf.set(id, gi); });
+    // 同じ手順書の同じフェーズの画像を、並びの順に集める
     const lists = new Map();
     for (const [, s] of [...info].sort((x, y) => x[1].order - y[1].order)) {
-      if (!lists.has(s.checklistId)) lists.set(s.checklistId, []);
-      lists.get(s.checklistId).push(...(s.images || []));
+      const key = `${s.checklistId}\n${s.sectionId}`;
+      if (!lists.has(key)) lists.set(key, []);
+      lists.get(key).push(...(s.images || []));
     }
     const total = [...lists.values()].reduce((k, list) => k + list.filter((id) => groupOf.has(id)).length, 0);
     let done = 0;
     const load = async (id) => {
       let px = null;
-      try { px = await loadPixels(id); } catch (_) { px = null; }
+      try { px = await o.loadPixels(id); } catch (_) { px = null; }
       if (!px) failed += 1;
       return px;
     };
+    let cur = { panels: [], pairs: [] }; // 作りかけの 1 枚
+    const flush = async () => {
+      if (!cur.panels.length) return;
+      const { panels, pairs } = cur;
+      cur = { panels: [], pairs: [] };
+      let blob = null;
+      try { blob = await o.encodeSheet(stackPanels(panels)); } catch (_) { blob = null; }
+      if (blob) sheets.push({ blob, pairs });
+      else unsent.push(...pairs);
+    };
+    const addPanel = async (p, a, b, regions) => {
+      const panel = canSend ? makePanel(p, a, b, regions) : null;
+      if (!panel) { unsent.push(p); return; }
+      if (cur.panels.length && !panelsFit(cur.panels, panel)) await flush();
+      cur.panels.push(panel);
+      cur.pairs.push(p);
+    };
+    const result = (stopped) => ({ links, asks, sheets, unsent, compared, failed, stopped });
     for (const list of lists.values()) {
-      let prev = null; // 直前に残した画像の ID
+      let prev = null; // 直前の画像の ID
       let prevPx; // その画素（まだ読んでいない時は undefined。読めない時は null）
       for (const id of list) {
-        if (aborted(signal)) return { remove, compared, failed, stopped: true };
+        if (aborted(o.signal)) return result(true);
         const g = groupOf.get(id);
         if (g !== undefined) {
           done += 1;
@@ -465,19 +724,58 @@
         }
         if (g === undefined || prev === null || groupOf.get(prev) !== g) { prev = id; prevPx = undefined; continue; }
         if (prevPx === undefined) prevPx = await load(prev);
-        if (aborted(signal)) return { remove, compared, failed, stopped: true };
-        const px = await load(id); // 読めない画像は、残す
+        if (aborted(o.signal)) return result(true);
+        const px = await load(id); // 読めない画像は、前後とつながらない
         if (prevPx && px) {
           compared += 1;
-          if (compareImages(prevPx, px).same) { remove.push(id); continue; } // 前の画像を残し、後ろを削除する
+          const d = pairDiff(prevPx, px);
+          if (d.kind === 'ask') {
+            asks += 1;
+            links.set(id, { prev, kind: 'ask', p: asks });
+            await addPanel(asks, prevPx, px, d.regions);
+          } else {
+            links.set(id, { prev, kind: d.kind });
+          }
         }
         prev = id;
         prevPx = px;
       }
     }
-    return { remove, compared, failed, stopped: false };
+    await flush();
+    return result(false);
   }
-  // 重複の整理を行い、結果を適用する。戻り値: { none, changes, rejected, deleted, undoId, removedImages, mergedSteps, groups, missing, failed, stopped, error }
+  // 切り出した画像を Claude に見せて、違いの種類を聞く（12.7.2）。同時に DEDUPE_PARALLEL 回まで送る。
+  // 返事が途中で切れて判断が抜けた組は、その組が入った画像を、もう 1 回だけ送り直す。
+  // 戻り値: { kinds（組の番号 → state・input・change）, error }
+  async function askKinds(sheets, o) {
+    const kinds = new Map();
+    let error = null;
+    const per = Math.max(1, Math.min(DEDUPE_SHEETS, o.sheetMax || 1));
+    for (let pass = 0; pass < 2 && !error; pass++) {
+      const todo = sheets.filter((x) => x.pairs.some((p) => !kinds.has(p)));
+      if (!todo.length) break;
+      const queue = [];
+      for (let i = 0; i < todo.length; i += per) queue.push(todo.slice(i, i + per));
+      const n = todo.reduce((k, x) => k + x.pairs.filter((p) => !kinds.has(p)).length, 0);
+      if (o.onProgress) o.onProgress({ label: `画像の違う所 ${n} 組を Claude が確認しています`, changed: 0 });
+      const worker = async () => {
+        while (queue.length && !error) {
+          const req = queue.shift();
+          const pairs = new Set(req.flatMap((x) => x.pairs));
+          try {
+            const answer = await o.ask(imagePrompt(req), req.map((x) => x.blob), { modelTier: DEDUPE_TIER });
+            for (const [p, kind] of parseKinds(answer && answer.text).kinds) if (pairs.has(p) && !kinds.has(p)) kinds.set(p, kind);
+          } catch (e) {
+            if (!error) error = e;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(DEDUPE_PARALLEL, queue.length) }, worker));
+    }
+    return { kinds, error };
+  }
+  // 重複の整理を行い、結果を適用する。
+  // 戻り値: { none, changes, rejected, deleted, undoId, removedImages, mergedSteps, groups, missing, imageMissing, tooLong, failed, stopped, error }
   // 途中で失敗した時と［止める］を押した時は、それまでに決めた画像の削除と統合を適用して返す（12.7.4）
   async function runDedupe(o, scopeIds, defaultId) {
     const dups = await o.bridge.duplicates(scopeIds());
@@ -486,23 +784,40 @@
     const imageGroups = ((dups && dups.images) || []).length;
     const tAll = textGroups(info);
     if (!imageGroups && !tAll.length) return { none: true };
-    const out = { none: false, groups: imageGroups + tAll.length, changes: [], rejected: [], deleted: [], undoId: null, removedImages: 0, mergedSteps: 0, missing: 0, tooLong: 0, failed: 0, stopped: false, error: null };
-    // 画像（Claude には聞かない）
-    let removeIds = [];
+    const out = { none: false, groups: imageGroups + tAll.length, changes: [], rejected: [], deleted: [], undoId: null, removedImages: 0, mergedSteps: 0, missing: 0, imageMissing: 0, tooLong: 0, failed: 0, stopped: false, error: null };
+    // 画像（12.7.2）。違う所が小さい組だけ、切り出した画像を Claude に見せる
+    const linkIn = new Map(); // 画像の ID → 直前の画像との違いの種類（same・state・input・change・missing）
+    // 同じ・state・input でつながった並びは、最後の 1 枚を残し、前の画像を削除する
+    const removeIds = [];
     if (imageGroups && typeof o.loadPixels === 'function') {
-      const r = await imageDuplicates(dups, info, o.loadPixels, (k, n) => {
+      const r = await compareRun(dups, info, o, (k, n) => {
         if (o.onProgress) o.onProgress({ label: `画像の重複を比べています（${k}/${n} 枚）`, changed: 0 });
-      }, o.signal);
-      removeIds = r.remove;
+      });
       out.failed = r.failed;
       if (r.stopped) { out.stopped = true; out.error = cancelError(); }
+      let kinds = new Map();
+      if (r.sheets.length && !out.error) {
+        const k = await askKinds(r.sheets, o);
+        kinds = k.kinds;
+        if (k.error) { out.error = k.error; out.stopped = isCancel(k.error); }
+      }
+      for (const [id, l] of r.links) {
+        const kind = l.kind === 'ask' ? kinds.get(l.p) || 'missing' : l.kind;
+        linkIn.set(id, kind);
+        if (JOIN.has(kind)) removeIds.push(l.prev);
+      }
+      // 判断を受け取れなかった組の数（止めた時は数えない）
+      if (!out.stopped) out.imageMissing = [...linkIn.values()].filter((k) => k === 'missing').length;
     }
-    // 説明文（12.7.3）。後ろの手順に画像が残る組は、画像が違うため、聞かずに残す。同時に DEDUPE_PARALLEL 回まで聞く
-    const removed = new Set(removeIds);
+    // 説明文（12.7.3）。後ろの手順の画面が前の手順の画面と違う組は、別の操作であるため、聞かずに残す。同時に DEDUPE_PARALLEL 回まで聞く
     const budget = (o.maxPromptBytes || DEFAULT_MAX) - MARGIN;
     const head = bytes(dedupePrompt([]));
     const fits = (grp) => head + bytes(grp.line) + 1 <= budget;
-    const tGroups = tAll.filter((grp) => (info.get(grp.stepIds[1]).images || []).every((id) => removed.has(id)));
+    const tGroups = tAll.filter((grp) => {
+      const a = info.get(grp.stepIds[0]).images || [];
+      const b = info.get(grp.stepIds[1]).images || [];
+      return !b.length || (a.length > 0 && b.every((id) => SAME_SCREEN.has(linkIn.get(id))));
+    });
     out.tooLong = tGroups.filter((grp) => !fits(grp)).length; // 1 組だけで 1 回に送れる量を超える組は、送らずに残す
     const decisions = new Map();
     if (tGroups.length && !out.error) {
@@ -577,7 +892,8 @@
       ? `重複の整理: 途中で止めたため、止めるまでに決めた分だけ、画像を ${d.removedImages} 枚削除し、手順を ${d.mergedSteps} 件統合しました。`
       : `重複の整理: 候補 ${d.groups} 組を確かめ、画像を ${d.removedImages} 枚削除し、手順を ${d.mergedSteps} 件統合しました。`
         + (d.missing ? `説明文の ${d.missing} 組は、Claude の判断を受け取れなかったため、そのまま残しています。` : '')
-        + (d.tooLong ? `説明文の ${d.tooLong} 組は、長すぎて Claude に送れなかったため、そのまま残しています。` : ''))
+        + (d.tooLong ? `説明文の ${d.tooLong} 組は、長すぎて Claude に送れなかったため、そのまま残しています。` : '')
+        + (d.imageMissing ? `画像の ${d.imageMissing} 組は、Claude の判断を受け取れなかったため、残しています。` : ''))
       + (d.failed ? `画像 ${d.failed} 枚は読み込めなかったため、残しています。` : ''),
   };
 
@@ -589,7 +905,9 @@
   //   editEdge（編集のために Claude に見せる画像の長辺）
   //   maxPromptBytes, imageRoom（編集に使える枚数。添付資料の画像を除いた数）, attachmentBlobs, attachedNames
   //   scope: { target（current・all・new）, checklistIds（対象の手順書。all は全部）, checklistId（既定の手順書）, selectedStepIds, label }
-  //   instruction, dedupe, dedupeOnly（重複の整理だけ。候補がない時は noDuplicates を返す）, loadPixels(imageId) → { width, height, data }（重複の画像を比べる）, today, attachments, wantsImages（画像の中身を見せるか）, selectedImages（選んだ手順の画像を見せる時の ID）
+  //   instruction, dedupe, dedupeOnly（重複の整理だけ。候補がない時は noDuplicates を返す）, today, attachments, wantsImages（画像の中身を見せるか）, selectedImages（選んだ手順の画像を見せる時の ID）
+  //   loadPixels(imageId) → { width, height, data, edited }（重複の画像を比べる。読めない時は null）
+  //   encodeSheet({ width, height, data }) → Blob（違う所を切り出した画像を、Claude に送れる形式にする。送れない時は null）, sheetMax（1 回に送れる画像の枚数）
   //   revise（修正指示の節。ない時は null）, reportRule, onProgress({ round, rounds, again, changed, label }), notes（固定の注記）
   //   signal（［止める］の AbortSignal。中止になったら、次の回を送らずに止める）
   // }
@@ -730,5 +1048,6 @@
   }
 
   return { run, parseLines, splitSteps, splitText, attachmentChunks, partOutline, tocText, appliedText, bytes, TEXT, MARGIN,
-    compareImages, markerParts, stepInfo, textGroups, dedupePrompt, parseDecisions, COMPARE, DEDUPE_TIER };
+    compareImages, markerParts, diffRegions, pairDiff, makePanel, stackPanels, imagePrompt, parseKinds,
+    stepInfo, textGroups, dedupePrompt, parseDecisions, COMPARE, DEDUPE_TIER, DEDUPE_SHEETS };
 });
