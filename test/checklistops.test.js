@@ -67,7 +67,7 @@ test('updateStep: 同じ値は変更に数えない。誤りは rejected に入�
     { op: 'updateStep', stepId: 'a', text: '領収書をそろえる' },
     { op: 'updateStep', stepId: 'nope', text: 'x' },
     { op: 'updateStep', stepId: 'b', time: '1000' },
-    { op: 'updateStep', stepId: 'b', text: 'x'.repeat(501) },
+    { op: 'updateStep', stepId: 'b', text: 42 },
     { op: 'nothing' },
     'bad',
     { op: 'updateStep', stepId: 'c', note: '直した' },
@@ -76,7 +76,7 @@ test('updateStep: 同じ値は変更に数えない。誤りは rejected に入�
   assert.equal(r.rejected.length, 5);
   assert.match(r.rejected[0], /2 件目（updateStep）: 手順「nope」が見つかりません/);
   assert.match(r.rejected[1], /0〜999/);
-  assert.match(r.rejected[2], /500 字/);
+  assert.match(r.rejected[2], /文字ではありません/);
   assert.equal(step(r.state, 'c').note, '直した');
 });
 
@@ -201,10 +201,42 @@ test('updateStep の done（チェックの状態）', () => {
   assert.match(r.changes[0].label, /「出張」の手順 1「切符」のチェックを変更/);
 });
 
-test('操作の上限', () => {
-  const ops = Array.from({ length: O.LIMITS.ops + 2 }, () => ({ op: 'updateStep', stepId: 'a', note: 'x' }));
+test('操作の件数と字数に上限はない（仕様 12.1）', () => {
+  const ops = Array.from({ length: 1000 }, (_, i) => ({ op: 'updateStep', stepId: 'a', note: `メモ${i}` }));
   const r = O.applyOperations(sample(), ops, opts());
-  assert.match(r.rejected[0], /300 件を超えた/);
+  assert.deepEqual(r.rejected, []);
+  assert.equal(r.changes.length, 1000);
+  const long = 'あ'.repeat(30000);
+  const r2 = O.applyOperations(sample(), [{ op: 'updateStep', stepId: 'a', text: long, note: long, body: `<p>${long}</p>` }], opts());
+  assert.deepEqual(r2.rejected, []);
+  const st = r2.state.checklists[0].sections[0].items.find((x) => x.id === 'a');
+  assert.equal(st.text.length, 30000);
+  assert.equal(O.normalizeAnswer({ summary: long }).summary.length, 30000);
+});
+
+test('outlinePart: 小さい手順書はそのまま、大きい手順書は手順の区切りで分け、どの部分にも表紙と目次を入れる（12.6）', () => {
+  const steps = Array.from({ length: 80 }, (_, i) => ({ id: `s${i}`, no: i + 1, text: `手順${i + 1}`, note: '', time: '', body: '説明'.repeat(200), images: [], done: false }));
+  const o = { id: 'c', title: '長い', type: 'template', updatedAt: 'u', cover: { title: '表紙', revisions: [{ id: 'r1', version: '1' }] },
+    sections: [{ id: 'p1', title: '準備', steps: steps.slice(0, 50) }, { id: 'p2', title: '片付け', steps: steps.slice(50) }] };
+  const small = { id: 'c', title: '短い', sections: [{ id: 'p', title: '', steps: steps.slice(0, 2) }] };
+  assert.equal(O.outlinePart(small), small);
+  const first = O.outlinePart(o);
+  assert.equal(first.part, 1);
+  assert.ok(first.parts >= 2);
+  assert.match(first.note, /続きは part: 2 で取得してください。/);
+  const seen = [];
+  for (let k = 1; k <= first.parts; k++) {
+    const p = O.outlinePart(o, k);
+    assert.ok(JSON.stringify(p).length <= O.PART_CHARS, `部分 ${k} の大きさ`);
+    assert.equal(p.cover.title, '表紙');
+    assert.equal(p.cover.revisions.length, 1);
+    assert.equal(p.toc.length, 2);
+    assert.equal(p.updatedAt, 'u');
+    for (const s of p.sections) for (const x of s.steps) seen.push(x.id);
+  }
+  assert.deepEqual(seen, steps.map((x) => x.id), 'すべての手順を、1 回ずつ、前から返す');
+  assert.match(O.outlinePart(o, first.parts).note, /これが最後の部分です。/);
+  assert.throws(() => O.outlinePart(o, first.parts + 1), /part は 1〜/);
 });
 
 test('summaryText', () => {
@@ -248,16 +280,17 @@ test('htmlToText', () => {
   assert.equal(O.htmlToText('<p>a&amp;b</p><table><tr><td>1</td><td>2</td></tr></table>'), 'a&b\n1\t2');
 });
 
-test('editPrompt: 決まり・対象・手順書・重複の候補・指示・添付資料の順', () => {
+test('editPrompt: 決まり・対象・手順書・指示・添付資料の順。重複の整理は頼まない（仕様 12.7）', () => {
   const p = O.editPrompt({
     outline: { checklists: [] }, scope: { checklistId: 'c1', selectedStepIds: ['a'], label: 'この手順書' },
-    instruction: '  議事メモを反映して  ', dedupe: true, duplicates: { images: [{ imageIds: ['a#0', 'b#0'] }], texts: [] },
-    today: '2026-12-17', attachments: '# 添付資料\n...',
+    instruction: '  議事メモを反映して  ', today: '2026-12-17', attachments: '# 添付資料\n...',
   });
-  const order = ['\n# 返事の形\n', '\n# 重複の整理\n', '\n# 対象\n', '既定の手順書: c1', '利用者が画面で選んでいる手順: a', '\n# 手順書\n', '\n# 重複の候補\n', '\n# 利用者の指示\n', '議事メモを反映して', '\n# 添付資料'];
+  const order = ['\n# 返事の形\n', '\n# 対象\n', '既定の手順書: c1', '利用者が画面で選んでいる手順: a', '\n# 手順書\n', '\n# 利用者の指示\n', '議事メモを反映して', '\n# 添付資料'];
   let at = -1;
   for (const k of order) { const j = p.indexOf(k); assert.ok(j > at, k); at = j; }
-  assert.ok(!O.editPrompt({ outline: {}, instruction: 'x', dedupe: false }).includes('# 重複の整理'));
+  // 以前の呼び方（dedupe・duplicates）で呼んでも、重複の整理の節を入れない
+  const old = O.editPrompt({ outline: {}, instruction: 'x', dedupe: true, duplicates: { images: [{ imageIds: ['a#0', 'b#0'] }], texts: [] } });
+  assert.ok(!old.includes('# 重複の整理') && !old.includes('# 重複の候補'));
 });
 
 test('normalizeAnswer', () => {
@@ -322,7 +355,7 @@ test('outline: 画像の大きさと図形（imageInfo）、依頼文に画像�
   const o = O.outline(c1(sample()), { imageInfo: (it, i) => (it.id === 'a' && i === 0 ? { width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] } : null) });
   assert.deepEqual(o.sections[0].steps[0].images[0], { id: 'a#0', width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] });
   assert.deepEqual(o.sections[0].steps[0].images[1], { id: 'a#1' });
-  const p = O.editPrompt({ outline: o, instruction: '矢印を描いて', dedupe: false, notes: '次の画像を添付しています: a#0' });
+  const p = O.editPrompt({ outline: o, instruction: '矢印を描いて', notes: '次の画像を添付しています: a#0' });
   assert.ok(p.includes('# 画像の編集（editImage）'));
   assert.ok(p.indexOf('# 添付した画像') > p.indexOf('# 手順書') && p.indexOf('# 添付した画像') < p.indexOf('# 利用者の指示'));
 });
@@ -351,7 +384,7 @@ test('addImage: 仮の画像（new#1 …）を入れ、imageAdds に最後の位
   assert.equal(st.checklists[0].sections[0].items[1].images.length, 1); // 元は変えない
 });
 
-test('addImage: 誤りは受け付けない（path・両方・どちらもない・形式・番号・枚数・追加した画像の editImage）', () => {
+test('addImage: 誤りは受け付けない（path・両方・どちらもない・形式・番号・追加した画像の editImage）。枚数の上限はない', () => {
   const many = Array.from({ length: 21 }, () => ({ op: 'addImage', stepId: 'c', attachment: 1 }));
   const r = O.applyOperations(sample(), [
     { op: 'addImage', stepId: 'nope', attachment: 1 },
@@ -374,9 +407,8 @@ test('addImage: 誤りは受け付けない（path・両方・どちらもない
   assert.match(why, /6 件目（addImage）: 画像の形式/);
   assert.match(why, /7 件目（addImage）: attachment は/);
   assert.match(why, /8 件目（addImage）: attachment は/);
-  assert.match(why, /29 件目（addImage）: 画像の追加は 1 回の変更で 20 枚まで/);
   assert.match(why, /30 件目（editImage）: 追加した画像の編集は、追加した後の次の変更で/);
-  assert.equal(r.imageAdds.length, 20);
+  assert.equal(r.imageAdds.length, 21);
 });
 
 test('resetChecks・clearCompleted: チェックを外す／チェックの付いた手順を削除する。変更がない時は一覧に出さない', () => {

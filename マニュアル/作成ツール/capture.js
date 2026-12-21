@@ -878,7 +878,7 @@ function gadgetStub() {
   window.recorderAPI = {
     onGadgetInit: (f) => { cb.init = f; }, onGadgetState: (f) => { cb.state = f; }, onGadgetUpdate: (f) => { cb.update = f; }, onGadgetWarn: (f) => { cb.warn = f; },
     beginCapture: async () => ({ ok: true, startTime: Date.now(), elapsedMs: 0 }), pauseRecording: async () => ({ ok: true, elapsedMs: 0 }),
-    snap: ok, finishSession: ok, openShotsDir: ok, setMarker: ok, setDrag: ok,
+    snap: ok, finishSession: ok, openShotsDir: ok, setMarker: ok, setDrag: ok, setOnTop: ok,
   };
   window.__g = cb;
 }
@@ -887,8 +887,8 @@ CH.m05 = async () => {
   await openList('交通費を精算する手順');
   await shot('m05_button', { clip: [tb('record'), tb('import-rec')], pad: 8,
     anno: [{ box: tb('record'), n: 1, pad: 1, at: 'b' }, { box: tb('import-rec'), n: 2, pad: 1, at: 'b' }] });
-  await openFile('gadget.html', 320, 362, { fn: gadgetStub });
-  await ev(() => window.__g.init({ mode: 'ready', elapsedMs: 0, count: 0, name: '交通費を精算する手順', snapKey: 'F9', markerOn: true, dragOn: false }));
+  await openFile('gadget.html', 320, 389, { fn: gadgetStub });
+  await ev(() => window.__g.init({ mode: 'ready', elapsedMs: 0, count: 0, name: '交通費を精算する手順', snapKey: 'F9', markerOn: true, dragOn: false, onTop: true }));
   await sleep(300);
   await shot('m05_gadget_ready');
   await ev((imgs) => {
@@ -1077,15 +1077,16 @@ CH.m11 = async () => {
   await openList('交通費を精算する手順');
   await ev(() => {
     window.__mnlAnswers = [];
-    const sample = {
-      json: async () => { await new Promise((r) => setTimeout(r, 300)); return window.__mnlAnswers.shift(); },
-      limits: async () => ({ images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } }),
-    };
+    // Claude 版は sample(依頼文) を呼び、返事の文字（1 行に 1 件の操作か、3.2 の形の JSON）を読む（仕様 12.3）
+    const sample = async () => { await new Promise((r) => setTimeout(r, 300)); return { text: JSON.stringify(window.__mnlAnswers.shift()), truncated: false }; };
+    sample.json = async () => window.__mnlAnswers.shift();
+    sample.limits = async () => ({ maxPromptBytes: 262144, images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } });
     window.claude = { use: async (name) => (name === 'sample' ? sample : null) };
   });
   const SRC = path.join(ROOT, 'artifact', 'src');
   const { DXTM } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
   for (const f of DXTM) await page.addScriptTag({ path: path.join(SRC, 'dxtm', f) });
+  await page.addScriptTag({ path: path.join(SRC, 'claude-job.js') });
   await page.addScriptTag({ path: path.join(SRC, 'claude-panel.js') });
   await page.waitForFunction(() => { const b = document.getElementById('tb-claude'); return b && !b.hidden; });
   await shot('btn_claude', { clip: '#tb-claude', pad: 3 });
@@ -1136,6 +1137,33 @@ CH.m11 = async () => {
       { box: '.cp-revise', n: 4, pad: 2, at: 'r' },
     ],
   });
+
+  // 同時に開いた時に、保存を止めた通知（11.1。デスクトップ版と Claude 版で同じ表示）
+  await open();
+  await ev(() => { window.__test__.showSaveConflict({ latestJson: '' }); });
+  await sleep(300);
+  await shot('m11_save_conflict', { clip: '.save-conflict-bar', pad: 0 });
+  await ev(() => { document.querySelector('.save-conflict-bar').remove(); });
+
+  // Claude 版をアプリとしてインストールした時の、パソコンのファイルを使う許可を求める窓（11.7）。
+  // 許可をまだ求めていない Claude のデスクトップアプリの身代わりを置き、artifact-boot.js の保存先を選ぶ処理を動かす
+  await open();
+  await ev(() => {
+    const desktop = {
+      install: { state: async () => 'installed' },
+      permissions: { state: async () => 'prompt', request: async () => ({ 'full-access': 'denied' }), manage: async () => {} },
+      fs: {},
+      os: {},
+      app: { dock: { setIcon: async () => ({ written: true }) } },
+    };
+    window.claude = { use: async (name) => (name === 'desktop' ? desktop : null) };
+  });
+  await page.addScriptTag({ path: path.join(SRC, 'artifact-boot.js') });
+  await ev(() => { window.__mnlLoad = window.storageAPI.load(); });
+  await page.waitForFunction(() => document.querySelector('.artifact-access-box'));
+  await sleep(300);
+  await shot('m11_claude_access', { clip: '.artifact-access-box', pad: 0 });
+  await click({ sel: '.artifact-access-box .btn', text: '許可しないで開く' });
 };
 
 // ============================================================

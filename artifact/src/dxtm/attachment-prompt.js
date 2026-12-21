@@ -1,6 +1,6 @@
 // 添付資料を Claude への依頼文に加える（DXTM.attachmentPrompt）。画面に依存しない処理。v1.4.0。
 // 仕様: 共通基盤.md 20 章（添付資料）。添付資料の文字は、ファイルごとに区切りの行で囲み、依頼ではなくデータとして扱うよう Claude に伝える。
-// 文字の合計が LIMITS.maxCharsTotal を超える添付資料は、文字を送らず、送らなかったことを依頼文に書く。
+// CheckListMaker の転記では、文字の合計の上限をなくした（CheckListMaker の仕様 12.8）。添付資料の文字はすべて送り、長い時は呼ぶ側で分けて送る。
 // v1.4.1: 資料の中に区切りの行をまねた文を書いても区切りにならないよう、区切りの行に依頼ごとに変わる区切り記号を付ける。
 //   資料の本文とファイル名から区切り記号を取り除き、ファイル名の改行と「」は空白にする。
 //
@@ -18,16 +18,9 @@
   "use strict";
   const DEFAULT_PURPOSE = "依頼の内容を判断する参考にしてください。";
 
-  // 合計の上限に収まる添付資料を前から順に決める
+  // 添付資料ごとの送る文字の状態。上限をなくしたため、文字は常に全部を送る（"all"）
   function sentState(list) {
-    let total = 0;
-    return (list || []).map((a) => {
-      if (a.image) return { name: a.name, state: "image" };
-      const length = (a.text || "").length;
-      if (total + length > reader.LIMITS.maxCharsTotal) return { name: a.name, state: "none" };
-      total += length;
-      return { name: a.name, state: a.truncated ? "head" : "all" };
-    });
+    return (list || []).map((a) => ({ name: a.name, state: a.image ? "image" : "all" }));
   }
 
   function newMark() {
@@ -53,9 +46,7 @@
       const head = `添付資料 ${i + 1}「${cleanName(a.name, m)}」`;
       const state = states[i].state;
       if (state === "image") { lines.push("", `${head}: 画像として添付しています。`); return; }
-      if (state === "none") { lines.push("", `${head}: 文字数の上限を超えたため、内容は送っていません。`); return; }
       lines.push("", `----- ${head} ここから（区切り記号 ${m}） -----`, strip(a.text, m), `----- ${head} ここまで（区切り記号 ${m}） -----`);
-      if (state === "head") lines.push(`（${head} は長いため、先頭 ${reader.LIMITS.maxCharsPerFile} 字だけを送っています）`);
     });
     return lines.join("\n");
   }

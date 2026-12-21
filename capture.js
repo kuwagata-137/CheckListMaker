@@ -8,6 +8,8 @@
 const path = require('path');
 
 const CAPTURE_TIMEOUT_MS = 1500; // 1枚の受け取り待ちの上限（撮影 約40ms＋8MB の受け渡し）
+// 入力の画像は、最後に打った字が画面に表示されるまで、確定から最大 0.5 秒待つ（v1.1.0）
+const INPUT_TIMEOUT_MS = 2500;
 
 let child = null;
 let nextId = 1;
@@ -57,14 +59,14 @@ function stop() {
   settleAll();
 }
 
-function request(payload) {
+function request(payload, timeoutMs = CAPTURE_TIMEOUT_MS) {
   if (!child) return Promise.resolve(null);
   const id = nextId++;
   return new Promise((res) => {
     const timer = setTimeout(() => {
       pending.delete(id);
       res(null);
-    }, CAPTURE_TIMEOUT_MS);
+    }, timeoutMs);
     pending.set(id, {
       settle(reply) {
         clearTimeout(timer);
@@ -92,8 +94,32 @@ function grab(x, y) {
   return request({ type: 'grab', x, y });
 }
 
+// 返事の要らない知らせ
+function notify(payload) {
+  if (!child) return;
+  try {
+    child.postMessage(payload);
+  } catch (_) { /* 子が終了した場合など。入力の画像が今までどおりになるだけ */ }
+}
+
+// 入力の印字キー・編集キーを押した（v1.1.0）。first = 入力の 1 字目。tick は uiohook の time。
+function typed(tick, first) {
+  notify({ type: 'typed', tick, first: !!first });
+}
+
+// 入力を打ち切った（録画の一時停止など。確定の画像を頼まずに入力を終えるとき）
+function endTyping() {
+  notify({ type: 'endTyping' });
+}
+
+// 入力の確定（tick = 確定のきっかけの time）。最後に打った字が画面に表示された後の1枚
+// （source: 'input'）か、今までどおり確定より前に撮り終えた1枚（source: 'preclick'）。無ければ null。
+function inputFrame(tick, x, y) {
+  return request({ type: 'input', tick, x, y }, INPUT_TIMEOUT_MS);
+}
+
 function isActive() {
   return child !== null;
 }
 
-module.exports = { start, stop, pickBefore, grab, isActive };
+module.exports = { start, stop, pickBefore, grab, typed, endTyping, inputFrame, isActive };

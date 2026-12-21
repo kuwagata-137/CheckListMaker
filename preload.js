@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('recorderAPI', {
   setMarker: (on) => ipcRenderer.invoke('rec:setMarker', !!on),
   // ドラッグ記録（始点終点2枚・2-R2b ④）の ON/OFF。既定 OFF。
   setDrag: (on) => ipcRenderer.invoke('rec:setDrag', !!on),
+  // 録画ガジェットを常に手前に表示するか（docs/spec-gadget-always-on-top.md）。選んだ状態はメイン側が覚える。
+  setOnTop: (on) => ipcRenderer.invoke('rec:setOnTop', !!on),
   // スクショ保存フォルダを OS のファイルマネージャで開く（プレビュークリック）。
   // dir（セッションフォルダ）を渡すとそのフォルダを開く（メイン側で検証される）。
   openShotsDir: (dir) => ipcRenderer.invoke('rec:openDir', dir),
@@ -114,8 +116,9 @@ contextBridge.exposeInMainWorld('storageAPI', {
   available: true,
   // state 全体の読み込み。戻り値 { ok, json:string|null } / { ok:false, error }。
   load: () => ipcRenderer.invoke('storage:load'),
-  // state 全体（JSON文字列）のアトミック書き込み。戻り値 { ok } / { ok:false, error }。
-  save: (json) => ipcRenderer.invoke('storage:save', json),
+  // state 全体（JSON文字列）のアトミック書き込み。戻り値 { ok } / { ok:false, error } /
+  // { ok:false, conflict:true, error }（読み込んだ後にほかのアプリが保存していた。opts.force で上書きする）。
+  save: (json, opts) => ipcRenderer.invoke('storage:save', json, opts),
   // 画像 dataURL を個別ファイルへ保存し参照 'img:<uuid>.<ext>' を返す。
   imageSave: (dataUrl) => ipcRenderer.invoke('image:save', dataUrl),
   // 参照から dataURL を復元する。戻り値 { ok, dataUrl } / { ok:false, error }。

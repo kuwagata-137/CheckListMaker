@@ -9,30 +9,33 @@
   'use strict';
   const D = () => window.DXTM || {};
   const app = () => window.__clmApp;
-  // 5.2: 依頼文の上限。Claude に送れる依頼文は UTF-8 で 256KiB まで（日本語は 1 字 3 バイト）のため、バイト数で確かめる
-  const MAX_PROMPT_BYTES = 250000;
-  const promptBytes = (text) => new TextEncoder().encode(text).length;
-  const MAX_INSTRUCTION = 2000;
-  const DUP_IMAGE_EDGE = 512;
+  // 12 章（決定事項 15）: 指示内容・依頼文の大きさの上限はない。1 回で送れない時は CLMJob（claude-job.js）が分けて送る
+  let maxPromptBytes = 262144; // sample.limits().maxPromptBytes（setup で読む）
   const EDIT_IMAGE_EDGE = 1024; // 画像を編集する時に Claude に見せる画像の長辺（位置を細かく見られるように）
   // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。5.2）
   const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|注釈|マーク|強調/;
+  // 修正指示の時、最後の行に入れる対応結果（DX-TaskManager の claudeRevise と同じ決まりを、1 行に 1 件の形に合わせた）
+  const REPORT_RULE = '修正指示の依頼なので、最後の行には reviseReport も入れる: {"done":true,"summary":"要約","reviseReport":[{"request":"指示の要約","result":"done","detail":"どの項目をどう変更したか"}]}。'
+    + '修正指示に含まれる指示を 1 件ずつ分け、result は、指示どおりに変更した時は done、一部だけ変更した時は partial、変更できなかった時は none にする。partial と none の時は、detail に理由を書く。'
+    + '上の決まりや返事の形では表せない指示は、変更したことにせず none にして、理由を書く。分けて送っている時は、この回で扱った指示だけを書く。';
   const PURPOSE = '手順書の内容の資料（議事メモ・説明資料など）です。資料に書かれた内容を、該当する手順の説明文（body）・メモ・手順名に、自然な文章で反映してください。数値・名称・日付は、資料に書かれたとおりに使ってください。資料から新しい手順書やフェーズを作るよう指示された時は、資料の流れに沿って手順を分けてください。';
+  // 指示内容を空欄のまま、重複の整理だけを頼む時に「利用者の指示」に書く文言（5.2）
+  const DEDUPE_ONLY = '指示内容は空欄です。「重複の候補」の整理だけを行い、ほかの変更はしないでください。';
   const TEXT = {
     empty: 'Claude への指示を入力してください。',
-    tooLong: `指示内容は ${MAX_INSTRUCTION} 文字以内で入力してください。`,
+    emptyDedupe: 'Claude への指示を入力してください。重複した画像と説明の整理だけを頼む時は、「重複した画像と説明を整理する」にチェックを付けると、指示内容が空欄のままで送れます。',
+    emptyAttach: '添付資料をどう使うかを、指示内容に入力してください。',
     busy: 'Claude が手順書を編集しています…',
     reading: 'ファイルを読み込んでいます…',
-    tooLarge: '手順書が大きすぎるため送れません。対象を「この手順書」に絞ってください。',
-    tooLargeOne: '手順書と添付資料が大きすぎるため送れません。添付資料を減らしてください。',
     cancelled: '止めました。手順書は変更していません。',
+    stoppedPartial: '止めました。ここまでに適用した変更は、［元に戻す］で戻せます。',
+    partialNote: 'ここまでに適用した変更は、［元に戻す］で戻せます。',
     undone: 'Claude の変更の前に戻しました。',
     noAnswer: 'Claude の返事に、適用できる変更はありませんでした。',
   };
 
   // ---- 見た目 ----------------------------------------------------------------------
   const CSS = `
-  .artifact-db-warning { background: var(--danger); color: #fff; padding: 8px 14px; font-size: 0.9rem; }
   .cp-overlay .modal.cp-panel { max-width: 760px; max-height: 92vh; overflow: auto; display: grid; gap: 12px; }
   .cp-panel h3 { margin: 0; }
   .modal.cp-panel p { margin: 0; color: var(--text); }
@@ -102,6 +105,10 @@
     sample = await D().claudeCall.getSample();
     if (!sample) return; // Claude を使えない画面では、ボタンを表示しない（5.1）
     imageLimits = await D().claudeCall.imageLimits(sample);
+    try {
+      const l = typeof sample.limits === 'function' ? await sample.limits() : null;
+      if (l && Number.isFinite(l.maxPromptBytes) && l.maxPromptBytes > 0) maxPromptBytes = l.maxPromptBytes;
+    } catch (_) { /* 既定の 256KiB で分ける */ }
     injectCss();
     const btn = document.getElementById('tb-claude');
     const sep = document.querySelector('#topbar .tb-claude-sep');
@@ -127,8 +134,8 @@
     return new Blob([buf], { type: m[1] });
   }
 
-  // 画像を、Claude が受け付ける枚数（room）まで縮小して用意する（5.2）。skip は既に用意した画像の ID
-  async function prepareImages(idList, room, maxEdge, skip) {
+  // 画像を、Claude が受け付ける枚数（room）まで縮小して用意する（5.2）
+  async function prepareImages(idList, room, maxEdge) {
     if (!imageLimits || room <= 0) return { blobs: [], ids: [] };
     const A = app();
     const ids = [];
@@ -136,7 +143,6 @@
     {
       for (const id of idList) {
         if (blobs.length >= room) break;
-        if (skip && skip.includes(id)) continue;
         try {
           const r = await A.aiBridge.image(id, maxEdge);
           const blob = dataUrlToBlob(`data:${r.mimeType};base64,${r.data}`);
@@ -177,7 +183,7 @@
       selNote.textContent = `選んでいる手順: ${nos.join('・')}（指示の「この手順」「選んだ手順」は、これらを指します）`;
     } else selNote.hidden = true;
 
-    const instr = el('textarea', { id: 'cp-instr', maxlength: String(MAX_INSTRUCTION),
+    const instr = el('textarea', { id: 'cp-instr',
       placeholder: '例: 添付した議事メモの内容を、各手順の説明文に反映してください。\n例: 重複している画像と説明を整理してください。\n例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' });
     const fileInput = el('input', { type: 'file', multiple: true, hidden: true, accept: (D().attachmentReader && D().attachmentReader.ACCEPT) || '' });
     const addBtn = el('button', { class: 'btn', type: 'button', text: '添付資料追加' });
@@ -188,7 +194,8 @@
         el('span', { class: 'cp-note', text: 'Word・Excel・PowerPoint・PDF・html・テキスト・画像のファイルを選ぶか、ここへドラッグ＆ドロップしてください。' })),
       attList, attErr, fileInput);
     const dedupe = el('input', { type: 'checkbox', id: 'cp-dedupe', checked: true });
-    const dedupeRow = el('label', { class: 'cp-check' }, dedupe, '重複した画像と説明を整理する');
+    const dedupeRow = el('label', { class: 'cp-check' }, dedupe, '重複した画像と説明を整理する',
+      el('span', { class: 'cp-note', text: '（チェックを付けている時は、指示内容が空欄でも送れます。重複の整理だけを行います）' }));
     const sendBtn = el('button', { class: 'btn primary', type: 'button', text: 'Claudeに送る' });
     const closeBtn = el('button', { class: 'btn', type: 'button', text: '閉じる' });
     const stopBtn = el('button', { class: 'btn', type: 'button', text: '止める' });
@@ -237,13 +244,11 @@
 
     // ---- 添付資料（DX-TaskManager の区画「添付資料」と同じ決まり） ----
     function renderAttachments() {
-      const states = D().attachmentPrompt.sentState(st.attachments);
       const label = { text: 'テキスト', html: 'html', docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', pdf: 'PDF', image: '画像' };
-      const stateText = { head: '先頭だけ送ります', none: '文字数の上限を超えたため送りません' };
       attList.replaceChildren(...st.attachments.map((a, i) => el('li', null,
         el('span', { class: 'cp-tag', text: label[a.kind] || a.kind }),
         el('span', { class: 'cp-att-name', text: a.name }),
-        el('span', { class: 'cp-att-state', text: `${D().attachmentReader.sizeText(a.size)}${stateText[states[i].state] ? '・' + stateText[states[i].state] : ''}` }),
+        el('span', { class: 'cp-att-state', text: D().attachmentReader.sizeText(a.size) }),
         el('button', { class: 'cp-x', type: 'button', title: '外す', 'aria-label': `${a.name} を外す`, text: '×',
           onclick: () => { st.attachments.splice(i, 1); renderAttachments(); } }))));
     }
@@ -268,74 +273,136 @@
     attBox.addEventListener('dragleave', () => attBox.classList.remove('is-drag'));
     attBox.addEventListener('drop', (e) => { e.preventDefault(); attBox.classList.remove('is-drag'); addFiles([...(e.dataTransfer && e.dataTransfer.files) || []]); });
 
-    // ---- 送る ----
-    async function buildRequest(instruction) {
-      const A = app();
-      const target = targetSel.value;
-      const checklistId = target === 'current' && st.current ? st.current.id : null;
-      const ids = target === 'current' ? [checklistId] : target === 'new' ? [] : undefined;
-      const outline = await A.aiBridge.getMany(ids);
-      const useDedupe = dedupe.checked && target !== 'new';
-      let duplicates = null;
-      const notes = [];
-      const attImages = st.attachments.filter((a) => a.image).length;
-      let room = imageLimits ? Math.max(0, imageLimits.maxCount - attImages) : 0;
-      // 画像の編集（3.5）: 選んでいる手順の画像、または指示が画像のことなら対象の手順書の画像を、先に添付する
-      const allImageIds = [];
-      for (const c of outline.checklists) for (const sec of c.sections) for (const stp of sec.steps) for (const im of stp.images) allImageIds.push({ id: im.id, stepId: stp.id });
-      const selectedImages = target === 'current' ? allImageIds.filter((x) => st.selected.includes(x.stepId)).map((x) => x.id) : [];
-      const editIds = selectedImages.length ? selectedImages : (target !== 'new' && IMAGE_WORDS.test(instruction) ? allImageIds.map((x) => x.id) : []);
-      const editPics = await prepareImages(editIds, room, EDIT_IMAGE_EDGE);
-      room -= editPics.blobs.length;
-      if (editPics.ids.length) {
-        notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${editPics.ids.join(', ')}`);
-        if (editPics.ids.length < editIds.length) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${editIds.filter((id) => !editPics.ids.includes(id)).join(', ')}`);
-      }
-      let dupBlobs = [];
-      if (useDedupe) {
-        const d = await A.aiBridge.duplicates(ids);
-        duplicates = { images: d.images.map((g) => ({ imageIds: g.imageIds, stepIds: g.stepIds })), texts: d.texts.map((p) => ({ stepIds: p.stepIds, similarity: p.similarity })) };
-        const pics = await prepareImages(d.images.flatMap((g) => g.imageIds), room, DUP_IMAGE_EDGE, editPics.ids);
-        dupBlobs = pics.blobs;
-        if (pics.ids.length) notes.push(`重複の候補の画像を、続けて次の順に添付しています: ${pics.ids.join(', ')}`);
-      }
-      if (editPics.ids.length || dupBlobs.length) notes.push('添付資料の画像は、その後ろに添付しています。');
-      const label = target === 'current' ? 'この手順書' : target === 'new' ? '新しい手順書を作る（既存の手順書は変更しない）' : 'すべての手順書';
-      // 添付した画像は、addImage の attachment の番号（1 から）で手順に追加できる（仕様 3.6）
-      const attached = st.attachments.filter((a) => a.image && !a.error);
-      const base = window.CLMOps.editPrompt({
-        outline, instruction, duplicates, dedupe: useDedupe, today: A.todayIso(), notes: notes.join('\n'),
-        scope: { checklistId, selectedStepIds: target === 'current' ? st.selected : [], label },
-        attachedImages: attached.map((a) => a.name),
-      });
-      const req = D().attachmentPrompt.request(base, st.attachments, PURPOSE, {});
-      const images = editPics.blobs.concat(dupBlobs, (req.options && req.options.images) || []);
-      return { prompt: req.prompt, images, checklistId, target, attachedImages: attached.map((a) => a.image) };
+    // ---- 送る（12 章: 1 回で送れない時は CLMJob が分けて送る） ----
+    // Claude を 1 回呼ぶ。返事は 1 行に 1 件の操作の文字（12.3）なので、sample.json ではなく sample を使う
+    // 重複の画像を比べるため、原寸の画像の画素を読む（12.7.2）。canvas を使えない時と、読み込めない時は null（その画像は残す）
+    async function loadPixels(imageId) {
+      const px = await app().aiBridge.pixels(imageId); // 1 枚の読み込みは 10 秒で打ち切る（index.html の loadImageEl）
+      return px && px.data ? px : null;
     }
-    async function ask(prompt, images) {
+    // 違う所を切り出した画像（12.7.2）を、Claude に送れる形式のファイルにする。PNG を送れない時と大きすぎる時は JPEG。送れない時は null
+    async function encodeSheet(img) {
+      if (!imageLimits) return null;
+      try {
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+        ctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+        const toBlob = (type, q) => new Promise((done) => c.toBlob((b) => done(b), type, q));
+        for (const [type, q] of [['image/png'], ['image/jpeg', 0.9]]) {
+          if (!imageLimits.mediaTypes.includes(type)) continue;
+          const b = await toBlob(type, q);
+          if (b && b.type === type && (!imageLimits.maxInputBytes || b.size <= imageLimits.maxInputBytes)) return b;
+        }
+      } catch (_) { /* canvas を使えない画面では、画像を作らない（その組は残す） */ }
+      return null;
+    }
+    async function askText(prompt, images, opts) {
+      const call = { modelTier: (opts && opts.modelTier) || 'complex', cache: false };
+      if (st.ctrl) call.signal = st.ctrl.signal;
+      if (images && images.length) call.images = images;
+      const r = await sample(prompt, call);
+      if (typeof r === 'string') return { text: r, truncated: false };
+      return { text: r && typeof r.text === 'string' ? r.text : '', truncated: !!(r && r.truncated) };
+    }
+    const errorOf = (e) => (D().claudeCall.isCancelled(e) ? TEXT.cancelled : D().claudeCall.errorText(e));
+    const isCancelled = (e) => !!e && typeof e === 'object' && D().claudeCall.isCancelled(e);
+    const imageIdsOfSteps = (checklistId, stepIds) => {
+      const c = checklistId ? app().M.findChecklist(app().store.state, checklistId) : null;
+      const ids = [];
+      for (const s of (c && c.sections) || []) {
+        for (const it of s.items || []) {
+          if (!stepIds.includes(it.id)) continue;
+          (Array.isArray(it.images) ? it.images : []).forEach((_, i) => ids.push(`${it.id}#${i}`));
+        }
+      }
+      return ids;
+    };
+    // 依頼を最後まで処理する。scope は { target, checklistIds, checklistId, selectedStepIds, label }
+    async function runJob({ scope, instruction, attachments, dedupe: useDedupe, dedupeOnly, revise, reportRule, imageText }) {
+      const A = app();
+      const attached = attachments.filter((a) => a.image && !a.error);
+      const room = imageLimits ? Math.max(0, imageLimits.maxCount - attached.length) : 0;
       st.ctrl = new AbortController();
       try {
-        return await D().claudeCall.askJson(sample, prompt, { complex: true, signal: st.ctrl.signal, images });
+        return await window.CLMJob.run({
+          ask: askText,
+          bridge: A.aiBridge,
+          ops: window.CLMOps,
+          attachmentSection: (list) => D().attachmentPrompt.section(list, PURPOSE),
+          prepareImages,
+          editEdge: EDIT_IMAGE_EDGE,
+          maxPromptBytes,
+          imageRoom: room,
+          attachmentBlobs: attached.map((a) => a.image),
+          attachedNames: attached.map((a) => a.name),
+          scope,
+          instruction,
+          dedupe: useDedupe,
+          dedupeOnly: !!dedupeOnly,
+          loadPixels,
+          encodeSheet,
+          sheetMax: imageLimits ? imageLimits.maxCount : 0,
+          signal: st.ctrl.signal,
+          today: A.todayIso(),
+          attachments,
+          wantsImages: scope.target !== 'new' && IMAGE_WORDS.test(imageText || instruction),
+          selectedImages: scope.target === 'current' && scope.selectedStepIds.length ? imageIdsOfSteps(scope.checklistId, scope.selectedStepIds) : [],
+          revise,
+          reportRule,
+          onProgress: ({ round, rounds, changed, label }) => {
+            if (label) { statusText.textContent = `${label}…`; return; }
+            const parts = [];
+            if (rounds > 1) parts.push(`${round}/${rounds} 回目`);
+            if (changed) parts.push(`ここまでに ${changed} 件を変更`);
+            statusText.textContent = parts.length ? `${TEXT.busy}（${parts.join('。')}）` : TEXT.busy;
+          },
+        });
       } finally {
         st.ctrl = null;
       }
     }
-    const errorOf = (e) => (D().claudeCall.isCancelled(e) ? TEXT.cancelled : D().claudeCall.errorText(e));
+    // 止めた時・失敗した時の表示文（12.4）。適用した変更がある時は、［元に戻す］で戻せることを添える
+    function stopText(r) {
+      if (!r.error) return '';
+      const applied = r.undoIds.length > 0;
+      if (isCancelled(r.error)) return applied ? TEXT.stoppedPartial : TEXT.cancelled;
+      const text = typeof r.error === 'string' ? r.error : errorOf(r.error);
+      return applied ? `${text}${TEXT.partialNote}` : text;
+    }
 
     sendBtn.addEventListener('click', async () => {
-      const instruction = instr.value.trim();
-      if (!instruction) { showMsg(TEXT.empty, true); instr.focus(); return; }
-      if (instruction.length > MAX_INSTRUCTION) { showMsg(TEXT.tooLong, true); return; }
+      const typed = instr.value.trim();
+      const target = targetSel.value;
+      const useDedupe = dedupe.checked && target !== 'new';
+      // 指示内容が空欄でも、重複の整理にチェックがある時は、重複の整理だけを頼む（5.2）
+      if (!typed) {
+        const why = !useDedupe ? (target === 'new' ? TEXT.empty : TEXT.emptyDedupe) : st.attachments.length ? TEXT.emptyAttach : '';
+        if (why) { showMsg(why, true); instr.focus(); return; }
+      }
+      const dedupeOnly = !typed;
+      const instruction = typed || DEDUPE_ONLY;
       showMsg('');
       setBusy(true);
+      const t0 = Date.now();
       try {
-        const req = await buildRequest(instruction);
-        if (promptBytes(req.prompt) > MAX_PROMPT_BYTES) { showMsg(req.target === 'all' ? TEXT.tooLarge : TEXT.tooLargeOne, true); return; }
-        const answer = await ask(req.prompt, req.images);
-        const norm = window.CLMOps.normalizeAnswer(answer);
-        const r = await app().aiBridge.apply(norm.operations, { checklistId: req.checklistId, attachments: req.attachedImages });
-        st.last = { base: req.prompt, images: req.images, checklistId: req.checklistId, attachedImages: req.attachedImages, answer, undoId: r.undoId, rejected: r.rejected };
-        renderResult(r, norm.summary, null);
+        const checklistId = target === 'current' && st.current ? st.current.id : null;
+        const scope = {
+          target,
+          checklistIds: target === 'current' ? [checklistId] : target === 'new' ? [] : undefined,
+          checklistId,
+          selectedStepIds: target === 'current' ? st.selected.slice() : [],
+          label: target === 'current' ? 'この手順書' : target === 'new' ? '新しい手順書を作る（既存の手順書は変更しない）' : 'すべての手順書',
+        };
+        const attachments = st.attachments.slice();
+        const r = await runJob({ scope, instruction, attachments, dedupe: useDedupe, dedupeOnly });
+        if (r.noDuplicates) { showMsg(window.CLMJob.TEXT.noDuplicates); return; }
+        if (r.error && !r.undoIds.length && !r.changes.length) { showMsg(stopText(r), true); return; }
+        st.last = { scope, instruction, attachments, undoIds: r.undoIds.slice(), labels: r.changes.map((c) => c.label), created: r.created.slice() };
+        renderResult(r, r.summaries.join('\n'), null, Date.now() - t0);
+        if (r.error) showMsg(stopText(r), true);
       } catch (e) {
         showMsg(errorOf(e), true);
       } finally {
@@ -343,23 +410,30 @@
       }
     });
 
-    // ---- 結果の表示（5.3） ----
-    function renderResult(r, summary, report) {
+    // ---- 結果の表示（5.3・12.4） ----
+    const secondsText = (ms) => (ms < 10000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.round(ms / 1000)} 秒`);
+    function renderResult(r, summary, report, elapsedMs) {
       const A = app();
       result.hidden = false;
-      const kids = [el('p', { class: 'cp-notice', text: window.CLMOps.summaryText(r.changes) })];
+      const notice = r.dedupeOnly ? (r.changes.length ? `重複の整理で ${r.changes.length} 件を変更しました。` : '重複の整理で変更したものはありませんでした。') : window.CLMOps.summaryText(r.changes);
+      const kids = [el('p', { class: 'cp-notice', text: notice })];
       if (summary) kids.push(el('p', { class: 'cp-summary', text: summary }));
+      if (Number.isFinite(elapsedMs)) kids.push(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${secondsText(elapsedMs)}` }));
       if (r.changes.length) kids.push(el('ol', { class: 'cp-changes' }, ...r.changes.map((c) => el('li', { text: c.label }))));
       if (r.rejected.length) {
         kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }));
         kids.push(el('ul', { class: 'cp-rejected' }, ...r.rejected.map((x) => el('li', { text: x }))));
       }
       const acts = el('div', { class: 'cp-result-actions' });
-      if (st.last && st.last.undoId) {
+      if (st.last && st.last.undoIds.length) {
         acts.append(el('button', { class: 'btn', type: 'button', text: '元に戻す', onclick: () => {
-          const u = A.aiBridge.undo(st.last.undoId);
-          if (!u.ok) { showMsg(u.reason, true); return; }
-          st.last.undoId = null;
+          // この依頼（と修正指示）で適用したすべての回を、後の回から戻す（12.4）
+          const ids = st.last.undoIds;
+          while (ids.length) {
+            const u = A.aiBridge.undo(ids[ids.length - 1]);
+            if (!u.ok) { showMsg(u.reason, true); return; }
+            ids.pop();
+          }
           showMsg(TEXT.undone);
           result.hidden = true;
         } }));
@@ -373,7 +447,7 @@
       result.replaceChildren(...kids);
     }
     function reviseBox(report) {
-      const ta = el('textarea', { 'aria-label': '修正指示', maxlength: String(MAX_INSTRUCTION), placeholder: '例: 手順 3 の説明文は箇条書きにしてください。画像は削除しないでください。' });
+      const ta = el('textarea', { 'aria-label': '修正指示', placeholder: '例: 手順 3 の説明文は箇条書きにしてください。画像は削除しないでください。' });
       const btn = el('button', { class: 'btn', type: 'button', text: '修正を指示する' });
       const box = el('div', { class: 'cp-revise' }, el('span', { class: 'cp-label', text: '修正指示' }), ta, el('div', null, btn));
       if (report) {
@@ -387,7 +461,7 @@
       btn.addEventListener('click', () => revise(ta.value));
       return box;
     }
-    // 修正指示（DX-TaskManager 23-4。前回の変更を元に戻してから、修正後の変更案を適用する）
+    // 修正指示（12.5）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る。［元に戻す］は前回の分もまとめて戻す
     async function revise(text) {
       const R = D().claudeRevise;
       const bad = R.checkInstruction(text);
@@ -397,29 +471,34 @@
       const instruction = text.trim();
       showMsg('');
       setBusy(true);
+      const t0 = Date.now();
       try {
-        const prompt = R.revisePrompt(last.base, last.answer, instruction, last.rejected);
-        let answer;
-        try {
-          answer = await ask(prompt, last.images);
-        } catch (e) {
-          const report = R.reportOf({ instruction, error: errorOf(e) });
-          renderResult({ changes: [], rejected: [], created: [] }, '', report);
-          return;
-        }
-        if (R.sameContent(answer, last.answer)) {
-          renderResult({ changes: [], rejected: [], created: [] }, '', R.reportOf({ instruction, answer, changed: false }));
-          return;
-        }
-        if (last.undoId) {
-          const u = app().aiBridge.undo(last.undoId);
-          if (!u.ok) { renderResult({ changes: [], rejected: [], created: [] }, '', R.reportOf({ instruction, answer, error: u.reason })); return; }
-          last.undoId = null;
-        }
-        const norm = window.CLMOps.normalizeAnswer(answer);
-        const r = await app().aiBridge.apply(norm.operations, { checklistId: last.checklistId, attachments: last.attachedImages });
-        st.last = Object.assign({}, last, { answer, undoId: r.undoId, rejected: r.rejected });
-        renderResult(r, norm.summary, R.reportOf({ instruction, answer, changed: r.changes.length > 0, rejected: r.rejected }));
+        const prev = last.scope;
+        const ids = prev.target === 'all' ? undefined : (prev.checklistIds || []).concat(last.created);
+        const scope = {
+          target: prev.target === 'all' ? 'all' : 'current',
+          checklistIds: ids,
+          checklistId: prev.checklistId || last.created[0] || null,
+          selectedStepIds: prev.selectedStepIds,
+          label: prev.target === 'new' ? '前回の依頼で作った手順書' : prev.label,
+        };
+        const reviseText = [
+          '上の「利用者の指示」は、前回の依頼の結果への修正指示です。前回の指示をもう一度行わず、修正指示にあることだけを変更してください。'
+            + '修正指示と上の決まりが矛盾する時は、返事の形の範囲で、修正指示を優先してください。',
+          '前回の利用者の指示:', last.instruction,
+          '前回の依頼で適用した変更（下の「手順書」は、適用した後の内容です）:', window.CLMJob.appliedText(last.labels, Math.floor(maxPromptBytes / 8)) || '（なし）',
+        ].join('\n');
+        const r = await runJob({ scope, instruction, attachments: last.attachments, dedupe: false, revise: reviseText, reportRule: REPORT_RULE, imageText: `${instruction}\n${last.instruction}` });
+        const error = r.error ? stopText(r) : '';
+        st.last = Object.assign({}, last, {
+          undoIds: last.undoIds.concat(r.undoIds),
+          labels: last.labels.concat(r.changes.map((c) => c.label)),
+          created: last.created.concat(r.created),
+        });
+        const report = R.reportOf({ instruction, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: error || undefined, rejected: r.rejected });
+        renderResult(r, r.summaries.join('\n'), report, Date.now() - t0);
+      } catch (e) {
+        renderResult({ changes: [], rejected: [], created: [] }, '', R.reportOf({ instruction, error: errorOf(e) }), Date.now() - t0);
       } finally {
         setBusy(false);
       }

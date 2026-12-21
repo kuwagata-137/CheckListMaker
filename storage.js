@@ -3,6 +3,7 @@
 //  - state 全体の読み書き: <userData>/data/checklists.json（アトミック書き込み＋.bak）
 //  - 画像の個別ファイル保存: <userData>/data/images/<uuid>.jpg|png
 //  - 起動時ロードでの孤児画像 GC（state から参照されないファイルの削除）
+//  - 読み込んだ後に、ほかのアプリ（Claude 版）が保存していた時は書かない（v1.1.0）
 //
 // 参照形式・ライフサイクル・IPC 仕様は docs/spec-file-storage-migration.md 参照。
 // レンダラー側の対になる実装は index.html の FileAdapter / 画像参照レイヤ。
@@ -18,6 +19,7 @@ const IMG_REF_PREFIX = 'img:';
 const IMG_FILE_RE = /^[0-9a-fA-F-]{36}\.(jpg|png)$/;
 // state JSON 文字列から画像参照を集める（GC 用）
 const IMG_REF_SCAN_RE = /img:([0-9a-fA-F-]{36}\.(?:jpg|png))/g;
+const CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリが手順書のデータを保存したため、保存を止めました。';
 
 function initStorage(app, ipcMain) {
   const dataDir = () => path.join(app.getPath('userData'), 'data');
@@ -68,13 +70,29 @@ function initStorage(app, ipcMain) {
     }
   }
 
+  // ── 読み込んだ後の書き換えの検出（v1.1.0・計画外）──────────────
+  // Claude 版（Artifact をアプリとしてインストールしたもの）も同じ checklists.json を読み書きする
+  // （docs/spec-claude-edition-mcp.md 6.3）。読み込んだ時・保存した時の更新日時（なければ null）を覚え、
+  // 保存の前に変わっていたら、ほかのアプリが保存したものとして書かずに { conflict: true } を返す。
+  let knownMtime = null;
+  async function mtimeOf(file) {
+    try {
+      return (await fsp.stat(file)).mtimeMs;
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
   // ── state の書き込み（アトミック＋直前世代の退避）────────────
   // tmp に書く → 現行を .bak へ rename → tmp を本番へ rename。
   // どこで落ちても「旧版か新版のどちらか」が必ず読める状態を保つ。
   let saveChain = Promise.resolve();
-  async function writeState(json) {
+  async function writeState(json, force) {
     await ensureDirs();
     const file = stateFile();
+    const now = await mtimeOf(file);
+    if (!force && now !== knownMtime) return { ok: false, conflict: true, error: CONFLICT_TEXT };
     const tmp = file + '.tmp';
     await fsp.writeFile(tmp, json, 'utf8');
     try {
@@ -83,12 +101,15 @@ function initStorage(app, ipcMain) {
       /* 初回は本番ファイルが無い */
     }
     await fsp.rename(tmp, file);
+    knownMtime = await mtimeOf(file);
+    return { ok: true };
   }
 
   // ── IPC ハンドラ ────────────────────────────────────────────
   ipcMain.handle('storage:load', async () => {
     try {
       await ensureDirs();
+      knownMtime = await mtimeOf(stateFile());
       const json = await readStateJson();
       if (json != null) await gcImages(json);
       return { ok: true, json };
@@ -97,16 +118,15 @@ function initStorage(app, ipcMain) {
     }
   });
 
-  ipcMain.handle('storage:save', (_e, json) => {
+  // opts.force: 読み込んだ後に書き換えられていても上書きする（使う人が［この画面の内容で上書きする］を押した時）
+  ipcMain.handle('storage:save', (_e, json, opts) => {
     if (typeof json !== 'string' || !json) {
       return { ok: false, error: '保存データが不正です。' };
     }
     // 書き込みは直列化する（rename の順序が交錯すると .bak が壊れるため）
-    const task = saveChain.then(() => writeState(json));
+    const task = saveChain.then(() => writeState(json, !!(opts && opts.force)));
     saveChain = task.catch(() => {});
-    return task
-      .then(() => ({ ok: true }))
-      .catch((err) => ({ ok: false, error: String(err.message || err) }));
+    return task.catch((err) => ({ ok: false, error: String(err.message || err) }));
   });
 
   ipcMain.handle('image:save', async (_e, dataUrl) => {

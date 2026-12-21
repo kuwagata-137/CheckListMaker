@@ -111,4 +111,33 @@ function isSnapKey(e) {
   return !!e && e.keycode === SNAP_KEY.keycode && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
 }
 
-module.exports = { classifyKeydown, comboOf, KEY_LABELS, SNAP_KEY, isSnapKey };
+// ── Claude 版の録画（docs/spec-claude-edition-mcp.md 11 章）────────────────
+// Windows の低レベルキーボードフック（Recorder.cs）が返すスキャンコードを、上の表のキーコード
+// （libuiohook の VC_ 値）に直す。libuiohook は Windows でスキャンコードをそのままキーコードにし、
+// 拡張キー（右 Ctrl・テンキーの Enter・Home など）は 0x0E00 を、矢印キーだけは 0xE000 を足す。
+// ソフトが送ったキーなどでスキャンコードが 0 の時は、仮想キーコードから求める（文字・数字・主なキー）。
+const ARROW_SCANS = new Set([0x48, 0x4b, 0x4d, 0x50]);
+const VK_FALLBACK = {
+  0x08: 14, 0x09: 15, 0x0d: 28, 0x1b: 1, 0x20: 57, 0x2e: 3667,
+  0x25: 57419, 0x26: 57416, 0x27: 57421, 0x28: 57424,
+  0x70: 59, 0x71: 60, 0x72: 61, 0x73: 62, 0x74: 63, 0x75: 64, 0x76: 65, 0x77: 66, 0x78: 67, 0x79: 68, 0x7a: 87, 0x7b: 88,
+};
+function keycodeFromScan(scan, extended, vk) {
+  const sc = Number(scan) & 0xff;
+  if (sc) {
+    if (!extended) return sc;
+    return (ARROW_SCANS.has(sc) ? 0xe000 : 0x0e00) | sc;
+  }
+  const v = Number(vk) || 0;
+  if (VK_FALLBACK[v]) return VK_FALLBACK[v];
+  // 文字（A〜Z）と数字（0〜9）は、表の中で同じ表示名のキーコードを探す
+  const ch = (v >= 0x41 && v <= 0x5a) || (v >= 0x30 && v <= 0x39) ? String.fromCharCode(v) : null;
+  if (ch) {
+    for (const k of Object.keys(KEY_LABELS)) {
+      if (KEY_LABELS[k] === ch && Number(k) < 60) return Number(k);
+    }
+  }
+  return 0;
+}
+
+module.exports = { classifyKeydown, comboOf, KEY_LABELS, SNAP_KEY, isSnapKey, keycodeFromScan };

@@ -4,8 +4,9 @@
 //   npm run artifact
 //
 // デスクトップ版の index.html をそのまま使い、次を加える:
-//   - <title> を「CheckListMaker（Claude 版）」にし、直後に <meta name="claude:search"> を置く
-//   - checklist-ops.js より前に artifact-boot.js（保存先を Artifact の db にする・出力の代わり）を読み込む
+//   - <title> を「CheckListMaker（Claude 版）v1.1.0」（版は package.json の version）にし、直後に <meta name="claude:search"> と、
+//     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
+//   - checklist-ops.js より前に recorder.js（キャプチャ撮影）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
 //   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
 // Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
 'use strict';
@@ -16,8 +17,13 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'artifact', 'src');
 const OUT = path.join(ROOT, 'artifact', 'dist');
-const TITLE = 'CheckListMaker（Claude 版）';
+// 題（claude.ai の一覧・タブ・インストールしたアプリの名前）。版は package.json から入れる。
+// Artifact を更新する時は、この題も渡す（版を上げた時に、Artifact の題が古い版のまま残らないように）
+const VERSION = require(path.join(ROOT, 'package.json')).version;
+const TITLE = `CheckListMaker（Claude 版）v${VERSION}`;
 const SEARCH = '手順書・チェックリストを作成・編集するアプリ。議事メモなどの資料を Claude に渡して、手順の説明文に反映できる。Word・Excel・html・JSON に出力できる。';
+// アプリとしてインストールした画面で、パソコンのファイル（デスクトップ版と同じデータのフォルダ）を読み書きする許可（6.1）
+const MANIFEST = '<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>';
 // DX-TaskManager の部品は、この順で読み込む（後の部品が前の部品を使う）
 const DXTM = [
   'attachment-zip.js', 'attachment-text.js', 'attachment-office.js', 'attachment-pdf.js',
@@ -39,10 +45,10 @@ function escapeAttr(s) {
 function buildHtml() {
   let html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   html = replaceOnce(html, '<title>CheckListMaker</title>',
-    `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />`, 'title');
+    `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
-    '<script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
-  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-panel.js"></script>').join('\n');
+    '<script src="recorder.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
+  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-job.js"></script>', '  <script src="claude-panel.js"></script>').join('\n');
   // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
   const at = html.lastIndexOf('</body>');
   if (at < 0) throw new Error('index.html に </body> がありません。');
@@ -73,14 +79,33 @@ async function buildExportLib() {
   });
 }
 
+// Claude 版のキャプチャ撮影（docs/spec-claude-edition-mcp.md 11 章）。recorder-page.js と、デスクトップ版と同じ
+// steptext.js・keys.js・zoomcrop.js をまとめ、Recorder.cs を文字列として埋め込む。
+async function buildRecorder() {
+  const esbuild = require('esbuild');
+  await esbuild.build({
+    entryPoints: [path.join(SRC, 'recorder', 'recorder-entry.js')],
+    outfile: path.join(OUT, 'recorder.js'),
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: ['chrome110'],
+    charset: 'utf8',
+    legalComments: 'none',
+    logLevel: 'warning',
+    loader: { '.cs': 'text' },
+  });
+}
+
 async function main() {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
   fs.writeFileSync(path.join(OUT, 'index.html'), buildHtml());
   fs.copyFileSync(path.join(ROOT, 'checklist-ops.js'), path.join(OUT, 'checklist-ops.js'));
-  for (const f of ['artifact-boot.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
+  for (const f of ['artifact-boot.js', 'claude-job.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
   await buildExportLib();
+  await buildRecorder();
   const files = [];
   (function walk(dir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -88,7 +113,7 @@ async function main() {
       if (e.isDirectory()) walk(p); else files.push([path.relative(OUT, p).split(path.sep).join('/'), fs.statSync(p).size]);
     }
   })(OUT);
-  console.log(`artifact/dist に ${files.length} 件のファイルを作成しました。`);
+  console.log(`artifact/dist に ${files.length} 件のファイルを作成しました。題: ${TITLE}`);
   for (const [f, size] of files) console.log(`  ${f}  ${(size / 1024).toFixed(1)} KB`);
 }
 
@@ -96,4 +121,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e.message || e); process.exit(1); });
 }
 
-module.exports = { buildHtml, DXTM, TITLE };
+module.exports = { buildHtml, buildRecorder, DXTM, TITLE, MANIFEST };

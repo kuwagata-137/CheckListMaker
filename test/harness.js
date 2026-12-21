@@ -84,7 +84,7 @@ function bootApp({ storage = null, localStorage = null, logs = null, recorder = 
         window.storageAPI = {
           available: true,
           load: () => storage.ipc('storage:load'),
-          save: (json) => storage.ipc('storage:save', json),
+          save: (json, opts) => storage.ipc('storage:save', json, opts),
           imageSave: (dataUrl) => storage.ipc('image:save', dataUrl),
           imageGet: (ref) => storage.ipc('image:get', ref),
           imageDelete: (ref) => storage.ipc('image:delete', ref),

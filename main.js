@@ -80,6 +80,9 @@ const SNAP_GUARD_MS = 400; // 1枚撮影の連射（F9 の押しっぱなし）�
 let lastSnapAt = 0;
 let clickMarkerOn = true; // クリック位置の赤丸を合成するか（ガジェットのトグル。セッション単位）
 let dragRecordOn = false; // ドラッグを記録するか（ガジェットのトグル。既定OFF・セッション単位。2-R2b ④）
+// 録画ガジェットを常に手前に表示するか（既定 ON。窓の置き方の好みなので、<userData>/gadget-settings.json に覚える。
+// Claude 版も同じファイルを使う。docs/spec-gadget-always-on-top.md）
+let gadgetOnTop = true;
 
 // ── 事前キャプチャ（クリック「直前」のフレームバッファ） ─────────
 // mousedown を合図に撮影を始めても、ディスプレイ列挙＋撮影プロセス起動のぶん
@@ -320,7 +323,8 @@ function createMainWindow() {
 // 高さは「1枚撮影」「取り込みへ進む」の1行ぶん拡張済み（v1.0.10）。赤字の警告が出たら
 // GADGET_WARN_H だけ伸ばす（カードは 100vh なので一緒に伸びる。warnGadget）。
 const GADGET_W = 320;
-const GADGET_H = 362; // 中身の下端 345px（Electron 31 実測）＋カードの下の余白
+// v1.1.0: チェック「常に手前に表示する」の 1 行（27px。Chromium で行の追加の前後を測った差）を加えた
+const GADGET_H = 389; // 中身の下端 372px（Electron 31 実測の 345px＋27px）＋カードの下の余白
 const GADGET_WARN_H = 60; // 警告2〜3行ぶん（2行で 54px）
 function createGadget() {
   const display = screen.getPrimaryDisplay();
@@ -332,8 +336,8 @@ function createGadget() {
     y: 24,
     frame: false,
     transparent: true,
-    alwaysOnTop: true,
-    skipTaskbar: true,
+    alwaysOnTop: gadgetOnTop,
+    skipTaskbar: gadgetOnTop, // 手前に固定しない時は、隠れても戻せるようタスクバーに表示する
     resizable: false,
     movable: true,
     minimizable: false,
@@ -349,7 +353,7 @@ function createGadget() {
   // Linux/X11 では効かないことがあるため、その場合は撮影直前に隠す方式
   // （captureAndSave 内）で確実に除外する。
   if (!IS_LINUX) gadgetWin.setContentProtection(true);
-  gadgetWin.setAlwaysOnTop(true, 'screen-saver');
+  applyGadgetOnTop(gadgetWin);
   gadgetWin.loadFile('gadget.html');
   gadgetWin.webContents.on('did-finish-load', () => {
     if (gadgetWin && !gadgetWin.isDestroyed()) {
@@ -359,6 +363,7 @@ function createGadget() {
         name: recordName,
         markerOn: clickMarkerOn,
         dragOn: dragRecordOn,
+        onTop: gadgetOnTop,
         snapKey: SNAP_KEY.label,
       });
       registerSnapKey(); // 失敗の警告をガジェットに出せるよう、読み込み後に登録する
@@ -380,6 +385,43 @@ function createGadget() {
       if (!quitting) finishSession({ importNow: false });
     }
   });
+}
+
+// ── 常に手前に表示する（docs/spec-gadget-always-on-top.md）──────────────
+function gadgetSettingsPath() {
+  return path.join(app.getPath('userData'), 'gadget-settings.json');
+}
+function readGadgetSettings() {
+  try {
+    const v = JSON.parse(fs.readFileSync(gadgetSettingsPath(), 'utf8'));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch (_) {
+    return {}; // ない・読めない時は既定
+  }
+}
+function loadGadgetOnTop() {
+  const v = readGadgetSettings();
+  return typeof v.alwaysOnTop === 'boolean' ? v.alwaysOnTop : true;
+}
+function saveGadgetOnTop(on) {
+  try {
+    const v = readGadgetSettings();
+    v.alwaysOnTop = on;
+    fs.writeFileSync(gadgetSettingsPath(), JSON.stringify(v, null, 2), 'utf8');
+  } catch (err) {
+    console.error('録画ガジェットの設定を保存できませんでした:', err);
+  }
+}
+function applyGadgetOnTop(win) {
+  if (!win || win.isDestroyed()) return;
+  win.setAlwaysOnTop(gadgetOnTop, 'screen-saver');
+  win.setSkipTaskbar(gadgetOnTop);
+}
+function setGadgetOnTop(on) {
+  gadgetOnTop = !!on;
+  applyGadgetOnTop(gadgetWin);
+  saveGadgetOnTop(gadgetOnTop);
+  return { ok: true };
 }
 
 // ── 1枚撮影のキー（F9）────────────────────────────────────────
@@ -421,6 +463,7 @@ function openGadget(rawName) {
   lastSnapAt = 0;
   clickMarkerOn = true; // セッションごとに既定の ON へ戻す
   dragRecordOn = false; // ドラッグ記録はセッションごとに既定の OFF へ戻す（2-R2b）
+  gadgetOnTop = loadGadgetOnTop(); // 常に手前に表示するかは、前に選んだ状態で開く
   recordName = sanitizeName(rawName);
   try {
     fs.mkdirSync(screenshotDir(), { recursive: true });
@@ -785,8 +828,11 @@ function isOnOwnWindow(physX, physY) {
     const b = win.getBounds();
     return pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height;
   };
-  // ガジェットは常に最前面（alwaysOnTop）なので、座標が重なれば必ず自アプリ扱い。
-  if (inBounds(gadgetWin)) return true;
+  // ガジェットを常に手前に表示している時は、座標が重なれば必ず自アプリ扱い。
+  // 手前に固定していない時は、ほかの窓の後ろに隠れていることがあるため、ガジェットが前面（フォーカスあり）の時だけ
+  // 自アプリ扱いにする。隠れていたガジェットを初めてクリックした時は、押した時点ではまだ前面でないが、
+  // 離した時点（onMouseUp）では前面になっているので、そこで撮影を取り消す（docs/spec-gadget-always-on-top.md 決定 7）。
+  if (inBounds(gadgetWin) && (gadgetOnTop || gadgetWin.isFocused())) return true;
   // ガイド小窓（3-R6）も同様に常に最前面。録画と同時利用したとき、小窓の
   // 「完了して次へ」等のクリックが録画に混入しないよう除外する（仕様の決定6）。
   if (inBounds(guideWin)) return true;
@@ -971,6 +1017,26 @@ async function frameBefore(tick, physX, physY) {
     console.error('撮影プロセスの画像を使えませんでした（従来の撮影で続行します）:', err);
     return null;
   }
+}
+
+// 【撮影 v1.1.0】入力の確定（tick = 確定のきっかけの time）の画像。最後に打った字がまだ画面に表示されて
+// いない時は、表示された後の1枚（source: 'input'。ageMs は確定の何 ms 後に撮り始めたかを負の数で）。
+// それ以外は今までどおり確定より前に撮り終えた1枚。撮影プロセスが返せなければ frameBefore に任せる。
+// 仕様は docs/spec-preclick-capture.md の「入力の画像の時機」。
+async function inputFrameAt(tick, physX, physY) {
+  if (!capture.isActive()) return null;
+  if (!Number.isFinite(tick)) {
+    capture.endTyping();
+    return frameBefore(tick, physX, physY);
+  }
+  try {
+    const f = await capture.inputFrame(tick, physX, physY);
+    if (f && f.source === 'input') return { ...frameToShot(f, physX, physY), source: 'input', ageMs: tickDiff(tick, f.start) };
+    if (f) return { ...frameToShot(f, physX, physY), source: 'preclick', ageMs: tickDiff(tick, f.end) };
+  } catch (err) {
+    console.error('撮影プロセスの入力の画像を使えませんでした（今までどおりの1枚で続行します）:', err);
+  }
+  return frameBefore(tick, physX, physY);
 }
 
 // 撮影プロセスでその場の1枚（ドラッグの終点など）。使えなければ従来の screenshot-desktop。
@@ -1316,11 +1382,12 @@ async function persistDrag(shot, end) {
 // タイピングバーストを確定し、入力ステップとして保存キューへ積む（②）。
 // バーストが無ければ何もしない。enter = Enter キーでの確定か。tick = 確定のきっかけ
 //（クリック・Tab・Enter・ショートカット）のイベント時刻。その前に撮り終えた1枚を今すぐ頼む（v1.0.8）。
+// 最後に打った字がまだ画面に表示されていない時は、表示された後の1枚になる（v1.1.0。inputFrameAt）。
 function finalizeTyping({ enter = false, tick } = {}) {
   if (!typing) return;
   const t = typing;
   typing = null;
-  const framePromise = frameBefore(tick, lastCursor.x, lastCursor.y).catch(() => null);
+  const framePromise = inputFrameAt(tick, lastCursor.x, lastCursor.y).catch(() => null);
   persistChain = persistChain
     .then(() => persistInput(t.uiaPromise, enter, framePromise))
     .catch((err) => {
@@ -1357,10 +1424,16 @@ function onKeyDown(e) {
   if (BrowserWindow.getFocusedWindow()) return;
   if (c.type === 'typing') {
     // バースト開始時に一度だけフォーカス要素（＝入力先）を解決する。
-    if (!typing) typing = { uiaPromise: uia.resolveFocused() };
+    // 撮影プロセスへは、印字キーの時刻を知らせる（入力の画像の時機 v1.1.0）。
+    const first = !typing;
+    if (first) typing = { uiaPromise: uia.resolveFocused() };
+    capture.typed(e.time, first);
     return;
   }
-  if (c.type === 'edit') return; // バースト中の編集はそのまま継続（開始はしない）
+  if (c.type === 'edit') { // バースト中の編集はそのまま継続（開始はしない）
+    if (typing) capture.typed(e.time, false);
+    return;
+  }
   // 画像はキーを押した瞬間（e.time）より前に撮り終えた1枚を使う（v1.0.8）
   if (c.type === 'tab') { finalizeTyping({ tick: e.time }); return; } // フォーカス移動＝入力の区切り
   if (c.type === 'enter') {
@@ -1823,6 +1896,7 @@ app.whenReady().then(() => {
   ipcMain.handle('rec:finish', () => finishSession({ importNow: true })); // 取り込みへ進む（v1.0.10）
   ipcMain.handle('rec:setMarker', (_e, on) => { clickMarkerOn = !!on; return { ok: true }; });
   ipcMain.handle('rec:setDrag', (_e, on) => { dragRecordOn = !!on; return { ok: true }; });
+  ipcMain.handle('rec:setOnTop', (_e, on) => setGadgetOnTop(on));
   ipcMain.handle('rec:openDir', (_e, dirArg) => {
     // ガジェットのプレビュークリックから、スクショ保存フォルダを OS の
     // ファイルマネージャ（エクスプローラー）で開く。録画中は今撮っている
