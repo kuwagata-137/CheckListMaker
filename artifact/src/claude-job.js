@@ -33,7 +33,7 @@
 
   // ---- 返事を読む（12.3） ----
   function parseLines(text) {
-    const out = { operations: [], summary: '', reviseReport: null, done: false };
+    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null };
     const lines = str(text).split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.trim();
@@ -43,6 +43,7 @@
       try { v = JSON.parse(line); } catch (_) { continue; } // 途中で切れた最後の行など
       if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
       if (typeof v.op === 'string') { out.operations.push(v); continue; }
+      out.last = Object.assign({}, out.last, v); // 学習の項目を、最後の行と別の行に書いた時も受け取る
       if (v.done === true || 'summary' in v || Array.isArray(v.reviseReport)) {
         if (typeof v.summary === 'string') out.summary = v.summary;
         if (Array.isArray(v.reviseReport)) out.reviseReport = v.reviseReport;
@@ -63,6 +64,7 @@
             out.operations = v.operations;
             out.summary = typeof v.summary === 'string' ? v.summary : '';
             if (Array.isArray(v.reviseReport)) out.reviseReport = v.reviseReport;
+            out.last = v;
             out.done = true;
           }
         } catch (_) { /* 読めない返事 */ }
@@ -956,12 +958,14 @@
   //   signal（［止める］の AbortSignal。中止になったら、次の回を送らずに止める）
   // }
   // o に次も渡せる（docs/spec-ai-panel.md）: only（変更できる手順と操作）, ready()（適用してよい時まで待つ）, scope.shownStepId（表示中の手順）
+  // knowledge（ルールと名寄せ辞書の節。docs/spec-ai-knowledge.md）, lastLine(first)（返事の最後の行に入れさせる項目の説明）
+  // 結果の lastLines は、各回の返事の最後の行 { first（最初の回か）, line }（学習した内容を取り出す）。asked は、指示を Claude に送ったか
   // 結果: { changes, rejected, created, deleted, undoIds, records（適用ごとの変更前後の内容）, summaries, reviseReport, error（止めた時のエラー）, rounds, noDuplicates, dedupeOnly }
   async function run(o) {
     const ops = o.ops;
     const maxPrompt = o.maxPromptBytes || DEFAULT_MAX;
     const budget = maxPrompt - MARGIN;
-    const res = { changes: [], rejected: [], created: [], deleted: [], undoIds: [], records: [], summaries: [], reviseReport: null, error: null, rounds: 0 };
+    const res = { changes: [], rejected: [], created: [], deleted: [], undoIds: [], records: [], summaries: [], reviseReport: null, error: null, rounds: 0, lastLines: [], asked: false };
     const sc = o.scope || {};
     const created = new Set();
     const scopeIds = () => (sc.target === 'all' ? undefined : (sc.checklistIds || []).concat([...created]));
@@ -1000,11 +1004,12 @@
     const editSet = new Set(editAll);
     const room = Math.max(0, o.imageRoom || 0);
 
-    const base = (extra) => ops.editPrompt(Object.assign({
+    const lastLineRule = (first) => [o.reportRule, o.lastLine ? o.lastLine(first) : ''].filter(Boolean).join('\n') || null;
+    const base = (extra, first = true) => ops.editPrompt(Object.assign({
       outline: { checklists: [], others: [] }, instruction: o.instruction, today: o.today,
       scope: { checklistId: defaultId(), selectedStepIds: sc.selectedStepIds || [], shownStepId: sc.shownStepId || null, label: sc.label },
-      attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: o.reportRule || null,
-    }, extra));
+      attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: lastLineRule(first),
+    }, extra)) + (o.knowledge ? `\n\n${o.knowledge}` : '');
     const attachAll = o.attachmentSection(o.attachments || []);
     // 1 回で送れるか（12.2）
     const whole = base({ outline: first, notes: o.notes || '', attachments: attachAll });
@@ -1061,9 +1066,10 @@
             outline: ol, notes: notes.join('\n'), job,
             attachments: o.attachmentSection(chunks[c]),
             applied: labels.length ? `前の返事で、次の変更を適用しました（下の「手順書」は適用した後の内容です）。同じ変更を繰り返さず、残りの変更を続けて書いてください。\n${appliedText(labels, Math.floor(budget / 8))}` : '',
-          });
+          }, k === 1);
           if (bytes(prompt) > maxPrompt) { res.error = TEXT.tooLarge; return res; }
           let answer;
+          res.asked = true;
           try {
             answer = await o.ask(prompt, edit.blobs.concat(o.attachmentBlobs || []));
           } catch (e) {
@@ -1088,6 +1094,7 @@
             }
           }
           if (parsed.summary) res.summaries.push(parsed.summary);
+          if (parsed.last) res.lastLines.push({ first: k === 1, line: parsed.last });
           if (parsed.reviseReport) res.reviseReport = (res.reviseReport || []).concat(parsed.reviseReport);
           if (parsed.done) break;
           if (!changed) { res.error = TEXT.cutoff; return res; } // 続きを送っても進まない（12.3）

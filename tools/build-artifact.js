@@ -32,8 +32,9 @@ const DXTM = [
 
 // ［Claudeに指示する］の処理。この順で読み込む（後の処理が前の処理を使う。docs/spec-ai-panel.md 8 章）
 const PANEL = [
+  'claude-memory.js', 'claude-dictionary.js', 'claude-learning.js', 'claude-knowledge.js',
   'claude-job.js', 'claude-changes.js', 'claude-change-rows.js', 'claude-review.js', 'claude-step-edit.js',
-  'claude-images.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-panel.js',
+  'claude-images.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel.js',
 ];
 
 function replaceOnce(text, find, repl, label) {

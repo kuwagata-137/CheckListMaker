@@ -322,3 +322,30 @@ test('artifact-boot: インストールしていない画面では、データ�
   await waitFor(() => /インストールしました/.test(n.textContent), { label: 'インストール後の表示' });
   app.close();
 });
+
+test('artifact-boot: 名寄せ辞書と Claudeメモリは、手順書と同じフォルダの claude-knowledge.json に保存し、壊れている時は上書きしない（spec-ai-knowledge.md 2.1）', async () => {
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-know-'));
+  const desktop = fakeDesktop({ root, platform: 'win32' });
+  const app = bootArtifact(withDesktop(fakeClaude(), desktop));
+  await app.api();
+  const api = app.window.storageAPI;
+  assert.equal(api.kind, 'files');
+  const file = path.join(root, ...api.dir.slice(WIN_APPDATA.length).split('\\').filter(Boolean), 'claude-knowledge.json');
+  assert.equal(await api.knowledgeGet('claude_memory'), null);
+  await api.knowledgeSave('claude_memory', { entries: [{ text: 'A' }] });
+  await api.knowledgeSave('name_dictionary', { entries: [{ wrong: 'x', right: 'y' }] });
+  const both = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([both.claude_memory.entries.length, both.name_dictionary.entries.length], [1, 1]);
+  // 使用中などで読めない時は、1 つ前の内容（.bak）を使わずに失敗する
+  const read = desktop.fs.readFile;
+  desktop.fs.readFile = async (p, enc) => { if (String(p).endsWith('claude-knowledge.json')) throw new Error('EBUSY: 使用中'); return read(p, enc); };
+  await assert.rejects(api.knowledgeSave('claude_memory', { entries: [] }));
+  desktop.fs.readFile = read;
+  assert.equal((await api.knowledgeGet('name_dictionary')).entries.length, 1);
+  fs.rmSync(`${file}.bak`);
+  fs.writeFileSync(file, '{ 壊れた内容');
+  await assert.rejects(api.knowledgeSave('claude_memory', { entries: [] }));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ 壊れた内容');
+  app.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
