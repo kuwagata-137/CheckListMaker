@@ -40,12 +40,12 @@ test('学習: 指示から取り出したルールと表記を登録し、次の
   await t.ask('今後は敬体で書いて。ジオスは GIOS の誤り', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く', quote: '今後は敬体で書いて' }], nameRules: [{ from: 'ジオス', to: 'GIOS' }] }), 1);
   assert.match(t.fake.prompts[0].prompt, /"memory":\[/);
   await t.learned();
-  assert.deepEqual(t.saved('claude_memory').map((e) => [e.text, e.source]), [['敬体で書く', '自動']]);
+  assert.deepEqual(t.saved('claude_memory').map((e) => [e.text, e.source]), [['今後は敬体で書いて。', '自動']]);
   assert.deepEqual(t.bar(), ['名寄せ辞書（1 件）', 'Claudeメモリ（1 件）']);
-  assert.match(t.last().textContent, /学習した内容.*［共通］敬体で書く.*ジオス → GIOS/);
+  assert.match(t.last().textContent, /学習した内容.*［共通］今後は敬体で書いて。.*ジオス → GIOS/);
   assert.doesNotMatch(t.last().textContent, /適用ルール/, '登録する前の依頼には適用していない');
   await t.ask('メモを直して', done(t.ids[0]), 2);
-  assert.match(t.fake.prompts[1].prompt, /# 利用者のルール（Claudeメモリ）[\s\S]*- ［共通］敬体で書く[\s\S]*- ジオス → GIOS/);
+  assert.match(t.fake.prompts[1].prompt, /# 利用者のルール（Claudeメモリ）[\s\S]*- ［共通］今後は敬体で書いて。[\s\S]*- ジオス → GIOS/);
   assert.match(t.last().textContent, /適用ルール（1 件）/);
   const first = () => t.entries()[0];
   await t.press(first, '取消', () => t.saved('claude_memory').length === 0 && buttonOf(first(), '登録') && !buttonOf(first(), '登録').hasAttribute('aria-disabled'));

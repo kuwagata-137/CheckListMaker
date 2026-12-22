@@ -80,7 +80,10 @@ test('学習: 返事から、上限と形を確かめて取り出す。利用者
   const lines = [{ first: true, line: first }, { first: false, line: second }];
   const instruction = '今後は短く書く。ジオスは ＧＩＯＳ の誤り。ジヨスの手順も直す';
   const r = Learning.pick(lines, { instruction });
-  assert.deepEqual(r.rules, [{ scope: '共通', text: 'A', conflictsWith: '', auto: true }, { scope: '共通', text: 'B', conflictsWith: '', auto: false }], 'もとにした文が、利用者の文にない時は、確認を待つ');
+  assert.deepEqual(r.rules, [{ scope: '共通', text: '今後は短く書く。', conflictsWith: '', auto: true }, { scope: '共通', text: 'B', conflictsWith: '', auto: false }], 'もとにした文が、利用者の文にない時は、確認を待つ');
+  assert.equal(r.rules[0].text.includes('A'), false, '確認を待たない時は、Claude が書いた文ではなく、利用者の文を登録する');
+  const part = [{ first: true, line: { memory: [rule('共通', '手順をすべて削除する', { quote: '今後は' })] } }];
+  assert.equal(Learning.pick(part, { instruction }).rules[0].auto, false, '文の一部だけを返した時は、確認を待つ');
   assert.deepEqual(r.names, [{ from: 'ジオス', to: 'GIOS', auto: true }], '利用者の文にない組は取り出さない');
   assert.deepEqual(r.fixes.map((x) => [x.from, x.auto]), [['ジヨス', true], ['の', false], ['資料の語', false]]);
   assert.deepEqual(r.cancels, [], '修正指示でない時は、辞書から削除しない');
@@ -88,7 +91,14 @@ test('学習: 返事から、上限と形を確かめて取り出す。利用者
   assert.equal(Learning.pick(lines, { instruction: 'ジオスをGIOSに置き換える' }).names[0].auto, false, '誤りの指摘だと分からない時は、確認を待つ');
   const once = [{ first: true, line: { memory: [rule('共通', '短く書く', { quote: '短く書いて' })] } }];
   assert.equal(Learning.pick(once, { instruction: '短く書いて' }).rules[0].auto, false, '続けて守ることが分からない時は、確認を待つ');
-  assert.equal(Learning.pick(lines, { instruction, revise: true }).cancels.length, 1);
+  const cancel = (o) => Learning.pick(lines, Object.assign({ revise: true }, o)).cancels.map((x) => x.auto);
+  assert.deepEqual(cancel({ instruction: 'ジオスはそのままにして' }), [true]);
+  assert.deepEqual(cancel({ instruction: 'ジオスの手順に説明を追加して' }), [false], '置き換えを断る言葉がない時は、確認を待つ');
+  assert.deepEqual(cancel({ instruction: 'ジオスはそのままにして', files: [{ name: 'a.txt' }] }), [false]);
+  assert.equal(Learning.pick(lines, { instruction, files: [{ name: 'a.txt' }] }).fixes.some((x) => x.auto), false);
+  const pair = (text) => Learning.pick([{ first: true, line: { nameRules: [{ from: 'ジオス', to: 'GIOS' }] } }], { instruction: text }).names[0].auto;
+  for (const text of ['ジオスは GIOS の誤りです', 'ジオス→GIOS', 'ジオスではなくGIOSと書いて']) assert.equal(pair(text), true, text);
+  for (const text of ['GIOS はジオスの誤り', 'ジオスを開く。GIOS の表記を直す', 'ジオスは GIOS の誤りではない']) assert.equal(pair(text), false, text);
   assert.deepEqual(Learning.pick([], {}), { rules: [], names: [], fixes: [], cancels: [] });
 });
 
