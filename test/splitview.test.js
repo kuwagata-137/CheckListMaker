@@ -117,7 +117,7 @@ test('手順一覧 — チェック・↑↓キー・画像の表示の切り替
 
 test('未入力件数 — 押すたびに該当手順を順に表示し、最後まで進むと最初に戻る', async (t) => {
   const b = await boot(t);
-  assert.deepEqual(plain(b.T.missingSteps(b.T.store.state.checklists[0])), { image: ['i2', 'i3', 'i4'], time: ['i2', 'i4'] });
+  assert.deepEqual(plain(b.T.missingSteps(b.T.store.state.checklists[0])), { text: ['i4'], image: ['i2', 'i3', 'i4'], time: ['i2', 'i4'] });
   const press = () => b.$('[data-action="goto-missing"][data-kind="time"]').click();
   press(); assert.deepEqual(b.open(), ['i2']);
   press(); assert.deepEqual(b.open(), ['i4']);
@@ -132,7 +132,7 @@ test('誤操作防止 — 削除の後の［元に戻す］で戻り、後に別
   b.$('#app .item[data-item="i2"] [data-action="delete-item"]').click();
   assert.deepEqual(b.ids(), [['i1'], ['i3', 'i4']]);
   assert.deepEqual(b.open(), ['i3'], '同じ位置に来た手順を表示する');
-  assert.match(b.toast().textContent, /手順 2 を削除しました/);
+  assert.match(b.toast().textContent, /手順 2「利用日を確認する」を削除しました/);
   b.toast().querySelector('.toast-action').click();
   assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4']]);
   assert.deepEqual(b.open(), ['i2'], '戻した手順を表示する');
@@ -329,4 +329,119 @@ test('手順一覧 — 折りたたみと削除のボタンに名称がある', 
   fold().click();
   assert.equal(fold().textContent, '一覧を開く');
   assert.equal(b.row('i1').querySelector('[data-action="delete-item"]').textContent, '削除');
+});
+
+// ---- 監査（2026-12-22）で見つかった操作 ----
+test('画像の貼り付け — 入力した直後に貼っても、入力した文字が消えない', async (t) => {
+  const b = await boot(t);
+  b.row('i2').click();
+  const ta = b.$('#app .item[data-item="i2"] .item-text');
+  ta.focus();
+  ta.value = '入力中の文章';
+  ta.dispatchEvent(new b.win.Event('input', { bubbles: true }));
+  // jsdom の blur は change を起こさないので、ブラウザと同じ順に起こす
+  ta.addEventListener('blur', () => ta.dispatchEvent(new b.win.Event('change', { bubbles: true })), { once: true });
+  // jsdom は画像を読み込まず、絵も描けないため、読み込みと縮小を代える
+  b.win.Image = class {
+    constructor() { this.width = this.naturalWidth = 40; this.height = this.naturalHeight = 30; }
+    set src(v) { setTimeout(() => this.onload && this.onload(), 0); }
+  };
+  b.win.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => {}, set: () => true });
+  b.win.HTMLCanvasElement.prototype.toDataURL = () => PX_JPEG;
+  await b.T.addImageFromDataUrl(b.T.store.state.checklists[0], 's1', 'i2', PX_JPEG);
+  const it = b.T.store.state.checklists[0].sections[0].items[1];
+  assert.equal(it.text, '入力中の文章');
+  assert.equal(it.images.length, 1);
+  assert.equal(b.$('#app .item[data-item="i2"] .item-text').value, '入力中の文章');
+});
+
+test('元に戻す — 変わった手順を表示する。表示中の手順が変わった時はそのまま', async (t) => {
+  const b = await boot(t);
+  b.change(b.$('#app .item[data-item="i2"] .item-text'), '変えた');
+  b.row('i4').click();
+  b.$('#topbar [data-action="undo"]').click();
+  assert.deepEqual(b.open(), ['i2']);
+  b.row('i3').click();
+  b.$('#topbar [data-action="redo"]').click();
+  assert.deepEqual(b.open(), ['i2']);
+  const f = b.T.changedPlace;
+  const c = (items, title = 'a') => ({ sections: [{ id: 's', title, items }] });
+  const x = { id: 'x', text: '1' }, y = { id: 'y', text: '1' };
+  assert.equal(f(c([x]), c([x])), null);
+  assert.deepEqual(plain(f(c([x]), c([x, y]))), { item: 'y' }, '戻った手順');
+  assert.deepEqual(plain(f(c([x, y]), c([{ ...x, text: '2' }, { ...y, text: '2' }]), { item: 'y' })), { item: 'y' });
+  assert.deepEqual(plain(f(c([x]), c([x], 'b'))), { section: 's' });
+});
+
+test('移動 — フェーズの端では隣のフェーズへ移り、文書の端では理由を表示する', async (t) => {
+  const b = await boot(t);
+  const btn = (a) => b.$(`#app .item.is-open [data-action="${a}"]`);
+  b.row('i2').click();
+  assert.ok(!btn('move-item-down').disabled);
+  assert.equal(btn('move-item-down').title, '次のフェーズの先頭へ移動します');
+  b.key(b.doc.body, 'ArrowDown', { altKey: true });
+  assert.deepEqual(b.ids(), [['i1'], ['i2', 'i3', 'i4']]);
+  b.key(b.doc.body, 'ArrowUp', { altKey: true });
+  assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4']]);
+  b.row('i4').click();
+  assert.ok(btn('move-item-down').disabled);
+  assert.match(btn('move-item-down').title, /移動できません/);
+  const near = b.T.M.nearPlace;
+  const secs = { sections: [{ id: 'a', items: [{ id: '1' }] }, { id: 'b', items: [] }] };
+  assert.deepEqual(plain(near(secs, '1', 1)), { from: 'a', section: 'b', index: 0, crosses: true }, '手順が 0 件のフェーズへも移せる');
+  assert.equal(near(secs, '1', -1), null);
+});
+
+test('キーボード — 一覧は Tab 1 回で入り、Space で完了、詳細の Esc で一覧へ戻る。押し続けても手順は増えない', async (t) => {
+  const b = await boot(t);
+  const list = b.$('#thumbs');
+  assert.equal(list.tabIndex, 0);
+  assert.ok([...b.doc.querySelectorAll('.tsb-check')].every((e) => e.tabIndex === -1));
+  b.row('i3').click();
+  b.key(list, ' ');
+  assert.equal(b.T.store.state.checklists[0].sections[1].items[0].done, true);
+  assert.equal(b.doc.activeElement, list);
+  b.key(list, 'Enter');
+  assert.ok(b.doc.activeElement.matches('.item-text'));
+  b.key(b.doc.activeElement, 'Escape');
+  assert.equal(b.doc.activeElement, list);
+  b.key(b.doc.body, 'Enter', { ctrlKey: true, repeat: true });
+  assert.equal(b.ids().flat().length, 4);
+});
+
+test('入力中 — 一覧の文字をすぐに合わせ、保存するまで「入力中」と表示する', async (t) => {
+  const b = await boot(t);
+  const ta = b.$('#app .item[data-item="i4"] .item-text');
+  b.row('i4').click();
+  ta.focus();
+  ta.value = '途中';
+  ta.dispatchEvent(new b.win.Event('input', { bubbles: true }));
+  assert.equal(b.row('i4').querySelector('.tsb-cap').textContent, '途中');
+  assert.equal(b.$('.tb-saved').textContent, '入力中');
+  b.change(ta, '途中');
+  await waitFor(() => /^保存済み/.test(b.$('.tb-saved').textContent), { label: '保存済み' });
+});
+
+test('未入力件数 — 件数が変わってもボタンを作り直さず、押すと該当の欄にカーソルを置く', async (t) => {
+  const b = await boot(t);
+  const btn = (k) => b.$(`.tsb-missing [data-kind="${k}"]`);
+  const time = btn('time'), text = btn('text');
+  assert.equal(text.textContent.trim(), '内容なし 1件');
+  time.click();
+  assert.ok(b.doc.activeElement.matches('[data-item="i2"] .step-time-input'));
+  b.change(b.doc.activeElement, '5');
+  assert.equal(btn('time'), time, '同じボタンのまま');
+  assert.equal(time.textContent.trim(), '所要時間なし 1件');
+  b.change(b.$('#app .item[data-item="i4"] .item-text'), '入力した');
+  assert.ok(text.hidden, '0 件のものは表示しない');
+});
+
+test('手順一覧を閉じている時 — 前後の手順へ移るボタンと位置を表示する', async (t) => {
+  const b = await boot(t);
+  const pos = () => b.$('.detail-pos').textContent;
+  assert.equal(pos(), '1 / 4');
+  b.$('.detail-nav [data-step="1"]').click();
+  assert.deepEqual(b.open(), ['i2']);
+  assert.equal(pos(), '2 / 4');
+  assert.ok(!b.$('.detail-nav [data-step="-1"]').disabled);
 });

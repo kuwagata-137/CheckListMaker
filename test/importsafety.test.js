@@ -82,5 +82,10 @@ test('画像は data:image と img: だけを認め、外部の URL は外す', 
   const it = tidy({ images: edits.map(() => PX_JPEG), imageEdits: edits }).sections[0].items[0];
   assert.deepEqual([...it.imageEdits].map(Boolean), [false, false, true, true]);
   assert.equal(it.images.length, 4, '貼った画像は残す');
+  // 画像より多い編集の元データは、後から足した画像の元データとして使われるため、切り詰める
+  const extra = tidy({ images: [PX_JPEG], imagesFull: [null, 'https://example.com/a.png'], imageEdits: [null, edits[0]] }).sections[0].items[0];
+  assert.deepEqual([extra.imagesFull.length, extra.imageEdits.length], [1, 1]);
+  const none = tidy({ images: 'x', imagesFull: ['https://example.com/a.png'], imageEdits: [edits[0]] }).sections[0].items[0];
+  assert.deepEqual([none.images.length, none.imagesFull.length, none.imageEdits.length], [0, 0, 0]);
   assert.equal(tidy({}, { coverPage: { logo: 'https://example.com/a.png' } }).coverPage.logo, '');
 });
