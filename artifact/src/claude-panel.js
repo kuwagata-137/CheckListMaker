@@ -2,7 +2,8 @@
 //
 // 仕様: docs/spec-claude-edition-mcp.md 5 章。DX-TaskManager の［Claudeに指示する］と同じ流れ:
 //   指示内容と添付資料を Claude に送る → Claude が変更案（JSON）を返す → アプリが確かめて確認画面なしで保存する
-//   → 「Claude が N 件を変更しました。」・要約・変更の一覧・［元に戻す］・区画「修正指示」を表示する。
+//   → 「Claude が N 件を変更しました。」・要約・変更の一覧・［元に戻す］を表示し、指示内容の欄を空にする。
+//   結果を表示している間は、指示内容の欄の下に「前回の結果への修正指示として送る」を表示し、同じ欄で修正指示を送る（v1.1.1。5.2）。
 // 使う部品: window.__clmApp（index.html の aiBridge など）、window.CLMOps（checklist-ops.js）、
 //   DXTM.claudeCall・attachmentReader・attachmentPrompt・claudeRevise（DX-TaskManager から転記。artifact/src/dxtm/）。
 (function () {
@@ -70,7 +71,6 @@
   .cp-rejected { color: var(--danger); }
   .cp-result-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .cp-revise { display: grid; gap: 6px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
-  .cp-revise textarea { min-height: 70px; }
   .cp-report { margin: 0; padding-left: 1.3em; font-size: 0.9rem; }
   .cp-report .r-done { color: var(--accent); }
   .cp-report .r-none { color: var(--danger); }
@@ -183,8 +183,14 @@
       selNote.textContent = `選んでいる手順: ${nos.join('・')}（指示の「この手順」「選んだ手順」は、これらを指します）`;
     } else selNote.hidden = true;
 
-    const instr = el('textarea', { id: 'cp-instr',
-      placeholder: '例: 添付した議事メモの内容を、各手順の説明文に反映してください。\n例: 重複している画像と説明を整理してください。\n例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' });
+    const INSTR_EXAMPLE = '例: 添付した議事メモの内容を、各手順の説明文に反映してください。\n例: 重複している画像と説明を整理してください。\n例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。';
+    const REVISE_EXAMPLE = '例: 手順 3 の説明文は箇条書きにしてください。画像は削除しないでください。';
+    const instr = el('textarea', { id: 'cp-instr', placeholder: INSTR_EXAMPLE });
+    const instrLabel = el('label', { class: 'cp-label', for: 'cp-instr', text: '指示内容' });
+    // 結果を表示している間だけ表示する。チェックがある時は、指示内容の欄の文を、前回の結果への修正指示として送る（5.2）
+    const reviseMode = el('input', { type: 'checkbox', id: 'cp-revise-mode', checked: true });
+    const reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, reviseMode, '前回の結果への修正指示として送る',
+      el('span', { class: 'cp-note', text: '（チェックを外すと、新しい指示として送ります）' }));
     const fileInput = el('input', { type: 'file', multiple: true, hidden: true, accept: (D().attachmentReader && D().attachmentReader.ACCEPT) || '' });
     const addBtn = el('button', { class: 'btn', type: 'button', text: '添付資料追加' });
     const attList = el('ul', { class: 'cp-att-list' });
@@ -207,7 +213,7 @@
     const panel = el('div', { class: 'modal cp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cp-title' },
       el('h3', { id: 'cp-title', text: 'Claudeに指示する' }),
       el('div', { class: 'cp-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), targetSel, selNote),
-      el('div', { class: 'cp-row' }, el('label', { class: 'cp-label', for: 'cp-instr', text: '指示内容' }), instr),
+      el('div', { class: 'cp-row', id: 'cp-instr-row' }, instrLabel, instr, reviseRow),
       attBox, dedupeRow,
       el('div', { class: 'modal-actions' }, sendBtn, closeBtn),
       status, msg, result);
@@ -216,17 +222,34 @@
     open = { overlay, instr };
     instr.focus();
 
-    const syncTarget = () => { dedupeRow.hidden = targetSel.value === 'new'; };
+    // 修正指示として送る時は、対象と重複の整理を使わない（前回と同じ対象に送り、重複の整理はしない。12.5）
+    const revising = () => !!st.last && !reviseRow.hidden && reviseMode.checked;
+    const syncTarget = () => {
+      const rv = revising();
+      dedupeRow.hidden = rv || targetSel.value === 'new';
+      targetSel.disabled = rv || st.busy;
+      instrLabel.textContent = rv ? '修正指示' : '指示内容';
+      instr.placeholder = rv ? REVISE_EXAMPLE : INSTR_EXAMPLE;
+      sendBtn.textContent = rv ? '修正を指示する' : 'Claudeに送る';
+    };
+    // 結果を表示した時に「修正指示として送る」を出し（チェックを付け直す）、元に戻した時に隠す
+    const setRevisable = (on) => {
+      reviseRow.hidden = !on;
+      if (on) reviseMode.checked = true;
+      syncTarget();
+    };
     targetSel.addEventListener('change', syncTarget);
+    reviseMode.addEventListener('change', syncTarget);
     syncTarget();
 
     function setBusy(on, text) {
       st.busy = on;
-      for (const c of [targetSel, instr, addBtn, dedupe, sendBtn, closeBtn]) c.disabled = on;
+      for (const c of [targetSel, instr, addBtn, dedupe, reviseMode, sendBtn, closeBtn]) c.disabled = on;
       result.querySelectorAll('button, textarea').forEach((c) => { c.disabled = on; });
       attList.querySelectorAll('button').forEach((c) => { c.disabled = on; });
       status.hidden = !on;
       statusText.textContent = text || TEXT.busy;
+      if (!on) syncTarget();
     }
     function showMsg(text, error) {
       msg.hidden = !text;
@@ -374,6 +397,7 @@
     }
 
     sendBtn.addEventListener('click', async () => {
+      if (revising()) { revise(instr.value); return; }
       const typed = instr.value.trim();
       const target = targetSel.value;
       const useDedupe = dedupe.checked && target !== 'new';
@@ -402,6 +426,7 @@
         if (r.error && !r.undoIds.length && !r.changes.length) { showMsg(stopText(r), true); return; }
         st.last = { scope, instruction, attachments, undoIds: r.undoIds.slice(), labels: r.changes.map((c) => c.label), created: r.created.slice() };
         renderResult(r, r.summaries.join('\n'), null, Date.now() - t0);
+        instr.value = ''; // 結果を表示したら、指示内容の欄を空にする（次の指示・修正指示を書きやすくする）
         if (r.error) showMsg(stopText(r), true);
       } catch (e) {
         showMsg(errorOf(e), true);
@@ -436,6 +461,8 @@
           }
           showMsg(TEXT.undone);
           result.hidden = true;
+          st.last = null;
+          setRevisable(false);
         } }));
       }
       for (const id of r.created || []) {
@@ -443,14 +470,15 @@
         if (c) acts.append(el('button', { class: 'btn', type: 'button', text: `「${c.title}」を開く`, onclick: () => { A.goEditor(id); close(); } }));
       }
       if (acts.childNodes.length) kids.push(acts);
-      kids.push(reviseBox(report));
+      if (report) kids.push(reportBox(report));
       result.replaceChildren(...kids);
+      // 直す対象の変更（適用した変更か、作った手順書）がある時だけ、修正指示として送れるようにする
+      setRevisable(!!st.last && (st.last.undoIds.length > 0 || st.last.created.length > 0));
     }
-    function reviseBox(report) {
-      const ta = el('textarea', { 'aria-label': '修正指示', placeholder: '例: 手順 3 の説明文は箇条書きにしてください。画像は削除しないでください。' });
-      const btn = el('button', { class: 'btn', type: 'button', text: '修正を指示する' });
-      const box = el('div', { class: 'cp-revise' }, el('span', { class: 'cp-label', text: '修正指示' }), ta, el('div', null, btn));
-      if (report) {
+    // 修正指示への対応結果（12.5）。修正指示は、指示内容の欄から送る
+    function reportBox(report) {
+      const box = el('div', { class: 'cp-revise' }, el('span', { class: 'cp-label', text: '修正指示への対応' }));
+      {
         const R = D().claudeRevise;
         box.append(el('p', { class: 'cp-note', text: `修正指示への対応: 「${report.instruction}」` }));
         if (report.notice) box.append(el('p', { class: 'cp-msg', text: report.notice }));
@@ -458,14 +486,13 @@
           el('strong', { text: `${R.RESULT_LABEL[x.result] || x.result}: ` }), `${x.request}${x.detail ? ` — ${x.detail}` : ''}`))));
         if (report.rejected && report.rejected.length) box.append(el('ul', { class: 'cp-rejected' }, ...report.rejected.map((x) => el('li', { text: x }))));
       }
-      btn.addEventListener('click', () => revise(ta.value));
       return box;
     }
     // 修正指示（12.5）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る。［元に戻す］は前回の分もまとめて戻す
     async function revise(text) {
       const R = D().claudeRevise;
       const bad = R.checkInstruction(text);
-      if (bad) { showMsg(bad, true); return; }
+      if (bad) { showMsg(bad, true); instr.focus(); return; }
       const last = st.last;
       if (!last) return;
       const instruction = text.trim();
@@ -497,6 +524,7 @@
         });
         const report = R.reportOf({ instruction, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: error || undefined, rejected: r.rejected });
         renderResult(r, r.summaries.join('\n'), report, Date.now() - t0);
+        instr.value = '';
       } catch (e) {
         renderResult({ changes: [], rejected: [], created: [] }, '', R.reportOf({ instruction, error: errorOf(e) }), Date.now() - t0);
       } finally {

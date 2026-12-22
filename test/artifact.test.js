@@ -252,13 +252,29 @@ test('claude-panel: 送る → 重複の整理 → 指示の処理 → 確認画
   assert.equal(panel.querySelectorAll('.cp-rejected li').length, 1);
   assert.equal(A.currentChecklist().sections[0].items.length, 1);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '毎月5日まで');
+  // 結果を表示したら、指示内容の欄を空にし、同じ欄を修正指示に使う（v1.1.1。5.2）
+  const instr = d.getElementById('cp-instr');
+  const reviseMode = d.getElementById('cp-revise-mode');
+  assert.equal(instr.value, '', '指示内容の欄を空にする');
+  assert.equal(panel.querySelector('.cp-revise-row').hidden, false);
+  assert.equal(reviseMode.checked, true, '既定は修正指示として送る');
+  assert.equal(panel.querySelector('label[for="cp-instr"]').textContent, '修正指示');
+  assert.equal(panel.querySelector('.btn.primary').textContent, '修正を指示する');
+  assert.equal(d.getElementById('cp-target').disabled, true, '修正指示は前回と同じ対象に送る');
+  assert.equal(panel.querySelector('.cp-result textarea'), null, '結果の欄に修正指示の入力欄は置かない');
+  reviseMode.checked = false;
+  reviseMode.dispatchEvent(new app.window.Event('change'));
+  assert.equal(panel.querySelector('.btn.primary').textContent, 'Claudeに送る');
+  assert.equal(panel.querySelector('label[for="cp-instr"]').textContent, '指示内容');
+  reviseMode.checked = true;
+  reviseMode.dispatchEvent(new app.window.Event('change'));
 
   // 修正指示（12.5）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る（重複の整理はしない）
   fake.answers.push({ summary: '修正しました。', operations: [
     { op: 'updateStep', stepId: steps[0], note: '毎月5日（土日は前日）まで' },
   ], reviseReport: [{ request: '土日の扱いを入れる', result: 'done', detail: 'メモを変更' }] });
-  setValue(panel.querySelector('.cp-revise textarea'), 'メモに土日の扱いを入れてください。');
-  click(panel.querySelector('.cp-revise .btn'));
+  setValue(instr, 'メモに土日の扱いを入れてください。');
+  click(panel.querySelector('.btn.primary'));
   await waitFor(() => panel.querySelector('.cp-report'), { label: '修正指示の結果' });
   assert.equal(fake.prompts.length, 3);
   assert.equal(fake.prompts[2].opts.modelTier, 'complex');
@@ -270,12 +286,14 @@ test('claude-panel: 送る → 重複の整理 → 指示の処理 → 確認画
   assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED, '修正指示の結果にも処理時間を表示する');
   assert.equal(A.currentChecklist().sections[0].items.length, 1);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '毎月5日（土日は前日）まで');
+  assert.equal(instr.value, '', '修正指示の後も、欄を空にする');
+  assert.equal(reviseMode.checked, true, '続けて修正指示を送れる');
 
   // 修正指示が Claude を呼ぶ前に失敗した時も、結果の欄に理由と処理時間を表示する
   const getMany = A.aiBridge.getMany;
   A.aiBridge.getMany = async () => { throw new Error('読めない'); };
-  setValue(panel.querySelector('.cp-revise textarea'), 'もう一度直してください。');
-  click(panel.querySelector('.cp-revise .btn'));
+  setValue(instr, 'もう一度直してください。');
+  click(panel.querySelector('.btn.primary'));
   await waitFor(() => /うまくいきませんでした/.test((panel.querySelector('.cp-report') || {}).textContent || ''), { label: '修正指示の失敗' });
   assert.match(panel.querySelector('.cp-elapsed').textContent, ELAPSED, '失敗した時も処理時間を表示する');
   assert.equal(fake.prompts.length, 3, 'Claude は呼ばない');
@@ -288,6 +306,9 @@ test('claude-panel: 送る → 重複の整理 → 指示の処理 → 確認画
   assert.deepEqual(idsOf(A), [...steps]);
   assert.equal(A.currentChecklist().sections[0].items[0].note, '');
   assert.equal(panel.querySelector('.cp-msg').textContent, 'Claude の変更の前に戻しました。');
+  assert.equal(panel.querySelector('.cp-revise-row').hidden, true, '元に戻したら、修正指示として送る欄を隠す');
+  assert.equal(panel.querySelector('.btn.primary').textContent, 'Claudeに送る');
+  setValue(instr, 'メモに締め日を書いてください。');
 
   // Claude の呼び出しに失敗した時は、理由を表示する（ここでは最初の呼び出し＝重複の整理で失敗し、指示は送らない）
   fake.answers.push(Object.assign(new Error('x'), { code: 'rate_limited' }));

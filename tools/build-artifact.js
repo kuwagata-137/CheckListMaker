@@ -6,7 +6,7 @@
 // デスクトップ版の index.html をそのまま使い、次を加える:
 //   - <title> を「CheckListMaker（Claude 版）v1.1.0」（版は package.json の version）にし、直後に <meta name="claude:search"> と、
 //     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
-//   - checklist-ops.js より前に recorder.js（キャプチャ撮影）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
+//   - checklist-ops.js より前に recorder.js（キャプチャ撮影）・artifact-pdf.js（PDF に保存。v1.1.1）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
 //   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
 // Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
 'use strict';
@@ -47,7 +47,7 @@ function buildHtml() {
   html = replaceOnce(html, '<title>CheckListMaker</title>',
     `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
-    '<script src="recorder.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
+    '<script src="recorder.js"></script>\n  <script src="artifact-pdf.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
   const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-job.js"></script>', '  <script src="claude-panel.js"></script>').join('\n');
   // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
   const at = html.lastIndexOf('</body>');
@@ -102,7 +102,7 @@ async function main() {
   fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
   fs.writeFileSync(path.join(OUT, 'index.html'), buildHtml());
   fs.copyFileSync(path.join(ROOT, 'checklist-ops.js'), path.join(OUT, 'checklist-ops.js'));
-  for (const f of ['artifact-boot.js', 'claude-job.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
+  for (const f of ['artifact-pdf.js', 'artifact-boot.js', 'claude-job.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
   await buildExportLib();
   await buildRecorder();
