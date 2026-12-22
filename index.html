@@ -1916,6 +1916,42 @@
       state.checklists.unshift(checklist);
       return state;
     }
+    // 外から来た手順書（JSON・HTML・共有リンク・保存ファイル）の値のうち、画面の HTML の属性にそのまま入るもの
+    //（id・種類・画像・表紙のロゴと色）を確かめる。細工された値で画面の HTML が壊れたり、スクリプトが動いたりしないようにする
+    //（v1.2.0・計画外作業）。正しくない id は付け直し、正しくない画像は外す。
+    const SAFE_ID_RE = /^[A-Za-z0-9_.:#~-]{1,200}$/;
+    const isSafeSrc = (v) => typeof v === 'string' && !/["'<>\s]/.test(v);
+    function tidyChecklist(checklist) {
+      const c = checklist;
+      if (!c || typeof c !== 'object') return c;
+      const fixId = (o) => { if (typeof o.id !== 'string' || !SAFE_ID_RE.test(o.id)) o.id = uid(); };
+      fixId(c);
+      if (c.type !== MODES.TEMPLATE && c.type !== MODES.TODO) c.type = MODES.TODO;
+      c.sections = (Array.isArray(c.sections) ? c.sections : []).filter((s) => s && typeof s === 'object');
+      for (const s of c.sections) {
+        fixId(s);
+        s.items = (Array.isArray(s.items) ? s.items : []).filter((it) => it && typeof it === 'object');
+        for (const it of s.items) {
+          fixId(it);
+          if (!Array.isArray(it.images)) continue;
+          for (let i = it.images.length - 1; i >= 0; i--) {
+            if (isSafeSrc(it.images[i])) {
+              if (Array.isArray(it.imagesFull) && it.imagesFull[i] != null && !isSafeSrc(it.imagesFull[i])) it.imagesFull[i] = null;
+              continue;
+            }
+            for (const key of ['images', 'imagesFull', 'imageEdits']) if (Array.isArray(it[key])) it[key].splice(i, 1);
+          }
+        }
+      }
+      const cp = c.coverPage;
+      if (cp && typeof cp === 'object') {
+        if (cp.logo && !isSafeSrc(cp.logo)) cp.logo = '';
+        if (cp.accent && !/^#[0-9A-Fa-f]{3,8}$/.test(cp.accent)) delete cp.accent;
+        if (cp.preset && !/^[a-z0-9-]+$/i.test(cp.preset)) delete cp.preset;
+        (Array.isArray(cp.revisions) ? cp.revisions : []).forEach((r) => { if (r && typeof r === 'object') fixId(r); });
+      }
+      return c;
+    }
     // 取り込んだ state を既存へマージする。同一 id は置換、無ければ末尾へ追加。
     // settings は既存を保持する（取り込み側のテーマ設定で上書きしない）。
     // HTML 取り込みと同じ意味論。仕様は docs/spec-json-merge-import.md 参照。
@@ -2468,6 +2504,8 @@
         this.state = adapter.load() || createInitialState();
         if (!this.state.settings) this.state.settings = { theme: 'auto' };
         if (!Array.isArray(this.state.checklists)) this.state.checklists = [];
+        this.state.checklists = this.state.checklists.filter((c) => c && typeof c === 'object');
+        this.state.checklists.forEach(tidyChecklist);
         this.undoStack = [];
         this.redoStack = [];
         this.listeners = new Set();
@@ -2659,7 +2697,7 @@
       if (!checklist || !Array.isArray(checklist.sections)) {
         throw new Error('チェックリストの形式が不正です。');
       }
-      return checklist;
+      return tidyChecklist(checklist);
     }
 
     // ---- .docx 出力（Electron 版のみ）----
@@ -2813,8 +2851,8 @@
         P: 1, DIV: 1, LI: 1, TR: 1, TABLE: 1, UL: 1, OL: 1,
         BLOCKQUOTE: 1, PRE: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
       };
-      const root = document.createElement('div');
-      root.innerHTML = html;
+      // 画面の document で innerHTML に入れると、細工された本文の <img onerror> などが動く。DOMParser の文書では動かない（v1.2.0）
+      const root = new DOMParser().parseFromString(html, 'text/html').body;
       let out = '';
       (function walk(node) {
         for (const child of node.childNodes) {
@@ -3065,7 +3103,7 @@
       try {
         const checklist = JSON.parse(base64ToUtf8(m[1]));
         if (!checklist || !Array.isArray(checklist.sections)) return null;
-        return checklist;
+        return tidyChecklist(checklist);
       } catch (e) {
         console.warn('共有データの解析に失敗しました:', e);
         return null;
@@ -11808,6 +11846,8 @@
         if (!data || !Array.isArray(data.checklists)) {
           throw new Error('JSON に checklists 配列が見つかりません');
         }
+        data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
+        data.checklists.forEach(tidyChecklist);
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
@@ -12391,7 +12431,7 @@
         else {
           const data = JSON.parse(text);
           if (!data || !Array.isArray(data.checklists)) throw new Error('JSON に checklists 配列が見つかりません');
-          list = data.checklists.filter((x) => x && typeof x === 'object');
+          list = data.checklists.filter((x) => x && typeof x === 'object').map(tidyChecklist);
         }
         for (const cl of list) await absorbChecklistImages(cl);
         blurActiveField();
@@ -12554,7 +12594,7 @@
         // メニューバーの編集画面用ボタンと、手順／フェーズを追加する位置（v1.0.12）
         renderTopbarEditor, addHerePosition,
         // サムネイルサイドバー
-        searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
+        tidyChecklist, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
         clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）
