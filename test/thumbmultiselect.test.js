@@ -196,7 +196,8 @@ test('thumbmultiselect — 削除（1件でも確認・Ctrl+Z 1回で戻る）',
     assert.deepEqual(c.confirms, ['選択した 2 件の手順を削除しますか？']);
     assert.deepEqual(c.order(), [['i2'], ['i4']]);
     const toast = c.doc.querySelector('#toast-host .toast');
-    assert.ok(toast && /2件の手順を削除しました（Ctrl\+Z で元に戻せます）/.test(toast.textContent), '削除の通知');
+    assert.ok(toast && /2件の手順を削除しました/.test(toast.textContent), '削除の通知');
+    assert.equal(toast.querySelector('.toast-action').textContent, '元に戻す');
     c.T.store.undo();
     assert.deepEqual(c.order(), [['i1', 'i2'], ['i3', 'i4']], '元に戻す1回で全部戻る');
   });
@@ -268,16 +269,10 @@ test('thumbmultiselect — まとめてドラッグ・ドロップ後の片づ�
     c.card('i3').dispatchEvent(dragEvent(c.win, 'drop', 0));
     assert.deepEqual(c.order(), after);
   });
-  await t.test('本文でも、すぐ下の手順の上に落としたら動かない（1つ下に入る不具合の修正）', async (t) => {
+  await t.test('すぐ下の手順の上半分に落としたら動かない（1つ下に入る不具合の修正）', async (t) => {
     const c = await openEditor(t);
     const undoBefore = c.T.store.canUndo();
-    const src = c.doc.querySelector('#app .item[data-item="i1"]');
-    const grip = src.querySelector('.grip, .step-rail');
-    grip.dispatchEvent(new c.win.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    src.dispatchEvent(dragEvent(c.win, 'dragstart'));
-    const target = c.doc.querySelector('#app .item[data-item="i2"]');
-    target.dispatchEvent(dragEvent(c.win, 'dragover', 0));
-    target.dispatchEvent(dragEvent(c.win, 'drop', 0));
+    dragCard(c, 'i1', c.card('i2'), 0);
     assert.deepEqual(c.order(), [['i1', 'i2'], ['i3', 'i4']]);
     assert.equal(c.T.store.canUndo(), undoBefore, '位置が変わらないドロップはコミットしない');
   });
@@ -316,7 +311,7 @@ test('thumbmultiselect — カードのどこを掴んでもドラッグでき�
     const c = await openEditor(t);
     assert.equal(c.card('i1').querySelector('img.tsb-shot').getAttribute('draggable'), 'false');
   });
-  await t.test('本文の行は今までどおり ⠿／番号でだけ動く（文字欄の上から掴んでも動かない）', async (t) => {
+  await t.test('手順詳細は掴んでも動かない（並べ替えは手順一覧で行う）', async (t) => {
     const c = await openEditor(t);
     const src = c.doc.querySelector('#app .item[data-item="i1"]');
     src.querySelector('.item-text').dispatchEvent(new c.win.MouseEvent('mousedown', { bubbles: true, cancelable: true }));

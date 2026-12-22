@@ -504,6 +504,10 @@ async function scrollEl(sel, y = 150, o = {}) {
     const els = [...document.querySelectorAll(a.sel)].filter((e) => !a.text || e.textContent.includes(a.text));
     const el = els[a.i || 0];
     if (!el) throw new Error('見つかりません: ' + a.sel + (a.text ? ' / ' + a.text : ''));
+    // 編集画面は、手順一覧で選んだ 1 件だけを表示する（v1.2.0）。撮る物のある行を先に押す
+    const item = el.closest('#app .item'), sec = el.closest('#app .section');
+    if (item) document.querySelector(`#thumbs .tsb-card[data-item="${item.dataset.item}"]`).click();
+    else if (sec) document.querySelector(`#thumbs .tsb-phase-head[data-section="${sec.dataset.section}"]`).click();
     window.scrollBy(0, el.getBoundingClientRect().top - a.y);
   }, { sel, y, ...o });
   await sleep(300);
@@ -525,23 +529,22 @@ CH.m01 = async () => {
   // 記号の凡例（このマニュアルの見方）
   await open();
   await shot('m01_legend', {
-    clip: { c: [200, 96, 880, 150] }, pad: 0,
+    clip: { c: [40, 100, 1200, 220] }, pad: 0,
     anno: [
       { box: '.home-actions [data-action="new"]', n: 1 },
       { cursor: { sel: '.home-actions [data-action="import"]', at: 'c', dx: -4 } },
-      { arrow: [{ sel: '.card-open', text: '交通費を精算する手順', at: 'r', dx: -40 }, { sel: '.card-open', text: '新しいパソコンの初期設定', at: 'l', dx: 30 }] },
+      { arrow: [{ sel: '.home-type', i: 1, at: 'c' }, { sel: '.card-open', i: 1, at: 'l', dx: 30 }] },
       { text: '補足の札', at: { sel: '.home-head h1', at: 'r', dx: 18 } },
     ],
   });
   // 2つの型（テンプレート型・ToDo型）
   await open();
   await openList('交通費を精算する手順');
-  await scrollEl('.section', 140);
-  await shot('m01_type_template', { clip: [{ sel: '.section-head', i: 0 }, step('m-i1')], pad: 10 });
+  await scrollEl(step('m-i1'), 140);
+  await shot('m01_type_template', { clip: { c: [0, 0, 1280, 620] }, pad: 0 });
   await open();
   await openList('月末の締め作業');
-  await scrollEl('.section', 140);
-  await shot('m01_type_todo', { clip: { sel: '.section', i: 0 }, pad: 10 });
+  await shot('m01_type_todo', { clip: { c: [0, 0, 1280, 620] }, pad: 0 });
 };
 
 // ---- 第2章 はじめに（画面の構成・メニューバー） ----
@@ -554,44 +557,47 @@ CH.m02 = async () => {
       { box: '.home-actions [data-action="new"]', n: 3, at: 'b' },
       { box: '.home-actions [data-action="import"]', n: 4, at: 'b' },
       { box: '.home-actions [data-action="export"]', n: 5, at: 'b' },
-      { box: { sel: '.card', i: 0 }, n: 6 },
+      { box: { sel: '.card', i: 0 }, n: 6, at: 'r' },
+      { box: '.home-types', n: 7, at: 'b' },
+      { box: '.tb-search', n: 8, pad: 1, at: 'l', bdx: -10 },
     ],
   });
-  await shot('m02_card', { clip: { sel: '.card', i: 0 }, pad: 12,
+  await shot('m02_card', { clip: { sel: '.card', i: 0 }, pad: 22,
     anno: [
-      { box: { sel: '.card .badge', i: 0 }, n: 1, at: 'r', pad: 2 },
-      { box: { sel: '.card .progress', i: 0 }, n: 2, at: 'r', pad: 3 },
+      { box: { sel: '.card .badge', i: 0 }, n: 1, at: 't', pad: 2, bdy: -8 },
+      { box: { sel: '.card .progress', i: 0 }, n: 2, at: 't', pad: 3, bdy: -8 },
       { box: { sel: '.card .card-dates', i: 0 }, n: 3, at: 'r', pad: 2 },
-      { box: { sel: '.card [data-action="duplicate"]', i: 0 }, n: 4, at: 'b', pad: 2 },
-      { box: { sel: '.card [data-action="rename"]', i: 0 }, n: 5, at: 'b', pad: 2 },
-      { box: { sel: '.card [data-action="delete"]', i: 0 }, n: 6, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="resume"]', i: 0 }, n: 4, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="duplicate"]', i: 0 }, n: 5, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="rename"]', i: 0 }, n: 6, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="delete"]', i: 0 }, n: 7, at: 'b', pad: 2 },
     ] });
+  // 検索（ホーム画面）
+  await click('#tb-search');
+  await type('金額');
+  await sleep(300);
+  await shot('m02_search', { clip: { c: [0, 0, 1280, 420] }, pad: 0,
+    anno: [{ box: '.tb-search', n: 1, pad: 1, at: 'l', bdx: -10 }, { box: { sel: '.card .hit', i: 0 }, n: 2, pad: 1, at: 'r' }] });
+  await open();
   await openList('交通費を精算する手順');
+  await scrollEl(step('m-i4'), 140);
   await shot('m02_editor', {
     anno: [
-      { box: '#topbar', n: 1, pad: -2, at: 'bl', bdx: 16 },
-      { box: '#thumbs', n: 2, pad: -3, at: 'tr', bdx: -16, bdy: 70 },
-      { box: '.editor-head', n: 3, pad: -2 },
-      { box: '.editor-progress', n: 4, pad: 0 },
-      { box: '.cover-card', n: 5, pad: -2, at: 'tr' },
-    ],
-  });
-  await scrollEl('.section', 140);
-  await shot('m02_editor2', {
-    anno: [
-      { box: { sel: '.section-head', i: 0 }, n: 1, pad: 2 },
-      { box: step('m-i1'), n: 2, pad: 2, at: 'l' },
+      { box: '.topbar-brand-row', n: 1, pad: -2, at: 'bl', bdx: 420 },
+      { box: '.topbar-tools', n: 2, pad: -2, at: 'bl', bdx: 1100 },
+      { box: '#thumbs', n: 3, pad: -3, at: 'r', bdx: -14, bdy: 200 },
+      { box: step('m-i4'), n: 4, pad: 3, at: 'tr' },
     ],
   });
   // メニューバー
-  await scrollEl('.editor-head', 0);
   await touchUndo();
-  await shot('m02_menubar', { clip: '#topbar', pad: 0,
+  await shot('m02_menubar', { clip: { c: [0, 0, 1280, 130] }, pad: 0,
     anno: [
-      { box: '#topbar .tb-editor-main', n: 1, pad: 1, at: 'b' },
-      { box: '#topbar .tb-editor-add', n: 2, pad: 1, at: 'b' },
-      { box: [tb('undo'), tb('redo')], n: 3, pad: 1, at: 'b' },
-      { box: [tb('record'), tb('import-rec')], n: 4, pad: 1, at: 'b' },
+      { box: [tb('add-step-here'), tb('add-section-here')], n: 1, pad: 1, at: 'b', bdy: 8 },
+      { box: [tb('undo'), tb('redo')], n: 2, pad: 1, at: 'b', bdy: 8 },
+      { box: [tb('record'), tb('import-rec')], n: 3, pad: 1, at: 'b', bdy: 8 },
+      { box: [tb('menu-run'), tb('reset')], n: 4, pad: 1, at: 'b', bdy: 8 },
+      { box: [tb('cover'), tb('menu-export')], n: 5, pad: 1, at: 'b', bdy: 8 },
     ] });
   for (const [a, n] of [['menu-export', 'export'], ['print', 'print'], ['menu-run', 'run'], ['reset', 'reset'], ['cover', 'cover'],
     ['add-step-here', 'addstep'], ['add-section-here', 'addsection'], ['undo', 'undo'], ['redo', 'redo'], ['record', 'record'], ['import-rec', 'importrec']]) {
@@ -600,7 +606,7 @@ CH.m02 = async () => {
   // ボタンにマウスを置くと出る説明
   await move(tb('print'));
   await sleep(900);
-  await shot('m02_tip', { clip: [tb('menu-export'), tb('cover'), '#tip-host'], pad: 8 });
+  await shot('m02_tip', { clip: [tb('menu-run'), tb('menu-export'), '#tip-host'], pad: 8 });
   // ToDo型のメニューバー
   await open();
   await openList('月末の締め作業');
@@ -635,39 +641,26 @@ CH.m03 = async () => {
   await click(`${step('m-i4')} .rb-body`);
   await page.mouse.move(5, 790);
   await sleep(200);
-  await shot('m03_step', { clip: step('m-i4'), pad: 10, maxH: 520,
+  await shot('m03_step', { clip: step('m-i4'), pad: 22, maxH: 540,
     anno: [
-      { box: `${step('m-i4')} .step-badge`, n: 1, pad: 3, at: 'b' },
-      { box: `${step('m-i4')} input[type=checkbox]`, n: 2, pad: 3, at: 'b' },
-      { box: `${step('m-i4')} .step-text`, n: 3, pad: 2, at: 'tl' },
-      { box: `${step('m-i4')} .step-time`, n: 4, pad: 2, at: 't' },
+      { box: `${step('m-i4')} .detail-no`, n: 1, pad: 3, at: 't', bdy: -8 },
+      { box: `${step('m-i4')} .detail-done`, n: 2, pad: 3, at: 't', bdy: -8 },
+      { box: `${step('m-i4')} .step-text`, n: 3, pad: 2, at: 'l', bdx: -8 },
+      { box: `${step('m-i4')} .step-time`, n: 4, pad: 2, at: 'b' },
       { box: [`${step('m-i4')} [data-action="move-item-up"]`, `${step('m-i4')} [data-action="delete-item"]`], n: 5, pad: 2, at: 'tr' },
-      { box: `${step('m-i4')} .rb`, n: 6, pad: 2, at: 'l' },
-      { box: `${step('m-i4')} .step-note-input`, n: 7, pad: 2, at: 'l' },
+      { box: `${step('m-i4')} .rb`, n: 6, pad: 2, at: 'l', bdx: -8 },
+      { box: `${step('m-i4')} .step-note-input`, n: 7, pad: 2, at: 'l', bdx: -8 },
       { box: `${step('m-i4')} .item-images`, n: 8, pad: 2, at: 'l' },
     ] });
-  // 手順のあいだの「＋」
-  await scrollEl(step('m-i5'), 300);
-  await move({ sel: `.section[data-section="m-s3"] .item-gap`, i: 0 });
-  await sleep(400);
-  await shot('m03_gap_item', { clip: [{ sel: `.section[data-section="m-s3"] .item-gap`, i: 0, pad: 40 }], pad: 0,
-    anno: [{ cursor: { sel: `.section[data-section="m-s3"] .item-add`, i: 0, at: 'c', dx: 2, dy: 2 } }] });
-  // フェーズのあいだの「＋」
-  await scrollEl('.sec-gap', 400, { i: 1 });
-  await move({ sel: '.sec-gap', i: 1 });
-  await sleep(400);
-  await shot('m03_gap_sec', { clip: { sel: '.sec-gap', i: 1, pad: 36 }, pad: 0,
-    anno: [{ cursor: { sel: '.sec-add', i: 1, at: 'c', dx: 2, dy: 2 } }] });
   // フェーズの見出し
   await scrollEl('.section', 160);
-  await shot('m03_phase', { clip: { sel: '.section-head', i: 0 }, pad: 10,
+  await shot('m03_phase', { clip: { sel: '.section-head', i: 0 }, pad: 22,
     anno: [
-      { box: { sel: '.section-head .grip', i: 0 }, n: 1, pad: 3, at: 't' },
-      { box: { sel: '.section-head .section-title', i: 0 }, n: 2, pad: 2, at: 't' },
-      { box: { sel: '.section-head .section-progress', i: 0 }, n: 3, pad: 2, at: 't' },
-      { box: { sel: '.section-head [data-action="play-section"]', i: 0 }, n: 4, pad: 2, at: 't' },
-      { box: { sel: '.section-head [data-action="add-item-btn"]', i: 0 }, n: 5, pad: 2, at: 't' },
-      { box: { sel: '.section-head [data-action="delete-section"]', i: 0 }, n: 6, pad: 2, at: 't' },
+      { box: { sel: '.section-head .section-title', i: 0 }, n: 1, pad: 2, at: 'l', bdx: -8 },
+      { box: { sel: '.section-head .section-progress', i: 0 }, n: 2, pad: 2, at: 'r', bdx: -20 },
+      { box: { sel: '.section-head [data-action="play-section"]', i: 0 }, n: 3, pad: 2, at: 't', bdy: -8 },
+      { box: { sel: '.section-head [data-action="add-item-btn"]', i: 0 }, n: 4, pad: 2, at: 't', bdy: -8 },
+      { box: { sel: '.section-head [data-action="delete-section"]', i: 0 }, n: 5, pad: 2, at: 't', bdy: -8 },
     ] });
   // 本文の書式（ツールバー）と表
   await scrollEl(step('m-i1'), 140);
@@ -685,21 +678,26 @@ CH.m03 = async () => {
     ] });
   // 並べ替え（↑↓・統合）と、サムネイル
   await scrollEl(step('m-i3'), 160);
-  await shot('m03_move', { clip: `${step('m-i3')} .step-main`, pad: 8,
+  await shot('m03_move', { clip: `${step('m-i3')} .detail-bar`, pad: 22,
     anno: [
-      { box: `${step('m-i3')} [data-action="move-item-up"]`, n: 1, pad: 2, at: 't' },
-      { box: `${step('m-i3')} [data-action="move-item-down"]`, n: 2, pad: 2, at: 't' },
-      { box: `${step('m-i3')} [data-action="merge-item-up"]`, n: 3, pad: 2, at: 't' },
-      { box: `${step('m-i3')} [data-action="delete-item"]`, n: 4, pad: 2, at: 't' },
+      { box: `${step('m-i3')} [data-action="move-item-up"]`, n: 1, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="move-item-down"]`, n: 2, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="merge-item-up"]`, n: 3, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="delete-item"]`, n: 4, pad: 2, at: 't', bdy: -8 },
     ] });
-  await scrollEl('.editor-head', 0);
   await shot('m03_thumbs', { clip: { c: [0, 0, 345, 800] }, pad: 0,
     anno: [
-      { box: '#thumbs .tsb-head', n: 1, pad: -2, at: 'r', bdx: -40 },
-      { box: { sel: '#thumbs .tsb-phase-head', i: 0 }, n: 2, pad: -1, at: 'r', bdx: -14 },
-      { box: { sel: '#thumbs .tsb-card', i: 1 }, n: 3, pad: -1, at: 'r', bdx: -14 },
-      { box: '#thumbs .tsb-resizer', n: 4, pad: 0, at: 'b', bdy: -380 },
+      { box: '#thumbs .tsb-head', n: 1, pad: -2, at: 'l', bdx: 100 },
+      { box: { sel: '#thumbs .tsb-phase-head', i: 0 }, n: 3, pad: -1, at: 'r', bdx: -14 },
+      { box: { sel: '#thumbs .tsb-card', i: 1 }, n: 4, pad: -1, at: 'r', bdx: -14 },
+      { box: '#thumbs .tsb-resizer', n: 5, pad: 0, at: 'b', bdy: -330 },
+      { box: '#thumbs .tsb-summary', n: 2, pad: -2, at: 'r', bdx: -14 },
     ] });
+  // サムネイルを付けた表示
+  await click('[data-action="toggle-thumb-images"]');
+  await shot('m03_thumbs_images', { clip: { c: [0, 0, 345, 800] }, pad: 0,
+    anno: [{ box: '#thumbs .tsb-view', n: 1, pad: 1, at: 'b' }] });
+  await click('[data-action="toggle-thumb-images"]');
   // サムネイルの複数選択（Ctrl＋クリック）
   await click({ sel: '#thumbs .tsb-card', i: 1 });
   await page.keyboard.down('Control');
@@ -708,6 +706,12 @@ CH.m03 = async () => {
   await sleep(300);
   await shot('m03_thumbs_multi', { clip: { c: [0, 0, 345, 560] }, pad: 0,
     anno: [{ box: '#thumbs .tsb-selbar', n: 1, pad: -1, at: 'r', bdx: -14 }] });
+  // 削除の後の通知
+  await open();
+  await openList('交通費を精算する手順');
+  await scrollEl(step('m-i3'), 140);
+  await click(`${step('m-i3')} [data-action="delete-item"]`);
+  await shot('m03_toast', { clip: '#toast-host', pad: 14 });
 };
 
 // ---- 第4章 画像を貼って描き込む ----
@@ -716,11 +720,12 @@ CH.m04 = async () => {
   await openList('交通費を精算する手順');
   await scrollEl(step('m-i3'), 140);
   await move(`${step('m-i3')} img.thumb`);
+  await scrollEl(`${step('m-i3')} .item-images`, 160);
   await sleep(300);
-  await shot('m04_images', { clip: `${step('m-i3')} .item-images`, pad: 10, maxH: 260,
+  await shot('m04_images', { clip: `${step('m-i3')} .item-images`, pad: 22, maxH: 260,
     anno: [
-      { box: `${step('m-i3')} img.thumb`, n: 1, pad: 2, at: 'l', sw: 3 },
-      { box: `${step('m-i3')} .thumb-del`, n: 2, pad: 2, at: 'l' },
+      { box: `${step('m-i3')} img.thumb`, n: 1, pad: 2, at: 'tl', sw: 3 },
+      { box: `${step('m-i3')} .thumb-del`, n: 2, pad: 2, at: 'l', bdx: -10 },
     ] });
   await shot('btn_image', { clip: `${step('m-i1')} .add-image`, pad: 6 }).catch(async () => {
     await scrollEl(step('m-i1'), 140);
@@ -1063,7 +1068,7 @@ CH.m10 = async () => {
       { box: tb('clear-completed'), n: 1, pad: 1, at: 'b' },
       { box: [tb('add-step-here'), tb('add-section-here')], n: 2, pad: 1, at: 'b' },
       { box: { sel: 'li.item.done', i: 0 }, n: 3, pad: 2, at: 'l' },
-      { box: { sel: '.section-head', i: 1 }, n: 4, pad: 2, at: 'l' },
+      { box: { sel: '.tsb-phase-head', i: 1 }, n: 4, pad: 1, at: 'r' },
     ] });
 };
 

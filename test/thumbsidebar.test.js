@@ -342,7 +342,7 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     new win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, buttons });
 
   const openEditor = async (app, w = 1400) => {
-    app.window.innerWidth = w; // 上限は「窓幅 − 本文に残す 520px」で決まるので明示する
+    app.window.innerWidth = w; // 上限は「窓幅 − 手順詳細に残す 480px」で決まるので明示する
     const T = await app.api();
     app.window.location.hash = '#/c/c1';
     await waitFor(() => app.document.querySelector('#thumbs .tsb-card'), { label: 'サイドバー' });
@@ -359,12 +359,12 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     assert.equal(T.clampThumbsWidth(9999, 1400), 520, '最大 520px で止まる');
     assert.equal(T.clampThumbsWidth(300.4, 1400), 300, '小数は丸めて px にする');
 
-    assert.equal(T.clampThumbsWidth(null, 1400), 220, '未設定は既定の 220px');
-    assert.equal(T.clampThumbsWidth('', 1400), 220, '空欄も既定（Number(null)=0 に落とさない）');
-    assert.equal(T.clampThumbsWidth('abc', 1400), 220, '数値でなければ既定');
+    assert.equal(T.clampThumbsWidth(null, 1400), 300, '未設定は既定の 300px（v1.2.0）');
+    assert.equal(T.clampThumbsWidth('', 1400), 300, '空欄も既定（Number(null)=0 に落とさない）');
+    assert.equal(T.clampThumbsWidth('abc', 1400), 300, '数値でなければ既定');
     assert.equal(T.clampThumbsWidth(-40, 1400), 150, '負値は最小へ丸める');
 
-    assert.equal(T.clampThumbsWidth(500, 700), 180, '狭い窓では本文ぶん 520px を残す');
+    assert.equal(T.clampThumbsWidth(500, 700), 220, '狭い窓では手順詳細ぶん 480px を残す');
     assert.equal(T.clampThumbsWidth(500, 400), 150, '本文ぶんが取れなくても最小は割らない');
     assert.equal(T.clampThumbsWidth(9999, 0), 520, '窓幅が取れないときは最大まで許す');
   });
@@ -374,8 +374,8 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     t.after(() => app.close());
     const T = await openEditor(app);
 
-    assert.equal(T.thumbsWidth(), 220, '既定は従来と同じ 220px');
-    assert.equal(wvar(app.document), '220px');
+    assert.equal(T.thumbsWidth(), 300, '既定は 300px');
+    assert.equal(wvar(app.document), '300px');
 
     const before = T.store.canUndo();
     T.setThumbsWidth(360);
@@ -433,16 +433,16 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     T.store.adapter.save = (s) => { saves += 1; return orig(s); };
     const undoBefore = T.store.canUndo();
 
-    doc.querySelector('#thumbs .tsb-resizer').dispatchEvent(pe(win, 'pointerdown', 220));
-    for (const x of [240, 260, 280, 300]) doc.dispatchEvent(pe(win, 'pointermove', x));
+    doc.querySelector('#thumbs .tsb-resizer').dispatchEvent(pe(win, 'pointerdown', 300));
+    for (const x of [320, 340, 360, 380]) doc.dispatchEvent(pe(win, 'pointermove', x));
 
-    assert.equal(wvar(doc), '300px', 'ドラッグ中も見た目は追随する');
+    assert.equal(wvar(doc), '380px', 'ドラッグ中も見た目は追随する');
     assert.equal(saves, 0, 'ドラッグ中は1度も保存しない');
     assert.equal(T.store.state.settings.thumbsWidth, undefined);
 
-    doc.dispatchEvent(pe(win, 'pointerup', 300, 0));
+    doc.dispatchEvent(pe(win, 'pointerup', 380, 0));
     assert.equal(saves, 1, '離したときに1回だけ保存する');
-    assert.equal(T.store.state.settings.thumbsWidth, 300);
+    assert.equal(T.store.state.settings.thumbsWidth, 380);
     assert.equal(T.store.canUndo(), undoBefore, '見た目の設定は Undo 履歴に積まない');
   });
 
@@ -461,7 +461,7 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     doc.dispatchEvent(pe(win, 'pointerup', 220, 0));
 
     assert.equal(saves, 0, 'クリックしただけで保存を1世代回さない');
-    assert.equal(wvar(doc), '220px');
+    assert.equal(wvar(doc), '300px');
   });
 
   await t.test('ドラッグ中に再描画されても続けられる', async () => {
@@ -473,17 +473,17 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     const win = app.window;
     const doc = app.document;
 
-    doc.querySelector('#thumbs .tsb-resizer').dispatchEvent(pe(win, 'pointerdown', 220));
-    doc.dispatchEvent(pe(win, 'pointermove', 280));
-    assert.equal(wvar(doc), '280px');
+    doc.querySelector('#thumbs .tsb-resizer').dispatchEvent(pe(win, 'pointerdown', 300));
+    doc.dispatchEvent(pe(win, 'pointermove', 360));
+    assert.equal(wvar(doc), '360px');
 
     T.updateThumbSidebar(T.store.state.checklists[0]); // 途中で再描画が走る
-    assert.equal(wvar(doc), '280px', '再描画で保存値へ引き戻されない');
+    assert.equal(wvar(doc), '360px', '再描画で保存値へ引き戻されない');
 
-    doc.dispatchEvent(pe(win, 'pointermove', 320));
-    assert.equal(wvar(doc), '320px', '作り直された後もドラッグが続く');
-    doc.dispatchEvent(pe(win, 'pointerup', 320, 0));
-    assert.equal(T.store.state.settings.thumbsWidth, 320);
+    doc.dispatchEvent(pe(win, 'pointermove', 400));
+    assert.equal(wvar(doc), '400px', '作り直された後もドラッグが続く');
+    doc.dispatchEvent(pe(win, 'pointerup', 400, 0));
+    assert.equal(T.store.state.settings.thumbsWidth, 400);
   });
 
   await t.test('保存幅が広すぎても、狭い窓では丸めるだけで保存値は残す', async () => {
@@ -491,9 +491,9 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     seed.settings.thumbsWidth = 500;
     const app = bootApp({ localStorage: { [STORAGE_KEY]: JSON.stringify(seed) } });
     t.after(() => app.close());
-    const T = await openEditor(app, 800); // 上限は 800-520 = 280px
+    const T = await openEditor(app, 800); // 上限は 800-480 = 320px
 
-    assert.equal(T.thumbsWidth(), 280, '表示は窓に収まる幅へ丸める');
+    assert.equal(T.thumbsWidth(), 320, '表示は窓に収まる幅へ丸める');
     assert.equal(T.store.state.settings.thumbsWidth, 500, '保存値は書き換えない');
   });
 });
