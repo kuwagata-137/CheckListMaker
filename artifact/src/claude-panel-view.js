@@ -78,6 +78,9 @@
   .cp-tools .btn { padding: 4px 10px; font-size: 0.84rem; }
   .tsb-changed { font-size: 0.72rem; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--primary-text); }
   .ck-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+  .ck-bar .btn { padding: 4px 9px; font-size: 0.8rem; white-space: nowrap; }
+  .ck-memory td:nth-child(4) { width: 100%; }
+  .ck-names td:nth-child(2), .ck-names td:nth-child(3) { width: 50%; }
   .ck-rules > summary { cursor: pointer; margin-bottom: 8px; }
   .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
   .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }

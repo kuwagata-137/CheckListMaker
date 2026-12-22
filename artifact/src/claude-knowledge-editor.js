@@ -10,12 +10,16 @@
   const cell = (...kids) => el('td', null, ...kids);
   const input = (value, label, max) => { const x = el('input', { type: 'text', 'aria-label': label, maxlength: max }); x.value = value; return x; };
 
+  // 保存できない行。list は [{ no（行の番号）, item }]。戻り値は { text（表示文）, no（最初の行の番号） } か null
+  const problem = (rows, text) => (rows.length ? { text: `${text}（${rows.map((r) => `${r.no} 行目`).join('、')}）。`, no: rows[0].no } : null);
+  const twiceIn = (list, keyOf, filled, text) => problem(list.filter((r) => filled(r) && list.some((o) => o !== r && keyOf(o.item) === keyOf(r.item))), text);
+
   // 種類ごとの列。row(entry) は { cells, read() → 1 件 }
   const FORM = {
     memory: {
       title: 'Claudeメモリ',
       lead: 'Claude に毎回守らせるルールです。適用範囲が「共通」のルールは、すべての依頼に適用します。',
-      heads: ['有効', '適用範囲', 'ルール', '登録方法', ''],
+      heads: ['行', '有効', '適用範囲', 'ルール', '登録方法', ''],
       rules: () => window.CLMMemory,
       blank: () => ({ scope: window.CLMMemory.COMMON, text: '' }),
       row(e) {
@@ -27,12 +31,12 @@
         text.value = e.text;
         return { cells: [on, scope, text], main: text, read: () => ({ scope: scope.value, text: text.value.trim(), disabled: !on.checked }) };
       },
-      check: () => '',
+      check: (list) => twiceIn(list, window.CLMMemory.keyOf, (r) => r.item.text, '同じ適用範囲に、同じルールがあります'),
     },
     names: {
       title: '名寄せ辞書',
       lead: '誤表記と正しい表記の一覧です。添付資料の誤表記は、正しい表記に置き換えてから Claude に送ります。',
-      heads: ['誤表記', '正しい表記', '登録方法', ''],
+      heads: ['行', '誤表記', '正しい表記', '登録方法', ''],
       rules: () => window.CLMDictionary,
       blank: () => ({ wrong: '', right: '' }),
       row(e) {
@@ -40,17 +44,10 @@
         const right = input(e.right, '正しい表記', window.CLMDictionary.LIMIT.word);
         return { cells: [wrong, right], main: wrong, read: () => ({ wrong: wrong.value.trim(), right: right.value.trim() }) };
       },
-      // 保存できない行の表示文。list は [{ no（行の番号）, item }]
-      check(list) {
-        const nos = (rows) => rows.map((r) => `${r.no} 行目`).join('、');
-        const half = list.filter(({ item }) => !item.wrong !== !item.right);
-        if (half.length) return `誤表記と正しい表記の両方を入力してください（${nos(half)}）。`;
-        const same = list.filter(({ item }) => item.wrong && item.wrong === item.right);
-        if (same.length) return `誤表記と正しい表記が同じです（${nos(same)}）。`;
-        const key = (r) => window.CLMDictionary.keyOf(r.item);
-        const twice = list.filter((r) => r.item.wrong && list.some((o) => o !== r && key(o) === key(r)));
-        return twice.length ? `誤表記が重複しています（${nos(twice)}）。` : '';
-      },
+      check: (list) => problem(list.filter(({ item }) => !item.wrong !== !item.right), '誤表記と正しい表記の両方を入力してください')
+        || problem(list.filter(({ item }) => item.wrong && item.wrong === item.right), '誤表記と正しい表記が同じです')
+        || twiceIn(list, window.CLMDictionary.keyOf, (r) => r.item.wrong, '誤表記が重複しています')
+        || problem(list.filter((r) => r.item.wrong && list.some((o) => o.item.right === r.item.wrong)), '誤表記の語が、ほかの行の正しい表記にもあります'),
     },
   };
 
@@ -66,20 +63,21 @@
     const addBtn = el('button', { class: 'btn', type: 'button', text: '行を追加', onclick: () => { addRow(form.blank()).main.focus(); } });
     const saveBtn = el('button', { class: 'btn primary', type: 'button', text: '保存', onclick: save });
     const cancelBtn = el('button', { class: 'btn', type: 'button', text: 'キャンセル', onclick: close });
-    const syncAdd = () => { addBtn.disabled = rows.length >= LIMIT.entries; };
+    const syncRows = () => { rows.forEach((r, i) => { r.noCell.textContent = String(i + 1); }); addBtn.disabled = rows.length >= LIMIT.entries; };
 
     function addRow(entry) {
       const r = Object.assign(form.row(entry), { entry });
       const drop = el('button', { class: 'btn', type: 'button', text: '削除', onclick: () => {
         rows.splice(rows.indexOf(r), 1);
         r.node.remove();
-        syncAdd();
+        syncRows();
         addBtn.focus();
       } });
-      r.node = el('tr', null, ...r.cells.map((c) => cell(c)), el('td', { class: 'ck-source', text: entry.source || SOURCE.manual }), cell(drop));
+      r.noCell = el('td', { class: 'ck-source' });
+      r.node = el('tr', null, r.noCell, ...r.cells.map((c) => cell(c)), el('td', { class: 'ck-source', text: entry.source || SOURCE.manual }), cell(drop));
       rows.push(r);
       body.append(r.node);
-      syncAdd();
+      syncRows();
       return r;
     }
     const snapshot = () => JSON.stringify(rows.map((r) => r.read()));
@@ -92,8 +90,8 @@
     }
     async function save() {
       const bad = form.check(rows.map((r, i) => ({ no: i + 1, item: r.read() })));
-      say(bad);
-      if (bad) return;
+      say(bad ? bad.text : '');
+      if (bad) { rows[bad.no - 1].main.focus(); return; }
       saveBtn.disabled = true;
       try {
         await knowledge.saveEdited(kind, base, rows.map(toEntry));
@@ -103,7 +101,8 @@
     }
     function close() {
       overlay.remove();
-      if (back && back.isConnected) back.focus();
+      const to = back && back.isConnected ? back : document.getElementById('cp-instr'); // 結果の描き直しで、元のボタンがなくなることがある
+      if (to) to.focus();
     }
     // Tab で画面の外へ移動しないようにする
     function keepFocus(e) {

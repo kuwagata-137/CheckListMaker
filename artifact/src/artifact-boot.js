@@ -259,11 +259,15 @@
       }
       return null;
     }
-    // 名寄せ辞書と Claudeメモリの記録。ファイルがない時は {}、読めない時は例外を投げる（空の内容で上書きしないため）
+    // 名寄せ辞書と Claudeメモリの記録。どちらのファイルもない時は {}。
+    // .bak を使うのは、ファイルがない時と内容が壊れている時だけにする。使用中などで読めない時に .bak を使うと、直前の登録が失われるため、例外を投げる
     async function readKnowledge() {
       let broken = null;
       for (const file of [knowledgeFile, knowledgeFile + '.bak']) {
-        try { return JSON.parse(await fs.readFile(file, 'utf8')) || {}; } catch (e) { if (!missing(e)) broken = e; }
+        let text = null;
+        try { text = await fs.readFile(file, 'utf8'); } catch (e) { if (!missing(e)) throw e; }
+        if (text === null) continue;
+        try { return JSON.parse(text) || {}; } catch (e) { broken = e; }
       }
       if (broken) throw broken;
       return {};

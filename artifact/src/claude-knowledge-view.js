@@ -11,7 +11,6 @@
   'use strict';
   const LABEL = { names: '名寄せ辞書', memory: 'Claudeメモリ' };
   const FOLD = 3; // 適用ルールがこの件数を超える時は、折りたたむ
-  const RETRY = '保存できませんでした。もう一度押してください。';
   const V = () => window.CLMPanelView;
   const el = (...a) => V().el(...a);
   const textOf = (kind, item) => (kind === 'memory' ? `［${item.scope}］${item.text}` : `${item.wrong} → ${item.right}`);
@@ -25,40 +24,45 @@
     const syncBar = () => { for (const kind of ['names', 'memory']) buttons[kind].textContent = `${LABEL[kind]}（${knowledge.list(kind).length} 件）`; };
     syncBar();
 
-    // ボタンの処理。処理が終わるまで、同じ行のボタンを押せなくする
+    // ボタンの処理。処理が終わるまで、同じ行のボタンを働かせない（disabled にすると、キーボードのフォーカスが失われる）
     const run = (entry, row, work) => async () => {
+      if (row.busy) return;
       row.busy = true;
-      row.error = '';
       redraw(entry);
-      try { await work(); } catch (e) { row.error = (e && e.text) || RETRY; }
+      await work();
       row.busy = false;
       redraw(entry);
     };
-    const button = (text, row, onclick) => el('button', { class: 'btn', type: 'button', text, onclick, disabled: !!row.busy });
+    const button = (text, row, onclick) => el('button', { class: 'btn', type: 'button', text, 'aria-disabled': row.busy ? 'true' : null, onclick: () => { if (!row.busy) onclick(); } });
+    // 適用ルールの［無効化］［有効化］
+    async function setDisabled(row, rule, disabled) {
+      row.error = '';
+      try { await knowledge.patch('memory', rule, { disabled }); } catch (e) { row.error = (e && e.text) || '登録内容を保存できませんでした。もう一度押してください。'; }
+    }
     const note = (text) => el('span', { class: 'cp-note', text });
     const line = (label, kids, acts, error) => el('li', null, el('p', { class: 'cp-label-line', text: label }), ...kids, el('div', { class: 'cp-acts' }, ...acts), error ? el('p', { class: 'cp-errors', text: error }) : null);
 
     function conflictNode(entry, row) {
-      return line(`新しい内容: ${textOf(row.kind, row.item)}`, [el('p', { text: `登録済みの内容: ${textOf(row.kind, row.current)}` }), el('p', { class: 'cp-note', text: '2 つの内容が矛盾しています。どちらを使うかを選択してください。' })], [
+      return line(`新しい内容: ${textOf(row.kind, row.item)}`, [el('p', { text: `登録済みの内容: ${row.current.map((e) => textOf(row.kind, e)).join('、')}` }), el('p', { class: 'cp-note', text: '2 つの内容が矛盾しています。どちらを使うかを選択してください。' })], [
         button('新しい内容を採用', row, run(entry, row, () => knowledge.adopt(row))),
-        button('登録済みの内容を維持', row, () => { row.current = null; row.kept = true; redraw(entry); }),
+        button('登録済みの内容を維持', row, () => { row.current = []; row.kept = true; redraw(entry); }),
       ], row.error);
     }
     function rowNode(entry, row) {
-      if (row.current) return conflictNode(entry, row);
+      if (row.current.length) return conflictNode(entry, row);
       const label = `${row.kind === 'memory' ? 'ルール' : '表記'}: ${textOf(row.kind, row.item)}`;
       if (row.kept) return line(label, [], [note('登録済みの内容を維持しました。')]);
       const on = knowledge.has(row.kind, row.item);
       const state = on ? `${LABEL[row.kind]}に登録済み` : row.by === 'cancel' ? '名寄せ辞書から削除しました。' : '登録していません。';
-      const act = on ? button('取消', row, run(entry, row, () => knowledge.cancel(row)))
+      const act = on ? button(row.by === 'cancel' ? '削除' : '取消', row, run(entry, row, () => knowledge.cancel(row)))
         : button(row.by === 'fix' ? '辞書登録' : '登録', row, run(entry, row, () => knowledge.register(row)));
-      return line(label, [], [note(state), act], row.error);
+      return line(label, on && row.by === 'cancel' ? [note('修正指示で、誤りだと指摘された表記です。')] : [], [note(state), act], row.error);
     }
     function ruleNode(entry, rule, i) {
       const row = entry.ruleRows[i] || (entry.ruleRows[i] = { busy: false, error: '' });
       const now = knowledge.find('memory', rule);
       const acts = now ? [button('修正', row, () => openEditor('memory', now)),
-        button(now.disabled ? '有効化' : '無効化', row, run(entry, row, () => knowledge.patch('memory', now, { disabled: !now.disabled })))] : [note('この後に、修正または削除されています。')];
+        button(now.disabled ? '有効化' : '無効化', row, run(entry, row, () => setDisabled(row, now, !now.disabled)))] : [note('この後に、修正または削除されています。')];
       return line(textOf('memory', rule), [], now && now.disabled ? [note('無効'), ...acts] : acts, row.error);
     }
     function rulesNode(entry) {

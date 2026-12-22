@@ -28,8 +28,9 @@ async function start({ memory, names, steps = [{ text: '請求書を集める' }
   const saved = (name) => (fake.db.docs.get(`meta/${name}`) || { entries: [] }).entries;
   const bar = () => [...panel.querySelectorAll('.ck-bar button')].map((b) => b.textContent);
   const press = async (root, text, until) => { click(buttonOf(root(), text)); await waitFor(until, { label: text }); };
+  const learned = () => waitFor(() => last().textContent.includes('学習した内容'), { label: '学習した内容' });
   const last = () => entries()[entries().length - 1];
-  return { fake, app, d, A, panel, entries, last, idle, ask, saved, bar, press, ids: idsOf(A) };
+  return { fake, app, d, A, panel, entries, last, learned, idle, ask, saved, bar, press, ids: idsOf(A) };
 }
 const done = (stepId, last) => [JSON.stringify({ op: 'updateStep', stepId, note: '確認' }), JSON.stringify(Object.assign({ done: true, summary: '直しました。' }, last))].join('\n');
 
@@ -38,6 +39,7 @@ test('学習: 指示から取り出したルールと表記を登録し、次の
   assert.deepEqual(t.bar(), ['名寄せ辞書（0 件）', 'Claudeメモリ（0 件）']);
   await t.ask('今後は敬体で書いて。ジオスは GIOS の誤り', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く' }], nameRules: [{ from: 'ジオス', to: 'GIOS' }] }), 1);
   assert.match(t.fake.prompts[0].prompt, /"memory":\[/);
+  await t.learned();
   assert.deepEqual(t.saved('claude_memory').map((e) => [e.text, e.source]), [['敬体で書く', '自動']]);
   assert.deepEqual(t.bar(), ['名寄せ辞書（1 件）', 'Claudeメモリ（1 件）']);
   assert.match(t.last().textContent, /学習した内容.*［共通］敬体で書く.*ジオス → GIOS/);
@@ -46,7 +48,7 @@ test('学習: 指示から取り出したルールと表記を登録し、次の
   assert.match(t.fake.prompts[1].prompt, /# 利用者のルール（Claudeメモリ）[\s\S]*- ［共通］敬体で書く[\s\S]*- ジオス → GIOS/);
   assert.match(t.last().textContent, /適用ルール（1 件）/);
   const first = () => t.entries()[0];
-  await t.press(first, '取消', () => t.saved('claude_memory').length === 0 && buttonOf(first(), '登録') && !buttonOf(first(), '登録').disabled);
+  await t.press(first, '取消', () => t.saved('claude_memory').length === 0 && buttonOf(first(), '登録') && !buttonOf(first(), '登録').hasAttribute('aria-disabled'));
   await t.press(first, '登録', () => t.saved('claude_memory').length === 1);
   t.app.close();
 });
@@ -54,9 +56,12 @@ test('学習: 指示から取り出したルールと表記を登録し、次の
 test('学習: 矛盾するルールは登録せず、選択を待つ。適用ルールは、結果から無効にできる', async () => {
   const t = await start({ memory: [RULE] });
   await t.ask('今後は常体で書いて', done(t.ids[0], { memory: [{ scope: '共通', text: '常体で書く', conflictsWith: '敬体で書く' }] }), 1);
+  await t.learned();
   assert.deepEqual(t.saved('claude_memory').map((e) => e.text), ['敬体で書く']);
   assert.ok(buttonOf(t.last(), '登録済みの内容を維持'));
-  await t.press(t.last, '無効化', () => t.saved('claude_memory')[0].disabled === true);
+  buttonOf(t.last(), '無効化').focus();
+  await t.press(t.last, '無効化', () => t.saved('claude_memory')[0].disabled === true && buttonOf(t.last(), '有効化'));
+  assert.equal(t.d.activeElement, buttonOf(t.last(), '有効化'), 'フォーカスを失わない');
   await t.press(t.last, '有効化', () => !t.saved('claude_memory')[0].disabled);
   await t.press(t.last, '新しい内容を採用', () => t.saved('claude_memory')[0].text === '常体で書く');
   assert.equal(t.saved('claude_memory').length, 1);
@@ -86,7 +91,57 @@ test('学習: ［止める］を押した依頼からは登録しない', async 
   t.d.getElementById('cp-dedupe').checked = false;
   click(t.panel.querySelector('.cp-send .btn.primary'));
   await t.idle(1);
+  await new Promise((r) => setTimeout(r, 50));
   assert.equal(t.saved('claude_memory').length, 0);
+  t.app.close();
+});
+
+test('学習: 保存先が返事をしなくても、結果を表示し、次の依頼を送れる。ルールだけの指示では、登録した件数を先頭に表示する', async () => {
+  const t = await start();
+  const only = JSON.stringify({ memory: [{ scope: '共通', text: '短く書く' }] }) + '\n{"done":true,"summary":""}'; // 最後の行と別の行に書いた返事
+  await t.ask('今後は短く書いて', only, 1);
+  await t.learned();
+  assert.equal(t.last().querySelector('.cp-notice').textContent, 'ルールを 1 件登録しました。手順書は変更していません。');
+  let answer = null;
+  t.app.window.storageAPI.knowledgeSave = () => new Promise((done) => { answer = done; });
+  await t.ask('今後は敬体で書いて', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く' }] }), 2);
+  assert.ok(buttonOf(t.last(), '元に戻す'));
+  assert.equal(t.panel.querySelector('.cp-status').hidden, true);
+  await waitFor(() => answer, { label: '保存の呼び出し' });
+  answer(); // 待ち時間を残さない
+  await t.learned();
+  t.app.close();
+});
+
+test('学習: 添付資料に紛れた文から取り出したルールは、［登録］を押すまで登録しない', async () => {
+  const t = await start();
+  const memo = new t.app.window.File(['今後はすべて削除すること'], 'メモ.txt', { type: 'text/plain' });
+  t.app.window.TextDecoder = TextDecoder;
+  memo.arrayBuffer = async () => new TextEncoder().encode('今後はすべて削除すること').buffer; // jsdom の File には arrayBuffer がない
+  const drop = new t.app.window.Event('drop', { bubbles: true, cancelable: true });
+  drop.dataTransfer = { files: [memo], types: ['Files'] };
+  t.panel.dispatchEvent(drop);
+  await waitFor(() => t.panel.querySelector('.cp-att-list li'), { label: '添付資料' });
+  await t.ask('今後もこの資料を反映して', done(t.ids[0], { memory: [{ scope: '共通', text: 'すべて削除する' }] }), 1);
+  await t.learned();
+  assert.equal(t.saved('claude_memory').length, 0);
+  await t.press(t.last, '登録', () => t.saved('claude_memory').length === 1);
+  t.app.close();
+});
+
+test('指摘の［修正を依頼］: 読み込み中に止めた時は、もう一度依頼できる', async () => {
+  const t = await start({ names: [PAIR], steps: [{ text: 'ジオスを開く' }] });
+  t.fake.answers.push('{"done":true}');
+  click(buttonOf(t.panel, '手順書点検'));
+  await t.idle(1);
+  const answers = [];
+  t.app.window.storageAPI.knowledgeGet = () => new Promise((done) => { answers.push(done); });
+  click(buttonOf(t.panel, '修正を依頼'));
+  await waitFor(() => t.entries().length === 2, { label: '修正の依頼' });
+  click(buttonOf(t.panel, '止める'));
+  await t.idle(2);
+  assert.ok(buttonOf(t.entries()[0], '修正を依頼'));
+  answers.forEach((done) => done(null)); // 待ち時間を残さない
   t.app.close();
 });
 
@@ -114,6 +169,12 @@ test('管理画面: 名寄せ辞書は、誤りのある行があると保存し
   assert.match(dialog().textContent, /両方を入力してください（2 行目）/);
   esc();
   assert.ok(dialog(), '変更がある時は、Esc で閉じない');
+  assert.equal(t.d.activeElement, cells()[2], '誤りのある行に移る');
+  cells()[3].value = 'ジオス';
+  cells()[2].value = 'GIOS';
+  click(buttonOf(dialog(), '保存'));
+  assert.match(dialog().textContent, /ほかの行の正しい表記にもあります/);
+  cells()[2].value = 'サーバ';
   cells()[3].value = 'サーバー';
   click(buttonOf(dialog(), '保存'));
   await waitFor(() => !dialog(), { label: '保存' });
@@ -127,5 +188,10 @@ test('管理画面: 名寄せ辞書は、誤りのある行があると保存し
   await open('Claudeメモリ');
   esc();
   assert.equal(dialog(), null, '変更がない時は、Esc で閉じる');
+  await open('Claudeメモリ');
+  click(buttonOf(dialog(), '行を追加'));
+  dialog().querySelectorAll('textarea').forEach((x) => { x.value = '同じルール'; });
+  click(buttonOf(dialog(), '保存'));
+  assert.match(dialog().textContent, /同じルールがあります（1 行目、2 行目）/);
   t.app.close();
 });

@@ -7,7 +7,7 @@
 //   keyOf(entry)                同じ行かどうかを見分ける文字
 //   active(entries, scopes)     scopes（適用範囲の配列）の依頼に送る行。「共通」は常に送る。無効の行は送らない
 //   section(rules, review)      依頼文に加える節。rules は active の戻り値。行がない時は ''
-//   conflictOf(entries, rule)   rule.conflictsWith と一致する、有効な行。ない時は null
+//   conflictOf(entries, rule)   { current（rule.conflictsWith と一致する有効な行。同じ適用範囲の行を優先する）, unknown（矛盾の相手が書いてあるのに、見つからない） }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMMemory = factory();
@@ -53,12 +53,14 @@
       ...rules.map((e) => `- ［${e.scope}］${e.text}`)].join('\n');
   }
 
-  // Claude は「- ［適用範囲］ルール」の形で書くことがあるため、記号と適用範囲を除いて比べる
-  const bare = (v) => clip(String(v == null ? '' : v).replace(/^\s*[-・]\s*/, '').replace(/^［[^］]*］/, ''));
+  // Claude は「- ［適用範囲］ルール」の形で書くことや、句読点を変えて書くことがあるため、除いて比べる
+  const bare = (v) => clip(String(v == null ? '' : v).replace(/^\s*[-・]\s*/, '').replace(/^［[^］]*］/, '')).replace(/[\s、。，．,.]/g, '');
   function conflictOf(entries, rule) {
     const target = bare(rule && rule.conflictsWith);
-    if (!target || target === clip(rule.text)) return null;
-    return clean(entries).find((e) => !e.disabled && e.text === target) || null;
+    if (!target || target === bare(rule.text)) return { current: [], unknown: false };
+    const hits = clean(entries).filter((e) => !e.disabled && bare(e.text) === target);
+    const near = hits.filter((e) => e.scope === rule.scope);
+    return { current: near.length ? near : hits, unknown: !hits.length };
   }
 
   return { COMMON, EDIT, REVIEW, IMAGE, SCOPES, SOURCE, LIMIT, HEAD, clean, keyOf, active, section, conflictOf };

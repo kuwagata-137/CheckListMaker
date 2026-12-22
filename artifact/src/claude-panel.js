@@ -38,6 +38,7 @@
     noImages: 'この画面では画像を Claude に送れないため、使えません。',
     noSteps: 'この手順書には、点検する手順がありません。',
     noKnowledge: '名寄せ辞書と Claudeメモリを読み込めなかったため、この依頼には適用していません。',
+    opening: '一覧を読み込んでいます…',
     knowledgeFailed: '名寄せ辞書と Claudeメモリを読み込めませんでした。もう一度押してください。',
   };
   const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。' };
@@ -292,13 +293,19 @@
       return { memory: [], names: [] };
     }
   }
-  // 指示から学習した内容を登録する。途中で止めた依頼と、読み込めなかった時は登録しない（5 章）
-  async function learnFrom(entry, r) {
-    if (entry.knowledgeNote || isCancelled(r.error) || !r.lastLines.length) return;
-    entry.learned = await knowledge.learn(window.CLMLearning.pick(r.lastLines.reduce(window.CLMLearning.merge, {})));
+  // 指示から学習した内容を登録する（5 章）。保存に時間がかかっても結果を確認できるよう、結果を表示した後に行う
+  async function learnFrom(entry, r, req) {
+    entry.learned = await knowledge.learn(window.CLMLearning.pick(r.lastLines, { instruction: req.instruction, files: req.attachments || [], revise: !!req.revise }));
+    if (!entry.learned.length) return;
+    const count = (kind) => entry.learned.filter((x) => x.kind === kind && x.by !== 'cancel' && knowledge.has(kind, x.item)).length;
+    const added = [[count('memory'), 'ルール'], [count('names'), '表記']].filter(([n]) => n).map(([n, label]) => `${label}を ${n} 件`);
+    if (added.length && !entry.isError && entry.request && !entry.request.units.length && !entry.created.length) entry.notice = `${added.join('、')}登録しました。手順書は変更していません。`;
+    redraw(entry);
   }
   async function openEditor(kind, item) {
+    showMsg(TEXT.opening);
     try { await knowledge.load(); } catch (_) { showMsg(TEXT.knowledgeFailed, true); return; }
+    showMsg('');
     if (!app().overlayOpen()) window.CLMKnowledgeEditor.open({ kind, knowledge, item });
   }
   // req: { scope, instruction, attachments, dedupe, dedupeOnly, only, imageIds, wantsImages, revise, reportRule, learn }
@@ -310,7 +317,8 @@
     if (!r.asked) return r;
     entry.fixes = prep.fixes;
     entry.rules = prep.rules;
-    if (req.learn) await learnFrom(entry, r);
+    // 途中で止めた依頼と、名寄せ辞書と Claudeメモリを読み込めなかった依頼からは、学習しない
+    if (req.learn && !entry.knowledgeNote && !isCancelled(r.error) && r.lastLines.length) entry.afterShown = () => learnFrom(entry, r, req);
     return r;
   }
   function callJob(req, prep) {
@@ -348,6 +356,7 @@
     view.status.hidden = true;
     redraw(entry);
     syncForm();
+    if (entry.afterShown) entry.afterShown();
     view.log.scrollTop += entry.node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; // 結果の先頭から読めるようにする
     if (!st.open) app().showToast(entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', { type: entry.isError ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
@@ -464,8 +473,8 @@
     const entry = addEntry({ title, target, instruction, scope, only, attachments: [], listIds: [checklistId] });
     markChanged(null);
     return process(entry, TEXT.busy, async () => {
-      const ok = settle(entry, await runJob(entry, { scope, instruction, only, imageIds: imageIdsOf(checklistId, imageStepIds) }));
-      if (done) done(ok);
+      let ok = false;
+      try { ok = settle(entry, await runJob(entry, { scope, instruction, only, imageIds: imageIdsOf(checklistId, imageStepIds) })); } finally { if (done) done(ok); }
     });
   }
   function runTool(button) {

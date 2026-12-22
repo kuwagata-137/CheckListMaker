@@ -43,11 +43,11 @@
       try { v = JSON.parse(line); } catch (_) { continue; } // 途中で切れた最後の行など
       if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
       if (typeof v.op === 'string') { out.operations.push(v); continue; }
+      out.last = Object.assign({}, out.last, v); // 学習の項目を、最後の行と別の行に書いた時も受け取る
       if (v.done === true || 'summary' in v || Array.isArray(v.reviseReport)) {
         if (typeof v.summary === 'string') out.summary = v.summary;
         if (Array.isArray(v.reviseReport)) out.reviseReport = v.reviseReport;
         if (v.done === true) out.done = true;
-        out.last = v;
         if (Array.isArray(v.operations)) out.operations.push(...v.operations); // 3.2 の形で 1 行に書いた時
         if (Array.isArray(v.operations)) out.done = true;
       }
@@ -959,7 +959,7 @@
   // }
   // o に次も渡せる（docs/spec-ai-panel.md）: only（変更できる手順と操作）, ready()（適用してよい時まで待つ）, scope.shownStepId（表示中の手順）
   // knowledge（ルールと名寄せ辞書の節。docs/spec-ai-knowledge.md）, lastLine(first)（返事の最後の行に入れさせる項目の説明）
-  // 結果の lastLines は、各回の返事の最後の行（学習した内容を取り出す）。asked は、指示を Claude に送ったか
+  // 結果の lastLines は、各回の返事の最後の行 { first（最初の回か）, line }（学習した内容を取り出す）。asked は、指示を Claude に送ったか
   // 結果: { changes, rejected, created, deleted, undoIds, records（適用ごとの変更前後の内容）, summaries, reviseReport, error（止めた時のエラー）, rounds, noDuplicates, dedupeOnly }
   async function run(o) {
     const ops = o.ops;
@@ -1094,7 +1094,7 @@
             }
           }
           if (parsed.summary) res.summaries.push(parsed.summary);
-          if (parsed.last) res.lastLines.push(parsed.last);
+          if (parsed.last) res.lastLines.push({ first: k === 1, line: parsed.last });
           if (parsed.reviseReport) res.reviseReport = (res.reviseReport || []).concat(parsed.reviseReport);
           if (parsed.done) break;
           if (!changed) { res.error = TEXT.cutoff; return res; } // 続きを送っても進まない（12.3）
