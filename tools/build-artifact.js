@@ -7,7 +7,7 @@
 //   - <title> を「CheckListMaker（Claude 版）v1.1.0」（版は package.json の version）にし、直後に <meta name="claude:search"> と、
 //     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
 //   - checklist-ops.js より前に recorder.js（キャプチャ撮影）・artifact-pdf.js（PDF に保存。v1.1.1）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
-//   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と claude-panel.js を読み込む
+//   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と、［Claudeに指示する］の処理（PANEL）を読み込む
 // Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
 'use strict';
 
@@ -30,6 +30,12 @@ const DXTM = [
   'attachment-reader.js', 'attachment-prompt.js', 'claude-call.js', 'claude-revise.js',
 ];
 
+// ［Claudeに指示する］の処理。この順で読み込む（後の処理が前の処理を使う。docs/spec-ai-panel.md 8 章）
+const PANEL = [
+  'claude-job.js', 'claude-changes.js', 'claude-change-rows.js', 'claude-review.js', 'claude-step-edit.js',
+  'claude-images.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-panel.js',
+];
+
 function replaceOnce(text, find, repl, label) {
   const i = text.indexOf(find);
   if (i < 0 || text.indexOf(find, i + find.length) >= 0) {
@@ -48,7 +54,7 @@ function buildHtml() {
     `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
     '<script src="recorder.js"></script>\n  <script src="artifact-pdf.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
-  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat('  <script src="claude-job.js"></script>', '  <script src="claude-panel.js"></script>').join('\n');
+  const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat(PANEL.map((f) => `  <script src="${f}"></script>`)).join('\n');
   // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
   const at = html.lastIndexOf('</body>');
   if (at < 0) throw new Error('index.html に </body> がありません。');
@@ -102,7 +108,7 @@ async function main() {
   fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
   fs.writeFileSync(path.join(OUT, 'index.html'), buildHtml());
   fs.copyFileSync(path.join(ROOT, 'checklist-ops.js'), path.join(OUT, 'checklist-ops.js'));
-  for (const f of ['artifact-pdf.js', 'artifact-boot.js', 'claude-job.js', 'claude-panel.js']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
+  for (const f of ['artifact-pdf.js', 'artifact-boot.js', ...PANEL]) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
   await buildExportLib();
   await buildRecorder();
@@ -121,4 +127,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e.message || e); process.exit(1); });
 }
 
-module.exports = { buildHtml, buildRecorder, DXTM, TITLE, MANIFEST };
+module.exports = { buildHtml, buildRecorder, DXTM, PANEL, TITLE, MANIFEST };

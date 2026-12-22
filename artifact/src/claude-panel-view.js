@@ -1,0 +1,232 @@
+// claude-panel-view.js — 指示欄の見た目と、会話の履歴の表示（CLMPanelView）
+//
+// 仕様: docs/spec-ai-panel.md 2・3・6 章。送信と手順書の変更は claude-panel.js が行い、ここでは表示だけを行う。
+//   el(tag, attrs, ...kids)        要素を作る
+//   injectCss()                    指示欄の CSS を入れる（書き出した HTML には含まれない）
+//   build(attachments)             指示欄の要素を作り、{ root, 名前: 要素 } を返す
+//   entryNode(entry, act)          会話の履歴の 1 回分
+(function () {
+  'use strict';
+  const CSS = `
+  body.cp-side { padding-right: var(--ai-w, 0px); }
+  body.cp-side > #topbar, body.cp-side > .app-notice-bar { margin-right: calc(-1 * var(--ai-w, 0px)); }
+  body.cp-open #toast-host { right: calc(var(--ai-w, 0px) + 16px); max-width: min(420px, calc(100vw - var(--ai-w, 0px) - 32px)); }
+  .cp-panel { position: fixed; right: 0; top: var(--list-top, 0px); bottom: 0; width: var(--ai-w, 400px); z-index: 30; display: flex; flex-direction: column;
+    background: var(--surface); color: var(--text); border-left: 1px solid var(--border-strong); font-size: 0.92rem; }
+  .cp-panel[hidden], .cp-panel [hidden] { display: none; }
+  .cp-panel.is-over { box-shadow: var(--shadow-hover); max-width: 100vw; }
+  .cp-panel p { margin: 0; }
+  .cp-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .cp-head h2 { flex: 1; margin: 0; font-size: 1rem; }
+  .cp-panel .btn { padding: 5px 11px; font-size: 0.86rem; }
+  .cp-panel .btn:disabled, .cp-tools .btn:disabled { opacity: .5; cursor: default; }
+  .cp-log { flex: 1; min-height: 90px; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 14px; }
+  .cp-empty { color: var(--muted); font-size: 0.86rem; line-height: 1.7; }
+  .cp-entry { display: grid; gap: 8px; }
+  .cp-entry > *, .cp-result > * { min-width: 0; }
+  .cp-ask { justify-self: end; max-width: 92%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 11px; display: grid; gap: 4px; }
+  .cp-ask-text { white-space: pre-line; overflow-wrap: anywhere; max-height: 9.5em; overflow-y: auto; }
+  .cp-result { display: grid; gap: 8px; }
+  .cp-note { color: var(--muted); font-size: 0.82rem; overflow-wrap: anywhere; }
+  .cp-notice { font-weight: 700; }
+  .cp-summary, .cp-errors { white-space: pre-line; overflow-wrap: anywhere; }
+  .cp-errors, .cp-msg.is-error { color: var(--danger); }
+  .cp-errors { font-size: 0.85rem; }
+  .cp-changes, .cp-findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .cp-changes > li, .cp-findings > li { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+  .cp-changes > li.is-undone .cp-label-line { text-decoration: line-through; color: var(--muted); }
+  .cp-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cp-rejected, .cp-report { margin: 0; padding-left: 1.3em; font-size: 0.86rem; overflow-wrap: anywhere; }
+  .cp-rejected { color: var(--danger); }
+  .cp-report .r-none { color: var(--danger); }
+  .cp-diff { display: grid; gap: 8px; border-top: 1px dashed var(--border-strong); padding-top: 8px; }
+  .cp-diff-row { display: grid; gap: 3px; }
+  .cp-diff-head { font-weight: 600; font-size: 0.82rem; }
+  .cp-side-text { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 6px; font-size: 0.86rem; }
+  .cp-side-text > span:first-child { color: var(--muted); }
+  .cp-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow-y: auto; }
+  .cp-text del { background: color-mix(in srgb, var(--danger) 18%, transparent); }
+  .cp-text ins { background: color-mix(in srgb, #15803d 24%, transparent); text-decoration: none; }
+  .cp-pics { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cp-pics img { max-width: 130px; max-height: 96px; border: 1px solid var(--border); border-radius: 4px; }
+  .cp-kind { font-weight: 700; margin-top: 4px; }
+  .cp-status { display: flex; align-items: center; gap: 10px; font-size: 0.88rem; padding: 8px 14px 0; }
+  .cp-foot > .cp-msg { padding: 6px 14px 0; font-size: 0.88rem; }
+  .cp-status > span { flex: 1; }
+  .cp-foot { border-top: 1px solid var(--border-strong); background: var(--surface-2); display: flex; flex-direction: column; min-height: 0; max-height: 60%; }
+  .cp-form { padding: 10px 14px 4px; display: grid; gap: 6px; overflow-y: auto; }
+  .cp-form > * { min-width: 0; }
+  .cp-row { display: grid; gap: 4px; }
+  .cp-target-row { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 10px; }
+  .cp-target-row > .cp-note { grid-column: 2; }
+  .cp-label { font-weight: 600; font-size: 0.86rem; }
+  .cp-panel select, .cp-panel textarea { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
+  .cp-panel textarea { min-height: 72px; max-height: 40vh; resize: vertical; }
+  .cp-check { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
+  .cp-att { display: grid; gap: 6px; }
+  .cp-att-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .cp-att-list li { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; }
+  .cp-tag { font-size: 0.74rem; border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; color: var(--muted); flex: none; }
+  .cp-att-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .cp-att-state { color: var(--muted); font-size: 0.78rem; flex: none; }
+  .cp-x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 1rem; padding: 2px 6px; }
+  .cp-panel.is-drag .cp-foot { outline: 2px dashed var(--primary); outline-offset: -4px; }
+  .cp-send { display: flex; justify-content: space-between; gap: 8px; padding: 6px 14px 12px; }
+  .cp-send .btn:not(.primary) { background: var(--surface); }
+  .cp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 12px; }
+  .cp-tools-label { color: var(--muted); font-size: 0.82rem; margin-right: 2px; }
+  .cp-tools .btn { padding: 4px 10px; font-size: 0.84rem; }
+  .tsb-changed { font-size: 0.72rem; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--primary-text); }
+  @media (max-width: 600px) { .cp-panel.is-over { width: 100vw; } }
+  @media print { .cp-panel, .cp-tools, .tsb-changed { display: none !important; } body.cp-side { padding-right: 0; } }
+  `;
+  function injectCss() {
+    if (document.getElementById('cp-style')) return;
+    const st = document.createElement('style');
+    st.id = 'cp-style';
+    st.textContent = CSS;
+    document.head.appendChild(st);
+  }
+  function el(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids) if (kid != null) e.append(kid);
+    return e;
+  }
+  const button = (text, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text, onclick }, attrs));
+
+  // ---- 指示欄の骨組み ----------------------------------------------------------------
+  function build(attachments) {
+    const u = {
+      closeBtn: button('閉じる', null, { title: '指示欄を閉じる（Ctrl+Shift+K）' }),
+      reviewBtn: button('手順書点検', null, { title: '手順の不足・表記の不統一・画像と文章の不一致・画像に写った個人情報を検出します。手順書は変更しません' }),
+      log: el('div', { class: 'cp-log', role: 'log', 'aria-label': '会話の履歴', tabindex: '0' }),
+      target: el('select', { id: 'cp-target' }),
+      selNote: el('p', { class: 'cp-note', id: 'cp-sel-note' }),
+      instrLabel: el('label', { class: 'cp-label', for: 'cp-instr', text: '指示内容' }),
+      instr: el('textarea', { id: 'cp-instr' }),
+      revise: el('input', { type: 'checkbox', id: 'cp-revise-mode' }),
+      dedupe: el('input', { type: 'checkbox', id: 'cp-dedupe' }),
+      sendBtn: button('Claudeに送る', null, { class: 'btn primary', title: 'Ctrl+Enter でも送れます' }),
+      stopBtn: button('止める'),
+      statusText: el('span'),
+      msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
+    };
+    u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
+    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する');
+    u.status = el('div', { class: 'cp-status', hidden: true, 'aria-live': 'polite' }, u.statusText, u.stopBtn);
+    u.form = el('div', { class: 'cp-form' },
+      el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), u.target, u.selNote),
+      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.instr, u.reviseRow, u.dedupeRow),
+      attachments.box);
+    const foot = el('div', { class: 'cp-foot' }, u.status, u.msg, u.form, el('div', { class: 'cp-send' }, attachments.addBtn, u.sendBtn));
+    u.root = el('aside', { class: 'cp-panel', id: 'cp-panel', 'aria-labelledby': 'cp-title', hidden: true },
+      el('div', { class: 'cp-head' }, el('h2', { id: 'cp-title', text: 'Claudeに指示する' }), u.reviewBtn, u.closeBtn), u.log, foot);
+    return u;
+  }
+  const emptyNote = () => el('div', { class: 'cp-empty' },
+    el('p', { text: '指示を送ると、Claude が手順書を変更します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
+    el('p', { text: '例: 添付した議事メモの内容を、各手順の本文に反映してください。' }),
+    el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }));
+
+  // ---- 変更箇所 ---------------------------------------------------------------------
+  const sideText = (label, parts, tag) => el('div', { class: 'cp-side-text' }, el('span', { text: label }),
+    el('div', { class: 'cp-text' }, ...(parts.length ? parts.map((p) => (p.hit ? el(tag, { text: p.text }) : document.createTextNode(p.text))) : [el('span', { class: 'cp-note', text: '（空欄）' })])));
+  function sideImages(label, refs, act) {
+    const box = el('div', { class: 'cp-pics' });
+    if (!refs.length) box.append(el('span', { class: 'cp-note', text: '（画像なし）' }));
+    refs.forEach((ref, i) => {
+      const img = el('img', { alt: `${label}の画像 ${i + 1}` });
+      act.image(ref).then((url) => { if (url) img.src = url; }, () => { img.alt = '画像を読み込めません'; });
+      box.append(img);
+    });
+    return el('div', { class: 'cp-side-text' }, el('span', { text: label }), box);
+  }
+  function diffNode(entry, unit, act) {
+    const rows = window.CLMChangeRows.describe(entry.request, unit.id);
+    return el('div', { class: 'cp-diff' }, ...rows.map((r) => {
+      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head', text: `${r.title}の${r.field}` }));
+      if (r.note) row.append(el('p', { class: 'cp-note', text: r.note }));
+      else if (r.images) row.append(sideImages('変更前', r.images.before, act), sideImages('変更後', r.images.after, act));
+      else {
+        const d = window.CLMChangeRows.diffText(r.before, r.after);
+        row.append(sideText('変更前', d.before, 'del'), sideText('変更後', d.after, 'ins'));
+      }
+      return row;
+    }), ...(rows.length ? [] : [el('p', { class: 'cp-note', text: '変更前と同じ内容です。' })]));
+  }
+  function changeNode(entry, unit, act) {
+    const undone = entry.undone.has(unit.id);
+    const open = entry.openUnits.has(unit.id);
+    const acts = el('div', { class: 'cp-acts' });
+    if (unit.keys.length) acts.append(button(open ? '変更箇所を閉じる' : '変更箇所を表示', () => act.toggleUnit(entry, unit.id), { 'aria-expanded': String(open) }));
+    const stepId = unit.stepIds.find((id) => act.hasStep(id));
+    if (stepId) acts.append(button('該当手順へ移動', () => act.goStep(stepId)));
+    if (unit.keys.length && !undone) acts.append(button('元に戻す', () => act.undo(entry, [unit.id])));
+    if (undone) acts.append(el('span', { class: 'cp-note', text: '元に戻しました。' }));
+    const failed = entry.unitErrors.get(unit.id);
+    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
+      failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
+  }
+
+  // ---- 手順書点検の指摘 --------------------------------------------------------------
+  function findingNode(entry, f, act) {
+    const no = act.stepNo(f.stepId);
+    const acts = el('div', { class: 'cp-acts' });
+    if (no) acts.append(button('該当手順へ移動', () => act.goStep(f.stepId)));
+    if (no && !f.asked) acts.append(button('修正を依頼', () => act.fix(entry, [f]), { 'data-claude-send': true, disabled: act.busy() }));
+    if (f.asked) acts.append(el('span', { class: 'cp-note', text: '修正を依頼しました。' }));
+    return el('li', null, el('p', { class: 'cp-label-line', text: no ? `手順 ${no}` : '（削除された手順）' }), el('p', { text: f.problem }),
+      f.fix ? el('p', { class: 'cp-note', text: `修正案: ${f.fix}` }) : null, acts);
+  }
+  function findingsNodes(entry, act) {
+    const kids = [];
+    for (const k of window.CLMReview.KINDS) {
+      const list = entry.findings.filter((f) => f.kind === k.id);
+      if (!list.length) continue;
+      kids.push(el('p', { class: 'cp-kind', text: `${k.label}（${list.length} 件）` }), el('ul', { class: 'cp-findings' }, ...list.map((f) => findingNode(entry, f, act))));
+    }
+    const rest = entry.findings.filter((f) => !f.asked && act.hasStep(f.stepId));
+    if (rest.length > 1) kids.push(el('div', { class: 'cp-acts' }, button('すべての修正を依頼', () => act.fix(entry, rest), { 'data-claude-send': true, disabled: act.busy() })));
+    return kids;
+  }
+
+  // ---- 1 回分 -----------------------------------------------------------------------
+  function reportNode(report) {
+    const label = window.DXTM.claudeRevise.RESULT_LABEL;
+    return el('div', { class: 'cp-revise' }, el('p', { class: 'cp-label', text: '修正指示への対応' }), report.notice ? el('p', { class: 'cp-msg', text: report.notice }) : null,
+      el('ul', { class: 'cp-report' }, ...report.items.map((x) => el('li', { class: `r-${x.result}` }, el('strong', { text: `${label[x.result] || x.result}: ` }), `${x.request}${x.detail ? ` — ${x.detail}` : ''}`))));
+  }
+  function requestNodes(entry, act) {
+    const kids = [];
+    if (entry.request && entry.request.units.length) kids.push(el('ol', { class: 'cp-changes' }, ...entry.request.units.map((x) => changeNode(entry, x, act))));
+    if (entry.rejected.length) kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }), el('ul', { class: 'cp-rejected' }, ...entry.rejected.map((x) => el('li', { text: x }))));
+    if (entry.report) kids.push(reportNode(entry.report));
+    const acts = el('div', { class: 'cp-acts cp-result-actions' });
+    const rest = entry.request ? entry.request.units.filter((x) => x.keys.length && !entry.undone.has(x.id)) : [];
+    if (rest.length) acts.append(button(rest.length > 1 ? 'すべて元に戻す' : '元に戻す', () => act.undo(entry, rest.map((x) => x.id))));
+    for (const c of act.lists(entry.created)) acts.append(button(`「${c.title}」を開く`, () => act.open(c.id)));
+    if (acts.childNodes.length) kids.push(acts);
+    return kids;
+  }
+  // entry: { title, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings }
+  function entryNode(entry, act) {
+    const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
+      entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
+    const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
+    if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
+    if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
+    if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));
+    result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)));
+    if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
+    return el('div', { class: 'cp-entry' }, ask, result);
+  }
+
+  window.CLMPanelView = { el, injectCss, build, emptyNote, entryNode };
+})();

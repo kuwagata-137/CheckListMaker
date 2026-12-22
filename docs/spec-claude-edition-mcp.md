@@ -242,6 +242,8 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 
 ## 5. ［Claudeに指示する］（Artifact 版）
 
+> v1.2.0 で、窓を右サイドバーの指示欄に変えた。配置・会話の履歴・変更の一覧・［元に戻す］・処理中の編集は `spec-ai-panel.md` の決まりを使う。この章の、対象・添付資料・重複の整理・依頼文の決まりは、そのまま使う。
+
 ### 5.1 配置と表示する条件
 
 決定事項 8 により、どの画面からでも、何でも指示できる配置にする。
@@ -393,7 +395,7 @@ Claude アプリの印刷（`desktop.window.print()`）は、選んだプリン�
 | `preload.js`・`main.js` | IPC（`ai:request`・`ai:response`・`ai:writeExport`）と、メニュー「MCP連携設定…」 |
 | `artifact/src/artifact-boot.js` | 保存先をパソコンのフォルダか Artifact のデータベースにし（6 章）、出力・印刷を Artifact の機能で行う（7 章） |
 | `artifact/src/artifact-pdf.js` | Claude 版の［PDFに保存］（7.1）。Edge で PDF を作り、手順書の名称をファイル名にして保存する |
-| `artifact/src/claude-panel.js` | ［Claudeに指示する］の窓（5 章） |
+| `artifact/src/claude-panel.js` ほか | ［Claudeに指示する］の指示欄（v1.2.0。ファイルの一覧は `spec-ai-panel.md` 8 章） |
 | `artifact/src/claude-job.js` | ［Claudeに指示する］の依頼を、1 回で送れない時に分けて送る処理（12 章）と、重複の整理（12.7） |
 | `artifact/src/dxtm/*` | DX-TaskManager から転記した添付資料・Claude の呼び出し・修正指示の部品（12.8 の 3 つを除き、変更しない） |
 | `artifact/src/lib/*` | Word・Excel の出力の部品を、esbuild でブラウザ用にまとめる入口 |
@@ -519,6 +521,8 @@ Claude 版のページは、画面の撮影とクリック・キーの検知が�
 - 返事が 1 行に 1 件の形でなく、3.2 の形（`{"operations":[…],"summary":…}`）だった時は、その形で読む。
 
 ### 12.4 表示と［止める］・［元に戻す］
+
+> v1.2.0 で、［元に戻す］は 1 回分ごとと変更 1 件ごとに分けた（`spec-ai-panel.md` 3.3）。
 
 - 送っている間は「Claude が手順書を編集しています…（2/5 回目。ここまでに 12 件を変更）」のように、何回目かと、変更した件数を表示する。
 - 結果の表示（5.3）は、すべての回の変更をまとめて表示する。要約は、回ごとの要約をつなぐ。

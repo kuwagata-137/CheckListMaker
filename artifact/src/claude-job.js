@@ -17,6 +17,7 @@
 //   partOutline(full, ids, wholeIds)        区切った手順だけの outline
 //   tocText(full, maxBytes)                 手順書の目次
 //   bytes(text)                             UTF-8 のバイト数
+//   applyBatch(o, res, operations, base)    操作を適用し、結果に足す（docs/spec-ai-panel.md 4 章）
 //   compareImages(a, b)                     続いて並ぶ 2 枚の画像が重複かを、原寸の画素で決める（12.7.2）
 //   textGroups(info)・dedupePrompt(groups)・parseDecisions(text)   続いて並ぶ手順の説明文の重複を Claude に聞く（12.7.3）
 (function (root, factory) {
@@ -775,10 +776,25 @@
     }
     return { kinds, error };
   }
+  // 操作を適用する。base（snapshot の戻り値）の後に編集された手順は変更しない。変更前後の内容は records に残す
+  // （［元に戻す］と変更箇所の表示に使う。docs/spec-ai-panel.md 3・4 章）。適用できない時は error を入れて null を返す
+  async function applyBatch(o, res, operations, base, checklistId, attachments) {
+    try {
+      const r = await o.bridge.apply(operations, { checklistId, attachments, base, only: o.only || null, ready: o.ready || null, record: true });
+      if (r.record) (res.records = res.records || []).push(r.record);
+      return r;
+    } catch (e) {
+      res.error = isCancel(e) || (e && e.code) ? e : str((e && e.message) || e);
+      return null;
+    }
+  }
+  const snapshotOf = (o) => (typeof o.bridge.snapshot === 'function' ? o.bridge.snapshot() : null);
+
   // 重複の整理を行い、結果を適用する。
   // 戻り値: { none, changes, rejected, deleted, undoId, removedImages, mergedSteps, groups, missing, imageMissing, tooLong, failed, stopped, error }
   // 途中で失敗した時と［止める］を押した時は、それまでに決めた画像の削除と統合を適用して返す（12.7.4）
   async function runDedupe(o, scopeIds, defaultId) {
+    const base = snapshotOf(o);
     const dups = await o.bridge.duplicates(scopeIds());
     const full = await o.bridge.getMany(scopeIds());
     const info = stepInfo(full);
@@ -816,10 +832,10 @@
     const removed = new Set(removeIds);
     const imageMerges = []; // [{ stepId, intoStepId }]
     const mergedByImage = new Set();
+    const stepOf = new Map(); // 画像の ID → 手順
+    const keptOf = (id) => { let y = nextOf.get(id); while (y && removed.has(y)) y = nextOf.get(y); return y; }; // 削除する画像の代わりに残す画像
     if (removed.size) {
-      const stepOf = new Map();
       for (const [sid, x] of info) for (const id of x.images || []) stepOf.set(id, sid);
-      const keptOf = (id) => { let y = nextOf.get(id); while (y && removed.has(y)) y = nextOf.get(y); return y; };
       for (const [sid, x] of [...info].sort((p, q) => p[1].order - q[1].order)) {
         const imgs = x.images || [];
         if (!imgs.length || !imgs.every((id) => removed.has(id))) continue;
@@ -880,7 +896,7 @@
     }
     out.missing = tGroups.filter((x) => fits(x) && !decisions.has(x.g)).length;
     // 操作を作る。画像の削除、画像の決まりでの統合、説明文の決まりでの統合の順に行う（画像の ID は、統合しても変わらない）
-    const operations = removeIds.map((id) => ({ op: 'removeImage', imageId: id }));
+    const operations = removeIds.map((id) => ({ op: 'removeImage', imageId: id, keepStepId: stepOf.get(keptOf(id)) }));
     const alias = new Map(); // 統合した手順 → 統合先
     const top = (id) => { let x = id; while (alias.has(x)) x = alias.get(x); return x; };
     for (const m of imageMerges) {
@@ -900,7 +916,8 @@
       }
     }
     if (operations.length) {
-      const r = await o.bridge.apply(operations, { checklistId: defaultId(), attachments: [] });
+      const r = await applyBatch(o, out, operations, base, defaultId(), []);
+      if (!r) return out;
       out.changes = r.changes;
       out.rejected = r.rejected;
       out.deleted = r.deleted || [];
@@ -938,12 +955,13 @@
   //   revise（修正指示の節。ない時は null）, reportRule, onProgress({ round, rounds, again, changed, label }), notes（固定の注記）
   //   signal（［止める］の AbortSignal。中止になったら、次の回を送らずに止める）
   // }
-  // 結果: { changes, rejected, created, deleted, undoIds, summaries, reviseReport, error（止めた時のエラー）, rounds, noDuplicates, dedupeOnly }
+  // o に次も渡せる（docs/spec-ai-panel.md）: only（変更できる手順と操作）, ready()（適用してよい時まで待つ）, scope.shownStepId（表示中の手順）
+  // 結果: { changes, rejected, created, deleted, undoIds, records（適用ごとの変更前後の内容）, summaries, reviseReport, error（止めた時のエラー）, rounds, noDuplicates, dedupeOnly }
   async function run(o) {
     const ops = o.ops;
     const maxPrompt = o.maxPromptBytes || DEFAULT_MAX;
     const budget = maxPrompt - MARGIN;
-    const res = { changes: [], rejected: [], created: [], deleted: [], undoIds: [], summaries: [], reviseReport: null, error: null, rounds: 0 };
+    const res = { changes: [], rejected: [], created: [], deleted: [], undoIds: [], records: [], summaries: [], reviseReport: null, error: null, rounds: 0 };
     const sc = o.scope || {};
     const created = new Set();
     const scopeIds = () => (sc.target === 'all' ? undefined : (sc.checklistIds || []).concat([...created]));
@@ -960,6 +978,7 @@
         res.changes.push(...d.changes);
         res.rejected.push(...d.rejected);
         res.deleted.push(...d.deleted);
+        res.records.push(...(d.records || []));
         if (d.undoId) res.undoIds.push(d.undoId);
         res.summaries.push(TEXT.dedupeDone(d));
         res.rounds += 1;
@@ -970,7 +989,10 @@
       if (aborted(o.signal)) { res.error = cancelError(); return res; }
     }
 
-    const first = await o.bridge.getMany(scopeIds());
+    // 変更できる手順を限る時（手順別AI編集など。docs/spec-ai-panel.md 5 章）は、その手順だけを送り、全体は目次で見せる
+    const onlySteps = o.only && o.only.steps ? new Set(o.only.steps) : null;
+    const whole0 = await o.bridge.getMany(scopeIds());
+    const first = onlySteps ? partOutline(whole0, onlySteps) : whole0;
     const list = stepList(first);
     const imageIdsOf = (ids) => { const k = new Set(ids); return list.filter((x) => k.has(x.id)).flatMap((x) => x.images); };
     // 画像の中身を見せる画像（3.5）: 選んでいる手順の画像か、指示が画像のことなら対象の画像
@@ -980,7 +1002,7 @@
 
     const base = (extra) => ops.editPrompt(Object.assign({
       outline: { checklists: [], others: [] }, instruction: o.instruction, today: o.today,
-      scope: { checklistId: defaultId(), selectedStepIds: sc.selectedStepIds || [], label: sc.label },
+      scope: { checklistId: defaultId(), selectedStepIds: sc.selectedStepIds || [], shownStepId: sc.shownStepId || null, label: sc.label },
       attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: o.reportRule || null,
     }, extra));
     const attachAll = o.attachmentSection(o.attachments || []);
@@ -989,12 +1011,12 @@
     const oneShot = bytes(whole) <= budget && editAll.length <= room;
     let parts;
     let chunks;
-    let toc = '';
+    let toc = onlySteps ? tocText(whole0, Math.floor(budget / 4)) : '';
     if (oneShot) {
       parts = [list.map((x) => x.id)];
       chunks = [o.attachments || []];
     } else {
-      toc = tocText(first, Math.floor(budget / 4));
+      toc = tocText(whole0, Math.floor(budget / 4));
       const fixed = bytes(base({ job: `${toc}\n`.repeat(1), notes: o.notes || '' })) + 2048;
       const attachBytes = bytes(attachAll);
       const attachMax = Math.max(4096, Math.min(attachBytes, Math.floor((budget - fixed) / 2)));
@@ -1017,8 +1039,9 @@
         for (;;) {
           if (aborted(o.signal)) { res.error = cancelError(); return res; }
           if (o.onProgress) o.onProgress({ round: k, rounds, again, changed: res.changes.length });
+          const snap = snapshotOf(o); // この回に見せる内容の控え。適用する時に、後で編集された手順を見分ける
           const full = await o.bridge.getMany(scopeIds(), { stepIds: [...stepSet] });
-          const ol = oneShot && !again ? full : partOutline(full, stepSet, created);
+          const ol = oneShot && !again && !onlySteps ? full : partOutline(full, stepSet, created);
           // 画像: 編集のための画像（この区切りの手順の画像）
           const notes = o.notes ? [o.notes] : [];
           const editIds = (oneShot ? editAll : imageIdsOf([...stepSet])).filter((id) => editSet.has(id));
@@ -1033,7 +1056,7 @@
             parts.length > 1 ? `この回で扱う手順は、下の「手順書」に載っている手順です（全体の目次は下のとおり）。ほかの手順は別の回で扱うので、変更しないでください。手順やフェーズの追加はしてかまいません。` : '',
             chunks.length > 1 ? `添付資料も長いため、区切って送っています。この回の添付資料は ${c + 1}/${chunks.length} 番目の区切りです。この区切りに書かれた内容を反映してください。` : '',
             toc ? `全体の目次:\n${toc}` : '',
-          ].filter(Boolean).join('\n') : '';
+          ].filter(Boolean).join('\n') : onlySteps ? `変更できる手順は、下の「手順書」に載っている手順だけです。ほかの手順は、次の目次で前後のつながりを確かめるために見せています。\n全体の目次:\n${toc}` : '';
           const prompt = base({
             outline: ol, notes: notes.join('\n'), job,
             attachments: o.attachmentSection(chunks[c]),
@@ -1051,7 +1074,8 @@
           const parsed = parseLines(answer && answer.text);
           let changed = 0;
           if (parsed.operations.length) {
-            const r = await o.bridge.apply(parsed.operations, { checklistId: defaultId(), attachments: o.attachmentBlobs || [] });
+            const r = await applyBatch(o, res, parsed.operations, snap, defaultId(), o.attachmentBlobs || []);
+            if (!r) return res;
             changed = r.changes.length;
             res.changes.push(...r.changes);
             res.rejected.push(...r.rejected);
@@ -1074,7 +1098,7 @@
     return res;
   }
 
-  return { run, parseLines, splitSteps, splitText, attachmentChunks, partOutline, tocText, appliedText, bytes, TEXT, MARGIN,
+  return { run, isCancel, cancelError, parseLines, splitSteps, splitText, attachmentChunks, partOutline, tocText, appliedText, bytes, TEXT, MARGIN,
     compareImages, markerParts, diffRegions, pairDiff, makePanel, stackPanels, imagePrompt, parseKinds,
     stepInfo, textGroups, dedupePrompt, parseDecisions, COMPARE, DEDUPE_TIER, DEDUPE_SHEETS };
 });

@@ -1,0 +1,371 @@
+// claude-changes.js — Claude の変更を手順単位にまとめ、個別に元に戻す（CLMChanges。画面に依存しない処理）
+// 変更箇所の比較は claude-change-rows.js
+//
+// 仕様: docs/spec-ai-panel.md 3 章。
+//   - 1 回分の依頼は、aiBridge.apply を何回か呼ぶことがある。1 回の適用の { before, after, changes } を「層」と呼ぶ。
+//   - 層ごとに、変わった物（手順・フェーズ・手順書の題や表紙・手順書の全体）を、変更前後の控えと一緒に集める。
+//   - 分けて戻すと内容が失われる物（統合した手順と統合先など）を 1 件（unit）にまとめる。
+//   - 戻す時は、後の層から順に、今の内容が適用した後と同じことを確かめて、変更前の内容にする。
+//
+// 関数一覧
+//   build(records)                  1 回分の記録を作る { layers, units }。unit は { id, labels, stepIds }
+//   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
+//   standing(checklists, request)   今の内容が、変更前と適用した後のどちらか（unit の id → 'before'・'after'・''）
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.CLMChanges = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+  const TEXT = {
+    edited: '後で編集されているため、元に戻せません。',
+    noPlace: '戻す先のフェーズか手順書が削除されているため、元に戻せません。',
+  };
+  const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+  const omit = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const itemsOf = (s) => (Array.isArray(s.items) ? s.items : []);
+  const sectionsOf = (c) => (Array.isArray(c.sections) ? c.sections : []);
+  const body = (item) => omit(item, ['done']); // 完了のチェックは、内容の比較に含めない
+  const metaOf = (c) => omit(c, ['sections', 'updatedAt']);
+  const listBody = (c) => ({ meta: metaOf(c), sections: sectionsOf(c).map((s) => ({ s: omit(s, ['items']), items: itemsOf(s).map(body) })) });
+  const failure = (reason) => Object.assign(new Error(reason), { reason });
+
+  // ---- 控えを作る -----------------------------------------------------------------
+  // whole の手順書は、手順ごとに分けず、手順書の全体を 1 つの物として扱う
+  function indexOf(checklists, whole) {
+    const ix = { list: new Map(), meta: new Map(), section: new Map(), step: new Map() };
+    checklists.forEach((c, i) => {
+      if (whole.has(c.id)) { ix.list.set(c.id, { value: c, prev: checklists.slice(0, i).map((x) => x.id) }); return; }
+      ix.meta.set(c.id, { cid: c.id, value: metaOf(c) });
+      sectionsOf(c).forEach((s, si, all) => {
+        ix.section.set(s.id, { cid: c.id, value: omit(s, ['items']), prev: all.slice(0, si).map((x) => x.id), order: si });
+        itemsOf(s).forEach((it, k, items) => ix.step.set(it.id, { cid: c.id, sid: s.id, value: it, prev: items.slice(0, k).map((x) => x.id), order: k }));
+      });
+    });
+    return ix;
+  }
+  const doneOf = (e) => !!(e && e.value.done);
+  function differs(type, a, b) {
+    if (!a || !b) return true;
+    if (type === 'step') return a.sid !== b.sid || doneOf(a) !== doneOf(b) || !same(body(a.value), body(b.value));
+    if (type === 'list') return !same(omit(a.value, ['updatedAt']), omit(b.value, ['updatedAt']));
+    return !same(a.value, b.value);
+  }
+  // 1 回の適用で変わった物。戻り値: Map（'step:手順の ID' など → { type, id, before, after, moved }）
+  function touchedIn(record, whole) {
+    const a = indexOf(record.before, whole);
+    const b = indexOf(record.after, whole);
+    const moved = new Set(record.changes.filter((c) => c.kind === 'moveStep').map((c) => `step:${c.stepId}`)
+      .concat(record.changes.filter((c) => c.kind === 'moveSection').map((c) => `section:${c.sectionId}`)));
+    const out = new Map();
+    for (const type of ['list', 'meta', 'section', 'step']) {
+      for (const id of new Set([...a[type].keys(), ...b[type].keys()])) {
+        const x = a[type].get(id) || null;
+        const y = b[type].get(id) || null;
+        const key = `${type}:${id}`;
+        const move = !!x && !!y && (moved.has(key) || (type === 'step' && x.sid !== y.sid));
+        if (move || differs(type, x, y)) out.set(key, { type, id, before: clone(x), after: clone(y), moved: move });
+      }
+    }
+    return out;
+  }
+
+  // ---- 1 件にまとめる ----------------------------------------------------------------
+  function makeGroups() {
+    const parent = new Map();
+    const top = (k) => { let x = k; while (parent.get(x) !== x) x = parent.get(x); return x; };
+    const add = (k) => { if (!parent.has(k)) parent.set(k, k); };
+    return { add, has: (k) => parent.has(k), top, join: (p, q) => { if (parent.has(p) && parent.has(q)) parent.set(top(q), top(p)); }, keys: () => [...parent.keys()] };
+  }
+  // 全体として扱う手順書の中の手順・フェーズ → 手順書
+  function insideWhole(touch) {
+    const map = new Map();
+    for (const e of touch.values()) {
+      if (e.type !== 'list') continue;
+      for (const s of [e.before, e.after].flatMap((side) => (side ? sectionsOf(side.value) : []))) {
+        map.set(`section:${s.id}`, `list:${e.id}`);
+        for (const it of itemsOf(s)) map.set(`step:${it.id}`, `list:${e.id}`);
+      }
+    }
+    return map;
+  }
+  // 手順の物。全体として扱う手順書の中の手順は、その手順書。追加した後に統合されて消えた手順は、つながりを保つための仮の物（ghost）
+  function holderOf(stepId, groups, inside) {
+    if (groups.has(`step:${stepId}`)) return `step:${stepId}`;
+    if (inside.has(`step:${stepId}`)) return inside.get(`step:${stepId}`);
+    groups.add(`ghost:${stepId}`);
+    return `ghost:${stepId}`;
+  }
+  // unstable: この依頼のどこかの回で、追加・削除したフェーズの ID
+  function joinRelated(groups, layer, record, unstable, inside) {
+    const t = layer.touch;
+    for (const e of t.values()) {
+      if (e.type !== 'step') continue;
+      // 追加・削除したフェーズと、そのフェーズに出入りした手順
+      for (const side of [e.before, e.after]) {
+        if (side && unstable.has(side.sid)) groups.join(`section:${side.sid}`, `step:${e.id}`);
+      }
+      const list = layer.inside.get(`step:${e.id}`);
+      if (list) groups.join(list, `step:${e.id}`);
+    }
+    const single = new Set(record.changes.flatMap((c) => (['deleteStep', 'updateStep'].includes(c.kind) ? [c.stepId] : [c.fromStepId])));
+    for (const c of record.changes) {
+      if (c.fromStepId) groups.join(holderOf(c.stepId, groups, inside), holderOf(c.fromStepId, groups, inside));
+      if (c.kind !== 'resetChecks' && c.kind !== 'clearCompleted') continue;
+      // 1 回の操作で変えた手順
+      const hit = [...t.values()].filter((e) => e.type === 'step' && e.before && e.before.cid === c.checklistId && !single.has(e.id)
+        && (c.kind === 'clearCompleted' ? !e.after : e.after && doneOf(e.before) && !doneOf(e.after)));
+      hit.slice(1).forEach((e) => groups.join(`step:${hit[0].id}`, `step:${e.id}`));
+      c.anchor = hit[0] && `step:${hit[0].id}`;
+    }
+  }
+  // 同じ画像がなくなった物と、増えた物（コピーした後に元の画像を削除した時など）。片方だけを戻すと、画像が失われる
+  function joinImages(groups, layers) {
+    const imagesOf = (e) => new Set(!e ? [] : (e.value.sections ? sectionsOf(e.value).flatMap(itemsOf) : [e.value]).flatMap((it) => it.images || []));
+    const lost = new Map();
+    const gained = new Map();
+    const put = (map, src, key) => map.set(src, (map.get(src) || []).concat(key));
+    for (const [key, e] of layers.flatMap((l) => [...l.touch])) {
+      if (e.type !== 'step' && e.type !== 'list') continue;
+      const [a, b] = [imagesOf(e.before), imagesOf(e.after)];
+      for (const src of a) if (!b.has(src)) put(lost, src, key);
+      for (const src of b) if (!a.has(src)) put(gained, src, key);
+    }
+    for (const [src, keys] of lost) for (const k of keys) for (const to of gained.get(src) || []) groups.join(k, to);
+  }
+  function keyOfChange(c, groups, inside) {
+    const keys = [c.anchor, c.stepId && `step:${c.stepId}`, c.fromStepId && `step:${c.fromStepId}`, c.stepId && `ghost:${c.stepId}`, c.sectionId && `section:${c.sectionId}`,
+      c.checklistId && `list:${c.checklistId}`, c.checklistId && `meta:${c.checklistId}`];
+    return keys.find((k) => k && groups.has(k)) || keys.map((k) => inside.get(k)).find(Boolean) || null;
+  }
+  function wholeLists(records) {
+    const whole = new Set();
+    for (const r of records) {
+      const a = new Set(r.before.map((c) => c.id));
+      const b = new Set(r.after.map((c) => c.id));
+      for (const id of a) if (!b.has(id)) whole.add(id);
+      for (const id of b) if (!a.has(id)) whole.add(id);
+    }
+    return whole;
+  }
+  function build(records) {
+    const list = records.map((r) => ({ before: r.before, after: r.after, changes: r.changes.map((c) => Object.assign({}, c)) }));
+    const whole = wholeLists(list);
+    const groups = makeGroups();
+    const layers = list.map((r) => ({ touch: touchedIn(r, whole) }));
+    layers.forEach((l) => { l.inside = insideWhole(l.touch); });
+    const inside = new Map(layers.flatMap((l) => [...l.inside]));
+    layers.forEach((l) => { for (const k of l.touch.keys()) groups.add(k); });
+    const unstable = new Set(layers.flatMap((l) => [...l.touch.values()].filter((e) => e.type === 'section' && (!e.before || !e.after)).map((e) => e.id)));
+    layers.forEach((l, i) => joinRelated(groups, l, list[i], unstable, inside));
+    joinImages(groups, layers);
+    const units = new Map();
+    const unitOf = (key) => {
+      const id = groups.top(key);
+      if (!units.has(id)) units.set(id, { id, labels: [], keys: [], stepIds: [] });
+      return units.get(id);
+    };
+    // 変更の一覧の順（適用した順）に並べる
+    for (const c of list.flatMap((r) => r.changes)) {
+      const key = keyOfChange(c, groups, inside);
+      if (!key) { units.set(`note:${units.size}`, { id: `note:${units.size}`, labels: [c.label], keys: [], stepIds: [] }); continue; }
+      const u = unitOf(key);
+      if (!u.labels.includes(c.label)) u.labels.push(c.label);
+    }
+    for (const key of groups.keys()) {
+      if (key.startsWith('ghost:')) continue;
+      const u = unitOf(key);
+      u.keys.push(key);
+      const last = layers.filter((l) => l.touch.has(key)).pop().touch.get(key);
+      if (last.type === 'step' && last.after) u.stepIds.push(last.id);
+    }
+    const first = new Map(); // 1 回分のすべてを戻した時に、最終更新日も戻すため
+    for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
+    return { layers, whole, first, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), units: [...units.values()] };
+  }
+  // 並び（親の ID → 子の ID の並び。手順書の並びは ''）
+  function orderOf(lists) {
+    const order = new Map();
+    order.set('', lists.map((c) => c.id));
+    for (const c of lists) {
+      order.set(c.id, sectionsOf(c).map((s) => s.id));
+      for (const s of sectionsOf(c)) order.set(s.id, itemsOf(s).map((it) => it.id));
+    }
+    return order;
+  }
+  // 削除か移動で、元の位置からなくなった物
+  const displacedIn = (layers) => new Set(layers.flatMap((l) => [...l.touch].filter(([, e]) => e.before && (!e.after || e.moved)).map(([k]) => k)));
+
+  // ---- 元に戻す ----------------------------------------------------------------------
+  // prev（変更前に前に並んでいた ID）のうち、今もある一番近い物の後ろの位置
+  function placeAfter(list, prev) {
+    for (let i = prev.length - 1; i >= 0; i--) {
+      const at = list.findIndex((x) => x.id === prev[i]);
+      if (at >= 0) return at + 1;
+    }
+    return 0;
+  }
+  const findList = (lists, id) => lists.find((c) => c.id === id);
+  function findSection(lists, id) {
+    for (const c of lists) for (const s of sectionsOf(c)) if (s.id === id) return { c, s };
+    return null;
+  }
+  function verify(e, now) {
+    const cur = now[e.type].get(e.id) || null;
+    if (!e.after) { if (cur) throw failure(TEXT.edited); return; }
+    if (!cur) throw failure(TEXT.edited);
+    if (e.type === 'step') {
+      if (!same(body(cur.value), body(e.after.value)) || (e.moved && cur.sid !== e.after.sid)) throw failure(TEXT.edited);
+    } else if (e.type === 'list') {
+      if (!same(listBody(cur.value), listBody(e.after.value))) throw failure(TEXT.edited);
+    } else if (!same(cur.value, e.after.value)) throw failure(TEXT.edited);
+  }
+  function restoreLists(lists, entries) {
+    for (const e of entries.filter((x) => x.type === 'list')) {
+      const at = lists.findIndex((c) => c.id === e.id);
+      if (e.after && e.before) { lists[at] = clone(e.before.value); continue; }
+      if (e.after) lists.splice(at, 1);
+      else lists.splice(placeAfter(lists, e.before.prev), 0, clone(e.before.value));
+    }
+    for (const e of entries.filter((x) => x.type === 'meta')) {
+      const c = findList(lists, e.id);
+      const keep = { sections: c.sections, updatedAt: c.updatedAt };
+      for (const k of Object.keys(c)) delete c[k];
+      Object.assign(c, clone(e.before.value), keep);
+    }
+  }
+  function restoreSections(lists, entries) {
+    const back = entries.filter((x) => x.type === 'section' && x.before).sort((p, q) => p.before.order - q.before.order);
+    for (const e of back) {
+      const c = findList(lists, e.before.cid);
+      if (!c) throw failure(TEXT.noPlace);
+      const at = c.sections.findIndex((s) => s.id === e.id);
+      const items = at >= 0 ? itemsOf(c.sections[at]) : [];
+      const sec = Object.assign(clone(e.before.value), { items });
+      if (at >= 0 && !e.moved) { c.sections[at] = sec; continue; }
+      if (at >= 0) c.sections.splice(at, 1);
+      c.sections.splice(placeAfter(c.sections, e.before.prev), 0, sec);
+    }
+  }
+  function restoreSteps(lists, entries, now) {
+    const steps = entries.filter((x) => x.type === 'step');
+    const itemFor = (e) => {
+      const cur = now.step.get(e.id);
+      const it = clone(e.before.value);
+      // 完了のチェックは、Claude が変えて、その後に変わっていない時だけ戻す
+      if (cur && (doneOf(cur) !== doneOf(e.after) || doneOf(e.before) === doneOf(e.after))) it.done = cur.value.done;
+      return it;
+    };
+    for (const e of steps) {
+      if (!e.after) continue;
+      const { s } = findSection(lists, now.step.get(e.id).sid) || {};
+      if (!s) continue; // 手順書の全体と一緒に消えた手順
+      const at = s.items.findIndex((it) => it.id === e.id);
+      if (at < 0) continue;
+      if (e.before && !e.moved) s.items[at] = itemFor(e);
+      else s.items.splice(at, 1);
+    }
+    for (const e of steps.filter((x) => x.before && (!x.after || x.moved)).sort((p, q) => p.before.order - q.before.order)) {
+      const to = findSection(lists, e.before.sid);
+      if (!to) throw failure(TEXT.noPlace);
+      to.s.items.splice(placeAfter(to.s.items, e.before.prev), 0, itemFor(e));
+    }
+  }
+  function removeAddedSections(lists, entries) {
+    for (const e of entries.filter((x) => x.type === 'section' && !x.before)) {
+      const f = findSection(lists, e.id);
+      if (itemsOf(f.s).length) throw failure(TEXT.edited); // 追加したフェーズに、利用者が手順を入れた
+      f.c.sections = f.c.sections.filter((s) => s.id !== e.id);
+    }
+  }
+  // 戻した物を、依頼の前の並びの位置に置く。まだ戻していない、移動した物は、位置の基準にしない。
+  // どの順に 1 件ずつ戻しても、全部を戻した時に元の並びになる
+  function putInOrder(lists, request, keys, settled) {
+    const put = (list, parent, type) => {
+      const order = request.order.get(parent);
+      if (!order) return;
+      const has = (set, id) => set.has(`${type}:${id}`);
+      const back = order.filter((id) => has(request.displaced, id) && has(keys, id) && list.some((x) => x.id === id));
+      const items = back.map((id) => list.splice(list.findIndex((x) => x.id === id), 1)[0]);
+      back.forEach((id, i) => {
+        const prev = order.slice(0, order.indexOf(id)).filter((p) => !has(request.displaced, p) || has(settled, p));
+        list.splice(placeAfter(list, prev), 0, items[i]);
+      });
+    };
+    put(lists, '', 'list');
+    for (const c of lists) {
+      put(sectionsOf(c), c.id, 'section');
+      for (const s of sectionsOf(c)) put(itemsOf(s), s.id, 'step');
+    }
+  }
+  function revert(checklists, request, units, undone) {
+    const lists = clone(checklists);
+    const keysOf = (list) => list.flatMap((u) => u.keys);
+    const keys = new Set(keysOf(units));
+    for (const layer of request.layers.slice().reverse()) {
+      const entries = [...layer.touch].filter(([k]) => keys.has(k)).map(([, e]) => e);
+      if (!entries.length) continue;
+      const now = indexOf(lists, request.whole);
+      entries.forEach((e) => verify(e, now));
+      restoreLists(lists, entries);
+      restoreSections(lists, entries);
+      restoreSteps(lists, entries, now);
+      removeAddedSections(lists, entries);
+    }
+    putInOrder(lists, request, keys, new Set([...keys, ...keysOf(request.units.filter((u) => undone.has(u.id)))]));
+    return lists;
+  }
+  function stampLists(checklists, before, request, now) {
+    for (const c of checklists) {
+      const old = findList(before, c.id);
+      const first = request.first.get(c.id);
+      if (first && same(omit(first, ['updatedAt']), omit(c, ['updatedAt']))) c.updatedAt = first.updatedAt;
+      else if (old && !same(old, c)) c.updatedAt = now;
+    }
+  }
+  function undo(checklists, request, ids, { undone = new Set(), now = Date.now() } = {}) {
+    const want = request.units.filter((u) => u.keys.length && ids.includes(u.id));
+    const failed = [];
+    const ok = want.filter((u) => {
+      try { revert(checklists, request, [u], undone); return true; } catch (e) {
+        if (!e.reason) throw e;
+        failed.push({ id: u.id, reason: e.reason });
+        return false;
+      }
+    });
+    if (!ok.length) return { checklists, done: [], failed };
+    const lists = revert(checklists, request, ok, undone);
+    stampLists(lists, checklists, request, now);
+    return { checklists: lists, done: ok.map((u) => u.id), failed };
+  }
+
+  // ---- 今の内容が、変更前と適用した後のどちらか（Ctrl+Z・Ctrl+Y の後に使う） ------------------
+  const last = (list) => list[list.length - 1];
+  const previousIn = (order, id) => (order || [])[(order || []).indexOf(id) - 1];
+  function matches(type, cur, side, by, prev) {
+    if (!side || !cur) return !side && !cur;
+    if (type === 'list') return same(listBody(cur.value), listBody(side.value));
+    if (by.moved && (cur.sid !== side.sid || (by.inPlace && last(cur.prev) !== prev))) return false;
+    if (type !== 'step') return same(cur.value, side.value);
+    return same(body(cur.value), body(side.value)) && (!by.done || doneOf(cur) === doneOf(side));
+  }
+  function standing(checklists, request) {
+    const now = indexOf(checklists, request.whole);
+    return new Map(request.units.map((u) => {
+      const at = { before: u.keys.length > 0, after: u.keys.length > 0 };
+      for (const key of u.keys) {
+        const es = request.layers.map((l) => l.touch.get(key)).filter(Boolean);
+        const { type, id, before } = es[0];
+        const { after } = last(es);
+        const cur = now[type].get(id) || null;
+        const by = { moved: es.some((e) => e.moved), inPlace: !!before && !!after && before.sid === after.sid, done: doneOf(before) !== doneOf(after) };
+        const parent = (e) => (type === 'step' ? e.sid : e.cid);
+        at.before = at.before && matches(type, cur, before, by, before && previousIn(request.order.get(parent(before)), id));
+        at.after = at.after && matches(type, cur, after, by, after && previousIn(request.orderAfter.get(parent(after)), id));
+      }
+      return [u.id, at.before === at.after ? '' : at.before ? 'before' : 'after'];
+    }));
+  }
+
+  return { build, undo, standing, TEXT };
+});

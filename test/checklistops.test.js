@@ -57,7 +57,7 @@ test('updateStep: 指定した項目だけ変え、元の state は変えない'
   assert.equal(step(r.state, 'a').text, '領収書をそろえる');
   assert.equal(step(src, 'a').body, '<p>説明</p>');
   assert.equal(r.changes.length, 1);
-  assert.match(r.changes[0].label, /手順 1「領収書をそろえる」の標準時間・説明文を変更/);
+  assert.match(r.changes[0].label, /手順 1「領収書をそろえる」の所要時間・本文を変更/);
   assert.equal(c1(r.state).updatedAt, 1000);
   assert.equal(r.state.checklists[1].updatedAt, 1);
 });

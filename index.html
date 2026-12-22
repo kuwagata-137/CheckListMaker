@@ -3528,6 +3528,8 @@
                   title="画像ファイルを選んで追加します。Ctrl+V の貼り付け、ファイルのドラッグでも追加できます">画像を追加</button>
         </div>`;
     }
+    // 手順別AI編集のボタン。Claude 版の claude-panel.js が入れる（docs/spec-ai-panel.md 5 章）。ほかの版では何も表示しない
+    let stepToolsHtml = () => '';
     // 手順詳細の 1 件（v1.2.0。docs/spec-split-view.md 2.2）。テンプレート型は手順、ToDo 型は項目
     function renderDetailItem(section, item, no, idx, isTemplate) {
       const at = `data-section="${section.id}" data-item="${item.id}"`;
@@ -3547,6 +3549,7 @@
               ${op('delete-item', '削除', false, ' danger')}
             </span>
           </div>
+          ${stepToolsHtml(item, isTemplate)}
           <div class="detail-main">
             <label><span class="detail-label">${word}の内容<span class="detail-hint">Ctrl+Enter で次の${word}を追加</span></span>
               <textarea class="item-text${isTemplate ? ' step-text' : ''}" data-action="edit-item" rows="1" ${at}
@@ -3611,6 +3614,7 @@
       applyDetail(c);
       const after = detailTarget(c);
       if (before.item !== after.item || before.section !== after.section || before.cover !== after.cover) window.scrollTo(0, 0);
+      notifyView();
     }
     // 表示する 1 件に class を付け替える（描き直さない）。render() の後と、行を選んだ時に呼ぶ
     function applyDetail(c) {
@@ -3783,7 +3787,8 @@
       updateThumbSidebar(currentChecklist());
     }
     const TSB_CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" role="img" aria-label="画像あり"><path d="M15 8h.01"/><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M4 16l4 -4l5 5"/><path d="M13 14l2 -2l5 4"/></svg>';
-    const tsbMetaHtml = (it) => `${it.image ? TSB_CAMERA : ''}${it.time ? `<span>${it.time}分</span>` : ''}`;
+    let aiChangedSteps = new Set(); // Claude の直前の結果で変わった手順（docs/spec-ai-panel.md 3.1）
+    const tsbMetaHtml = (it) => `${aiChangedSteps.has(it.id) ? '<span class="tsb-changed">変更</span>' : ''}${it.image ? TSB_CAMERA : ''}${it.time ? `<span>${it.time}分</span>` : ''}`;
     // 完了数・総所要と未入力件数（docs/spec-split-view.md 7 章）
     function listSummaryText(checklist) {
       const p = progress(checklist);
@@ -3998,6 +4003,8 @@
       }
       return { sel: [target], anchor: target };
     }
+    // 表示する手順書・手順・選択が変わったことを、Claude 版の指示欄に知らせる
+    const notifyView = () => document.dispatchEvent(new CustomEvent('clm:view'));
     const thumbOrder = () => (thumbsEl ? [...thumbsEl.querySelectorAll('.tsb-card')].map((el) => el.dataset.item) : []);
     function setThumbSelection(ids, anchor) {
       thumbSel = new Set(ids || []);
@@ -4021,6 +4028,7 @@
         const cnt = bar.querySelector('.cnt');
         if (cnt) cnt.textContent = `${n}件選択中`;
       }
+      notifyView();
     }
     function selectThumb(itemId, mods) {
       const r = nextThumbSelection(thumbOrder(), [...thumbSel], thumbAnchor, itemId, mods);
@@ -6889,6 +6897,7 @@
         updateThumbSidebar(null);
       }
       updateTopbar();
+      notifyView();
     }
     function updateTopbar() {
       document.querySelector('[data-action="undo"]').disabled = !store.canUndo();
@@ -12444,6 +12453,105 @@
       }
       return { pdf, grid };
     }
+    // Claude の変更を適用する時に、入力中の欄を確定し、描き直した後で入力位置を戻す。戻り値は、入力位置を戻す関数
+    function settleFocus() {
+      const a = document.activeElement;
+      if (!a || !a.closest || !a.closest('#app, #thumbs, #topbar .title-input')) return () => {};
+      const row = a.closest('.item');
+      const itemId = row && row.dataset.item;
+      const keep = itemId ? focusedFieldIn(itemId) : null;
+      const caret = itemId ? bodyCaretIn(itemId) : null;
+      blurActiveField();
+      return () => {
+        if (a.isConnected) a.focus({ preventScroll: true });
+        else if (keep) refocusField(itemId, keep);
+        else if (caret != null) restoreBodyCaret(itemId, caret);
+      };
+    }
+    // aiBridge.apply の 1 回分。画像を編集している間に手順書が変わった時は、適用せずに null を返す
+    async function applyOnce(operations, { checklistId = null, expect = null, attachments = null, base = null, only = null, ready = null, record = false }) {
+      const ops = requireOps();
+      if (ready) await ready();
+      let restoreFocus = settleFocus(); // 入力中の欄を先に確定する（仕様 4.2）
+      const stale = ops.checkExpect(store.state, expect);
+      if (stale) { restoreFocus(); throw new Error(stale); }
+      const before = clone(store.state.checklists);
+      const beforeJson = JSON.stringify(store.state.checklists);
+      const r = ops.applyOperations(store.state, operations, {
+        sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
+        guard: base ? ops.editedSince(base, store.state) : null, only,
+      });
+      const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
+      if (slow) restoreFocus(); // 絵を描いている間は、入力を続けられるようにする
+      // 画像の編集（editImage）は、ここで絵を描いて保存する（仕様 3.5）。描けなかった画像は受け付けなかった操作にする
+      for (const e of r.imageEdits || []) {
+        const c = M.findChecklist(r.state, e.checklistId);
+        const sec = c && c.sections.find((x) => x.id === e.sectionId);
+        const it = sec && sec.items.find((x) => x.id === e.stepId);
+        try {
+          if (!it) throw new Error('手順が見つかりません');
+          const out = await renderAiImageEdit(it, e.index, e.edit);
+          M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
+        } catch (err) {
+          r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
+          const at = r.changes.findIndex((x) => x.kind === 'editImage' && x.imageId === e.imageId);
+          if (at >= 0) r.changes.splice(at, 1);
+        }
+      }
+      // 画像の追加（addImage。仕様 3.6）。画面で貼った時と同じく、縮小した画像と原寸の画像を保存して、仮の画像と入れ替える。
+      // 保存できなかった画像は、仮の画像を外して受け付けなかった操作にする（後ろから処理し、同じ手順の前の画像の位置がずれないようにする）
+      const failedAdds = [];
+      for (const a of (r.imageAdds || []).slice().reverse()) {
+        const c = M.findChecklist(r.state, a.checklistId);
+        try {
+          let url = a.data;
+          if (!url) {
+            const src = Array.isArray(attachments) ? attachments[a.attachment - 1] : null;
+            if (!src) throw new Error(`添付した画像 ${a.attachment} がありません`);
+            url = typeof src === 'string' ? src : await blobToDataUrl(src);
+          }
+          if (!/^data:image\//.test(url)) throw new Error('画像ではありません');
+          const pair = await storeImagePair(url);
+          M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, null, pair.full);
+        } catch (err) {
+          if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
+          failedAdds.push(a);
+          r.rejected.push(`画像を追加できませんでした: ${err.message || err}`);
+          const at = r.changes.findIndex((x) => x.kind === 'addImage' && x.imageId === a.imageId);
+          if (at >= 0) r.changes.splice(at, 1);
+        }
+      }
+      // 変更の一覧の imageId は、仮の ID（new#1 …）から追加した後の ID（手順の ID#位置）に直す。次の呼び出しで、読み直さずに指せるように
+      for (const ch of r.changes) {
+        if (ch.kind !== 'addImage') continue;
+        const a = (r.imageAdds || []).find((x) => x.imageId === ch.imageId && x.stepId === ch.stepId);
+        if (!a) continue;
+        const shift = failedAdds.filter((f) => f.stepId === a.stepId && f.index < a.index).length;
+        ch.imageId = `${a.stepId}#${a.index - shift}`;
+      }
+      if (slow) {
+        if (ready) await ready();
+        restoreFocus = settleFocus();
+        if (r.changes.length && JSON.stringify(store.state.checklists) !== beforeJson) { restoreFocus(); return null; }
+      }
+      let undoId = null;
+      let rec = null;
+      const updatedAt = {};
+      if (r.changes.length) {
+        store.commit((s) => { s.checklists = r.state.checklists; });
+        undoId = ++aiUndoSeq;
+        const after = JSON.stringify(store.state.checklists);
+        aiUndo.set(undoId, { before, after });
+        if (record) rec = { before, after: JSON.parse(after), changes: r.changes };
+        for (const id of r.touched || []) {
+          const c = M.findChecklist(store.state, id);
+          if (c) updatedAt[id] = ops.stampOf(c);
+        }
+      }
+      restoreFocus();
+      const out = { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId, updatedAt };
+      return rec ? Object.assign(out, { record: rec }) : out;
+    }
     const aiBridge = {
       // 手順書の一覧
       list() {
@@ -12518,79 +12626,19 @@
       },
       // 変更案を適用する（仕様 3.2）。戻り値 { changes, rejected, created, deleted, summary, undoId, updatedAt }
       // expect: 更新の印（仕様 3.7）。attachments: addImage の attachment の番号（1 から）に対応する画像（Blob か data URL）の並び
-      async apply(operations, { checklistId = null, expect = null, attachments = null } = {}) {
-        const ops = requireOps();
-        blurActiveField(); // 入力中の欄を先に確定する（仕様 4.2）
-        const stale = ops.checkExpect(store.state, expect);
-        if (stale) throw new Error(stale);
-        const before = clone(store.state.checklists);
-        const beforeJson = JSON.stringify(store.state.checklists);
-        const r = ops.applyOperations(store.state, operations, {
-          sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
-        });
-        // 画像の編集（editImage）は、ここで絵を描いて保存する（仕様 3.5）。描けなかった画像は受け付けなかった操作にする
-        for (const e of r.imageEdits || []) {
-          const c = M.findChecklist(r.state, e.checklistId);
-          const sec = c && c.sections.find((x) => x.id === e.sectionId);
-          const it = sec && sec.items.find((x) => x.id === e.stepId);
-          try {
-            if (!it) throw new Error('手順が見つかりません');
-            const out = await renderAiImageEdit(it, e.index, e.edit);
-            M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
-          } catch (err) {
-            r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
-            const at = r.changes.findIndex((x) => x.kind === 'editImage' && x.imageId === e.imageId);
-            if (at >= 0) r.changes.splice(at, 1);
-          }
+      // Claude 版の指示欄だけが使う引数（docs/spec-ai-panel.md 4・5 章）:
+      //   base: 送る前の内容（snapshot() の戻り値）。その後に編集された手順は変更しない。only: 変更できる手順と操作を限る
+      //   ready(): 適用してよい時まで待つ（入力中・画像編集中など）。record: 変更前後の内容（record）も返す
+      async apply(operations, opts = {}) {
+        const tries = opts.ready ? 3 : 1;
+        for (let left = tries - 1; ; left--) {
+          const r = await applyOnce(operations, opts);
+          if (r) return r;
+          if (!left) throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
         }
-        // 画像の追加（addImage。仕様 3.6）。画面で貼った時と同じく、縮小した画像と原寸の画像を保存して、仮の画像と入れ替える。
-        // 保存できなかった画像は、仮の画像を外して受け付けなかった操作にする（後ろから処理し、同じ手順の前の画像の位置がずれないようにする）
-        const failedAdds = [];
-        for (const a of (r.imageAdds || []).slice().reverse()) {
-          const c = M.findChecklist(r.state, a.checklistId);
-          try {
-            let url = a.data;
-            if (!url) {
-              const src = Array.isArray(attachments) ? attachments[a.attachment - 1] : null;
-              if (!src) throw new Error(`添付した画像 ${a.attachment} がありません`);
-              url = typeof src === 'string' ? src : await blobToDataUrl(src);
-            }
-            if (!/^data:image\//.test(url)) throw new Error('画像ではありません');
-            const pair = await storeImagePair(url);
-            M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, null, pair.full);
-          } catch (err) {
-            if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
-            failedAdds.push(a);
-            r.rejected.push(`画像を追加できませんでした: ${err.message || err}`);
-            const at = r.changes.findIndex((x) => x.kind === 'addImage' && x.imageId === a.imageId);
-            if (at >= 0) r.changes.splice(at, 1);
-          }
-        }
-        // 変更の一覧の imageId は、仮の ID（new#1 …）から追加した後の ID（手順の ID#位置）に直す。次の呼び出しで、読み直さずに指せるように
-        for (const ch of r.changes) {
-          if (ch.kind !== 'addImage') continue;
-          const a = (r.imageAdds || []).find((x) => x.imageId === ch.imageId && x.stepId === ch.stepId);
-          if (!a) continue;
-          const shift = failedAdds.filter((f) => f.stepId === a.stepId && f.index < a.index).length;
-          ch.imageId = `${a.stepId}#${a.index - shift}`;
-        }
-        const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
-        if (r.changes.length && slow && JSON.stringify(store.state.checklists) !== beforeJson) {
-          throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
-        }
-        let undoId = null;
-        const updatedAt = {};
-        if (r.changes.length) {
-          store.commit((s) => { s.checklists = r.state.checklists; });
-          undoId = ++aiUndoSeq;
-          aiUndo.set(undoId, { before, after: JSON.stringify(store.state.checklists) });
-          for (const id of r.touched || []) {
-            const c = M.findChecklist(store.state, id);
-            if (c) updatedAt[id] = ops.stampOf(c);
-          }
-        }
-        return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId, updatedAt };
       },
+      // 今の内容の控え。apply の base に渡す
+      snapshot: () => requireOps().fingerprint(store.state),
       // ［元に戻す］。Claude の変更の後に手順書が変わっていたら戻さない（仕様 5.3）
       undo(undoId) {
         const u = aiUndo.get(undoId);
@@ -12761,6 +12809,22 @@
     window.__clmApp = {
       aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
       currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
+      overlayOpen, settleFocus,
+      // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
+      shownStepId: () => detailTarget(currentChecklist()).item || null,
+      showStep(checklistId, stepId) {
+        if (parseHash().name === 'editor' && parseHash().id === checklistId) selectThumb(stepId, {});
+        else { detailTargets.set(checklistId, { item: stepId }); goEditor(checklistId); return; }
+        setDetail({ item: stepId });
+      },
+      setChangedSteps(ids) { aiChangedSteps = new Set(ids); refreshListLabels(); },
+      setStepTools(fn) { stepToolsHtml = fn; render(); },
+      // 見た目の設定を保存する（元に戻すの履歴には積まない）。履歴の中の値も同じにし、元に戻した時に古い値へ戻らないようにする
+      saveSetting(key, value) {
+        const put = (s) => { s.settings = s.settings || {}; s.settings[key] = value; };
+        [...store.undoStack, ...store.redoStack].forEach(put);
+        commitInPlace(put, { history: false });
+      },
     };
     document.dispatchEvent(new CustomEvent('clm:ready'));
 
