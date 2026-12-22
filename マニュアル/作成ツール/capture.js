@@ -1085,28 +1085,27 @@ CH.m11 = async () => {
   await ev(() => {
     window.__mnlAnswers = [];
     // Claude 版は sample(依頼文) を呼び、返事の文字（1 行に 1 件の操作か、3.2 の形の JSON）を読む（仕様 12.3）
-    const sample = async () => { await new Promise((r) => setTimeout(r, 300)); return { text: JSON.stringify(window.__mnlAnswers.shift()), truncated: false }; };
+    const sample = async () => { await new Promise((r) => setTimeout(r, 300)); const a = window.__mnlAnswers.shift(); return { text: typeof a === 'string' ? a : JSON.stringify(a), truncated: false }; };
     sample.json = async () => window.__mnlAnswers.shift();
     sample.limits = async () => ({ maxPromptBytes: 262144, images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } });
     window.claude = { use: async (name) => (name === 'sample' ? sample : null) };
   });
   const SRC = path.join(ROOT, 'artifact', 'src');
-  const { DXTM } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
+  const { DXTM, PANEL } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
   for (const f of DXTM) await page.addScriptTag({ path: path.join(SRC, 'dxtm', f) });
-  await page.addScriptTag({ path: path.join(SRC, 'claude-job.js') });
-  await page.addScriptTag({ path: path.join(SRC, 'claude-panel.js') });
+  for (const f of PANEL) await page.addScriptTag({ path: path.join(SRC, f) });
   await page.waitForFunction(() => { const b = document.getElementById('tb-claude'); return b && !b.hidden; });
   await shot('btn_claude', { clip: '#tb-claude', pad: 3 });
   await click('#tb-claude');
   await sleep(300);
   await click('#cp-instr');
-  await type('添付した議事メモで決まったことを、各手順の説明文に反映してください。');
+  await type('添付した議事メモで決まったことを、各手順の本文に反映してください。');
   // 添付資料は、架空の議事メモをドラッグ＆ドロップした時と同じ形で渡す
   await ev(() => {
     const memo = '交通費精算の運用見直し 打合せメモ\n・申請は利用日から2週間以内に行う。\n・経路の画面は、検索結果の画面を貼る。\n・金額が1万円を超える時は、課長の承認を受ける。';
     const dt = new DataTransfer();
     dt.items.add(new File([memo], '議事メモ_交通費精算の見直し.txt', { type: 'text/plain' }));
-    document.querySelector('.cp-att').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    document.querySelector('.cp-foot').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
   });
   await page.waitForFunction(() => document.querySelector('.cp-att-list li'));
   await sleep(300);
@@ -1115,15 +1114,16 @@ CH.m11 = async () => {
     anno: [
       { box: '#cp-target', n: 1, pad: 2, at: 'r' },
       { box: '#cp-instr', n: 2, pad: 2, at: 'r' },
-      { box: '.cp-att', n: 3, pad: 2, at: 'r' },
-      { box: '.cp-check', n: 4, pad: 2, at: 'r' },
+      { box: '.cp-dedupe-row', n: 3, pad: 2, at: 'r' },
+      { box: { sel: '.cp-send .btn', text: '添付資料追加' }, n: 4, pad: 2, at: 'r' },
       { box: { sel: '.cp-panel .btn.primary' }, n: 5, pad: 2, at: 'l' },
+      { box: { sel: '.cp-head .btn', text: '手順書点検' }, n: 6, pad: 2, at: 'l' },
     ],
   });
   // 送った後の結果（見本の返事: 手順の説明文とメモを書き換える）
   await ev(() => {
     window.__mnlAnswers.push({
-      summary: '議事メモで決まった申請の期限・経路の画面・承認の決まりを、該当する手順の説明文とメモに反映しました。',
+      summary: '議事メモで決まった申請の期限・経路の画面・承認の決まりを、該当する手順の本文とメモに反映しました。',
       operations: [
         { op: 'updateStep', stepId: 'm-i1', note: '利用日から2週間以内に申請する' },
         { op: 'updateStep', stepId: 'm-i4', body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>金額は片道ではなく、実際に払った合計を入れる</li><li>経路の欄には、乗換案内で検索した結果の画面を貼る</li></ul>' },
@@ -1134,22 +1134,65 @@ CH.m11 = async () => {
   await click({ sel: '.cp-panel .btn.primary' });
   await page.waitForFunction(() => document.querySelector('.cp-notice'));
   await sleep(300);
-  await scrollTo('.cp-result');
   await shot('m11_claude_result', {
-    clip: '.cp-result', pad: 8,
     anno: [
       { box: '.cp-notice', n: 1, pad: 2, at: 'r' },
-      { box: '.cp-changes', n: 2, pad: 2, at: 'r' },
-      { box: { sel: '.cp-result-actions .btn', text: '元に戻す' }, n: 3, pad: 2, at: 'r' },
+      { box: { sel: '.cp-changes > li', i: 0 }, n: 2, pad: 2, at: 'l' },
+      { box: { sel: '#thumbs .tsb-changed', i: 0 }, n: 3, pad: 2, at: 'r' },
     ],
   });
+  // 変更箇所の表示（説明文を書き換えた手順）
+  await ev(() => {
+    document.querySelectorAll('.cp-changes > li')[1].querySelector('.btn').click();
+    document.querySelector('.cp-foot').hidden = true; // 1 回分の全体が画面に入るよう、撮る間だけ入力欄を隠す
+    const log = document.querySelector('.cp-log');
+    log.scrollTop = log.scrollHeight;
+  });
+  await sleep(300);
+  await shot('m11_claude_diff', {
+    clip: '.cp-result', pad: 8,
+    anno: [
+      { box: '.cp-diff', n: 1, pad: 2, at: 'r' },
+      { box: { sel: '.cp-changes > li:nth-child(2) .btn', text: '元に戻す' }, n: 2, pad: 2, at: 'r' },
+      { box: { sel: '.cp-result-actions .btn', text: 'すべて元に戻す' }, n: 3, pad: 2, at: 'r' },
+    ],
+  });
+  await ev(() => { document.querySelector('.cp-foot').hidden = false; });
   // 結果を表示した後の指示内容の欄（空にして、修正指示に使う。v1.1.1）
-  await scrollTo('#cp-instr-row');
   await shot('m11_claude_revise', {
     clip: '#cp-instr-row', pad: 8,
     anno: [
       { box: '#cp-instr', n: 1, pad: 2, at: 'r' },
       { box: '.cp-revise-row', n: 2, pad: 2, at: 'r' },
+    ],
+  });
+  // 手順別AI編集のボタンと、手順書点検の結果（v1.2.0）
+  await ev(() => { window.__clmClaudePanel.setOpen(false); });
+  await click('.tsb-card[data-item="m-i4"]');
+  await sleep(300);
+  await shot('m11_claude_tools', { clip: '.item.is-open .cp-tools', pad: 6 });
+  await ev(() => {
+    window.__clmClaudePanel.setOpen(true);
+    window.__mnlAnswers.push([
+      { kind: 'privacy', stepId: 'm-i4', problem: '画像の右上に、申請者の氏名が写っています。', fix: '氏名の範囲にモザイクをかける' },
+      { kind: 'wording', stepId: 'm-i5', problem: '「申請画面」と「申請書」が混ざっています。', fix: '「申請画面」にそろえる' },
+      { done: true },
+    ].map((x) => JSON.stringify(x)).join('\n'));
+  });
+  await click({ sel: '.cp-head .btn', text: '手順書点検' });
+  await page.waitForFunction(() => document.querySelector('.cp-findings'));
+  await ev(() => {
+    document.querySelector('.cp-foot').hidden = true;
+    document.querySelector('.cp-entry').hidden = true;
+    document.querySelector('.cp-log').scrollTop = 0;
+  });
+  await sleep(300);
+  await shot('m11_claude_review', {
+    clip: '.cp-entry:last-child', pad: 8,
+    anno: [
+      { box: { sel: '.cp-findings > li', i: 0 }, n: 1, pad: 2, at: 'l' },
+      { box: { sel: '.cp-findings .btn', text: '該当手順へ移動', i: 0 }, n: 2, pad: 2, at: 'l' },
+      { box: { sel: '.cp-findings .btn', text: '修正を依頼', i: 0 }, n: 3, pad: 2, at: 'r' },
     ],
   });
 

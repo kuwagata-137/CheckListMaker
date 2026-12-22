@@ -467,11 +467,15 @@ test('run: 重複の整理だけの時、違う所が小さい組だけを切り
   const bridge = fakeBridge(dedupeState(['手順1', '手順2', '手順3', '手順3']), dups);
   const calls = [];
   const progress = [];
+  const sent = [];
+  const applyOps = bridge.apply;
+  bridge.apply = (operations, opts) => { sent.push(...operations); return applyOps(operations, opts); };
   const r = await J.run(jobOptions(bridge, dedupeAsk(() => 'input', calls, '{"g":1,"same":true}\n{"done":true}'), {
     dedupe: true, dedupeOnly: true, loadPixels: async (id) => px[id], encodeSheet, sheetMax: 20, onProgress: (x) => progress.push(x),
   }));
   assert.equal(r.error, null);
   assert.equal(r.dedupeOnly, true);
+  assert.deepEqual(sent.filter((x) => x.op === 'removeImage').map((x) => x.keepStepId), ['st3', 'st3', 'st3'], '残す画像の手順を付ける');
   // 画像: st1 → st2 の 1 組だけを聞く（st0 → st1 と st2 → st3 は、クリックした位置の印だけが違う）
   assert.equal(calls.length, 1, '画像の組を 1 回聞く。説明文の組（st2 と st3）は、st2 を画像の決まりで統合するため聞かない');
   assert.equal(calls[0].opts.modelTier, 'default');

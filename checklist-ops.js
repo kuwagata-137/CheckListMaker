@@ -35,7 +35,15 @@
   // 追加できる画像の形式（addImage。3.6）。MCP の path は mcp-server.js がこの形の data URL に変える
   const IMAGE_DATA_RE = /^data:image\/(png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/;
   const STEP_FIELDS = ['text', 'note', 'time', 'body'];
-  const FIELD_LABEL = { text: '手順名', note: 'メモ', time: '標準時間', body: '説明文' };
+  // 操作が変更する、すでにある手順を指す項目（適用しない操作の判定に使う）
+  const STEP_REFS = {
+    updateStep: ['stepId'], deleteStep: ['stepId'], moveStep: ['stepId'], mergeSteps: ['stepId', 'intoStepId'],
+    addImage: ['stepId'], moveImage: ['toStepId'], copyImage: ['toStepId'],
+  };
+  const IMAGE_REF_OPS = ['removeImage', 'moveImage', 'editImage'];
+  const LIST_OPS = ['deleteChecklist', 'clearCompleted'];
+  const META_OPS = ['updateChecklist', 'updateCover', 'addRevision', 'updateRevision', 'removeRevision'];
+  const FIELD_LABEL = { text: '手順の内容', note: 'メモ', time: '所要時間', body: '本文' };
 
   const clone = (v) => JSON.parse(JSON.stringify(v));
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -514,10 +522,46 @@
       });
     }
 
+    // 適用しない操作の理由（ない時は空）。opts.guard は、Claude に送った後に編集された所（editedSince の戻り値）。
+    // opts.only は、変更できる手順と操作を限る時の { steps: [手順の ID]（省略時は限らない）, ops: [操作名] }（docs/spec-ai-panel.md 4・5 章）
+    function blockedReason(op) {
+      const ids = (STEP_REFS[op.op] || []).map((k) => real(op[k]));
+      const im = IMAGE_REF_OPS.includes(op.op) ? findImage(str(op.imageId)) : null;
+      if (im) ids.push(im.stepId);
+      if (opts.only) {
+        if (!opts.only.ops.includes(op.op)) return 'この依頼では使えない操作です';
+        if (opts.only.steps && ids.some((id) => !opts.only.steps.includes(id))) return 'この依頼の対象ではない手順です';
+      }
+      const g = opts.guard;
+      if (!g) return '';
+      const edited = ids.find((id) => g.steps.has(id));
+      if (edited) {
+        const f = findStep(edited);
+        return `${f ? stepLabel(f.checklist, f.item) : '手順'}は、Claude に送った後に編集されたため、変更しませんでした`;
+      }
+      const moved = op.op === 'moveStep' ? ids.find((id) => g.moved.has(id)) : null;
+      const keep = op.op === 'removeImage' && op.keepStepId ? real(op.keepStepId) : null; // 重複の整理で、残す画像がある手順
+      if (moved) {
+        const f = findStep(moved);
+        return `${f ? stepLabel(f.checklist, f.item) : '手順'}は、Claude に送った後に移動されたため、移動しませんでした`;
+      }
+      if (keep && (g.steps.has(keep) || !findStep(keep))) return '同じ画像を残す手順が、Claude に送った後に編集されたため、画像を削除しませんでした';
+      if (['renameSection', 'deleteSection'].includes(op.op) && g.sections.has(real(op.sectionId))) return 'フェーズ名が、Claude に送った後に編集されたため、変更しませんでした';
+      if (!LIST_OPS.includes(op.op) && !META_OPS.includes(op.op)) return '';
+      const c = target(op);
+      if (c && (META_OPS.includes(op.op) ? g.metas : g.lists).has(c.id)) return `手順書「${short(c.title)}」が、Claude に送った後に編集されたため、変更しませんでした`;
+      return '';
+    }
+
+    // Claude に送った後に、利用者がチェックを付けた手順（一括の解除・削除の対象にしない）
+    const checkedLater = (it) => !!opts.guard && opts.guard.checked.has(it.id);
+
     const list = Array.isArray(operations) ? operations : [];
     if (list.length > LIMITS.ops) rejected.push(`操作が ${LIMITS.ops} 件を超えたため、${LIMITS.ops + 1} 件目以降は適用しませんでした`);
     list.slice(0, LIMITS.ops).forEach((op, i) => {
       if (!isObj(op) || typeof op.op !== 'string') { reject(i, op, '操作の形が正しくありません'); return; }
+      const why = blockedReason(op);
+      if (why) { reject(i, op, why); return; }
       switch (op.op) {
         // ---- 手順 ----
         case 'updateStep': {
@@ -584,7 +628,7 @@
           a.section.items.splice(a.index, 1);
           recs.delete(a.item.id);
           touched.add(a.checklist.id);
-          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, label: label + (moved.length ? `（画像 ${moved.length} 枚を移動）` : '') });
+          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, fromStepId: a.item.id, label: label + (moved.length ? `（画像 ${moved.length} 枚を移動）` : '') });
           return;
         }
         // ---- 画像 ----
@@ -613,7 +657,7 @@
           if (rec.full != null) h.fulls = true;
           if (from) touched.add(from.checklist.id);
           const verb = copy ? 'コピー' : '移動';
-          add(to.checklist, { kind: op.op, stepId: to.item.id, label: !copy && f.stepId === to.item.id
+          add(to.checklist, { kind: op.op, stepId: to.item.id, fromStepId: copy ? undefined : f.stepId, label: !copy && f.stepId === to.item.id
             ? `${stepLabel(to.checklist, to.item)}の画像の順番を変更`
             : `${from ? stepLabel(from.checklist, from.item) : '手順'}の画像を${stepLabel(to.checklist, to.item)}へ${verb}` });
           return;
@@ -663,7 +707,7 @@
           const c = target(op);
           if (!c) { reject(i, op, '手順書が見つかりません（checklistId を指定してください）'); return; }
           let n = 0;
-          for (const s of c.sections) for (const it of s.items) if (it.done) { it.done = false; n += 1; }
+          for (const s of c.sections) for (const it of s.items) if (it.done && !checkedLater(it)) { it.done = false; n += 1; }
           if (!n) return; // 変更なし
           add(c, { kind: 'resetChecks', checklistId: c.id, label: `${where(c)}すべての手順のチェックを外す（${n} 件）` });
           return;
@@ -674,7 +718,7 @@
           let n = 0;
           for (const s of c.sections) {
             s.items = s.items.filter((it) => {
-              if (!it.done) return true;
+              if (!it.done || checkedLater(it)) return true;
               recs.delete(it.id);
               n += 1;
               return false;
@@ -876,6 +920,48 @@
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
     return { state, changes, rejected, created, deleted, touched: [...touched], imageEdits, imageAdds };
+  }
+
+  // ---- Claude に送った後の編集の検出（docs/spec-ai-panel.md 4 章） ----
+  // 完了のチェックだけの変更は、手順の編集とみなさない（作業を進めながら Claude の結果を受け取れるようにするため）
+  const without = (o, keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
+  const stepPrint = (it) => JSON.stringify(without(it, ['done']));
+  const metaPrint = (c) => JSON.stringify(without(c, ['sections', 'updatedAt']));
+  function fingerprint(state) {
+    const print = { steps: new Map(), sections: new Map(), metas: new Map(), lists: new Map(), done: new Set(), order: new Map() };
+    for (const c of (state && state.checklists) || []) {
+      const secs = Array.isArray(c.sections) ? c.sections : [];
+      print.metas.set(c.id, metaPrint(c));
+      print.lists.set(c.id, JSON.stringify([metaPrint(c), secs.map((s) => [s.id, s.title, (s.items || []).map(stepPrint)])]));
+      for (const s of secs) {
+        print.sections.set(s.id, str(s.title));
+        print.order.set(s.id, (s.items || []).map((it) => it.id));
+        for (const it of s.items || []) {
+          print.steps.set(it.id, stepPrint(it));
+          if (it.done) print.done.add(it.id);
+        }
+      }
+    }
+    return print;
+  }
+  // 利用者が移動した手順。前後の手順の追加と削除で位置がずれただけの手順は含めない
+  function movedSince(base, now) {
+    const moved = new Set();
+    for (const [sid, ids] of now.order) {
+      const old = base.order.get(sid) || [];
+      const kept = old.filter((id) => ids.includes(id));
+      const here = ids.filter((id) => base.steps.has(id));
+      const common = here.filter((id) => old.includes(id));
+      here.forEach((id) => { if (!old.includes(id) || kept[kept.indexOf(id) - 1] !== common[common.indexOf(id) - 1]) moved.add(id); });
+    }
+    return moved;
+  }
+  // base（送る前の fingerprint）と今の state を比べ、内容が変わった手順・フェーズ名・手順書、移動した手順（moved）、チェックを付けた手順（checked）を返す
+  function editedSince(base, state) {
+    const now = fingerprint(state);
+    const changed = (k) => new Set([...now[k]].filter(([id, v]) => base[k].get(id) !== v).map(([id]) => id));
+    return { steps: changed('steps'), sections: changed('sections'), metas: changed('metas'), lists: changed('lists'),
+      moved: movedSince(base, now), checked: new Set([...now.done].filter((id) => !base.done.has(id))) };
   }
 
   // 更新の印の照合（3.7）。expect は { 手順書の ID: updatedAt }。違う手順書があれば断る理由を返す（なければ null）
@@ -1088,6 +1174,9 @@
     if (Array.isArray(sc.selectedStepIds) && sc.selectedStepIds.length) {
       parts.push(`利用者が画面で選んでいる手順: ${sc.selectedStepIds.join(', ')}（指示の「この手順」「選んだ手順」は、これらを指します）`);
     }
+    if (sc.shownStepId) {
+      parts.push(`利用者の画面に表示中の手順: ${sc.shownStepId}（指示の「この手順」「この画像」は、これを指します。指示が手順書の全体のことなら、ほかの手順も変更します）`);
+    }
     if (job) parts.push('', '# 分けて送っていること', str(job));
     parts.push('', '# 手順書', JSON.stringify(ol));
     if (notes) parts.push('', '# 添付した画像', str(notes));
@@ -1112,6 +1201,6 @@
     LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
-    checkExpect, stampOf, IMAGE_DATA_RE,
+    checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,
   };
 });
