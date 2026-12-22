@@ -1,5 +1,6 @@
 'use strict';
 // メニューバー（#topbar）を2段にし、編集画面のボタンと「手順を追加」「フェーズを追加」を置く（v1.0.12）。
+// v1.2.0 で、追加の2つを左端、ファイルで出力〜表紙を編集を画像インポートの右に置いた（docs/spec-split-view.md 2章）。
 // 仕様は docs/spec-editor-menubar.md 6章。見た目（2段・横スクロール）は実機で確認する。
 
 const test = require('node:test');
@@ -35,7 +36,7 @@ async function boot(t, lists) {
   return { app, api, doc, win: app.window, actions, labels, open, goHome, click, sections };
 }
 
-test('メニューバー — ボタンの並び（B案）と、一覧画面では編集用のボタンを出さない', async (t) => {
+test('メニューバー — ボタンの並び（追加ボタンが左端）と、一覧画面では編集用のボタンを出さない', async (t) => {
   const b = await boot(t, [checklist('c1', 'template', twoPhases()), checklist('c2', 'todo', twoPhases())]);
   const { doc } = b;
   assert.ok(doc.querySelector('#topbar > .topbar-brand-row .topbar-brand'), '上の段に題名');
@@ -49,12 +50,13 @@ test('メニューバー — ボタンの並び（B案）と、一覧画面で�
   assert.deepEqual(b.labels('.tb-editor-main'), ['ファイルで出力 ▾', '印刷', '作業を開始', '作業をリセット', '表紙を編集']);
   assert.deepEqual(b.actions('.tb-editor-add'), ['add-step-here', 'add-section-here']);
   assert.deepEqual(b.labels('.tb-editor-add'), ['手順を追加', 'フェーズを追加']);
-  // ツールの段の中の順：左側 → 余白 → 追加の2つ → 元に戻す・やり直す → 撮影・取り込み
+  // ツールの段の中の順：追加の2つ → 元に戻す・やり直す → 撮影・取り込み → 出力・作業
   const order = [...doc.querySelectorAll('#topbar .topbar-tools [data-action]')].map((x) => x.dataset.action);
-  assert.deepEqual(order.slice(0, 9), ['menu-export', 'print', 'play', 'reset', 'cover', 'add-step-here', 'add-section-here', 'undo', 'redo']);
-  const tools = [...doc.querySelector('#topbar .topbar-tools').children];
-  assert.ok(tools.indexOf(doc.querySelector('#topbar .topbar-spacer')) < tools.indexOf(doc.querySelector('#topbar .tb-editor-add')),
-    '追加の2つは余白の右（元に戻すの左）');
+  assert.deepEqual(order, ['add-step-here', 'add-section-here', 'undo', 'redo', 'record', 'import-rec', 'menu-export', 'print', 'play', 'reset', 'cover']);
+  // 上段の帯に ［← 一覧］・題名・種類
+  assert.ok(doc.querySelector('#topbar .topbar-brand-row [data-action="home"]'));
+  assert.equal(doc.querySelector('#topbar .title-input').value, 'メニューバー');
+  assert.equal(doc.querySelector('#topbar .badge').textContent, 'テンプレート');
 
   await b.open('c2', '#app .is-todo');
   assert.deepEqual(b.actions('.tb-editor-main'), ['menu-export', 'print', 'play', 'clear-completed'], 'ToDo 型は完了を削除・表紙なし');
@@ -62,6 +64,7 @@ test('メニューバー — ボタンの並び（B案）と、一覧画面で�
 
   await b.goHome();
   assert.deepEqual(b.actions('.tb-editor-main'), [], '一覧へ戻ると消える');
+  assert.equal(doc.querySelector('#topbar .title-input'), null);
 });
 
 test('メニューバー — 小窓が使える環境では「作業を開始 ▾」がメニューになる', async (t) => {
@@ -87,15 +90,18 @@ test('メニューバー — 「作業を開始」は手順が0件なら押せ�
   assert.equal(doc.querySelector('#topbar [data-action="play"]'), play, '同じボタンのまま（作り直さない）');
 });
 
-test('「手順を追加」— 最後にさわった手順のすぐ下に入れ、入力欄へカーソルを移す。まだなら最後', async (t) => {
+test('「手順を追加」— 選択中の手順のすぐ下に入れ、入力欄へカーソルを移す', async (t) => {
   const b = await boot(t, [checklist('c1', 'template', twoPhases())]);
   const { doc } = b;
   await b.open('c1', '#app .item[data-item="i3"]');
   const ids = () => plain(b.sections('c1').map((s) => s.items.map((x) => x.id)));
 
-  b.click('add-step-here'); // どの手順にもさわっていない → 最後のフェーズの末尾
+  // 開いた時は最初の手順を選択している。一覧で手順3を選んでから追加する（v1.2.0）
+  assert.ok(doc.querySelector('#app .item[data-item="i1"]').classList.contains('is-open'));
+  doc.querySelector('#thumbs .tsb-card[data-item="i3"]').click();
+  b.click('add-step-here');
   assert.deepEqual(ids()[1].slice(0, 1), ['i3']);
-  assert.equal(ids()[1].length, 2, '最後のフェーズの末尾に入った');
+  assert.equal(ids()[1].length, 2, '手順3のすぐ下に入った');
   const added1 = ids()[1][1];
   assert.equal(doc.activeElement && doc.activeElement.closest('.item').dataset.item, added1, '入れた手順の入力欄へ');
 
@@ -162,13 +168,14 @@ test('「フェーズを追加」の直後の「手順を追加」は、いま�
   assert.equal(secs()[2].id, added.id, '準備のすぐ下に入った');
 });
 
-test('「フェーズを追加」— 最後に入力した手順のフェーズのすぐ下に入れ、見出しへカーソルを移す。まだなら最後', async (t) => {
+test('「フェーズを追加」— 選択中の手順のフェーズのすぐ下に入れ、フェーズ名の欄へカーソルを移す', async (t) => {
   const b = await boot(t, [checklist('c1', 'template', twoPhases())]);
   const { doc } = b;
   await b.open('c1', '#app .item[data-item="i3"]');
   const secIds = () => plain(b.sections('c1').map((s) => s.id));
 
-  b.click('add-section-here'); // さわっていない → いちばん下
+  doc.querySelector('#thumbs .tsb-card[data-item="i3"]').click();
+  b.click('add-section-here'); // 作業（s2）の手順3を選択中 → 作業のすぐ下
   assert.equal(secIds().length, 3);
   assert.deepEqual(secIds().slice(0, 2), ['s1', 's2']);
   const added1 = secIds()[2];
