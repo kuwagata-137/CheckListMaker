@@ -1089,6 +1089,9 @@ CH.m11 = async () => {
     sample.json = async () => window.__mnlAnswers.shift();
     sample.limits = async () => ({ maxPromptBytes: 262144, images: { mediaTypes: ['image/jpeg', 'image/png'], maxCount: 5, maxInputBytes: 5000000 } });
     window.claude = { use: async (name) => (name === 'sample' ? sample : null) };
+    // 名寄せ辞書と Claudeメモリの保存先の身代わり（docs/spec-ai-knowledge.md 2.1）
+    const knowledge = {};
+    window.storageAPI = Object.assign(window.storageAPI || {}, { knowledgeGet: async (name) => knowledge[name] || null, knowledgeSave: async (name, record) => { knowledge[name] = record; } });
   });
   const SRC = path.join(ROOT, 'artifact', 'src');
   const { DXTM, PANEL } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
@@ -1118,6 +1121,7 @@ CH.m11 = async () => {
       { box: { sel: '.cp-send .btn', text: '添付資料追加' }, n: 4, pad: 2, at: 'r' },
       { box: { sel: '.cp-panel .btn.primary' }, n: 5, pad: 2, at: 'l' },
       { box: { sel: '.cp-head .btn', text: '手順書点検' }, n: 6, pad: 2, at: 'l' },
+      { box: ['.ck-bar .btn:first-child', '.ck-bar .btn:last-child'], n: 7, pad: 2, at: 'r' },
     ],
   });
   // 送った後の結果（見本の返事: 手順の説明文とメモを書き換える）
@@ -1193,6 +1197,51 @@ CH.m11 = async () => {
       { box: { sel: '.cp-findings > li', i: 0 }, n: 1, pad: 2, at: 'l' },
       { box: { sel: '.cp-findings .btn', text: '該当手順へ移動', i: 0 }, n: 2, pad: 2, at: 'l' },
       { box: { sel: '.cp-findings .btn', text: '修正を依頼', i: 0 }, n: 3, pad: 2, at: 'r' },
+    ],
+  });
+
+  // 学習した内容・適用ルールと、Claudeメモリの一覧（v1.2.0）
+  await ev(async () => {
+    document.querySelector('.cp-foot').hidden = false;
+    const rule = (scope, text) => ({ scope, text, source: '手入力', createdAt: '' });
+    await window.storageAPI.knowledgeSave('claude_memory', { entries: [rule('共通', '手順の本文は敬体で書く。'), rule('画像編集', '操作する場所は、赤い四角で囲む。')] });
+    window.__mnlAnswers.push({
+      summary: '手順 1 のメモを書き直しました。',
+      operations: [{ op: 'updateStep', stepId: 'm-i1', note: '利用日から2週間以内に申請してください。' }],
+      memory: [{ scope: '手順書編集', text: '手順名は「〜する」の形で書く。', quote: '今後は、手順名を「〜する」の形で書いてください。' }],
+      nameRules: [{ from: 'けいひ君', to: '経費くん' }],
+    });
+    document.getElementById('cp-revise-mode').checked = false;
+    document.getElementById('cp-revise-mode').dispatchEvent(new Event('change'));
+    document.getElementById('cp-dedupe').checked = false;
+  });
+  await click('#cp-instr');
+  await type('今後は、手順名を「〜する」の形で書いてください。けいひ君は、経費くんの誤りです。');
+  await click({ sel: '.cp-send .btn.primary' });
+  await page.waitForFunction(() => { const e = document.querySelector('.cp-entry:last-child'); return e && e.textContent.includes('学習した内容') && !e.querySelector('.cp-result').hidden; });
+  await ev(() => {
+    document.querySelector('.cp-foot').hidden = true;
+    document.querySelectorAll('.cp-entry:not(:last-child)').forEach((e) => { e.hidden = true; });
+    document.querySelector('.cp-log').scrollTop = 0;
+  });
+  await sleep(300);
+  await shot('m11_claude_learned', {
+    clip: '.cp-entry:last-child', pad: 8,
+    anno: [
+      { box: { sel: '.cp-entry:last-child .cp-kind', text: '学習した内容' }, n: 1, pad: 2, at: 'r' },
+      { box: { sel: '.cp-entry:last-child .btn', text: '取消', i: 0 }, n: 2, pad: 2, at: 'r' },
+      { box: { sel: '.cp-entry:last-child .cp-kind', text: '適用ルール' }, n: 3, pad: 2, at: 'r' },
+    ],
+  });
+  await click('.ck-bar .btn:last-child');
+  await page.waitForFunction(() => document.querySelector('.ck-dialog'));
+  await sleep(300);
+  await shot('m11_claude_memory', {
+    clip: '.ck-dialog', pad: 0,
+    anno: [
+      { box: '.ck-dialog tbody tr:first-child td:nth-child(2)', n: 1, pad: -4, at: 'tl' },
+      { box: '.ck-dialog tbody tr:first-child select', n: 2, pad: 2, at: 'r' },
+      { box: { sel: '.ck-dialog tbody tr:last-child .ck-source', i: 1 }, n: 3, pad: 0, at: 'tr' },
     ],
   });
 
