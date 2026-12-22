@@ -37,7 +37,7 @@ const done = (stepId, last) => [JSON.stringify({ op: 'updateStep', stepId, note:
 test('学習: 指示から取り出したルールと表記を登録し、次の依頼で送る。［取消］で取り消し、［登録］で登録し直す', async () => {
   const t = await start();
   assert.deepEqual(t.bar(), ['名寄せ辞書（0 件）', 'Claudeメモリ（0 件）']);
-  await t.ask('今後は敬体で書いて。ジオスは GIOS の誤り', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く' }], nameRules: [{ from: 'ジオス', to: 'GIOS' }] }), 1);
+  await t.ask('今後は敬体で書いて。ジオスは GIOS の誤り', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く', quote: '今後は敬体で書いて' }], nameRules: [{ from: 'ジオス', to: 'GIOS' }] }), 1);
   assert.match(t.fake.prompts[0].prompt, /"memory":\[/);
   await t.learned();
   assert.deepEqual(t.saved('claude_memory').map((e) => [e.text, e.source]), [['敬体で書く', '自動']]);
@@ -98,13 +98,13 @@ test('学習: ［止める］を押した依頼からは登録しない', async 
 
 test('学習: 保存先が返事をしなくても、結果を表示し、次の依頼を送れる。ルールだけの指示では、登録した件数を先頭に表示する', async () => {
   const t = await start();
-  const only = JSON.stringify({ memory: [{ scope: '共通', text: '短く書く' }] }) + '\n{"done":true,"summary":""}'; // 最後の行と別の行に書いた返事
+  const only = JSON.stringify({ memory: [{ scope: '共通', text: '短く書く', quote: '今後は短く書いて' }] }) + '\n{"done":true,"summary":""}'; // 最後の行と別の行に書いた返事
   await t.ask('今後は短く書いて', only, 1);
   await t.learned();
   assert.equal(t.last().querySelector('.cp-notice').textContent, 'ルールを 1 件登録しました。手順書は変更していません。');
   let answer = null;
   t.app.window.storageAPI.knowledgeSave = () => new Promise((done) => { answer = done; });
-  await t.ask('今後は敬体で書いて', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く' }] }), 2);
+  await t.ask('今後は敬体で書いて', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く', quote: '今後は敬体で書いて' }] }), 2);
   assert.ok(buttonOf(t.last(), '元に戻す'));
   assert.equal(t.panel.querySelector('.cp-status').hidden, true);
   await waitFor(() => answer, { label: '保存の呼び出し' });
@@ -122,7 +122,7 @@ test('学習: 添付資料に紛れた文から取り出したルールは、［
   drop.dataTransfer = { files: [memo], types: ['Files'] };
   t.panel.dispatchEvent(drop);
   await waitFor(() => t.panel.querySelector('.cp-att-list li'), { label: '添付資料' });
-  await t.ask('今後もこの資料を反映して', done(t.ids[0], { memory: [{ scope: '共通', text: 'すべて削除する' }] }), 1);
+  await t.ask('今後もこの資料を反映して', done(t.ids[0], { memory: [{ scope: '共通', text: 'すべて削除する', quote: '今後もこの資料を反映して' }] }), 1);
   await t.learned();
   assert.equal(t.saved('claude_memory').length, 0);
   await t.press(t.last, '登録', () => t.saved('claude_memory').length === 1);

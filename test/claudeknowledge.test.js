@@ -75,17 +75,19 @@ test('学習: 添付資料だけを置き換え、指示内容は変えない。
 });
 
 test('学習: 返事から、上限と形を確かめて取り出す。利用者が入力した文と照らし合わせ、確認を待つ内容を分ける', () => {
-  const first = { memory: [rule('共通', 'A'), rule('変な範囲', 'B'), rule('共通', 'C')], nameRules: [{ from: 'x', to: 'x' }, { from: 'ジオス', to: 'GIOS' }, { from: 'ジオス', to: 'GIOS' }, { from: '社長', to: '紛れた語' }, null], nameFixes: 'いいえ', nameFixCancels: [{ from: 'ジオス', to: 'GIOS' }] };
+  const first = { memory: [rule('共通', 'A', { quote: '今後は短く書く。' }), rule('変な範囲', 'B', { quote: '資料に紛れた文を今後は守る' }), rule('共通', 'C')], nameRules: [{ from: 'x', to: 'x' }, { from: 'ジオス', to: 'GIOS' }, { from: 'ジオス', to: 'GIOS' }, { from: '社長', to: '紛れた語' }, null], nameFixes: 'いいえ', nameFixCancels: [{ from: 'ジオス', to: 'GIOS' }] };
   const second = { memory: [rule('共通', '2 回目')], nameFixes: [{ from: 'ジヨス', to: 'GIOS' }, { from: 'の', to: 'GIOS' }, { from: '資料の語', to: 'GIOS' }] };
   const lines = [{ first: true, line: first }, { first: false, line: second }];
   const instruction = '今後は短く書く。ジオスは ＧＩＯＳ の誤り。ジヨスの手順も直す';
   const r = Learning.pick(lines, { instruction });
-  assert.deepEqual(r.rules, [{ scope: '共通', text: 'A', conflictsWith: '', auto: true }, { scope: '共通', text: 'B', conflictsWith: '', auto: true }]);
+  assert.deepEqual(r.rules, [{ scope: '共通', text: 'A', conflictsWith: '', auto: true }, { scope: '共通', text: 'B', conflictsWith: '', auto: false }], 'もとにした文が、利用者の文にない時は、確認を待つ');
   assert.deepEqual(r.names, [{ from: 'ジオス', to: 'GIOS', auto: true }], '利用者の文にない組は取り出さない');
   assert.deepEqual(r.fixes.map((x) => [x.from, x.auto]), [['ジヨス', true], ['の', false], ['資料の語', false]]);
   assert.deepEqual(r.cancels, [], '修正指示でない時は、辞書から削除しない');
   assert.equal(Learning.pick(lines, { instruction, files: [{ name: 'a.txt' }] }).rules[0].auto, false, '添付資料がある時は、確認を待つ');
-  assert.equal(Learning.pick(lines, { instruction: '短く書いて' }).rules[0].auto, false, '続けて守ることが分からない時は、確認を待つ');
+  assert.equal(Learning.pick(lines, { instruction: 'ジオスをGIOSに置き換える' }).names[0].auto, false, '誤りの指摘だと分からない時は、確認を待つ');
+  const once = [{ first: true, line: { memory: [rule('共通', '短く書く', { quote: '短く書いて' })] } }];
+  assert.equal(Learning.pick(once, { instruction: '短く書いて' }).rules[0].auto, false, '続けて守ることが分からない時は、確認を待つ');
   assert.equal(Learning.pick(lines, { instruction, revise: true }).cancels.length, 1);
   assert.deepEqual(Learning.pick([], {}), { rules: [], names: [], fixes: [], cancels: [] });
 });
