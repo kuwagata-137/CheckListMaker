@@ -1,6 +1,6 @@
 'use strict';
 // メニューバー（#topbar）を2段にし、編集画面のボタンと「手順を追加」「フェーズを追加」を置く（v1.0.12）。
-// v1.2.0 で、追加の2つを左端、ファイルで出力〜表紙を編集を画像インポートの右に置いた（docs/spec-split-view.md 2章）。
+// v1.2.0 で、追加の2つを左端、作業を開始〜ファイルで出力を画像インポートの右に置いた（docs/spec-split-view.md 2章）。
 // 仕様は docs/spec-editor-menubar.md 6章。見た目（2段・横スクロール）は実機で確認する。
 
 const test = require('node:test');
@@ -46,20 +46,20 @@ test('メニューバー — ボタンの並び（追加ボタンが左端）と
 
   await b.open('c1', '#app .item[data-item="i3"]');
   assert.equal(doc.querySelector('#app .editor-toolbar'), null, '編集画面の上の段は無くなった');
-  assert.deepEqual(b.actions('.tb-editor-main'), ['menu-export', 'print', 'play', 'reset', 'cover']);
-  assert.deepEqual(b.labels('.tb-editor-main'), ['ファイルで出力 ▾', '印刷', '作業を開始', '作業をリセット', '表紙を編集']);
+  assert.deepEqual(b.actions('.tb-editor-main'), ['play', 'reset', 'cover', 'print', 'menu-export']);
+  assert.deepEqual(b.labels('.tb-editor-main'), ['作業を開始', '作業をリセット', '表紙を編集', '印刷', 'ファイルで出力 ▾']);
   assert.deepEqual(b.actions('.tb-editor-add'), ['add-step-here', 'add-section-here']);
   assert.deepEqual(b.labels('.tb-editor-add'), ['手順を追加', 'フェーズを追加']);
   // ツールの段の中の順：追加の2つ → 元に戻す・やり直す → 撮影・取り込み → 出力・作業
   const order = [...doc.querySelectorAll('#topbar .topbar-tools [data-action]')].map((x) => x.dataset.action);
-  assert.deepEqual(order, ['add-step-here', 'add-section-here', 'undo', 'redo', 'record', 'import-rec', 'menu-export', 'print', 'play', 'reset', 'cover']);
+  assert.deepEqual(order, ['add-step-here', 'add-section-here', 'undo', 'redo', 'record', 'import-rec', 'play', 'reset', 'cover', 'print', 'menu-export']);
   // 上段の帯に ［← 一覧］・題名・種類
   assert.ok(doc.querySelector('#topbar .topbar-brand-row [data-action="home"]'));
   assert.equal(doc.querySelector('#topbar .title-input').value, 'メニューバー');
   assert.equal(doc.querySelector('#topbar .badge').textContent, 'テンプレート');
 
   await b.open('c2', '#app .is-todo');
-  assert.deepEqual(b.actions('.tb-editor-main'), ['menu-export', 'print', 'play', 'clear-completed'], 'ToDo 型は完了を削除・表紙なし');
+  assert.deepEqual(b.actions('.tb-editor-main'), ['play', 'clear-completed', 'print', 'menu-export'], 'ToDo 型は完了を削除・表紙なし');
   assert.deepEqual(b.labels('.tb-editor-add'), ['項目を追加', 'セクションを追加']);
 
   await b.goHome();

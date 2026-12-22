@@ -1122,6 +1122,12 @@
   .tsb-head .tsb-ttl { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
   #thumbs.is-collapsed .tsb-head { padding: 9px 2px; justify-content: center; }
   #thumbs.is-collapsed .tsb-scroll { display: none; }
+  .tsb-fold {
+    font: inherit; font-size: 0.76rem; white-space: nowrap; cursor: pointer; padding: 3px 9px;
+    color: var(--text); background: var(--surface); border: 1px solid var(--border-strong, var(--border)); border-radius: 7px;
+  }
+  .tsb-fold:hover { background: var(--surface-2); }
+  #thumbs.is-collapsed .tsb-fold { writing-mode: vertical-rl; padding: 10px 3px; }
   .tsb-scroll {
     flex: 1; overflow-y: auto; display: flex; flex-direction: column;
     padding: var(--tsb-pad) var(--tsb-pad) calc(var(--tsb-pad) * 1.75);
@@ -1161,7 +1167,8 @@
     cursor: pointer;
   }
   .tsb-card:hover { background: var(--surface-2); box-shadow: var(--shadow-item); }
-  .tsb-card:hover .tsb-ops { display: flex; }
+  /* 行の表示では、所要時間を隠すので置かない（削除は手順詳細の［削除］か Delete キー）。画像の表示では画像の右上に置く */
+  #thumbs.with-images .tsb-card:hover .tsb-ops { display: flex; }
   /* 複数選択（仕様 docs/spec-thumbnail-multiselect.md・モック screenshots/mock-thumbs-multiselect.png）。
      選択＝枠と薄い地色（1件だけのときは従来の「編集中」の見た目と同じ）。編集中で選んでいない
      カードは番号だけ青。Shift+クリックで文字が選択されないよう user-select を切る。 */
@@ -1920,7 +1927,12 @@
     //（id・種類・画像・表紙のロゴと色）を確かめる。細工された値で画面の HTML が壊れたり、スクリプトが動いたりしないようにする
     //（v1.2.0・計画外作業）。正しくない id は付け直し、正しくない画像は外す。
     const SAFE_ID_RE = /^[A-Za-z0-9_.:#~-]{1,200}$/;
-    const isSafeSrc = (v) => typeof v === 'string' && !/["'<>\s]/.test(v);
+    // 画像は、アプリが保存する 2 つの形（data:image と img:<ファイル名>）だけを認める。ほかの URL を認めると、
+    // 手順書を開いただけで外へ画像を読みに行くため
+    const isSafeDataImage = (v) => typeof v === 'string' && /^data:image\/[a-z0-9.+-]+[;,][^"'<>\s]*$/i.test(v);
+    const isSafeSrc = (v) => isSafeDataImage(v) || (typeof v === 'string' && /^img:[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/.test(v));
+    // 画像編集の元データ（元の画像・手描きの線）。どちらかが正しくない時は、編集の元データだけを外す（貼った画像は残る）
+    const isSafeEdit = (ed) => !ed || (typeof ed === 'object' && [ed.base, ed.strokes].every((v) => !v || isSafeSrc(v)));
     function tidyChecklist(checklist) {
       const c = checklist;
       if (!c || typeof c !== 'object') return c;
@@ -1937,6 +1949,7 @@
           for (let i = it.images.length - 1; i >= 0; i--) {
             if (isSafeSrc(it.images[i])) {
               if (Array.isArray(it.imagesFull) && it.imagesFull[i] != null && !isSafeSrc(it.imagesFull[i])) it.imagesFull[i] = null;
+              if (Array.isArray(it.imageEdits) && !isSafeEdit(it.imageEdits[i])) it.imageEdits[i] = null;
               continue;
             }
             for (const key of ['images', 'imagesFull', 'imageEdits']) if (Array.isArray(it[key])) it[key].splice(i, 1);
@@ -1945,7 +1958,7 @@
       }
       const cp = c.coverPage;
       if (cp && typeof cp === 'object') {
-        if (cp.logo && !isSafeSrc(cp.logo)) cp.logo = '';
+        if (cp.logo && !isSafeDataImage(cp.logo)) cp.logo = '';
         if (cp.accent && !/^#[0-9A-Fa-f]{3,8}$/.test(cp.accent)) delete cp.accent;
         if (cp.preset && !/^[a-z0-9-]+$/i.test(cp.preset)) delete cp.preset;
         (Array.isArray(cp.revisions) ? cp.revisions : []).forEach((r) => { if (r && typeof r === 'object') fixId(r); });
@@ -3368,15 +3381,16 @@
       const stepWord = isTemplate ? '手順' : '項目';
       const secWord = isTemplate ? 'フェーズ' : 'セクション';
       const main = [
-        tbButton('menu-export', 'ファイルで出力', 'Word・Excel・PDF・HTML などのファイルに書き出します', TB_ICONS.export, { menu: true }),
-        tbButton('print', '印刷', '印刷プレビューを開きます（Ctrl+P）。用紙サイズ・向き・倍率を指定できます', TB_ICONS.print),
         window.guideAPI
           ? tbButton('menu-run', '作業を開始', '手順を1つずつ大きく表示して、チェックを付けながら順番に進めます。全画面と、作業しながら見られる小窓のどちらかを選べます。', TB_ICONS.play, { menu: true })
           : tbButton('play', '作業を開始', '手順を1つずつ全画面で大きく表示して、チェックを付けながら順番に進めます。', TB_ICONS.play),
         isTemplate
           ? tbButton('reset', '作業をリセット', 'すべてのチェックを外して、最初から実施できる状態に戻します', TB_ICONS.reset)
           : tbButton('clear-completed', '完了を削除', 'チェック済みの項目をまとめて削除します', TB_ICONS.clear),
+        '<span class="tb-sep" aria-hidden="true"></span>',
         isTemplate ? tbButton('cover', '表紙を編集', 'Word・PDF の先頭に付ける表紙を作成・編集します', TB_ICONS.cover) : '',
+        tbButton('print', '印刷', '印刷プレビューを開きます（Ctrl+P）。用紙サイズ・向き・倍率を指定できます', TB_ICONS.print),
+        tbButton('menu-export', 'ファイルで出力', 'Word・Excel・PDF・HTML などのファイルに書き出します', TB_ICONS.export, { menu: true }),
       ].join('');
       const add = [
         tbButton('add-step-here', `${stepWord}を追加`,
@@ -3713,7 +3727,7 @@
                 <span class="tsb-meta">${tsbMetaHtml(it)}</span>
                 <span class="tsb-ops">
                   <button type="button" title="${todo ? 'この項目を削除' : 'この手順を削除'}"
-                          data-action="delete-item" data-section="${p.id}" data-item="${it.id}">✕</button>
+                          data-action="delete-item" data-section="${p.id}" data-item="${it.id}">削除</button>
                 </span>
               </div>`;
             })
@@ -3738,8 +3752,8 @@
         <div class="tsb-head">
           ${collapsed ? '' : `<span class="tsb-ttl">${todo ? '項目一覧' : '手順一覧'}</span>`}
           <button class="tsb-view" type="button" data-action="toggle-thumb-images">${thumbsWithImages() ? '画像を隠す' : '画像を表示'}</button>
-          <button class="icon" type="button" data-action="toggle-thumbs"
-                  title="${collapsed ? '一覧を開く' : '一覧を閉じる'}">${collapsed ? '»' : '«'}</button>
+          <button class="tsb-fold" type="button" data-action="toggle-thumbs" aria-expanded="${!collapsed}"
+                  title="${collapsed ? '一覧を開く' : '一覧を閉じる'}">${collapsed ? '一覧を開く' : '閉じる'}</button>
         </div>
         <div class="tsb-summary">
           <div class="progress"><div class="progress-bar" style="width:${prog.percent}%"></div></div>
@@ -6229,7 +6243,7 @@
                     <button type="button" data-iw="del" title="このステップを取り込まない">✕</button>
                   </span>
                 </div>
-                <textarea class="iw-text" rows="2" placeholder="手順の文">${escapeHtml(st.text)}</textarea>
+                <textarea class="iw-text" rows="2" placeholder="手順の内容">${escapeHtml(st.text)}</textarea>
               </div>
             </div>`;
           })
@@ -11045,7 +11059,7 @@
           'テキストボックスは「線色」で枠線を付けられます。文字の色は「文字色」で別に決めます。',
           '矢印・直線・×印は線だけの図形なので、塗りつぶしはありません。',
           '文字サイズ・太字・斜体は、テキストか吹き出しを使っているときだけ出ます。',
-          '文字サイズと線の太さの数字は「手順の一覧で表示される大きさ（px）」です。大きなスクリーンショットでも、文字 14 なら一覧でおよそ14pxの文字、太さ 2 ならおよそ2pxの線になります（新しく描くときの既定は文字 14・太さ 2）。トリミングしたあとも、切り出した画像が一覧で見える大きさを基準に入ります。',
+          '文字サイズと線の太さの数字は「手順詳細で表示される大きさ（px）」です。大きなスクリーンショットでも、文字 14 なら手順詳細でおよそ14pxの文字、太さ 2 ならおよそ2pxの線になります（新しく描くときの既定は文字 14・太さ 2）。トリミングしたあとも、切り出した画像が手順詳細で見える大きさを基準に入ります。',
           '透過率はツールごとに覚えます（0%＝不透明）。',
         ]],
         ['位置の微調整', [
@@ -11062,7 +11076,7 @@
           '範囲の四隅と各辺の中央にある □（境界アイコン）をドラッグすると、範囲の大きさを変えられます。',
           '範囲を決めてから、もう一度「トリミング」ボタンを押すと適用されます（Office と同じ）。やめるときは「取消」か <kbd>Esc</kbd>、別のツールへの切り替えでも取り消せます。トリミング中に「元に戻す」「やり直す」を押した時も、トリミングを終えて「選択」に戻ります。',
           'ハンドで画像を動かせます。ホイールで拡大縮小（ハンド以外のツールは <kbd>Ctrl</kbd>＋ホイール）。',
-          '表示倍率は編集中の見え方だけを変えるもので、保存される画像の仕上がりは変わりません。100% が手順の一覧で見える大きさです。開いたときとトリミングの後は、編集画面の枠いっぱい（フィット）で表示します。拡大縮小した後も「フィット」で枠いっぱいに戻せます。',
+          '表示倍率は編集中の見え方だけを変えるもので、保存される画像の仕上がりは変わりません。100% が手順詳細で見える大きさです。開いたときとトリミングの後は、編集画面の枠いっぱい（フィット）で表示します。拡大縮小した後も「フィット」で枠いっぱいに戻せます。',
         ]],
       ];
       function openImageEditorHelp() {
@@ -11270,9 +11284,15 @@
         const sec = c.sections.find((x) => x.id === sectionId);
         const i = sec ? sec.items.findIndex((x) => x.id === itemId) : -1;
         if (i <= 0) return; // 先頭 or 見つからない → 何もしない
+        // 統合先の手順を表示する。何もしないと、同じ位置に来た次の手順が表示され、続けて押した時に無関係な手順まで統合する
+        const into = sec.items[i - 1].id;
+        detailTargets.set(c.id, { item: into });
         store.commit((s) =>
           M.mergeItemUp(M.findChecklist(s, c.id), sectionId, itemId)
         );
+        selectThumb(into, {});
+        const word = c.type === MODES.TEMPLATE ? '手順' : '項目';
+        notifyDeleted(`選択した${word}を、上の${word}に統合しました`, { item: itemId });
       }
     });
 
@@ -11340,7 +11360,7 @@
       pop.id = 'search-pop';
       pop.innerHTML = found && found.hits.length
         ? found.hits.map((h) => hitHtml(c.id, h)).join('')
-        : `<p class="hit-none">該当する${c.type === MODES.TEMPLATE ? '手順' : '項目'}はありません。</p>`;
+        : `<p class="hit-none">${found && found.title ? '題名が該当しました。' : ''}該当する${c.type === MODES.TEMPLATE ? '手順' : '項目'}はありません。</p>`;
       document.body.appendChild(pop);
       const r = searchInput.getBoundingClientRect();
       pop.style.top = `${r.bottom + 6}px`;
@@ -11354,7 +11374,10 @@
         if (e.isComposing) return;
         if (e.key === 'Escape') { closeSearch(); if (!currentChecklist()) render(); searchInput.blur(); }
         else if (e.key === 'ArrowDown') { const h = hitsNow()[0]; if (h) { e.preventDefault(); h.focus(); } }
-        else if (e.key === 'Enter') { const h = hitsNow()[0]; if (h) { e.preventDefault(); h.click(); } }
+        else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const h = hitsNow()[0] || (searchQuery.trim() && document.querySelector('.home .card-open')); // 題名だけが該当した時は、その手順書を開く
+          if (h) { e.preventDefault(); h.click(); }
+        }
       });
       document.addEventListener('keydown', (e) => {
         const cur = e.target && e.target.closest ? e.target.closest('.hit') : null;

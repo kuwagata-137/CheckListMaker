@@ -70,3 +70,17 @@ test('本文の文字の取り出しは、画像を読み込まない文書で�
   assert.equal(T.htmlToPlainText('<p>一<b>二</b></p><ul><li>三</li></ul><img src=x onerror=1>'), '一二\n三');
   assert.deepEqual(spy, [], '画面の document に要素を作らない');
 });
+
+test('画像は data:image と img: だけを認め、外部の URL は外す', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  const T = await app.api();
+  const tidy = (it, more = {}) => T.tidyChecklist({ id: 'c', type: 'todo', sections: [{ id: 's', items: [{ id: 'i', ...it }] }], ...more });
+  const bad = ['https://example.com/a.png', 'http://example.com/a.png', 'data:text/html,x', 'a.png', 1];
+  for (const src of bad) assert.equal(tidy({ images: [src] }).sections[0].items[0].images.length, 0, String(src));
+  const edits = [{ v: 1, base: 'https://example.com/a.png' }, { v: 1, strokes: 'https://example.com/b.png' }, { v: 1, base: 'img:b-1.jpg', strokes: PX_JPEG }, { v: 1, base: '' }];
+  const it = tidy({ images: edits.map(() => PX_JPEG), imageEdits: edits }).sections[0].items[0];
+  assert.deepEqual([...it.imageEdits].map(Boolean), [false, false, true, true]);
+  assert.equal(it.images.length, 4, '貼った画像は残す');
+  assert.equal(tidy({}, { coverPage: { logo: 'https://example.com/a.png' } }).coverPage.logo, '');
+});

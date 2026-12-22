@@ -289,3 +289,44 @@ test('書き出した HTML — 検索欄と手順一覧があり、保存時刻�
   assert.equal(app.document.querySelector('.tb-saved').textContent, '');
   assert.equal(app.document.querySelector('.title-input').value, '変更');
 });
+
+test('統合 — 統合先の手順を表示し、［元に戻す］で元の 2 件に戻る', async (t) => {
+  const b = await boot(t);
+  b.row('i2').click();
+  const btn = b.$('#app .item.is-open [data-action="merge-item-up"]');
+  btn.dispatchEvent(new b.win.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+  if (b.ids()[0].length === 2) btn.click();
+  assert.deepEqual(b.ids(), [['i1'], ['i3', 'i4']]);
+  assert.deepEqual(b.open(), ['i1'], '次の手順ではなく、統合先を表示する');
+  assert.ok(b.row('i1').classList.contains('is-selected'));
+  assert.ok(b.$('#app .item.is-open [data-action="merge-item-up"]').disabled, '続けて押しても無関係な手順を統合しない');
+  assert.match(b.toast().textContent, /統合しました/);
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4']]);
+  assert.deepEqual(b.open(), ['i2']);
+});
+
+test('検索 — Ctrl+Enter では検索結果を開かず、題名だけが該当した時も Enter が働く', async (t) => {
+  const b = await boot(t);
+  b.search('金額');
+  b.key(b.$('#tb-search'), 'Enter', { ctrlKey: true });
+  assert.deepEqual(b.ids()[1].slice(0, 1), ['i3']);
+  assert.equal(b.ids().flat().length, 5, '手順の追加だけを行う');
+  assert.ok(!b.open().includes('i3'));
+  b.search('精算');
+  assert.match(b.$('#search-pop').textContent, /題名が該当しました/);
+
+  const h = await boot(t, { id: null });
+  h.search('買い物');
+  h.key(h.$('#tb-search'), 'Enter');
+  await waitFor(() => h.win.location.hash === '#/c/c2', { label: '題名が該当した手順書' });
+});
+
+test('手順一覧 — 折りたたみと削除のボタンに名称がある', async (t) => {
+  const b = await boot(t);
+  const fold = () => b.$('#thumbs [data-action="toggle-thumbs"]');
+  assert.equal(fold().textContent, '閉じる');
+  fold().click();
+  assert.equal(fold().textContent, '一覧を開く');
+  assert.equal(b.row('i1').querySelector('[data-action="delete-item"]').textContent, '削除');
+});
