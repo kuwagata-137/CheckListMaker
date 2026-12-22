@@ -81,13 +81,13 @@
     await d.doc(path).delete();
     for (let k = 1; k < (n || 1); k++) await d.doc(`chunks/${key}~${k}`).delete();
   }
-  // meta/state は、データベースが答えた内容（fromCache でない）を待ってから読む。
+  // meta の記録は、データベースが答えた内容（fromCache でない）を待ってから読む。
   // 保存したデータがあるのに「ない」と読んで、空のデータで上書きしないため。
-  function readMetaState(d) {
+  function readMeta(d, name) {
     return new Promise((resolve, reject) => {
       let unsub = null;
       const timer = setTimeout(() => { if (unsub) unsub(); reject(new Error('データベースから返事がありません。通信の状態を確かめて、開き直してください。')); }, 20000);
-      unsub = d.doc('meta/state').onSnapshot((snap) => {
+      unsub = d.doc(`meta/${name}`).onSnapshot((snap) => {
         if (snap.metadata && snap.metadata.fromCache) return;
         clearTimeout(timer);
         if (unsub) unsub();
@@ -117,7 +117,7 @@
     async load() {
       try {
         const d = await getDb();
-        const meta = await readMetaState(d);
+        const meta = await readMeta(d, 'state');
         if (!meta) return { ok: true, json: null };
         const checklists = [];
         for (const id of Array.isArray(meta.order) ? meta.order : []) {
@@ -205,6 +205,9 @@
         return { ok: false, error: errText(e) };
       }
     },
+    // 名寄せ辞書と Claudeメモリ（docs/spec-ai-knowledge.md 2.1）。読めない時・書けない時は例外を投げる
+    async knowledgeGet(name) { return readMeta(await getDb(), name); },
+    async knowledgeSave(name, record) { await (await getDb()).doc(`meta/${name}`).set(record); },
   };
   // ---- パソコンのファイル（6.1）: アプリとしてインストールした時 ---------------------------
   // デスクトップ版（storage.js）と同じフォルダの checklists.json と images/ を、同じ形で読み書きする。
@@ -242,6 +245,7 @@
       const name = String(ref || '').replace(/^img:/, '');
       return IMG_NAME_RE.test(name) ? name : null;
     };
+    const knowledgeFile = join(dir, 'claude-knowledge.json');
     let known = null; // 読み込んだ時・保存した時の checklists.json の更新日時（なければ null）
     let chain = Promise.resolve();
 
@@ -254,6 +258,22 @@
         } catch (_) { /* ない・壊れている */ }
       }
       return null;
+    }
+    // 名寄せ辞書と Claudeメモリの記録。ファイルがない時は {}、読めない時は例外を投げる（空の内容で上書きしないため）
+    async function readKnowledge() {
+      let broken = null;
+      for (const file of [knowledgeFile, knowledgeFile + '.bak']) {
+        try { return JSON.parse(await fs.readFile(file, 'utf8')) || {}; } catch (e) { if (!missing(e)) broken = e; }
+      }
+      if (broken) throw broken;
+      return {};
+    }
+    async function writeKnowledge(all) {
+      await fs.mkdir(dir, { recursive: true });
+      const tmp = knowledgeFile + '.tmp';
+      await fs.writeFile(tmp, JSON.stringify(all, null, 1), 'utf8');
+      if (await mtimeOf(knowledgeFile) !== null) await fs.rename(knowledgeFile, knowledgeFile + '.bak');
+      await fs.rename(tmp, knowledgeFile);
     }
     async function gcImages(stateJson) {
       try {
@@ -334,6 +354,8 @@
           return { ok: false, error: errText(e) };
         }
       },
+      async knowledgeGet(name) { return (await readKnowledge())[name] || null; },
+      async knowledgeSave(name, record) { await writeKnowledge(Object.assign(await readKnowledge(), { [name]: record })); },
     };
   }
 
@@ -499,6 +521,8 @@
     imageSave: (dataUrl) => backend.imageSave(dataUrl),
     imageGet: (ref) => backend.imageGet(ref),
     imageDelete: (ref) => backend.imageDelete(ref),
+    knowledgeGet: (name) => backend.knowledgeGet(name),
+    knowledgeSave: (name, record) => backend.knowledgeSave(name, record),
     // 今の保存先（試験と画面の表示用）: 'files' か 'db'
     get kind() { return backend === dbStorage ? 'db' : 'files'; },
     get dir() { return backend.dir || ''; },

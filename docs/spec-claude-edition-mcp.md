@@ -55,7 +55,7 @@ Claude が決めたこと:
 3. MCP と［Claudeに指示する］は、手順書を変更する処理（変更案の確認と適用、重複の検出）を共通の部品 `checklist-ops.js` で行う。同じ変更案の形式（3 章）を、MCP のツール `edit_checklist` の引数と、［Claudeに指示する］の Claude の返事の両方で使う。
 4. Artifact 版のソースは、デスクトップ版と同じ `index.html` を使う。Artifact 版だけで使う処理（保存先・出力・［Claudeに指示する］・添付資料）は `artifact/src/` に置き、構築スクリプト `tools/build-artifact.js` が `artifact/dist/` に公開するファイルを作る。画面の改修が両方の版に同時に反映されるようにするため。
 5. 添付資料の読み込みは、DX-TaskManager の `attachment-*.js`（v1.6.2 時点）を転記して使う（`artifact/src/attachment/`）。名前空間 `DXTM` はそのまま残す。読み込める形式と上限も DX-TaskManager と同じ（`共通基盤_添付資料.md` 20-2・20-3）。
-6. 名寄せ辞書（DX-TaskManager 23-2）は入れない。CheckListMaker には固有名詞の一覧がなく、辞書を作る画面を追加する理由が今はないため。
+6. 名寄せ辞書（DX-TaskManager 23-2）は入れない。CheckListMaker には固有名詞の一覧がなく、辞書を作る画面を追加する理由が今はないため。（v1.2.0 で、ユーザーの指示により追加した。`spec-ai-knowledge.md`）
 
 ## 3. 変更案の形式（`checklist-ops.js`）
 

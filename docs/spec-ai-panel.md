@@ -1,6 +1,6 @@
 # 仕様: 指示欄・変更箇所表示・手順別AI編集・手順書点検（v1.2.0）
 
-対象は Claude 版だけで、デスクトップ版には置かない（`spec-claude-edition-mcp.md` の決定事項 12）。`spec-claude-edition-mcp.md` の 5 章（窓）と 12.4・12.5（［元に戻す］）は、この文書の内容に置き換える。名寄せ辞書と Claudeメモリは、v1.2.0 の 3 つ目の PR で追加する。
+対象は Claude 版だけで、デスクトップ版には置かない（`spec-claude-edition-mcp.md` の決定事項 12）。`spec-claude-edition-mcp.md` の 5 章（窓）と 12.4・12.5（［元に戻す］）は、この文書の内容に置き換える。名寄せ辞書・Claudeメモリ・学習は `spec-ai-knowledge.md` に書く。
 
 ## 1. ユーザーの指示（2026-12-22、原文）
 

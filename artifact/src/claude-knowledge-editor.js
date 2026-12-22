@@ -1,0 +1,137 @@
+// claude-knowledge-editor.js — 名寄せ辞書と Claudeメモリの管理画面（CLMKnowledgeEditor）
+//
+// 仕様: docs/spec-ai-knowledge.md 3.1。
+// open({ kind, knowledge, item })  一覧を編集する画面を表示する。item は、最初に選択する行。knowledge.load() の後に呼ぶ
+(function () {
+  'use strict';
+  const el = (...a) => window.CLMPanelView.el(...a);
+  const UNSAVED = '変更を保存していません。［保存］か［キャンセル］を押してください。';
+  const FAILED = '保存できませんでした。もう一度［保存］を押してください。';
+  const cell = (...kids) => el('td', null, ...kids);
+  const input = (value, label, max) => { const x = el('input', { type: 'text', 'aria-label': label, maxlength: max }); x.value = value; return x; };
+
+  // 種類ごとの列。row(entry) は { cells, read() → 1 件 }
+  const FORM = {
+    memory: {
+      title: 'Claudeメモリ',
+      lead: 'Claude に毎回守らせるルールです。適用範囲が「共通」のルールは、すべての依頼に適用します。',
+      heads: ['有効', '適用範囲', 'ルール', '登録方法', ''],
+      rules: () => window.CLMMemory,
+      blank: () => ({ scope: window.CLMMemory.COMMON, text: '' }),
+      row(e) {
+        const on = el('input', { type: 'checkbox', 'aria-label': '有効' });
+        on.checked = !e.disabled;
+        const scope = el('select', { 'aria-label': '適用範囲' }, ...window.CLMMemory.SCOPES.map((s) => el('option', { value: s, text: s })));
+        scope.value = e.scope;
+        const text = el('textarea', { rows: '2', 'aria-label': 'ルール', maxlength: window.CLMMemory.LIMIT.text });
+        text.value = e.text;
+        return { cells: [on, scope, text], main: text, read: () => ({ scope: scope.value, text: text.value.trim(), disabled: !on.checked }) };
+      },
+      check: () => '',
+    },
+    names: {
+      title: '名寄せ辞書',
+      lead: '誤表記と正しい表記の一覧です。添付資料の誤表記は、正しい表記に置き換えてから Claude に送ります。',
+      heads: ['誤表記', '正しい表記', '登録方法', ''],
+      rules: () => window.CLMDictionary,
+      blank: () => ({ wrong: '', right: '' }),
+      row(e) {
+        const wrong = input(e.wrong, '誤表記', window.CLMDictionary.LIMIT.word);
+        const right = input(e.right, '正しい表記', window.CLMDictionary.LIMIT.word);
+        return { cells: [wrong, right], main: wrong, read: () => ({ wrong: wrong.value.trim(), right: right.value.trim() }) };
+      },
+      // 保存できない行の表示文。list は [{ no（行の番号）, item }]
+      check(list) {
+        const nos = (rows) => rows.map((r) => `${r.no} 行目`).join('、');
+        const half = list.filter(({ item }) => !item.wrong !== !item.right);
+        if (half.length) return `誤表記と正しい表記の両方を入力してください（${nos(half)}）。`;
+        const same = list.filter(({ item }) => item.wrong && item.wrong === item.right);
+        if (same.length) return `誤表記と正しい表記が同じです（${nos(same)}）。`;
+        const key = (r) => window.CLMDictionary.keyOf(r.item);
+        const twice = list.filter((r) => r.item.wrong && list.some((o) => o !== r && key(o) === key(r)));
+        return twice.length ? `誤表記が重複しています（${nos(twice)}）。` : '';
+      },
+    },
+  };
+
+  function open({ kind, knowledge, item }) {
+    const form = FORM[kind];
+    const { SOURCE, LIMIT, keyOf } = form.rules();
+    const base = knowledge.list(kind).slice();
+    const back = document.activeElement;
+    const rows = [];
+    const body = el('tbody');
+    const msg = el('p', { class: 'cp-errors', role: 'alert', hidden: true });
+    const say = (text) => { msg.textContent = text; msg.hidden = !text; };
+    const addBtn = el('button', { class: 'btn', type: 'button', text: '行を追加', onclick: () => { addRow(form.blank()).main.focus(); } });
+    const saveBtn = el('button', { class: 'btn primary', type: 'button', text: '保存', onclick: save });
+    const cancelBtn = el('button', { class: 'btn', type: 'button', text: 'キャンセル', onclick: close });
+    const syncAdd = () => { addBtn.disabled = rows.length >= LIMIT.entries; };
+
+    function addRow(entry) {
+      const r = Object.assign(form.row(entry), { entry });
+      const drop = el('button', { class: 'btn', type: 'button', text: '削除', onclick: () => {
+        rows.splice(rows.indexOf(r), 1);
+        r.node.remove();
+        syncAdd();
+        addBtn.focus();
+      } });
+      r.node = el('tr', null, ...r.cells.map((c) => cell(c)), el('td', { class: 'ck-source', text: entry.source || SOURCE.manual }), cell(drop));
+      rows.push(r);
+      body.append(r.node);
+      syncAdd();
+      return r;
+    }
+    const snapshot = () => JSON.stringify(rows.map((r) => r.read()));
+    // 内容を修正した行は「手入力」にする。有効と無効の切り替えだけの時は変えない
+    function toEntry(r) {
+      const v = r.read();
+      const old = r.entry;
+      const kept = old.source && keyOf(old) === keyOf(v) && (kind === 'memory' || old.right === v.right);
+      return Object.assign(v, { source: kept ? old.source : SOURCE.manual, createdAt: old.createdAt || new Date().toISOString() });
+    }
+    async function save() {
+      const bad = form.check(rows.map((r, i) => ({ no: i + 1, item: r.read() })));
+      say(bad);
+      if (bad) return;
+      saveBtn.disabled = true;
+      try {
+        await knowledge.saveEdited(kind, base, rows.map(toEntry));
+        close();
+      } catch (e) { say((e && e.text) || FAILED); }
+      saveBtn.disabled = false;
+    }
+    function close() {
+      overlay.remove();
+      if (back && back.isConnected) back.focus();
+    }
+    // Tab で画面の外へ移動しないようにする
+    function keepFocus(e) {
+      const list = [...overlay.querySelectorAll('button, input, select, textarea')].filter((x) => !x.disabled);
+      const edge = e.shiftKey ? list[0] : list[list.length - 1];
+      if (document.activeElement !== edge) return;
+      e.preventDefault();
+      (e.shiftKey ? list[list.length - 1] : list[0]).focus();
+    }
+
+    const table = el('table', { class: 'ck-table' }, el('thead', null, el('tr', null, ...form.heads.map((h) => el('th', { scope: 'col', text: h })))), body);
+    const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: `modal ck-dialog ck-${kind}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ck-title' },
+      el('h3', { id: 'ck-title', text: form.title }), el('p', { text: form.lead }), el('div', { class: 'ck-scroll' }, table), msg,
+      el('div', { class: 'modal-actions' }, addBtn, el('span', { class: 'ck-space' }), saveBtn, cancelBtn)));
+    base.forEach(addRow);
+    if (!rows.length) addRow(form.blank());
+    const start = snapshot();
+    overlay.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // 編集画面のキー操作を働かせない
+      if (e.isComposing) return;
+      if (e.key === 'Tab') keepFocus(e);
+      if (e.key === 'Escape') { if (snapshot() === start) close(); else say(UNSAVED); }
+    });
+    document.body.appendChild(overlay);
+    const first = (item && rows.find((r) => keyOf(r.entry) === keyOf(item))) || rows[0];
+    first.main.focus();
+    if (item && first.node.scrollIntoView) first.node.scrollIntoView({ block: 'center' });
+  }
+
+  window.CLMKnowledgeEditor = { open };
+})();

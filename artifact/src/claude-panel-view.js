@@ -77,6 +77,20 @@
   .cp-tools-label { color: var(--muted); font-size: 0.82rem; margin-right: 2px; }
   .cp-tools .btn { padding: 4px 10px; font-size: 0.84rem; }
   .tsb-changed { font-size: 0.72rem; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--primary-text); }
+  .ck-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+  .ck-rules > summary { cursor: pointer; margin-bottom: 8px; }
+  .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
+  .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }
+  .ck-scroll { overflow: auto; min-height: 90px; border: 1px solid var(--border); border-radius: 8px; }
+  .ck-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .ck-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; white-space: nowrap; padding: 7px 9px; }
+  .ck-table td { padding: 6px 9px; border-top: 1px solid var(--border); vertical-align: middle; }
+  .ck-table input[type=text], .ck-table textarea, .ck-table select { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); }
+  .ck-table textarea { resize: vertical; min-width: 200px; }
+  .ck-table select { width: auto; }
+  .ck-table .btn { white-space: nowrap; }
+  .ck-source { white-space: nowrap; color: var(--muted); }
+  .ck-space { flex: 1; }
   @media (max-width: 600px) { .cp-panel.is-over { width: 100vw; } }
   @media print { .cp-panel, .cp-tools, .tsb-changed { display: none !important; } body.cp-side { padding-right: 0; } }
   `;
@@ -102,7 +116,8 @@
   const button = (text, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text, onclick }, attrs));
 
   // ---- 指示欄の骨組み ----------------------------------------------------------------
-  function build(attachments) {
+  // knowledgeBar: ［名寄せ辞書］［Claudeメモリ］の行（CLMKnowledgeView）
+  function build(attachments, knowledgeBar) {
     const u = {
       closeBtn: button('閉じる', null, { title: '指示欄を閉じる（Ctrl+Shift+K）' }),
       reviewBtn: button('手順書点検', null, { title: '手順の不足・表記の不統一・画像と文章の不一致・画像に写った個人情報を検出します。手順書は変更しません' }),
@@ -127,7 +142,7 @@
       attachments.box);
     const foot = el('div', { class: 'cp-foot' }, u.status, u.msg, u.form, el('div', { class: 'cp-send' }, attachments.addBtn, u.sendBtn));
     u.root = el('aside', { class: 'cp-panel', id: 'cp-panel', 'aria-labelledby': 'cp-title', hidden: true },
-      el('div', { class: 'cp-head' }, el('h2', { id: 'cp-title', text: 'Claudeに指示する' }), u.reviewBtn, u.closeBtn), u.log, foot);
+      el('div', { class: 'cp-head' }, el('h2', { id: 'cp-title', text: 'Claudeに指示する' }), u.reviewBtn, u.closeBtn), knowledgeBar, u.log, foot);
     return u;
   }
   const emptyNote = () => el('div', { class: 'cp-empty' },
@@ -215,7 +230,7 @@
     if (acts.childNodes.length) kids.push(acts);
     return kids;
   }
-  // entry: { title, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings }
+  // entry: { title, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
       entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
@@ -223,7 +238,7 @@
     if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));
-    result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)));
+    result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)), ...act.knowledgeNodes(entry));
     if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
     return el('div', { class: 'cp-entry' }, ask, result);
   }

@@ -1,9 +1,9 @@
 // claude-panel.js — Claude 版（Artifact 版）の指示欄の制御（v1.1.0 で窓として作り、v1.2.0 で右サイドバーに変えた）
 //
-// 仕様: docs/spec-ai-panel.md（配置・会話の履歴・変更箇所・処理中の編集・手順別AI編集・手順書点検）、
+// 仕様: docs/spec-ai-knowledge.md（名寄せ辞書・Claudeメモリ・学習）、docs/spec-ai-panel.md（配置・会話の履歴・変更箇所・処理中の編集・手順別AI編集・手順書点検）、
 //       docs/spec-claude-edition-mcp.md 5・12 章（対象・添付資料・重複の整理・分けて送る処理・修正指示）。
 // 流れ: 指示を送る → Claude が変更案を返す → アプリが確かめて、入力の切れ目で適用する → 会話の履歴に、手順ごとの変更と［元に戻す］を表示する。
-// 使う処理: window.__clmApp（index.html）、CLMOps、CLMJob、CLMChanges、CLMReview、CLMStepEdit、CLMImages、CLMAttachments、CLMPanelView、DXTM。
+// 使う処理: window.__clmApp（index.html）、CLMOps、CLMJob、CLMChanges、CLMReview、CLMStepEdit、CLMImages、CLMAttachments、CLMPanelView、CLMLearning、CLMKnowledge、CLMKnowledgeView、CLMKnowledgeEditor、DXTM。
 // Claude を呼ぶ所は askText の 1 か所だけにする。
 (function () {
   'use strict';
@@ -37,6 +37,8 @@
     undone: 'Claude の変更の前に戻しました。',
     noImages: 'この画面では画像を Claude に送れないため、使えません。',
     noSteps: 'この手順書には、点検する手順がありません。',
+    noKnowledge: '名寄せ辞書と Claudeメモリを読み込めなかったため、この依頼には適用していません。',
+    knowledgeFailed: '名寄せ辞書と Claudeメモリを読み込めませんでした。もう一度押してください。',
   };
   const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。' };
 
@@ -45,6 +47,8 @@
   let maxPromptBytes = 262144; // sample.limits().maxPromptBytes（setup で読む）
   let images = null;
   let attach = null;
+  let knowledge = null; // 名寄せ辞書と Claudeメモリ（CLMKnowledge.create の戻り値）
+  let knowledgeView = null;
   let view = null; // 指示欄の要素（CLMPanelView.build の戻り値）
   // busy: 処理中の依頼。last: 修正指示の対象（直前の結果）。entries: 会話の履歴。listId: 表示中の手順書
   // openedId: 最後に開いた手順書。marked: 手順一覧に「変更」の印を付けた 1 回分。state: 最後に見た store.state（Ctrl+Z と Ctrl+Y で、別の物に替わる）
@@ -158,7 +162,8 @@
   const secondsText = (ms) => (ms < 10000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.round(ms / 1000)} 秒`);
   function addEntry(props) {
     const entry = Object.assign({ title: '', target: '', files: [], state: 'busy', notice: '', summary: '', elapsed: '', message: '', isError: false, request: null,
-      undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null }, props);
+      undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null,
+      learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '' }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
     entry.node = window.CLMPanelView.entryNode(entry, act);
@@ -227,6 +232,7 @@
     open(id) { app().goEditor(id); if (st.over) setOpen(false); },
     undo: undoUnits,
     fix: (entry, findings) => sendFix(entry, findings),
+    knowledgeNodes: (entry) => knowledgeView.nodes(entry),
   };
 
   // ---- 適用してよい時まで待つ（4 章） ---------------------------------------------------
@@ -274,9 +280,41 @@
     if (changed) parts.push(`ここまでに ${changed} 件を変更`);
     return parts.length ? `${TEXT.busy}（${parts.join('。')}）` : TEXT.busy;
   }
-  // req: { scope, instruction, attachments, dedupe, dedupeOnly, only, imageIds, wantsImages, revise, reportRule }
-  function runJob(req) {
-    const files = req.attachments || [];
+  // ---- 名寄せ辞書と Claudeメモリ（spec-ai-knowledge.md） ------------------------------------
+  // 依頼のたびに読み直す（ほかの画面で登録した内容を適用するため）。読めない時は、適用せずに依頼を続け、そのことを結果に表示する
+  async function loadKnowledge(entry) {
+    try {
+      await Promise.race([knowledge.load(), whenAborted(st.ctrl.signal)]);
+      return { memory: knowledge.list('memory'), names: knowledge.list('names') };
+    } catch (e) {
+      if (st.ctrl.signal.aborted) throw e;
+      entry.knowledgeNote = TEXT.noKnowledge;
+      return { memory: [], names: [] };
+    }
+  }
+  // 指示から学習した内容を登録する。途中で止めた依頼と、読み込めなかった時は登録しない（5 章）
+  async function learnFrom(entry, r) {
+    if (entry.knowledgeNote || isCancelled(r.error) || !r.lastLines.length) return;
+    entry.learned = await knowledge.learn(window.CLMLearning.pick(r.lastLines.reduce(window.CLMLearning.merge, {})));
+  }
+  async function openEditor(kind, item) {
+    try { await knowledge.load(); } catch (_) { showMsg(TEXT.knowledgeFailed, true); return; }
+    if (!app().overlayOpen()) window.CLMKnowledgeEditor.open({ kind, knowledge, item });
+  }
+  // req: { scope, instruction, attachments, dedupe, dedupeOnly, only, imageIds, wantsImages, revise, reportRule, learn }
+  async function runJob(entry, req) {
+    const L = window.CLMLearning;
+    const prep = L.prepare(Object.assign(await loadKnowledge(entry), { ops: req.only ? req.only.ops : null, instruction: req.instruction, files: req.attachments || [],
+      learn: !!req.learn && !entry.knowledgeNote, revise: !!req.revise, maxBytes: Math.floor(maxPromptBytes / 8) }));
+    const r = await callJob(req, prep);
+    if (!r.asked) return r;
+    entry.fixes = prep.fixes;
+    entry.rules = prep.rules;
+    if (req.learn) await learnFrom(entry, r);
+    return r;
+  }
+  function callJob(req, prep) {
+    const files = prep.files;
     const attached = files.filter((a) => a.image && !a.error);
     return window.CLMJob.run({
       ask: askText, bridge: app().aiBridge, ops: window.CLMOps, ready: waitReady, only: req.only || null,
@@ -285,7 +323,7 @@
       editEdge: EDIT_IMAGE_EDGE, maxPromptBytes, imageRoom: limits ? Math.max(0, limits.maxCount - attached.length) : 0,
       attachments: files, attachmentBlobs: attached.map((a) => a.image), attachedNames: attached.map((a) => a.name),
       scope: req.scope, instruction: req.instruction, dedupe: !!req.dedupe, dedupeOnly: !!req.dedupeOnly,
-      wantsImages: !!req.wantsImages, selectedImages: req.imageIds || [], revise: req.revise, reportRule: req.reportRule,
+      wantsImages: !!req.wantsImages, selectedImages: req.imageIds || [], revise: req.revise, reportRule: req.reportRule, knowledge: prep.section, lastLine: prep.lastLine,
       signal: st.ctrl.signal, today: app().todayIso(),
       onProgress: (p) => { view.statusText.textContent = progressText(p); },
     });
@@ -375,7 +413,7 @@
     const scope = currentScope(target);
     const entry = addEntry({ title: text || '重複した画像と説明を整理する', target: titleOf(scope), files: files.map((a) => a.name), instruction, scope, attachments: files, listIds: scope.checklistIds || lists().map((c) => c.id) });
     return submit(entry, async () => {
-      const r = await runJob(Object.assign({ scope, instruction, attachments: files, dedupe, dedupeOnly: !text }, imagesFor(scope, text)));
+      const r = await runJob(entry, Object.assign({ scope, instruction, attachments: files, dedupe, dedupeOnly: !text, learn: !!text }, imagesFor(scope, text)));
       const ok = settle(entry, r);
       if (ok && !r.error) view.dedupe.checked = false; // 整理は済んだため、次の指示では行わない
       return ok;
@@ -406,7 +444,7 @@
     return submit(entry, async () => {
       let r;
       try {
-        r = await runJob(Object.assign({ scope, instruction: text, attachments: files, only: last.only, revise, reportRule: REPORT_RULE }, imagesFor(scope, `${text}\n${last.instruction}`)));
+        r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: last.only, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`)));
       } catch (e) { r = { error: e, changes: [], records: [], rejected: [] }; }
       const ok = settle(entry, r);
       entry.report = D().claudeRevise.reportOf({ instruction: text, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: r.error ? entry.message : undefined, rejected: [] });
@@ -426,7 +464,7 @@
     const entry = addEntry({ title, target, instruction, scope, only, attachments: [], listIds: [checklistId] });
     markChanged(null);
     return process(entry, TEXT.busy, async () => {
-      const ok = settle(entry, await runJob({ scope, instruction, only, imageIds: imageIdsOf(checklistId, imageStepIds) }));
+      const ok = settle(entry, await runJob(entry, { scope, instruction, only, imageIds: imageIdsOf(checklistId, imageStepIds) }));
       if (done) done(ok);
     });
   }
@@ -467,8 +505,12 @@
     if (!itemsOf(c).length) { showMsg(TEXT.noSteps, true); return; }
     const entry = addEntry({ title: '手順書点検', target: c.title || '無題', listIds: [c.id] });
     await process(entry, TEXT.reviewing, async () => {
+      const { memory, names } = await loadKnowledge(entry);
+      const M = window.CLMMemory;
+      entry.rules = M.active(memory, [M.REVIEW]);
       reviewNotice(await window.CLMReview.run({ ask: askText, bridge: app().aiBridge, prepareImages: images.prepare, imageRoom: limits ? limits.maxCount : 0, imageEdge: EDIT_IMAGE_EDGE,
-        maxPromptBytes, checklistId: c.id, signal: st.ctrl.signal,
+        maxPromptBytes, checklistId: c.id, signal: st.ctrl.signal, rules: M.section(entry.rules, true),
+        findWrong: (text) => window.CLMDictionary.find(text, names), plainText: window.CLMOps.htmlToText,
         onProgress: ({ done, total }) => { view.statusText.textContent = total > 1 ? `${TEXT.reviewing}（${done}/${total}）` : TEXT.reviewing; } }), entry);
     });
   }
@@ -522,7 +564,11 @@
     V.injectCss();
     images = window.CLMImages.create({ bridge: () => app().aiBridge, limits });
     attach = window.CLMAttachments.create({ el: V.el, limits, onBusy: (on) => { st.reading = on; showMsg(on ? TEXT.reading : ''); syncForm(); } });
-    view = V.build(attach);
+    knowledge = window.CLMKnowledge.create({ get: (name) => window.storageAPI.knowledgeGet(name), save: (name, record) => window.storageAPI.knowledgeSave(name, record) });
+    knowledgeView = window.CLMKnowledgeView.create({ knowledge, openEditor, redraw });
+    knowledge.subscribe(() => { knowledgeView.syncBar(); st.entries.forEach(redraw); });
+    knowledge.load().catch(() => { /* 依頼と管理画面の表示の前に読み直し、読めない時はそこで表示する */ });
+    view = V.build(attach, knowledgeView.bar);
     view.dedupe.checked = true;
     view.log.append(V.emptyNote());
     document.body.appendChild(view.root);
