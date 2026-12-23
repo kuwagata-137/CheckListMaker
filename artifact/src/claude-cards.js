@@ -87,6 +87,7 @@
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
   // 削除の一覧。長い時は、続きの件数をボタンに書く
   const LIST_MAX = 6;
+  const LONG = 50; // 件数がこれを超える変更は、見えている所だけを配置する（claude-panel-view.js の CSS の is-long）
   function longList(texts) {
     const list = el('ul', { class: 'cc-list' }, ...texts.map((t) => el('li', null, ...[].concat(t))));
     if (texts.length <= LIST_MAX) return [list];
@@ -115,7 +116,7 @@
       const d = diff(request, u, gone);
       return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: t }))));
     };
-    const more = el('div', { class: 'cc-more', hidden: true });
+    const more = el('div', { class: `cc-more${units.length > LONG ? ' is-long' : ''}`, hidden: true });
     const label = `${changed} 件の変更を表示`;
     const toggle = button(label, () => {
       if (!more.childNodes.length) more.append(...units.map(unitNode));

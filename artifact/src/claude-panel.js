@@ -74,7 +74,17 @@
   // ---- 手順書を調べる ----------------------------------------------------------------
   const lists = () => app().store.state.checklists;
   const itemsOf = (c) => (c ? c.sections || [] : []).flatMap((s) => s.items || []);
+  // 履歴の 1 回分を作る間だけ使う、手順の ID → { c, no, item }。手順ごとに手順書の全体を探すと、件数の 2 乗の時間がかかるため
+  let found = null;
+  function withSteps(fn) {
+    if (found) return fn();
+    found = new Map();
+    for (const c of lists()) itemsOf(c).forEach((item, i) => { if (!found.has(item.id)) found.set(item.id, { c, no: i + 1, item }); });
+    try { return fn(); } finally { found = null; }
+  }
+  const nodeOf = (entry) => withSteps(() => window.CLMPanelView.entryNode(entry, act));
   function findStep(id) {
+    if (found) return found.get(id) || null;
     for (const c of lists()) {
       const no = itemsOf(c).findIndex((it) => it.id === id) + 1;
       if (no) return { c, no, item: itemsOf(c)[no - 1] };
@@ -149,8 +159,12 @@
     view.sendBtn.textContent = rv ? '修正を指示する' : 'Claudeに送る';
     view.sendBtn.disabled = st.busy || st.reading;
     view.reviewBtn.disabled = st.busy || !app().currentChecklist();
-    document.querySelectorAll('[data-claude-send]').forEach((b) => { b.disabled = st.busy; b.title = busyWhy(); });
-    document.querySelectorAll('[data-claude-tool]').forEach((b) => { b.disabled = st.busy || b.hasAttribute('data-off'); b.title = busyWhy() || b.dataset.title; });
+    const why = busyWhy();
+    document.querySelectorAll('[data-claude-send], [data-claude-tool]').forEach((b) => {
+      const tool = b.hasAttribute('data-claude-tool');
+      b.disabled = st.busy || (tool && b.hasAttribute('data-off'));
+      b.title = why || (tool ? b.dataset.title : '');
+    });
     view.reviewBtn.title = busyWhy() || view.reviewBtn.dataset.title;
     syncMark();
   }
@@ -170,7 +184,7 @@
   function pointedText() {
     const { selected, shown } = pointed();
     const no = (id) => (findStep(id) || {}).no;
-    if (selected.length) return `選択中の手順: ${selected.map(no).filter(Boolean).sort((a, b) => a - b).join('・')}`;
+    if (selected.length) return `選択中の手順: ${withSteps(() => selected.map(no)).filter(Boolean).sort((a, b) => a - b).join('・')}`;
     return shown && no(shown) ? `表示中の手順: ${no(shown)}` : '';
   }
   // 画面の移動・選択の変化に合わせる（index.html の clm:view）
@@ -209,7 +223,7 @@
       titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', skipped: '', notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
-    entry.node = window.CLMPanelView.entryNode(entry, act);
+    entry.node = nodeOf(entry);
     view.log.append(entry.node);
     view.log.scrollTop = view.log.scrollHeight;
     return entry;
@@ -217,7 +231,7 @@
   function redraw(entry) {
     const inCard = entry.card && entry.card.contains(document.activeElement) ? document.activeElement : null; // カードは作り直さず、同じ要素を置き直す
     const at = [...entry.node.querySelectorAll('button')].indexOf(document.activeElement);
-    const node = window.CLMPanelView.entryNode(entry, act);
+    const node = nodeOf(entry);
     entry.node.replaceWith(node);
     entry.node = node;
     if (inCard && inCard.isConnected) { inCard.focus({ preventScroll: true }); return; }
@@ -543,7 +557,7 @@
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
-  const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; });
+  const notesOf = (entry, r) => withSteps(() => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; }));
   // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時（forClaude）は、この文のまま使う
   function rejectedOf(entry, { rejected, reasons, request }, forClaude = false) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
