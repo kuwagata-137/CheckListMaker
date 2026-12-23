@@ -15,7 +15,8 @@
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
 //   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
 //   renumber(request, checklists, where)   反映した後の変更の文を、今の手順書に合わせて書き直す。文が変わった時は true（docs/spec-ai-panel.md 3.1）。where(手順書の ID, 題) は、手順の前に書く「「○○」の」
-//   sayNow(now, checklists, where)          受け付けなかった理由などを、今の手順書の番号と題で書く時の say（checklist-ops.js の reasonText）。now は、checklists の stepNumbers の戻り値
+//   numbered(checklists)                   手順の番号（checklist-ops.js の stepNumbers）。番号と同じ時点の手順書を、sayWith が引けるようにする
+//   sayWith(where, { forClaude })          受け付けなかった理由などを、今の手順書の番号と題で書く時の say（checklist-ops.js の reasonText）。forClaude は、図形の使えない項目を英語の名前のまま書く時
 //   foresee(request, checklists, where)    反映の前に見せる変更の文と見出しを、今の手順書の番号で書き直す。追加する手順は「新しい手順」と書く
 //   standing(checklists, request)   今の内容が、変更前と適用した後のどちらか（unit の id → 'before'・'after'・''）
 (function (root, factory) {
@@ -408,7 +409,7 @@
     const first = new Map(); // 1 回分のすべてを戻した時に、最終更新日も戻すため
     for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
     // 手順の番号。変更の前は 1 回分の最初、変更の後は最後の手順書で数える
-    const numbers = { before: [ops().stepNumbers(list.length ? list[0].before : [])], after: [ops().stepNumbers(list.length ? list[list.length - 1].after : [])] };
+    const numbers = { before: [numbered(list.length ? list[0].before : [])], after: [numbered(list.length ? list[list.length - 1].after : [])] };
     const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), sources, units: [...units.values()], changes: records.flatMap((r) => r.changes) };
     writeLabels(request.units, numbers);
     return request;
@@ -422,15 +423,20 @@
   }
   // 追加・変更・移動した手順は今の番号、削除・統合した手順は指示の前の番号にする。今の手順書にない手順は、反映した時の番号のまま残す
   // where(手順書の ID, 題) は、手順の前に書く、どの手順書かの文（「「○○」の」。書かない時は空）
-  const withNow = (request, before, after, where) => {
-    const now = ops().stepNumbers(after);
-    return { before: [...before, ...request.numbers.before], after: [now, ...request.numbers.after], say: where ? sayNow(now, after, where) : null };
-  };
-  // 今の番号で書く手順には、今ある手順書の題を付ける（反映した後に、利用者が別の手順書へ移した手順がある）。now は、今の手順書の stepNumbers の戻り値
+  const withNow = (request, before, after, where) => ({ before: [...before, ...request.numbers.before], after: [numbered(after), ...request.numbers.after], say: where ? sayWith(where) : null });
+  // 手順の前に書く手順書の題は、番号を数えた時点で、その手順があった手順書にする（待つ間と反映した後に、利用者が別の手順書へ移した手順がある）
   const listWith = (checklists, id) => checklists.find((c) => sectionsOf(c).some((s) => itemsOf(s).some((it) => it.id === id)));
-  const sayNow = (now, checklists, where) => (p, id, from) => {
+  const homes = new WeakMap(); // numbered の戻り値 → 手順の ID → { id, title }（手順書）
+  function numbered(checklists) {
+    const numbers = ops().stepNumbers(checklists);
+    homes.set(numbers, new Map(checklists.flatMap((c) => { const home = { id: c.id, title: c.title }; return sectionsOf(c).flatMap(itemsOf).map((it) => [it.id, home]); })));
+    return numbers;
+  }
+  // checklist-ops.js の labelText に渡す say。forClaude の時は、図形の使えない項目を、英語の名前のまま書く
+  const sayWith = (where, { forClaude = false } = {}) => (p, id, from) => {
     if (p.id) return null;
-    const c = (id && from === now && listWith(checklists, id)) || { id: p.list, title: p.title };
+    if (p.screen) return forClaude ? null : p.screen;
+    const c = (id && from && homes.has(from) && homes.get(from).get(id)) || { id: p.list, title: p.title };
     return where(c.id, c.title);
   };
   function renumber(request, checklists, where) {
@@ -450,6 +456,7 @@
     writeLabels(request.units, Object.assign(withNow(request, [], checklists), { nameOf,
       say: (p, id) => {
         if (p.id) return nameOf(p.id, p.text, ops().short);
+        if (p.screen) return p.screen;
         const c = (id && listWith(checklists, id)) || { id: p.list, title: p.title };
         return where ? where(c.id, c.title) : null;
       } }));
@@ -664,7 +671,7 @@
     const r = forward(checklists, request, ids, opts);
     const unitOf = (id) => request.units.find((u) => u.id === id);
     const used = new Set(r.done.flatMap((id) => unitOf(id).changes));
-    writeLabels(r.failed.map((f) => unitOf(f.id)), withNow(request, [ops().stepNumbers(checklists)], r.checklists));
+    writeLabels(r.failed.map((f) => unitOf(f.id)), withNow(request, [numbered(checklists)], r.checklists));
     return Object.assign(r, { changes: request.changes.filter((c) => used.has(c)),
       unapplied: r.failed.map((f) => ({ id: f.id, labels: unitOf(f.id).labels.slice(), reason: f.reason, changes: unitOf(f.id).changes, numbers: unitOf(f.id).numbers })) });
   }
@@ -697,5 +704,5 @@
     }));
   }
 
-  return { tidy, build, undo, forward, carry, renumber, foresee, standing, sayNow, TEXT, FORWARD_TEXT };
+  return { tidy, build, undo, forward, carry, renumber, foresee, standing, numbered, sayWith, TEXT, FORWARD_TEXT };
 });

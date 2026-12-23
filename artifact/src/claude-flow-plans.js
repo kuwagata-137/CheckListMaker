@@ -122,7 +122,7 @@
       caps: { plan: { ok: true, reason: null, ranges: !!(o.draft && o.draft.ranges) } }, // 変更できる所を範囲の中に限る時だけ、範囲ごとに案を分けさせる
       rules: (S) => (S.compare.place ? plans.moreText(S.compare.place) : ['# 編集案で答える',
         'この指示では、利用者が案を比べて選んだ後に、手順書へ反映します。手順書の変更は、すべて命令 plan で書いてください。',
-        F.answer ? '' : '仕上がりが 2 通り以上に分かれる時は、質問せず、それぞれを別の案にしてください。削除や統合の対象が分からない時だけ、質問してください。'].filter(Boolean).join('\n')),
+        !S.mayAsk ? '' : '仕上がりが 2 通り以上に分かれる時は、質問せず、それぞれを別の案にしてください。削除や統合の対象が分からない時だけ、質問してください。'].filter(Boolean).join('\n')),
       // plan の外の編集。初めは書き直させ、それでも残る時は、案 1 つとして扱う（黙って捨てない）
       reply(S, { edits, commands }) {
         if (!edits.length) return { edits, commands };

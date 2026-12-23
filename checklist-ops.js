@@ -49,7 +49,9 @@
 
   const clone = (v) => JSON.parse(JSON.stringify(v));
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-  const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+  const str = (v) => (typeof v === 'string' ? v : v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  // 表にある名前だけを引く。Claude の書いた名前（操作名・項目名）には、constructor など、どの表にもある名前が来ることがある
+  const own = (table, key) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
   const defaultId = () => 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
   // 更新の印（3.7）。手順書の updatedAt を ISO 8601 の日時にしたもの（ない時は空）
   const stampOf = (c) => {
@@ -229,6 +231,11 @@
     };
     return Object.fromEntries(SHAPE_TYPES.map((t) => [t, [...SHAPE_COORDS[t], ...extra[t]]]));
   })();
+  // 図形の項目の、画面での呼び方。どの項目にもない名前は「ほかの項目」にする
+  const SHAPE_FIELD_LABEL = { x: '位置', y: '位置', x1: '位置', y1: '位置', x2: '位置', y2: '位置', w: '幅', h: '高さ', tipX: '吹き出しの先の位置', tipY: '吹き出しの先の位置',
+    points: '頂点の位置', closed: '線を閉じる指定', text: '文字', fontSize: '文字の大きさ', bold: '太字', textColor: '文字の色', color: '線の色', fill: '塗りの色',
+    width: '線の太さ', opacity: '透過率', rotation: '回転', n: '数字', type: '種類' };
+  const shapeFieldText = (keys) => [...new Set(keys.map((k) => own(SHAPE_FIELD_LABEL, k) || 'ほかの項目'))].join('・');
   const NUMBER_MAX = 999; // 番号の数の最大（画像編集画面と同じ）
   const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
   const pct = (v) => typeof v === 'number' && Number.isFinite(v) && v >= -100 && v <= 200;
@@ -244,7 +251,7 @@
     const usable = (k) => SHAPE_FIELDS[t].includes(k) || (t === 'number' && k === 'fill' && src.color === undefined);
     const written = Object.keys(src).filter((k) => src[k] !== undefined && k !== 'id' && !(k === 'type' && (full || src.type === t)));
     const refused = { rotation: ['arrow', 'line', 'number'] }; // 下で理由を書いて断る項目
-    const ignored = written.filter((k) => !usable(k) && !(refused[k] || []).includes(t));
+    const ignored = written.filter((k) => !usable(k) && !(own(refused, k) || []).includes(t));
     if (!full && ignored.length === written.length) {
       return { error: `${SHAPE_LABEL[t]}で使える項目がありません${written.length ? `（書かれた項目: ${written.join('・')}）` : ''}。${SHAPE_LABEL[t]}で使える項目は ${SHAPE_FIELDS[t].join('・')} です` };
     }
@@ -391,8 +398,9 @@
     if (!n && !redo) return { error: '画像に対する変更がありません（add・update・remove・clear・mosaic・crop のどれかを書いてください）' };
     return { edit };
   }
-  // 画像の編集の変更の一覧の文（「矢印を 2 つ追加・モザイク 1 か所・トリミング」）
-  function imageEditLabel(edit) {
+  // 画像の編集の変更の文の材料（「の画像を編集（矢印 2 つを追加・モザイク 1 か所・トリミング）」）。
+  // 使えない項目は、英語の名前（text）と画面の言葉（screen）を分けて渡す。画面では screen を使う（claude-changes.js の sayWith）
+  function imageEditParts(edit) {
     const parts = [];
     if (edit.clear) parts.push('図形とペン・マーカーの線をすべて削除');
     const count = {};
@@ -403,8 +411,10 @@
     if (edit.remove.length) parts.push(`図形 ${edit.remove.length} つを削除`);
     if (edit.mosaic.length) parts.push(`モザイク ${edit.mosaic.length} か所`);
     if (edit.crop) parts.push('トリミング');
-    const ignored = Object.entries(edit.ignored || {}).map(([t, keys]) => `${SHAPE_LABEL[t]}の ${keys.join('・')}`);
-    return parts.join('・') + (ignored.length ? `。使えない項目は反映していません: ${ignored.join('、')}` : '');
+    const ignored = Object.entries(edit.ignored || {});
+    const list = (write) => `。使えない項目は反映していません: ${ignored.map(([t, keys]) => `${SHAPE_LABEL[t]}の${write(keys)}`).join('、')}`;
+    return [`の画像を編集（${parts.join('・') || (ignored.length ? '' : 'この指示の前の画像に戻す')}`,
+      ...(ignored.length ? [{ text: list((keys) => ` ${keys.join('・')}`), screen: list(shapeFieldText) }] : []), '）'];
   }
 
   function checkText(v, max, name) {
@@ -439,7 +449,7 @@
 
   // ---- 変更の一覧に書く手順の番号（docs/spec-ai-panel.md 3.1） ------------------------------
   // 手順の番号は、手順を削除・追加・移動するたびに変わる。1 つの指示の操作をすべて終えてから、文を作る。
-  // 変更には、文の材料 parts（文字と、手順 { id, text, at } と、どの手順書か { list, title, text } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
+  // 変更には、文の材料 parts（文字と、手順 { id, text, at } と、どの手順書か { list, title, text } と、画面では書き方を変える文 { text, screen } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
   // 'after' の手順（追加・変更・移動）は変更の後の番号で書く。どちらにもない手順（同じ指示の中で追加して削除した手順）は、番号を書かない
   const stepNumbers = (checklists) => new Map((Array.isArray(checklists) ? checklists : []).flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it, i) => [it.id, i + 1])));
   // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）。say(部品, 手順の ID, 番号) は、手順と手順書の書き方を変える時に使う（null の時は、ここの書き方。
@@ -452,8 +462,8 @@
       if (!isObj(p)) return p;
       const { id } = p.id ? p : parts[i + 1] || {};
       const from = id && (both || maps.find((m) => m.has(id)));
-      const own = say ? say(p, id, from) : null;
-      if (own != null) return own;
+      const said = say ? say(p, id, from) : null;
+      if (said != null) return said;
       if (!p.id) return p.text;
       return `手順${from ? ` ${from.get(p.id)}` : ''}「${p.text}」`;
     }).join('');
@@ -479,11 +489,11 @@
   }
   // 下書きで同じ画像を何度か編集した時の、まとめた文。edits は editImage の編集（適用した順）、before・after は最初と最後の図形。
   // 追加した図形を後で動かした時は「追加」だけ、追加して削除した図形は何も書かない
-  function imageEditsLabel(edits, before, after) {
+  function imageEditsParts(edits, before, after) {
     const [was, is] = [before, after].map((list) => new Set(list.map((o) => o.id)));
     const typeOf = (o) => (o.type === 'freeform' ? 'polygon' : o.type);
     const cleared = edits.some((e) => e.clear);
-    return imageEditLabel({ clear: cleared, add: after.filter((o) => !was.has(o.id)).map((o) => ({ type: typeOf(o) })),
+    return imageEditParts({ clear: cleared, add: after.filter((o) => !was.has(o.id)).map((o) => ({ type: typeOf(o) })),
       update: [...new Set(edits.flatMap((e) => e.update.map((u) => u.id)))].filter((id) => was.has(id) && is.has(id)),
       remove: cleared ? [] : before.filter((o) => !is.has(o.id)), mosaic: edits.flatMap((e) => e.mosaic), crop: edits.some((e) => e.crop),
       ignored: Object.assign({}, ...edits.map((e) => e.ignored)) });
@@ -672,7 +682,7 @@
     function outsideList(op, im) {
       if (!allowed) return null;
       const stepList = (id) => { const f = findStep(id); return f && f.checklist; };
-      const hits = (STEP_REFS[op.op] || []).map((k) => stepList(op[k]));
+      const hits = (own(STEP_REFS, op.op) || []).map((k) => stepList(op[k]));
       if (im) hits.push(stepList(im.stepId));
       if (op.sectionId !== undefined) { const f = findSection(op.sectionId); hits.push(f && f.checklist); }
       if (op.op === 'addSection' || op.op === 'resetChecks' || LIST_OPS.includes(op.op) || META_OPS.includes(op.op)) hits.push(target(op));
@@ -683,7 +693,7 @@
     // opts.only は、変更できる手順と操作を限る時の { steps: [手順の ID]（省略時は限らない）, ops: [操作名], fields: [変えてよい手順の欄], edits: [使ってよい画像の編集],
     // own: この指示より前からある図形を変えない }（fields・edits・own は省略できる。docs/spec-ai-panel.md 4・5 章）
     function blockedReason(op) {
-      const ids = (STEP_REFS[op.op] || []).map((k) => real(op[k]));
+      const ids = (own(STEP_REFS, op.op) || []).map((k) => real(op[k]));
       const im = IMAGE_REF_OPS.includes(op.op) ? findImage(str(op.imageId)) : null;
       if (im) ids.push(im.stepId);
       if (opts.only) {
@@ -885,7 +895,7 @@
           rec.aiEdit = r.edit;
           const st = findStep(f.stepId);
           add(st && st.checklist, { kind: 'editImage', stepId: f.stepId, imageId: rec.id,
-            label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), `の画像を編集（${imageEditLabel(r.edit) || 'この指示の前の画像に戻す'}）`] });
+            label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), ...imageEditParts(r.edit)] });
           return;
         }
         case 'addImage': {
@@ -1453,7 +1463,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsLabel,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsParts, shapeFieldText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

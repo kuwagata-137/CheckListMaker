@@ -9,7 +9,6 @@
 //   notice(r)          一番上の件数の文
 //   summary(r)         要約（重複の整理・Claude の要約・画像の確認）
 //   skipped(r)         待つ間に手順書が編集されたため、反映しなかった変更の件数の文。ない時は空
-//   plain(text)        変更の文の、図形の項目の英語の名前を、画面の言葉に直す
 //   rejection(text)    受け付けなかった理由の文を、画面の言葉に直す（英語の操作名・ID・項目名を書かない）。Claude と MCP連携へ返す文は、checklist-ops.js の文のまま
 //   notes(r, placeOf)  補足の文の並び。placeOf(stepId) は、今の手順書での { no（番号）, text（名前）, where（「○○」の。表示中の手順書だけの時は空） }。手順がない時は null
 (function (root, factory) {
@@ -70,13 +69,8 @@
     createChecklist: '手順書の作成', duplicateChecklist: '手順書の複製', deleteChecklist: '手順書の削除', updateChecklist: '手順書の題・分類の変更',
     replaceRange: '選んだ範囲の書き換え', updateCover: '表紙の変更', addRevision: '改訂履歴の追加', updateRevision: '改訂履歴の変更', removeRevision: '改訂履歴の削除',
   };
-  const ITEM_NAME = { x: '位置', y: '位置', x1: '位置', y1: '位置', x2: '位置', y2: '位置', w: '幅', h: '高さ', tipX: '吹き出しの先の位置', tipY: '吹き出しの先の位置',
-    points: '頂点の位置', closed: '線を閉じる指定', text: '文字', fontSize: '文字の大きさ', bold: '太字', textColor: '文字の色', color: '線の色', fill: '塗りの色',
-    width: '線の太さ', opacity: '透過率', rotation: '回転', n: '数字', type: '種類' };
-  const items = (keys) => [...new Set(keys.split('・').map((k) => (Object.prototype.hasOwnProperty.call(ITEM_NAME, k) ? ITEM_NAME[k] : 'ほかの項目')))].join('・');
+  const items = (keys) => ops().shapeFieldText(keys.split('・'));
   const SHAPE = '(矢印|直線|四角|丸|×印|多角形|テキスト|吹き出し|番号)';
-  const plain = (text) => text.replace(/(使えない項目は反映していません: )([^）]*)/, (_, head, list) => head
-    + list.split('、').map((x) => x.replace(new RegExp(`^${SHAPE}の (.*)$`), (__, t, keys) => `${t}の${items(keys)}`)).join('、'));
   // 画像を描く時・保存する時の誤り（index.html）。ブラウザの英語の文は書かない
   const JAPANESE = /[ぁ-んァ-ヶ一-龠]/;
   const IMAGE = /^画像(?:「[^」]*」)?を(編集|追加)できませんでした: ([^]*)$/;
@@ -156,7 +150,7 @@
     // 編集案の理由。「案「○○」は使えません: 」の後に、その案で受け付けなかった操作の理由が、「、」でつながる
     const plan = /^((?:編集案の一部を作れませんでした: )?)(?:(案「[^]*?」は使えません: )|plan: |(?=場所が \d+ か所を超えています))([^]*)$/.exec(text);
     if (plan) return `${plan[1]}${plan[2] || ''}${plan[3].split(/、(?=\d+ 件目（|画像(?:「[^」]*」)?を(?:編集|追加)できませんでした)/).map((x) => (/^\d+ 件目（/.test(x) || IMAGE.test(x) ? rejection(x) : reasonOf(x))).join('、')}`;
-    return plain(text);
+    return text; // 反映しなかった変更の文。手順の名前など、利用者の文字を含むため、書き換えない
   }
   function notes(r, placeOf) {
     const out = r.notices.slice();
@@ -171,5 +165,5 @@
     return out;
   }
 
-  return { notice, summary, skipped, notes, plain, rejection };
+  return { notice, summary, skipped, notes, rejection };
 });

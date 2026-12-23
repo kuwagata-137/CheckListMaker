@@ -249,6 +249,18 @@ browserTest('範囲と、ほかの対象: 「この手順書」では「ここ�
   await t.page.close();
 });
 
+browserTest('範囲の指示: 範囲の外の変更を断った後の返事でも質問でき、回答の後は、範囲の中だけを変える', async (s) => {
+  const t = await start(s);
+  await t.pick('.rb-body', '払った');
+  await t.order('直して', row(note('c', '外'), DONE), row(ASK), row(put('r1', '支払った'), note('c', '外'), DONE));
+  await t.card('.cc-card');
+  await t.press('おまかせで編集する');
+  assert.match(await t.idle(), /1 件を変更/);
+  assert.deepEqual([(await t.step('a')).body, (await t.step('c')).note], [BODY.replace('払った', '支払った'), '起動に 1 分かかる']);
+  assert.deepEqual((await t.sent()).map((x) => /"op":"ask"/.test(x.prompt)), [true, true, false]);
+  await t.page.close();
+});
+
 browserTest('範囲の指示: 別の手順書を開いて待つ時は題を書き、2 冊の範囲では、いつも題を書く', async (s) => {
   const t = await start(s);
   await t.pick('.rb-body', '払った');

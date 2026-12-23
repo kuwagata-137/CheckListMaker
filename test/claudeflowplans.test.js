@@ -56,6 +56,18 @@ test('案の比較: 送る回数の上限では、できた案から選ぶか、
   assert.deepEqual([off.result.ended, off.items[0].note, off.log.ui.some((x) => x[0] === 'choose')], ['discarded', '', false]);
 });
 
+test('案の比較: 使える案をまだ受け取っていない間は、書き直しの返事でも質問できる。受け取った後は、質問できない', async () => {
+  const ASK = { op: 'ask', question: 'どれを直しますか。', options: [{ label: '手順 1' }, { label: '手順 2' }] };
+  const asks = (log) => log.prompts.map((x) => [/"op":"ask"/.test(x), /質問してください/.test(x)]);
+  const early = await run({ answers: [lines(plan('p1', 1, '短く', note('zz')), DONE), lines(ASK), lines(one(), DONE)], choose: all });
+  assert.deepEqual([asks(early.log), early.items[0].note], [[[true, true], [true, true], [false, false]], '新']);
+  assert.equal(early.result.question.question, 'どれを直しますか。');
+  const late = await run({ answers: [lines(one()), lines(ASK), lines(DONE)], choose: all });
+  assert.deepEqual(asks(late.log), [[true, true], [false, false], [false, false]], '依頼文の 2 か所で、質問できるかがそろう');
+  assert.match(late.log.prompts[2], /もう質問はできません/);
+  assert.deepEqual([late.result.question, late.items[0].note], [null, '新']);
+});
+
 test('案の比較: 20 件以上を変える案は、選んだ後に、反映の前の確認をする', async () => {
   const many = plan('p1', 1, '全部', ...[...'abcdefghijklmnopqrstu'].map((id) => note(id)));
   const r = await run({ size: 21, answers: [lines(many, DONE)], choose: all });

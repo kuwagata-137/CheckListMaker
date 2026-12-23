@@ -507,7 +507,7 @@
             const { dropped } = plan.draft.rebase(fromFor(plan.operations).from);
             const now = plan.draft.preview().before;
             // 反映の前に見せるため、今の手順一覧の番号で書く
-            lib().changes.foresee({ units: dropped, numbers: { before: [lib().ops.stepNumbers(old)], after: [] } }, now, (cid) => titleIn(now, cid, env.here, env.titles));
+            lib().changes.foresee({ units: dropped, numbers: { before: [lib().changes.numbered(old)], after: [] } }, now, (cid) => titleIn(now, cid, env.here, env.titles));
             plan.lost.push(...dropped);
             plan.notes = plan.notes.concat(dropped.map((u) => `${(u.labels || []).join('、')}: ${u.reason}`));
             return !dropped.length || plan.draft.preview().request.units.some((u) => u.keys.length);
