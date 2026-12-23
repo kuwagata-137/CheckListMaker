@@ -15,7 +15,7 @@
 //   probes            自己診断の関数の表（働きの名前 → 関数。14.10。PR 8 で登録する）
 //   parts             進行に差し込む働きの並び（14.10）。part(F) が、その指示で使う関数の表を返す。使わない指示では null
 //     caps（使える命令）・rules(F)（依頼文に加える節）・reply(F, { edits, commands })（返事の読み替え）・made()（選ばせる案がある場所の数）・
-//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing(F)（文が消えるだけの範囲 [{ range, now }]）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
+//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing(preview, unitIds)（反映すると、文が消えるか短くなるだけの範囲 [{ range, now }]）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-approval.js'), require('./claude-protocol.js'), require('./claude-verify.js'));
   else root.CLMFlow = factory(root.CLMJob, root.CLMApproval, root.CLMProtocol, root.CLMVerify);
@@ -284,6 +284,7 @@
       const answer = !a || a.kind === 'auto' ? null : a.kind === 'option' ? q.options[a.index].label + (q.options[a.index].detail ? `（${q.options[a.index].detail}）` : '') : a.text;
       F.answer = { question: q.question, answer };
       F.result.question = { question: q.question, answer: answer == null ? null : a.kind === 'option' ? q.options[a.index].label : a.text };
+      current.mark = null; // 控えは、入れ直した後の下書きから取り直す
       noteDropped(F, F.draft.rebase()); // 待っている間に編集された手順を、下書きに入れる
       if (!seen.length) return { next: 'again' };
       queue.unshift(...seen); // 質問の前に見せた画像を、編集する時にも見せる（求める回数には数えない）
@@ -322,6 +323,7 @@
       const { operations: edits, rejected } = F.screen(all);
       F.dropped.push(...rejected);
       if (edits.length) {
+        if (!current.mark && F.draft.mark) { F.draft.mark(); current.mark = { edited, drawn: new Map(F.drawn), retracted: F.retracted.length, dropped: F.dropped.length }; }
         applied = await ctx.apply(edits);
         if (!applied) return { next: 'stop' };
         for (const d of applied.drawn || []) noteDrawn(F, d);
@@ -331,7 +333,16 @@
           commands = commands.filter((x) => x.cmd.op !== 'cannot'); // 書き直した返事で、もう一度書かせる
           F.held = { kind: applied.held, reasons: applied.rejected, outside: applied.outside || [] };
           F.refused.push(F.held);
-          F.retracted.push(...applied.rejected);
+          // 途中で切れた前の返事の変更も取り消す。残すと、文を消した所だけが反映されることがあり、下の「まだ何も適用していません」とも食い違う
+          if (current.mark) {
+            F.draft.back();
+            F.drawn = current.mark.drawn;
+            F.retracted.length = current.mark.retracted;
+            F.dropped.length = current.mark.dropped;
+            edited = current.mark.edited;
+            current.mark = null;
+            ctx.forget();
+          } else F.retracted.push(...applied.rejected);
           if (current.held || current.errors >= limits.fixes) { F.stopped = true; return { next: 'end' }; }
           current.held = true;
           feedback.push(TEXT.held[applied.held], TEXT.held.reasons, ...applied.rejected);
@@ -410,7 +421,7 @@
     return {
       begin({ rounds }) {
         F.regions = Math.max(F.regions, rounds);
-        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, held: false };
+        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, held: false, mark: null };
         F.region = current;
         queue = [];
         shown = [];
@@ -620,6 +631,10 @@
     for (const p of F.parts) if (p.choose) await p.choose(F);
   }
 
+  // 範囲の外の変更が必要な印（断った操作か、範囲が理由の cannot）が一度でもあった指示で、preview の unitIds を反映すると、選んだ文が消えるか短くなるだけの範囲
+  const beyond = (F) => F.refused.length > 0 || F.result.cannot.some((x) => x.outside || /範囲/.test(x.reason || ''));
+  const losses = (F, preview, unitIds) => (beyond(F) ? F.parts.flatMap((p) => (p.losing ? p.losing(preview, unitIds) : [])) : []);
+
   // 反映の前の確認（基準 6-5）
   async function approve(F) {
     const { draft, result } = F;
@@ -630,8 +645,8 @@
     for (const p of F.parts) if (p.ready) p.ready(F);
     if (!F.unitIds.length) return;
     const measure = Approval.measure(preview);
-    // 範囲の外の変更を断った指示で、選んだ文が消えるだけの時。「短くして」のように正しい時もあるため、断らずに確かめる
-    const items = F.refused.length || result.cannot.some((x) => x.outside) ? F.parts.flatMap((p) => (p.losing ? p.losing(F) : [])) : [];
+    // 選んだ文が消えるだけの時。「短くして」のように正しい時もあるため、断らずに確かめる。返事の順番や、途中で切れたかに関係なく、最後の下書きで判定する
+    const items = losses(F, preview, F.unitIds);
     const loss = items.length ? { items, outside: refusedOf(F) } : null;
     if (!measure.needs && !loss) return;
     const kept = Approval.withoutDeletion(preview.request, measure);
@@ -738,5 +753,5 @@
     return result;
   }
 
-  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob }, LIMITS, TEXT };
+  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses }, LIMITS, TEXT };
 });

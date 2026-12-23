@@ -46,7 +46,7 @@
       open: ({ from }) => F.openDraft({ from }),
       lists: () => F.draft.preview().before, // Claude に見せた内容を基準にする
       now: () => F.openDraft(),
-      ranges,
+      ranges, warn: (plan) => warn(plan),
       here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
@@ -56,6 +56,12 @@
         return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
       },
     });
+    // 案の下に書く注意。範囲の外の変更が必要な指示で、その案では選んだ文が消えるだけになる時
+    const warn = (plan) => {
+      const preview = plan.draft.preview();
+      const list = Flow.tools.losses(F, preview, preview.request.units.map((u) => u.id));
+      return !list.length ? '' : `選んだ文が${list.some((x) => x.now === '') ? '消えます' : '短くなります'}。範囲の外の変更は含みません。`;
+    };
     const made = () => (chosen ? 0 : plans.places().length);
     const countPlans = () => plans.places().reduce((n, p) => n + p.plans.length, 0);
 

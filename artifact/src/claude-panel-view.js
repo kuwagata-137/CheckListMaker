@@ -337,14 +337,15 @@
   // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
   const notesNode = (entry) => entry.notes.map((t) => el('p', { class: 'cp-note cp-extra', text: t }));
   // 対応できなかった要望のカード（結果の下に置く）
-  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x), wider: act.wider(entry, x) })))
+  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x), wider: act.wider(entry, x), stop: act.missing(entry) })))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
   // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
   //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文）,
-  //   outside（範囲の外の変更を断った時の { text, places, asked }） } と、CLMKnowledgeView の項目
+  //   sentNote（選んだ文が変わったため、場所だけを送った時の文）, outside（範囲の外の変更を断った時の { text, places, asked }） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
-      entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
+      entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null,
+      entry.sentNote ? el('p', { class: 'cp-note', text: entry.sentNote }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
     const notice = entry.notice ? el('p', { class: 'cp-notice', text: entry.notice }) : '';
     if (!entry.outside) result.append(notice);
@@ -352,7 +353,7 @@
       const { text, places, asked, first } = entry.outside;
       const wider = act.wider(entry, entry.outside);
       result.append(first ? '' : notice, el('p', { class: 'cp-msg is-error cp-outside', text }), ...(places ? [el('p', { class: 'cp-note', text: places })] : []),
-        el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), first ? notice : '');
+        el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider && act.missing(entry) ? el('span', { class: 'cp-note', text: act.missing(entry) }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), first ? notice : '');
     }
     if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
     if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く

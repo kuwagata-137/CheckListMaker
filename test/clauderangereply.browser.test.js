@@ -5,7 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { browserPage, realClick } = require('./browser-harness');
 const { row, DONE } = require('./panel-browser');
-const { start, BODY } = require('./range-browser');
+const { start } = require('./range-browser');
+const { rng } = require('./fake-random');
 
 const browserTest = browserPage(test, []);
 const put = (text, range = 'r1') => ({ op: 'replaceRange', range, text });
@@ -278,3 +279,161 @@ browserTest('書き直しの返事: ［別の案を作る］でも、同じ扱�
   }
   assert.deepEqual(s.errors, []);
 });
+
+// 範囲の外の変更が必要な印（断った操作、outside の cannot）と、選んだ文を消す操作が、別の返事や別の案にある時
+const OUT = cannot({ outside: true });
+const CUT = row(put('')); // 途中で切れた返事（done がない）
+const NONE = row({ done: true, summary: '' });
+const PATHS = {
+  '消す操作だけで切れた後に断り、変更なし': { replies: [CUT, row(caution(SENTENCE), DONE), NONE], end: 'none' },
+  '消す操作だけで切れた後に断り、できない理由': { replies: [CUT, row(caution(SENTENCE), DONE), row(OUT, { done: true })], end: 'cannot' },
+  '言い換えだけで切れた後に断り、変更なし': { replies: [row(put('合計の金額を書く。')), row(caution(SENTENCE), DONE), NONE], end: 'none' },
+  '消す操作だけで切れた後に、できない理由': { replies: [CUT, row(OUT, DONE)], end: 'ask', note: '範囲の外の変更は反映しません。', text: SECOND['消すだけ'].text, body: REST },
+  '断った後の書き直しが、消す操作だけで切れる': { replies: [MOVE, CUT, NONE], end: 'ask', text: SECOND['消すだけ'].text, body: REST },
+};
+browserTest('書き直しの返事: 返事が途中で切れても、知らせずに選んだ文を消さない。断った時は、前の返事の変更も下書きから取り消す', async (s) => {
+  for (const [name, path] of Object.entries(PATHS)) {
+    const t = await start(s);
+    const before = (await t.state()).json;
+    await sentence(t);
+    await t.order('この文を、注意の欄に移して', ...path.replies);
+    if (path.note) {
+      await t.card('.cc-approval');
+      assert.deepEqual((await cardText(t)).slice(0, 2), [path.text, path.note], name);
+      await t.press('反映しない', '.cc-approval');
+      await wait(t, 1);
+      assert.equal((await t.state()).json, before);
+    } else {
+      try { await check(t, path, { before }); } catch (e) { e.message = `${name}: ${e.message}`; throw e; }
+    }
+    const sent = await t.sent();
+    assert.equal(sent.length, path.replies.length, name);
+    // 書き直させる依頼文には、適用したと書かず、手順書も元の内容で書く
+    const again = sent.find((x) => /まだ何も適用していません/.test(x.prompt));
+    if (again) {
+      assert.doesNotMatch(again.prompt, /前の返事で、次の変更を適用しました/, name);
+      assert.ok(again.prompt.includes('払った合計'), name);
+    }
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});
+
+const warns = (t) => t.run(() => [...document.querySelectorAll('.cmp-dialog .cmp-card:not(.is-now)')].map((c) => (c.querySelector('.cmp-warn') || { textContent: '' }).textContent));
+browserTest('案の比較: 範囲の外の変更が必要な指示では、選んだ文が消えるだけの案に、その事を書き、選んだ後も確認する', async (s) => {
+  const { t, before } = await compare(s, row(plan(1, '消す', put('')), plan(2, '短くする', put('払った合計を入れる。')), plan(3, '言い換える', put('電車とバスに払った合計を入れる。')), OUT, DONE));
+  await openWindow(t);
+  assert.deepEqual(await warns(t), ['選んだ文が消えます。範囲の外の変更は含みません。', '選んだ文が短くなります。範囲の外の変更は含みません。', '']);
+  await shot(t, 'compare-warn');
+  await choose(t, 1);
+  await t.card('.cc-approval');
+  assert.deepEqual((await cardText(t)).slice(0, 2), [SECOND['消すだけ'].text, '範囲の外の変更は反映しません。']);
+  await t.press('反映しない', '.cc-approval');
+  await wait(t, 1);
+  assert.equal((await t.state()).json, before);
+  await t.page.close();
+  // 印がない時は、消す指示と区別できないため、書かない
+  const x = await compare(s, row(plan(1, '消す', put('')), plan(2, '言い換える', put('電車とバスに払った合計を入れる。')), DONE));
+  await openWindow(x.t);
+  assert.deepEqual(await warns(x.t), ['', '']);
+  await x.t.page.close();
+  // 受け付けられない案を除いて、別の案を反映した時に、「何も反映しませんでした」と書かない
+  const y = await compare(s, row(plan(1, '誤り', put(''), put('足す', 'r9')), plan(2, '言い換える', put('電車とバスに払った合計を入れる。')), DONE));
+  await openWindow(y.t);
+  await choose(y.t, 1);
+  await wait(y.t, 1);
+  assert.match(await y.t.last(), /1 件を変更しました。編集案 1 件は、受け付けられない変更があり、選んだ範囲の文が消えるだけになるため、表示していません。/);
+  assert.doesNotMatch(await y.t.last(), /何も反映しませんでした/);
+  await y.t.page.close();
+  assert.deepEqual(s.errors, []);
+});
+
+// ［対象を「この手順書」に変えて依頼］を押す前に、手順書が変わった時
+const edit = (t, work) => t.run((code) => { window.__test__.store.commit((st) => { new Function('st', code)(st); }); }, work);
+const REMOVED = {
+  '手順書がない時': ["st.checklists = st.checklists.filter((c) => c.id !== 'c1');", '手順書「経費精算」がないため、送れません。'],
+  '手順がない時': ["st.checklists.forEach((c) => c.sections.forEach((x) => { x.items = x.items.filter((i) => i.id !== 'a'); }));", '選んだ手順がないため、送れません。'],
+};
+browserTest('対象を変えて依頼: 選んだ手順書や手順がなくなった時は、ボタンを出さず、送れない理由を書く', async (s) => {
+  for (const [name, [code, text]] of Object.entries(REMOVED)) {
+    for (const [reply, more] of [[MOVE, MOVE], [MOVE, row(OUT, { done: true })], [MOVE, row(cannot({ outside: true, alternative: 'メモに書く' }), { done: true })], [MOVE, row(put(''), DONE)]]) {
+      const t = await start(s);
+      await sentence(t);
+      await t.order('この文を、注意の欄に移して', reply, more);
+      const asks = /"text":""/.test(more) && more !== MOVE;
+      if (asks) await t.card('.cc-approval'); else await wait(t, 1);
+      await edit(t, code);
+      if (name === '手順書がない時') await t.run(() => window.__clmApp.showStep('c2', 'x'));
+      const root = asks ? '.cc-approval' : '.cp-entry';
+      await t.page.waitForFunction(([q, x]) => [...document.querySelectorAll(q)].pop().textContent.includes(x), [root, text]);
+      const buttons = await t.run((q) => [...[...document.querySelectorAll(q)].pop().querySelectorAll('button')].filter((b) => b.offsetParent).map((b) => b.textContent), root);
+      assert.ok(!buttons.some((x) => /依頼/.test(x)), `${name} ${buttons}`);
+      if (!asks) assert.doesNotMatch(await t.last(), /に変えて送ってください/, name);
+      if (!asks && more === MOVE) await shot(t, name === '手順書がない時' ? 'gone-list' : 'gone-step');
+      assert.equal((await t.sent()).length, 2);
+      await t.page.close();
+    }
+  }
+  assert.deepEqual(s.errors, []);
+});
+
+browserTest('対象を変えて依頼: 選んだ文が変わった後は、手順の番号と欄で場所を渡し、画面にも書く', async (s) => {
+  const t = await start(s);
+  await sentence(t);
+  await t.order('ここを、注意の欄に移して', MOVE, MOVE);
+  await wait(t, 1);
+  await edit(t, "st.checklists[0].sections[0].items.find((i) => i.id === 'a').body = '<p>まったく別の文。</p>';");
+  await t.run((x) => { window.answers.push(x); }, row(caution('移した文'), DONE));
+  await t.press(WIDER, '.cp-entry');
+  await wait(t, 2);
+  assert.match(await t.last(), /選んだ文が変わったため、手順 1 の本文として送りました。/);
+  const { prompt } = (await t.sent()).at(-1);
+  assert.ok(prompt.includes(`- 手順 1 の本文（選んだ時の文:「${SENTENCE}」）`));
+  assert.doesNotMatch(prompt, /変更できるのは、選んだ範囲の中だけ/);
+  await shot(t, 'wider-place');
+  await t.page.close();
+  assert.deepEqual(s.errors, []);
+});
+
+// 返事の並びを無作為に作り、範囲の外の変更が必要な印があるのに、知らせずに選んだ文が消える経路がないことを確かめる
+const PARTS = { 消: put(''), 直: put('電車とバスの金額を書く。'), 外: caution(SENTENCE), 不可: OUT, 誤: put('足す', 'r9'), 問: { op: 'ask', question: 'どちらにしますか', options: [{ label: '短く' }, { label: '長く' }] }, 完: DONE };
+const KINDS = ['消 外 完', '消 外 完', '消 完', '直 完', '直 外 完', '消 不可 完', '不可 完', '消', '外', '消 外', '完', '問', '消 誤 完', '誤 完', '読'].map((x) => x.split(' '));
+const signs = (kind) => kind.includes('外') || kind.includes('不可');
+const RUNS = 180;
+for (let part = 0; part < 3; part++) {
+  browserTest(`書き直しの返事: 無作為な並び ${part * RUNS / 3 + 1}〜${(part + 1) * RUNS / 3}。知らせずに選んだ文を消さない`, async (s) => {
+    let cards = 0;
+    for (let seed = part * RUNS / 3 + 1; seed <= (part + 1) * RUNS / 3; seed++) {
+      const pick = rng(seed * 101 + 9);
+      const kinds = Array.from({ length: 4 }, () => KINDS[pick(KINDS.length)]);
+      if (!kinds.slice(0, 2).some(signs)) kinds[pick(2)] = KINDS[0];
+      const all = kinds.concat(Array.from({ length: 20 }, () => kinds[3]));
+      const t = await start(s);
+      const was = (await t.state()).json;
+      await sentence(t);
+      await t.order('この文を、注意の欄に移して', ...all.map((k) => (k[0] === '読' ? '読めない返事' : row(...k.map((x) => PARTS[x])))));
+      const asked = await t.page.evaluate(async () => {
+        let n = 0;
+        for (let i = 0; i < 400 && !document.querySelector('.cp-status').hidden; i++) {
+          const no = [...document.querySelectorAll('.cc-approval button')].find((b) => b.textContent === '反映しない');
+          if (no) n += 1;
+          const b = no || [...document.querySelectorAll('.cc-card button, .cc-limit button')].find((x) => /おまかせで編集する|できた所までを反映する/.test(x.textContent));
+          if (b) b.click();
+          await new Promise((done) => setTimeout(done, 20));
+        }
+        return n;
+      });
+      cards += asked ? 1 : 0;
+      const name = `種 ${seed}（${kinds.map((k) => k.join('')).join(' → ')}）`;
+      assert.ok(await t.run(() => document.querySelector('.cp-status').hidden), `${name}: 終わらない`);
+      const used = kinds.slice(0, (await t.sent()).length);
+      const a = await t.step('a');
+      if (used.some(signs)) assert.notEqual(a.body, REST, `${name}: 知らせずに消えた`);
+      if (asked) assert.equal((await t.state()).json, was, name);
+      assert.notEqual(a.caution, SENTENCE, `${name}: 範囲の外が変わった`);
+      await t.page.close();
+    }
+    assert.ok(cards > 0, '確認のカードが出る並びも含む');
+    assert.deepEqual(s.errors, []);
+  });
+}

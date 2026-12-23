@@ -186,7 +186,7 @@
   // ---- 比べる内容 ------------------------------------------------------------------------
   // view の戻り値:
   //   zoom: 'range'（囲んだ範囲の周りを拡大）・'changed'（変えた所の周りを拡大）・''
-  //   rows: [{ id, label, now: Cell }]、plans: [{ no, title, notes, cells: { [行の id]: Cell } }]。案が変えない行は、cells にない
+  //   rows: [{ id, label, now: Cell }]、plans: [{ no, title, notes, warn（案の中に目立たせて書く注意。ない時は ''）, cells: { [行の id]: Cell } }]。案が変えない行は、cells にない
   //   Cell: { text } か { html } か { note } か { images: [{ draft, id, area }] }（area は、画像の幅・高さを 100 とした割合。null は全体）
   function numbersOf(lists) {
     const map = new Map();
@@ -328,7 +328,7 @@
         cells[r.id] = r.then;
         if (r.pic) boxes.set(r.id, (boxes.get(r.id) || []).concat(r.pic.drawn));
       }
-      return { no: plan.no, title: plan.title, notes: plan.notes, cells };
+      return { no: plan.no, title: plan.title, notes: plan.notes, warn: env.warn ? env.warn(plan) : '', cells };
     });
     let zoom = '';
     for (const [id, drawn] of boxes) {
@@ -356,8 +356,8 @@
   // ---- 1 件の指示の案の入れ物 ------------------------------------------------------------------
   const draftsOf = (place) => [place.base, ...place.plans.map((p) => p.draft)];
 
-  function create({ open, now = open, lists = null, apply = (draft, operations) => draft.apply(operations, {}), ranges = [], here = null, list = typeof here === 'function' ? null : here }) {
-    const env = { ranges, get here() { return typeof here === 'function' ? here() : here; }, get titles() { return lists ? lists().map((c) => c.title) : []; } }; // 待つ間に別の手順書を開くことがあるため、表示する時に調べる
+  function create({ open, now = open, lists = null, apply = (draft, operations) => draft.apply(operations, {}), ranges = [], warn = () => '', here = null, list = typeof here === 'function' ? null : here }) {
+    const env = { ranges, warn, get here() { return typeof here === 'function' ? here() : here; }, get titles() { return lists ? lists().map((c) => c.title) : []; } }; // 待つ間に別の手順書を開くことがあるため、表示する時に調べる
     let places = []; // { id, keys, base, plans: [{ no, title, operations, accepted, notes, lost, draft, drawn }], past, spots }
     let seq = 0;
     let closed = false;

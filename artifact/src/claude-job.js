@@ -1053,6 +1053,7 @@
         k += 1;
         const stepSet = new Set(parts[p]);
         const applied = []; // この区切りで適用した変更
+        const from = { rejected: res.rejected.length, deleted: res.deleted.length, created: res.created.length };
         let again = false;
         let extra = null; // 命令の結果（前の返事の通知文と、求められた画像。docs/design-ai-editing.md 14.4）
         if (o.commands) {
@@ -1101,6 +1102,14 @@
           }
           res.rounds += 1;
           const parsed = parseLines(answer && answer.text);
+          // この区切りの変更を、下書きから取り消した時。次の依頼文に「適用しました」と書かず、結果の理由にも残さない
+          const forget = () => {
+            res.changes.splice(res.changes.length - applied.length);
+            res.rejected.splice(from.rejected);
+            res.deleted.splice(from.deleted);
+            for (const id of res.created.splice(from.created)) created.delete(id);
+            applied.length = 0;
+          };
           const applyAll = async (operations) => {
             const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || []);
             if (!r) return null;
@@ -1119,7 +1128,7 @@
           let next = null;
           if (o.commands) {
             try {
-              next = await o.commands.handle(parsed, { round: k, rounds, first: k === 1 && !again, room, truncated: !!(answer && answer.truncated), apply: applyAll });
+              next = await o.commands.handle(parsed, { round: k, rounds, first: k === 1 && !again, room, truncated: !!(answer && answer.truncated), apply: applyAll, forget });
             } catch (e) { res.error = e; return res; }
             if (next.next === 'stop') { if (next.error) res.error = next.error; return res; }
             if (next.next === 'again') { again = true; extra = next; continue; }

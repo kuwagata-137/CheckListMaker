@@ -39,6 +39,7 @@
     :root:not([data-theme]) .cmp-html { --text: #1c2430; --border-strong: #c4cbd3; color-scheme: light; background: #fff; color: var(--text); border-radius: 7px; padding: 6px 9px; }
   }
   .cmp-none { color: var(--muted); }
+  .cmp-dialog .cmp-warn { margin-top: 6px; color: var(--danger); font-weight: 700; }
   .cmp-notes { margin: 0; padding-left: 1.3em; }
   .cmp-notes li, .cmp-dialog .cmp-msg { white-space: pre-line; }
   .cmp-pics { display: grid; gap: 6px; }
@@ -149,6 +150,7 @@
         const radio = el('input', { type: 'radio', name: `${id}-plan`, value: String(p.no), id: `${id}-p${p.no}`, 'aria-describedby': `${id}-c${p.no}`, onchange: () => { mark(); syncGo(); } });
         radio.checked = p.no === chosen;
         const cells = cellsOf((r) => p.cells[r.id], `案 ${p.no}`);
+        if (p.warn) cells[cells.length - 1].append(el('p', { class: 'cmp-warn', text: p.warn }));
         if (p.notes.length) cells[cells.length - 1].append(el('div', { class: 'cmp-none' }, 'この案のうち、反映できない変更:', el('ul', { class: 'cmp-notes' }, ...p.notes.map((x) => el('li', { text: window.CLMResultText.rejection(x) })))));
         const card = el('div', { class: 'cmp-card', 'data-no': String(p.no), id: `${id}-c${p.no}` }, el('div', { class: 'cmp-title' }, radio, el('label', { for: radio.id, text: `案 ${p.no}　${p.title}` })), ...cells);
         // 案のどこを押しても選べる。文字を選んでいる間は、選択を変えない

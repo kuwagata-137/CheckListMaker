@@ -9,11 +9,11 @@
 //   answerText({ answer })                  答えた後に残す文
 //   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
 //                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
-//                                           loss は、選んだ文が消えるだけの時の { items: [{ quote, now }], kind, places（断った、範囲の外の変更の場所の文を作る処理）, wider（対象を変えて依頼するボタンの名前。ない時は ''） }。この時は、done('wider') がある
+//                                           loss は、選んだ文が消えるだけの時の { items: [{ quote, now }], kind, places（断った、範囲の外の変更の場所の文を作る処理）, wider・stop（対象を変えて依頼するボタンの名前と、送れない理由を作る処理。kind が 'loss' の時は使わない） }。この時は、done('wider') がある
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
 //   offer({ title, text, label }, done)     窓を開くボタンのカード
-//   cannot(item, { busy, onRequest, wider })   対応できなかった要望 1 件
+//   cannot(item, { busy, onRequest, wider, stop })   対応できなかった要望 1 件。stop は、手順書がなくて送れない時の文
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -142,7 +142,7 @@
         .concat(deletes.map((d) => [where(d.listId, d.listTitle, d.stepId), live(el('span'), () => stepText(d, now))]))));
     }
     if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
-    const acts = loss ? [loss.wider ? button(loss.wider, () => done('wider'), { class: 'btn primary' }) : null, button('この変更だけを反映する', () => done('all'))].filter(Boolean) : [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
+    const acts = loss ? [loss.kind === 'loss' ? null : live(button('', () => done('wider'), { class: 'btn primary' }), () => (loss.stop() ? '' : loss.wider())), button('この変更だけを反映する', () => done('all'))].filter(Boolean) : [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
     if (removed && !loss) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
     acts.push(button('反映しない', () => done('discard')));
     const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
@@ -150,7 +150,7 @@
       ...lists, changed && units.length ? el('div', null, toggle) : null, more,
       removed && !canExclude && !loss ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
       removed && canExclude && !loss && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
-      el('div', { class: 'cp-acts' }, ...acts));
+      loss ? live(el('p', { class: 'cp-note' }), loss.stop) : null, el('div', { class: 'cp-acts' }, ...acts));
     box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
     return box;
   }
@@ -170,13 +170,14 @@
 
   // ---- 対応できなかった要望（6-7） --------------------------------------------------------
   // wider: 選んだ範囲の外の変更が必要な要望の時の { label, run }（対象を変えて、同じ指示を送る）。代わりの方法がある時は、［代わりの方法で依頼］が対象も変える
-  function cannot(item, { busy, onRequest, wider = null }) {
+  function cannot(item, { busy, onRequest, wider = null, stop = '' }) {
     const acts = item.asked ? el('span', { class: 'cp-note', text: '代わりの方法で依頼しました。' })
+      : stop && (item.alternative || wider) ? el('span', { class: 'cp-note', text: stop })
       : item.alternative ? button('代わりの方法で依頼', onRequest, { 'data-claude-send': true, disabled: busy })
         : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: busy }) : null;
     return card('cc-cannot', '対応できなかった要望', el('p', { class: 'cc-text', text: item.request }), el('p', { class: 'cp-note', text: `理由: ${item.reason}` }),
       item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null,
-      wider && item.alternative && !item.asked ? el('p', { class: 'cp-note', text: `選んだ範囲の外も変更するため、対象を「${wider.to}」に変えて送ります。` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
+      wider && item.alternative && !item.asked && !stop ? el('p', { class: 'cp-note', text: `選んだ範囲の外も変更するため、対象を「${wider.to}」に変えて送ります。` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
   }
 
   // ---- 窓を開くボタン（窓は自動では開かない。打っている文字が、窓に入らないようにするため） ----------------

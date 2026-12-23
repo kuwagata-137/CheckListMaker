@@ -43,6 +43,7 @@
     requestsUnread: '対応できなかった要望の記録を読み込めませんでした。もう一度押してください。',
     undone: 'Claude の変更の前に戻しました。',
     widerRest: '選んだ範囲の中の変更は済んでいます。範囲の外に必要な変更だけを行ってください。',
+    widerPlaces: '選んだ範囲（指示の「ここ」）は、選んだ後に内容が変わりました。今の場所は、次のとおりです。',
     widerQuotes: '範囲の中を変える前の文:',
     rangeOnly: (what) => `前回選んだ範囲（${what}）だけを直します。`,
     rangeMoved: '前回の指示で選んだ範囲が、その後に変わったため、続けて送れません。範囲をもう一度選んで、新しい指示として送ってください。',
@@ -257,7 +258,7 @@
   function addEntry(props) {
     const entry = Object.assign({ title: '', target: '', files: [], state: 'busy', notice: '', summary: '', elapsed: '', message: '', isError: false, request: null,
       undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null,
-      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', skipped: '', notes: [], question: null, card: null, cannot: [], cannotNote: '', outside: null, sent: null }, props);
+      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', skipped: '', notes: [], question: null, card: null, cannot: [], cannotNote: '', outside: null, sent: null, sentNote: '', names: new Map(lists().map((c) => [c.id, c.title])) }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
     entry.node = nodeOf(entry);
@@ -402,6 +403,7 @@
     undo: undoUnits,
     fix: (entry, findings) => sendFix(entry, findings),
     alternative: (entry, item) => sendAlternative(entry, item),
+    missing: (entry) => missing(entry),
     // 対象を変えて送るボタン { label, to, run }。範囲が理由でない時と、送れない時は null
     wider(entry, item) {
       if (!needsWider(entry, item)) return null;
@@ -577,7 +579,7 @@
           return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
         }),
         now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.outside.kind, items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
-        places: () => withSteps(() => window.CLMResultText.outsidePlaces(loss.outside.changes, placeIn(entry))), wider: loss.outside.kind === 'outside' ? widerLabel(entry) : '' } } : {}),
+        places: () => withSteps(() => window.CLMResultText.outsidePlaces(loss.outside.changes, placeIn(entry))), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
       (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
       const { renew } = card;
       card.renew = () => { see(); renew(); };
@@ -664,7 +666,7 @@
   const placeIn = (entry) => (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; };
   const notesOf = (entry, r) => withSteps(() => window.CLMResultText.notes(r, placeIn(entry)));
   // 範囲の外の変更を断った時に、結果の先頭に書く内容
-  const outsideOf = (entry, r) => withSteps(() => ({ text: window.CLMResultText.outsideText(r, widerName(entry)), places: window.CLMResultText.outsideChanges(r, placeIn(entry)) }));
+  const outsideOf = (entry, r) => withSteps(() => ({ text: window.CLMResultText.outsideText(r, missing(entry) ? '' : widerName(entry)), places: window.CLMResultText.outsideChanges(r, placeIn(entry)) }));
   // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時（forClaude）は、この文のまま使う
   function rejectedOf(entry, { rejected, reasons, request }, forClaude = false) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
@@ -853,7 +855,15 @@
   // ---- 選んだ範囲の外の変更が必要な指示を、対象を変えて送る（docs/design-ai-editing.md 6 章） ---------------------
   // item: 範囲の外の変更を断った結果（entry.outside）か、対応できなかった要望。Claude が印（outside）を付けていない時は、理由の文で見分ける
   const needsWider = (entry, item) => !!entry.scope && entry.scope.target === 'range' && (item.outside === true || /範囲/.test(item.reason || ''));
-  const widerIds = (from) => window.CLMRange.scope(from.ranges, lists()).checklistIds;
+  const widerIds = (from) => window.CLMRange.scope(from.ranges, lists()).checklistIds.filter((id) => act.lists([id]).length);
+  // 続けて送る手順書か手順がなくなって、送れない時の文。送れる時は ''
+  function missing({ scope, ranges, names }) {
+    if (!scope || !['range', 'current'].includes(scope.target)) return '';
+    const ids = (scope.checklistIds || []).filter(Boolean);
+    const [here, gone] = [true, false].map((yes) => ids.filter((id) => !!act.lists([id]).length === yes));
+    if (scope.target === 'range' ? ranges.some((r) => window.CLMRange.stepIn(lists(), r.stepId, r.checklistId)) : here.length || !ids.length) return '';
+    return here.length ? '選んだ手順がないため、送れません。' : `手順書${gone.map((id) => `「${names.get(id) || '無題'}」`).join('')}がないため、送れません。`;
+  }
   // 変えた後の対象の名前。範囲が 2 冊以上にある時は、すべての手順書にする
   function widerName(from) {
     const ids = from.scope && from.scope.target === 'range' ? widerIds(from) : [];
@@ -867,20 +877,37 @@
     const ranges = window.CLMRange.check(now, lists()).filter((x) => x.ok).map((x) => x.range);
     const ids = widerIds(from);
     const all = ids.length > 1;
+    // 選んだ文や画像が変わった範囲は、手順の番号と欄で渡す
+    const lost = from.ranges.filter((r) => !ranges.some((x) => x.id === r.id)).map((r) => ({ r, f: window.CLMRange.stepIn(lists(), r.stepId, r.checklistId) })).filter((x) => x.f).map(({ r, f }) => {
+      const image = r.kind === 'image';
+      const at = `${all ? `「${nameOfList(from, f.checklist.title)}」の` : ''}${f.checklist.type === 'todo' ? '項目' : '手順'} ${f.no}${image ? ((f.item.images || [])[r.index] ? ` の画像 ${r.index + 1}` : '') : ` の${window.CLMRange.FIELD_LABEL[r.field]}`}`;
+      return { image, at, imageId: image && (f.item.images || [])[r.index] ? `${r.stepId}#${r.index}` : null, line: `- ${at}${image ? '' : `（選んだ時の文:「${r.quote}」）`}` };
+    });
+    const places = [...new Set(lost.map((x) => x.at))].join('、');
+    const what = lost.every((x) => x.image) ? '囲んだ画像' : lost.some((x) => x.image) ? '選んだ文と画像' : '選んだ文';
     const seen = !all && window.CLMRange.stepIn(lists(), from.scope.seenStepId);
     const scope = { target: all ? 'all' : 'current', checklistId: all ? null : ids[0], checklistIds: all ? undefined : ids, selectedStepIds: [], shownStepId: seen && seen.checklist.id === ids[0] ? seen.item.id : null, label: TARGET_LABEL[all ? 'all' : 'current'] };
-    return { scope, ranges, target: `${titleOf(scope)}（「選んだ範囲」から変更）`, listIds: all ? lists().map((c) => c.id) : ids };
+    return { imageIds: lost.map((x) => x.imageId).filter(Boolean), lines: lost.length ? [`\n${TEXT.widerPlaces}`, ...lost.map((x) => x.line)].join('\n') : '', sentNote: lost.length ? `${what}が変わったため、${places}として送りました。` : '',
+      scope, ranges, target: `${titleOf(scope)}（「選んだ範囲」から変更）`, listIds: all ? lists().map((c) => c.id) : ids };
+  }
+  const withImages = (given, more) => Object.assign(given, { imageIds: [...new Set((given.imageIds || []).concat(more))] });
+  // ボタンを表示した後に手順書がなくなった時は、送らずに理由を書く
+  function refuseMissing(from) {
+    showMsg(missing(from), true);
+    redraw(from);
+    return undefined;
   }
   // 同じ指示を、対象を変えて送る。asked: 確認のカードで選んだ時（入力欄は、もう空にしてある）
   function sendWider(from, item, asked = false) {
     if (st.busy || item.asked) return undefined;
-    const { scope, ranges, target, listIds } = widen(from);
+    if (missing(from)) return refuseMissing(from);
+    const { scope, ranges, target, listIds, lines, sentNote, imageIds } = widen(from);
     const { text, files, req, done } = from.sent;
     const already = from.request && from.request.units.length;
     // 消した文を、ほかの欄や手順に書けるように、変える前の文も渡す
     const more = already ? [`\n${TEXT.widerRest}`, TEXT.widerQuotes, ...from.ranges.filter((r) => r.kind === 'text').map((r) => `「${r.quote}」`)].join('\n') : '';
-    const entry = addEntry({ title: from.title, target, step: from.step, files: files.map((a) => a.name), instruction: from.instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds });
-    entry.sent = { text, files, done, req: Object.assign({}, req, { scope, ranges, instruction: `${req.instruction}${more}` }, imagesFor(scope, req.instruction, ranges)) };
+    const entry = addEntry({ title: from.title, target, step: from.step, files: files.map((a) => a.name), instruction: from.instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds, sentNote });
+    entry.sent = { text, files, done, req: Object.assign({}, req, { scope, ranges, instruction: `${req.instruction}${lines}${more}` }, withImages(imagesFor(scope, req.instruction, ranges), imageIds)) };
     item.asked = true;
     redraw(from);
     const work = async () => {
@@ -911,14 +938,15 @@
   // 対応できなかった要望を、代わりの方法で依頼する（基準 6-7）。前の依頼と同じ対象で、新しい指示として送る。代わりの方法は Claude の書いた文のため、学習には使わない
   function sendAlternative(from, item) {
     if (st.busy || item.asked) return undefined;
+    if (missing(from)) return refuseMissing(from);
     const wide = needsWider(from, item) ? widen(from) : null;
     const ranges = wide ? wide.ranges : rangesAfter(from);
     if (!ranges) { showMsg(TEXT.rangeMoved, true); return undefined; }
     const scope = wide ? wide.scope : scopeAfter(from, ranges);
     const instruction = ['前の指示のうち、対応できなかった要望の代わりに、次の方法で手順書を編集してください。', `代わりの方法: ${item.alternative}`, `対応できなかった要望: ${item.request}`,
-      `前の指示（参考。済んでいる変更は繰り返さないでください）: ${from.instruction}`].join('\n');
-    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: wide ? wide.target : targetAfter(from, scope), step: from.step, instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds: wide ? wide.listIds : from.listIds });
-    const req = Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only), ranges }, imagesFor(scope, item.alternative, ranges));
+      `前の指示（参考。済んでいる変更は繰り返さないでください）: ${from.instruction}`].join('\n') + (wide ? wide.lines : '');
+    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: wide ? wide.target : targetAfter(from, scope), step: from.step, instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds: wide ? wide.listIds : from.listIds, sentNote: wide ? wide.sentNote : '' });
+    const req = Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only), ranges }, withImages(imagesFor(scope, item.alternative, ranges), wide ? wide.imageIds : []));
     entry.sent = { text: '', files: [], req, done: (r, to) => settle(to, r) };
     item.asked = true;
     redraw(from);

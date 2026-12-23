@@ -16836,9 +16836,24 @@
           for (const x of o ? [o.src, o.full, o.edit && o.edit.base, o.edit && o.edit.strokes] : []) if (isDraftRef(x)) refs.add(x);
         }
         for (const ref of making) refs.add(ref);
+        if (marked) for (const ref of draftRefsIn(marked.lists)) refs.add(ref);
         return refs;
       }
       openDrafts.add(refsInUse);
+      // 範囲の外の変更を断った時に、それより前の返事の変更も取り消すための控え。rebase の後は使えない
+      let marked = null;
+      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.slice(), origins: new Map(origins), trails: new Map(trails), allowed: allowed && allowed.slice() }; };
+      // 控えた時の内容に戻す
+      function back() {
+        if (!marked) return;
+        ctx.state = { checklists: marked.lists };
+        changes = marked.changes;
+        for (const [map, was] of [[origins, marked.origins], [trails, marked.trails]]) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
+        if (allowed) allowed.splice(0, allowed.length, ...marked.allowed);
+        marked = null;
+        shown = null;
+        sweepDraftImages();
+      }
 
       // 今の下書きの中で、縮小した画像の参照が ref の画像
       function imageOf(ref) {
@@ -16911,6 +16926,7 @@
       function rebase(from = null) {
         const target = from || store.state.checklists;
         if (JSON.stringify(target) === JSON.stringify(base)) return { dropped: [] };
+        marked = null;
         const { request } = preview();
         const next = clone(target);
         const r = Changes.carry(next, request, request.units.map((u) => u.id));
@@ -17022,7 +17038,7 @@
           queue = run.catch(() => {});
           return run;
         },
-        imageIdOf, preview, rebase, commit, stepIds: () => [...mine],
+        imageIdOf, preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;
           making.clear();
