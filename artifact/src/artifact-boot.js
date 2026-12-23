@@ -6,7 +6,7 @@
 //   window.storageAPI   … 手順書と画像を保存する（6 章）。アプリとしてインストールした画面では、デスクトップ版と同じ
 //                         パソコンのフォルダ（desktop.fs）に、それ以外では Artifact のデータベースに保存する
 //   window.docxAPI・xlsxAPI・csvAPI・fileAPI.saveHtml … 出力を downloads で保存する（7 章）
-//   window.__clmArtifactDownload(filename, data) … JSON・HTML の保存（index.html の exportStateToFile・downloadHtml）
+//   window.__clmArtifactDownload(filename, data) … JSON・HTML の保存（index.html の downloadText）
 //   window.__clmArtifactPrint(title) … インストールしたアプリの印刷（使えない時は false）
 //   window.printAPI.savePdf … ［PDFに保存］（7.1。パソコンのファイルを使う画面だけに置く。artifact-pdf.js）
 // 本体（index.html）はこれらを見て、デスクトップ版と同じ処理で動く。
@@ -638,8 +638,15 @@
         n.say(text(`切り替えられませんでした（${errText(e)}）。`));
         return;
       }
-      location.reload();
+      reloadWhenIdle();
     });
+  }
+  // 画面を読み込み直す。利用者がほかの欄で打っている時は、通知の［読み込み直す］を押した時に行う
+  async function reloadWhenIdle() {
+    if (await window.__clmApp.whenAsked('設定を変えました。画面を読み込み直すと、使えます。', '読み込み直す')) {
+      if (window.clmFlushBeforeUnload) await window.clmFlushBeforeUnload(); // 待つ間に打った字も保存する
+      location.reload();
+    }
   }
   // 2 つの場所が、同じフォルダを指しているか（会社の設定で、フォルダがつながっている時）。片方に置いた空のファイルが、もう片方に見えるかで調べる
   async function isSameFolder(fs, a, b) {
@@ -788,7 +795,7 @@
     }
     if (!notice) return;
     const { kind, desktop } = notice;
-    const reloadIfGranted = (st) => { if (st === 'granted') location.reload(); };
+    const reloadIfGranted = (st) => { if (st === 'granted') reloadWhenIdle(); };
     if (kind === 'lost') {
       noticeBar(`前に選んだデスクトップ版のデータが見つかりません。\n今開いているデータ: ${notice.dir}\n見つからないデータ: ${notice.lost}`, { warn: true, cls: 'artifact-place-notice' });
     } else if (kind === 'install') {
@@ -841,9 +848,13 @@
     extension_not_enabled: 'この画面では、この形式のファイルは保存できません。',
   };
   // 戻り値はデスクトップ版の preload と同じ形（{ saved } / { canceled } / { error }）
+  // claude.ai の保存の確認は、出来上がったファイルを渡さないと出せないため、保存先を先に選んでもらうことはできない。作っている間に
+  // 利用者が打ち始めた時（枠の外の会話欄を含む）は、確認を出さず、通知の［保存する］を押した時に出す（docs/spec-v1.3.0.md の「時間がたってから動く処理」）
   async function download(filename, data) {
     const dl = await use('downloads');
     if (!dl) return { error: DL_TEXT.unavailable };
+    const { whenAsked } = window.__clmApp || {};
+    if (whenAsked && !(await whenAsked(`「${filename}」ができました。`, '保存する'))) return { saved: false, canceled: true };
     try {
       await dl.save({ filename, data });
       return { saved: true };

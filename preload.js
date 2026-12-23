@@ -134,35 +134,42 @@ contextBridge.exposeInMainWorld('appLogAPI', {
   error: (entry) => ipcRenderer.invoke('log:write', entry),
 });
 
-// .docx 出力（Electron 版のみ）。レンダラーから静的HTMLを受け取り、メインプロセスで
-// .docx に変換・ネイティブ保存ダイアログで書き出す。素のブラウザでは window.docxAPI は undefined。
+// ファイルの出力（Electron 版のみ。save-target.js）。保存先は、押した時にすぐ選んでもらう（choose）。中身を作った後に、受け取った
+// ticket を付けて書く。素のブラウザ・単体 HTML・Claude 版では undefined
+contextBridge.exposeInMainWorld('saveAPI', {
+  // payload = { kind: 'docx' | 'xlsx' | 'csv' | 'html' | 'json' | 'pdf', title }。戻り値 = { ticket, name } / { canceled }
+  choose: (payload) => ipcRenderer.invoke('save:choose', payload),
+  // CSV（BOM 込み）・HTML・JSON の文字列を書く。戻り値 = { saved, name, ticket } / { error }
+  text: (payload) => ipcRenderer.invoke('save:text', payload),
+  // 保存したファイルを、既定のアプリで開く。戻り値 = { ok } / { error }
+  open: (ticket) => ipcRenderer.invoke('save:open', ticket),
+  // 中身を作れなかった時に、保存先を忘れる（ファイルには触れない）
+  drop: (ticket) => ipcRenderer.invoke('save:drop', ticket),
+});
+// .docx。レンダラーから静的HTMLを受け取り、メインプロセスで .docx に変換して書く。
 contextBridge.exposeInMainWorld('docxAPI', {
   available: true,
-  // payload = { title, html, meta }。戻り値 = { saved:boolean, canceled?:boolean } / { error:string }。
+  // payload = { ticket, html, meta }。戻り値 = { saved, name, ticket } / { error }
   save: (payload) => ipcRenderer.invoke('docx:save', payload),
 });
-
-// Excel(.xlsx) / CSV 出力（Electron 版のみ・3-A）。レンダラーが組んだ出力仕様を
-// メインプロセスに渡し、ワークブック構築（xlsx-export.js）とネイティブ保存
-// ダイアログでの書き出しを行う。素のブラウザ・単体HTMLでは undefined のため
-// ボタン自体が出ない（仕様: docs/spec-3-A-xlsx-csv.md）。
+// Excel(.xlsx) / CSV（3-A。仕様: docs/spec-3-A-xlsx-csv.md）。ワークブックはメインプロセス（xlsx-export.js）が作る。
+// 素のブラウザ・単体HTMLでは undefined のためボタン自体が出ない。
 contextBridge.exposeInMainWorld('xlsxAPI', {
   available: true,
-  // payload = { title, data }。戻り値 = { saved } / { canceled } / { error }。
+  // payload = { ticket, data }。戻り値 = { saved, name, ticket } / { error }
   save: (payload) => ipcRenderer.invoke('xlsx:save', payload),
 });
 contextBridge.exposeInMainWorld('csvAPI', {
   available: true,
-  // payload = { title, text（BOM込みCSV文字列） }。戻り値 = { saved } / { canceled } / { error }。
-  save: (payload) => ipcRenderer.invoke('csv:save', payload),
+  // payload = { ticket, text（BOM込みCSV文字列） }
+  save: (payload) => ipcRenderer.invoke('save:text', payload),
 });
 
-// HTML 保存（Electron 版のみ）。window.prompt() が Electron で使えないため、
-// ファイル名の入力ごとネイティブ保存ダイアログに任せる。
+// HTML 保存と、画像を選ぶ窓（Electron 版のみ）。
 contextBridge.exposeInMainWorld('fileAPI', {
   available: true,
-  // payload = { title, html }。戻り値 = { saved } / { canceled } / { error }。
-  saveHtml: (payload) => ipcRenderer.invoke('file:saveHtml', payload),
+  // payload = { ticket, html }。戻り値 = { saved, name, ticket } / { error }
+  saveHtml: ({ ticket, html }) => ipcRenderer.invoke('save:text', { ticket, text: html }),
   // 画像挿入ボタン用のネイティブ「開く」ダイアログ。既定フォルダは
   // ピクチャ\CheckListMaker（無ければ作成）。戻り値 = { dataUrl } / { canceled } / { error }。
   pickImage: () => ipcRenderer.invoke('image:pickFile'),
@@ -177,7 +184,7 @@ contextBridge.exposeInMainWorld('fileAPI', {
 // 現在のページを @media print の見た目で PDF 化して保存する。
 contextBridge.exposeInMainWorld('printAPI', {
   available: true,
-  // payload = { title, scale, pageRanges }。戻り値 = { saved } / { canceled } / { error }。
+  // payload = { ticket, scale, pageRanges }。戻り値 = { saved, name, ticket } / { error }
   savePdf: (payload) => ipcRenderer.invoke('print:pdf', payload),
 });
 

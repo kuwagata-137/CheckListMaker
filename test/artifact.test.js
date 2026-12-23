@@ -421,7 +421,11 @@ test('データの場所: 両方にデータがある時は通知だけを表示
   assert.equal(fs.existsSync(p.memo), false);
   adapter.conflict = false;
   s.w.__clmApp.store.commit((st) => { st.checklists[0].title = '切り替える前の変更'; });
+  const asked = [];
+  s.w.__clmApp.whenAsked = async (...x) => { asked.push(x[1]); return false; };
   click(b);
+  await waitFor(() => asked.length, { label: '読み込み直す前の確認' });
+  assert.deepEqual(asked, ['読み込み直す'], '打っている時は、通知のボタンを押すまで読み込み直さない');
   await waitFor(() => fs.existsSync(p.memo) && fs.readFileSync(p.memo, 'utf8').endsWith('}'), { label: '覚える' });
   await waitFor(() => !fs.readdirSync(path.join(path.dirname(p.memo), 'locks')).length, { label: '書き終わり' });
   await pause(30);

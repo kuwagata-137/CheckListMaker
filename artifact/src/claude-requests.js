@@ -10,7 +10,7 @@
 //     load()・list()        読む・最後に読んだ行（古い順）
 //     add(items, title)     記録する
 //     remove(id)・clear()   1 件・すべてを消す
-//     open()                一覧の窓を表示する
+//     open()                一覧の窓を、すぐに表示する。記録は、開いた窓の中で読み込む
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-records.js'));
   else root.CLMRequests = factory(root.CLMRecords);
@@ -19,6 +19,8 @@
   const RECORD = 'claude_requests';
   const LIMIT = { entries: 100, text: 300, title: 100 };
   const FAILED = '記録を消せませんでした。もう一度押してください。';
+  const LOADING = '記録を読み込んでいます…';
+  const UNREAD = '対応できなかった要望の記録を読み込めませんでした。';
   const text = (v, max) => (typeof v === 'string' ? v : '').trim().slice(0, max);
   let seq = 0;
 
@@ -72,6 +74,7 @@
     const back = document.activeElement;
     let asking = false; // ［すべて消す］を押し、確認している
     let busy = false;
+    let state = 'loading'; // loading・ready・failed
     const box = el('div', { class: 'cr-scroll', tabindex: '0', role: 'group', 'aria-label': '記録の一覧' });
     const msg = el('p', { class: 'cp-errors', role: 'alert', hidden: true });
     const acts = el('div', { class: 'modal-actions' });
@@ -93,7 +96,13 @@
         el('div', { class: 'cp-acts' }, button('この記録を消す', change(() => api.remove(r.id)))));
     }
     function draw() {
-      const rows = api.list().slice().reverse(); // 新しい順
+      const rows = state === 'ready' ? api.list().slice().reverse() : []; // 新しい順
+      if (state !== 'ready') {
+        box.replaceChildren(state === 'loading' ? el('p', { class: 'cp-note', role: 'status', text: LOADING })
+          : el('div', { class: 'ck-loading' }, el('p', { class: 'cp-errors', role: 'alert', text: UNREAD }), button('もう一度読み込む', load)));
+        acts.replaceChildren(closeBtn);
+        return;
+      }
       box.replaceChildren(rows.length ? el('ul', { class: 'cp-changes' }, ...rows.map(rowNode)) : el('p', { class: 'cp-note', text: '記録はありません。' }));
       if (asking) {
         acts.replaceChildren(el('p', { class: 'cr-confirm', text: `記録 ${rows.length} 件をすべて消します。元に戻せません。` }),
@@ -108,9 +117,19 @@
     }
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title' },
       el('h3', { id: 'cr-title', text: '対応できなかった要望' }), el('p', { text: `Claude が対応できなかった要望の記録です。新しい順に ${LIMIT.entries} 件まで残します。` }), box, msg, acts));
-    draw();
+    // 入力先は、押した時に［閉じる］へ移すだけにし、読み込んだ後には移さない
+    async function load() {
+      state = 'loading';
+      draw();
+      try { await api.load(); state = 'ready'; } catch (_) { state = 'failed'; }
+      if (!overlay.isConnected) return;
+      const mine = overlay.contains(document.activeElement);
+      draw();
+      if (mine) closeBtn.focus(); // 描き直しで、窓の中の入力先を失わないように
+    }
     document.body.appendChild(overlay);
     window.CLMPanelView.keepInside(overlay, { home: () => closeBtn, onKey: (e) => { if (e.key === 'Escape') close(); } });
+    load();
     closeBtn.focus();
   }
 

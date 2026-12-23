@@ -79,7 +79,7 @@
 
 - **main.js**: `guideWin`（frameless・transparent・alwaysOnTop(screen-saver)・
   skipTaskbar・`setContentProtection`）。IPC:
-  - `guide:open` / `guide:update`（本体→小窓へステップ描画データを中継）
+  - `guide:open` / `guide:update`（本体→小窓へステップ描画データを中継。v1.3.0 から、小窓は画像を待たずに開き、画像は `guide:update` で加える）
   - `guide:close`（`focusMain` オプションで本体を前面へ）
   - `guide:action`（小窓→本体: complete / skip / prev / image-prev / image-next）
   - `guide:resize`（折りたたみ/展開/一時拡大に合わせた小窓のサイズ変更）

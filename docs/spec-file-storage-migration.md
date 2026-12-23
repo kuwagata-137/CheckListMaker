@@ -112,7 +112,8 @@
     確定してから読み直す（ロールの reload・forceReload から差し替えた）。
   - ページ側（`index.html`）: `clmFlushBeforeUnload()` は、フォーカスがある欄からフォーカスを外して
     （change・focusout を発火させて）確定し、`store.flushPending()`（FileAdapter の書き込みの完了）を待つ。
-  - ブラウザ版・単体 HTML: `beforeunload` でフォーカスを外す（localStorage へは同期で保存するので、待たない）。
+  - ブラウザ版・単体 HTML: `beforeunload` と `pagehide` でフォーカスを外し、画面が隠れた時（`visibilitychange`）にも、打っている欄を保存する
+    （localStorage へは同期で保存するので、待たない。`pagehide`・`visibilitychange` は v1.3.0）。
 - 対象外: 画像編集画面で編集中の図形（画像編集画面は［保存］で保存する作りで、変えていない）。
 - 確認: `test/savebeforeclose.test.js`（jsdom と、BrowserWindow の代わりの窓）。実物の Electron 31 で、
   本物の preload.js・storage.js を使い、本文と手順名を編集したまま閉じた時と、再読み込みした時に、

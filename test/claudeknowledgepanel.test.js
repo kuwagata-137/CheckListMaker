@@ -160,7 +160,7 @@ test('手順書点検: ルールを送り、名寄せ辞書の誤表記を指摘
 test('管理画面: 名寄せ辞書は、誤りのある行があると保存しない。保存・キャンセル・Esc が仕様どおりに動く', async () => {
   const t = await start({ names: [PAIR] });
   const dialog = () => t.d.querySelector('.ck-dialog');
-  const open = async (label) => { click([...t.panel.querySelectorAll('.ck-bar button')].find((b) => b.textContent.startsWith(label))); await waitFor(dialog, { label: '管理画面' }); };
+  const open = async (label) => { click([...t.panel.querySelectorAll('.ck-bar button')].find((b) => b.textContent.startsWith(label))); assert.match(dialog().textContent, /一覧を読み込んでいます/, '押した時に、すぐ開く'); await waitFor(() => dialog().querySelector('tbody tr'), { label: '一覧の読み込み' }); };
   const esc = () => t.d.activeElement.dispatchEvent(new t.app.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await open('名寄せ辞書');
   assert.equal(t.A.overlayOpen(), true);

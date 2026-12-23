@@ -233,19 +233,12 @@ withApp('質問のカードの答えを打っている間に、手順書が変�
   await page.keyboard.type('def');
   assert.equal(await app.evaluate(() => document.activeElement.value), 'abcdef');
 });
-withApp('名寄せ辞書: 読み込みの間に別の欄で打ち始めたら、窓を開かず通知で知らせる。保存の間に続けて打った文字があれば、窓を閉じない', {}, async (s) => {
+withApp('名寄せ辞書: 保存の間に続けて打った文字があれば、窓を閉じない', {}, async (s) => {
   const { page, app } = s;
   await app.evaluate(() => { window.__clmClaudePanel.setOpen(true); for (const k of ['knowledgeGet', 'knowledgeSave']) { const real = window.storageAPI[k]; window.storageAPI[k] = async (...a) => { await new Promise((r) => setTimeout(r, 900)); return real(...a); }; } });
   const dictionary = () => app.evaluate(() => { [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent.startsWith('名寄せ辞書')).click(); });
-  const f = await place(s, 'メモ');
   await dictionary();
-  await page.keyboard.type('abc');
-  await wait(1500);
-  assert.equal(await app.evaluate(() => !!document.querySelector('.modal-overlay')), false);
-  await page.keyboard.type('def');
-  assert.equal(await f.value(), 'あいabcdefうえお');
-  await app.click('#toast-host .toast-action');
-  await until(() => app.evaluate(() => !!document.querySelector('.ck-dialog')), '辞書');
+  await until(() => app.evaluate(() => !!document.querySelector('.ck-dialog tbody tr')), '辞書');
   const box = (label) => app.click(`.ck-dialog [aria-label="${label}"]`);
   await box('誤表記');
   await page.keyboard.type('foo');
