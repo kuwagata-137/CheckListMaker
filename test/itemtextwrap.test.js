@@ -144,7 +144,7 @@ test('出力: Excel の行の高さは text・note・詳細の最大行数で決
     sheetName: 'S', cover: null,
     columns: [
       { header: 'No', width: 6 }, { header: '項目', width: 40 }, { header: 'チェック', width: 9 },
-      { header: '標準時間(分)', width: 13 }, { header: 'メモ', width: 25 }, { header: '詳細', width: 50 },
+      { header: '所要時間(分)', width: 13 }, { header: 'メモ', width: 25 }, { header: '詳細', width: 50 },
     ],
     rows: [
       { kind: 'header' },

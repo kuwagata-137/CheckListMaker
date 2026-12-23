@@ -336,7 +336,7 @@
   function checkTime(v) {
     const s = str(v).trim();
     if (s === '') return { value: '' };
-    if (!/^\d{1,3}$/.test(s) || Number(s) > LIMITS.time) return { error: `標準時間「${s}」は 0〜${LIMITS.time} の整数で指定してください` };
+    if (!/^\d{1,3}$/.test(s) || Number(s) > LIMITS.time) return { error: `所要時間「${s}」は 0〜${LIMITS.time} の整数で指定してください` };
     return { value: String(Number(s)) };
   }
   const COVER_PRESETS = ['centered', 'left-top', 'top-band', 'side-band', 'framed', 'hero', 'logo-top', 'split', 'minimal', 'doc-header'];
@@ -1090,7 +1090,7 @@
     '新しく作る手順書・フェーズ・手順に ref（任意の名前）を付けると、同じ返事の後の操作で ID の代わりに ref を書いて指せます。',
     '',
     '## 手順',
-    '- {"op":"updateStep","stepId":"手順の ID","text":"手順名","note":"メモ","time":"標準時間（分。整数の文字）","body":"説明文（HTML）","done":true/false}  変える項目だけを書く。done はチェックの状態',
+    '- {"op":"updateStep","stepId":"手順の ID","text":"手順名","note":"メモ","time":"所要時間（分。整数の文字）","body":"説明文（HTML）","done":true/false}  変える項目だけを書く。done はチェックの状態',
     '- {"op":"addStep","sectionId":"フェーズの ID","afterStepId":"この手順の後ろに追加（省略時はフェーズの先頭）","text":"...","note":"...","time":"...","body":"...","ref":"..."}',
     '- {"op":"deleteStep","stepId":"..."}',
     '- {"op":"moveStep","stepId":"...","sectionId":"移動先のフェーズの ID","afterStepId":"この手順の後ろへ（省略時は先頭）"}',

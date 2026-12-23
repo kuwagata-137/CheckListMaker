@@ -88,7 +88,7 @@ test('xlsxcsv — buildCsvText', async (t) => {
     const csv = T.buildCsvText(makeTemplate());
     assert.equal(csv[0], '﻿');
     const lines = csv.slice(1).split('\r\n');
-    assert.equal(lines[0], 'セクション,No,項目,チェック,標準時間(分),メモ,詳細');
+    assert.equal(lines[0], 'フェーズ,No,手順の内容,チェック,所要時間(分),メモ,本文');
     assert.equal(lines[lines.length - 1], '', '末尾は CRLF で終わる');
   });
   await t.test('データ行のみ（タイトル・メタ・合計行なし）・✓/空欄・通し番号', () => {
@@ -159,7 +159,7 @@ test('xlsxcsv — buildXlsxSheetData', async (t) => {
     const meta = d.rows[1].text;
     assert.match(meta, /テンプレート/);
     assert.match(meta, /進捗 1 \/ 3 完了（33%）/);
-    assert.match(meta, /標準時間合計 3分/);
+    assert.match(meta, /所要時間の合計 3分/);
     assert.match(meta, /出力日 /);
     assert.ok(!/文書番号/.test(meta), '表紙無効なら文書情報は載らない');
   });
@@ -199,7 +199,7 @@ test('xlsxcsv — buildXlsxSheetData', async (t) => {
     const item = d.rows.find((r) => r.kind === 'item');
     assert.equal(item.time, '');
     assert.match(d.rows[1].text, /^ToDo/);
-    assert.ok(!/標準時間合計/.test(d.rows[1].text), 'ToDo に時間合計は出ない');
+    assert.ok(!/所要時間の合計/.test(d.rows[1].text), 'ToDo に時間合計は出ない');
   });
   await t.test('シート名はタイトル由来', () => {
     const d = T.buildXlsxSheetData(makeTemplate());

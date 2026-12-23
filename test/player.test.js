@@ -94,13 +94,13 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
   c.sections[0].items[0].time = '1';
   store.commit((s) => M.addChecklist(s, c));
 
-  await t.test('開く → 1手順目が表示される（文・メモ・標準時間）', () => {
+  await t.test('開く → 1手順目が表示される（文・メモ・所要時間）', () => {
     const overlay = T.openPlayer(c.id);
     assert.ok(doc.querySelector('.player-overlay'), 'オーバーレイが開く');
     assert.match(overlay.querySelector('.pl-text').textContent, /保存/);
     assert.match(overlay.querySelector('.pl-note').textContent, /上書き確認/);
-    assert.match(overlay.textContent, /ステップ 1 \/ 2/);
-    assert.match(overlay.querySelector('.pl-times').textContent, /1:00/, '標準時間 1分 = 1:00');
+    assert.match(overlay.textContent, /手順 1 \/ 2/);
+    assert.match(overlay.querySelector('.pl-times').textContent, /1:00/, '所要時間 1分 = 1:00');
     overlay.remove(); // 後片付け（次のサブテストで開き直す）
   });
 
@@ -109,7 +109,7 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
     key(' ');
     const cur = M.findChecklist(store.state, c.id);
     assert.equal(cur.sections[0].items[0].done, true, '本体のチェックと同期（決定1）');
-    assert.match(overlay.textContent, /ステップ 2 \/ 2/, '次のステップへ進む');
+    assert.match(overlay.textContent, /手順 2 \/ 2/, '次のステップへ進む');
     assert.ok(store.canUndo(), '通常 commit なので Undo できる');
     key('Escape');
     assert.equal(doc.querySelector('.player-overlay'), null, 'Esc で閉じる');
@@ -136,14 +136,14 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
     cur.sections[0].items[0].done = true;
     cur.sections[0].items[1].done = false;
     const overlay = T.openPlayer(c.id);
-    assert.match(overlay.textContent, /ステップ 2 \/ 2/, '未チェックの最初から再開（決定3）');
+    assert.match(overlay.textContent, /手順 2 \/ 2/, '未チェックの最初から再開（決定3）');
     key('Enter'); // Enter でも完了できる → サマリ
     assert.match(overlay.textContent, /実行完了/);
     const stats = [...overlay.querySelectorAll('.pl-stat .v')].map((el) => el.textContent.trim());
     assert.equal(stats[0], '2 / 2', '事前チェック分も完了に数える');
     // もう一度実行 → ステップ表示に戻る
     overlay.querySelector('[data-pl="again"]').click();
-    assert.match(overlay.textContent, /ステップ 1 \/ 2/, '全部チェック済みなら先頭から');
+    assert.match(overlay.textContent, /手順 1 \/ 2/, '全部チェック済みなら先頭から');
     key('Escape');
   });
 
@@ -154,7 +154,7 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
     s2.items.push(M.createItem('対象セクションの項目'));
     store.commit((s) => M.addChecklist(s, c2));
     const overlay = T.openPlayer(c2.id, s2.id);
-    assert.match(overlay.textContent, /ステップ 1 \/ 1/, '対象セクションだけを実行');
+    assert.match(overlay.textContent, /項目 1 \/ 1/, '対象セクションだけを実行');
     assert.match(overlay.querySelector('.pl-text').textContent, /対象セクションの項目/);
     key('Escape');
     assert.equal(T.openPlayer(c2.id, c2.sections[0].id), undefined, '空セクションは開かない');

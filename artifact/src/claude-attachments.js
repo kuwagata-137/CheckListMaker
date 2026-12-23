@@ -22,7 +22,7 @@
         el('span', { class: 'cp-tag', text: KIND_LABEL[a.kind] || a.kind }),
         el('span', { class: 'cp-att-name', text: a.name }),
         el('span', { class: 'cp-att-state', text: reader().sizeText(a.size) }),
-        el('button', { class: 'cp-x', type: 'button', title: '外す', 'aria-label': `${a.name} を外す`, text: '×', onclick: () => { items.splice(i, 1); render(); } }))));
+        el('button', { class: 'cp-x', type: 'button', title: '外す', 'aria-label': `${a.name} を外す`, text: '外す', onclick: () => { items.splice(i, 1); render(); } }))));
     }
     async function add(files) {
       if (!files || !files.length || addBtn.disabled) return;

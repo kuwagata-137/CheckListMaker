@@ -33,7 +33,7 @@
       gap: 8px;
       font-size: 0.82rem;
     }
-    .head { display: flex; align-items: center; gap: 6px; color: #cbd5e1; font-size: 0.76rem; }
+    .head { display: flex; align-items: center; gap: 6px; margin: -5px 0; color: #cbd5e1; font-size: 0.76rem; }
     .head .title {
       max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
@@ -42,7 +42,7 @@
     .iconbtn {
       -webkit-app-region: no-drag;
       border: none; background: transparent; color: #9ca3af;
-      font: inherit; font-size: 0.9rem; cursor: pointer; padding: 0 3px; line-height: 1;
+      font: inherit; font-size: 0.72rem; cursor: pointer; padding: 6px 4px; line-height: 1; white-space: nowrap;
     }
     .iconbtn:hover { color: #f3f4f6; }
     .bar { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; flex: none; }
@@ -57,6 +57,11 @@
     .shot img { display: block; width: 100%; height: 118px; object-fit: contain; background: #fff; }
     .card.zoomed .shot { cursor: zoom-out; }
     .card.zoomed .shot img { height: 300px; }
+    /* 手順の内容とメモ。長い時は、この中だけをスクロールし、下のボタンは常に表示する（v1.3.0） */
+    .body { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .body > * { flex: none; }
+    .body.scroll { -webkit-app-region: no-drag; padding-right: 4px; }
+    .bar, .head, .times, .actions { flex: none; }
     /* 手順の文字・メモの改行は、その位置で行を変える（v1.0.11。たたんだ状態の .card.mini .text は1行のまま） */
     .text { font-weight: 700; font-size: 0.95rem; line-height: 1.45; color: #fff; overflow-wrap: anywhere; white-space: pre-line; }
     .text.empty { color: #9ca3af; font-weight: 400; }
@@ -78,20 +83,18 @@
     .gbtn:disabled { opacity: 0.4; cursor: default; }
     .gbtn.primary { flex: 1; background: #2f6feb; border-color: #2f6feb; color: #fff; font-weight: 700; }
     .gbtn.primary:hover { background: #2861d0; }
-    .foot { -webkit-app-region: no-drag; display: flex; gap: 12px; font-size: 0.72rem; color: #9ca3af; }
-    .foot span { cursor: pointer; }
-    .foot span:hover { color: #e5e7eb; }
 
     /* ---- 折りたたみ（1行バー） ---- */
     .card.mini { flex-direction: row; align-items: center; gap: 8px; padding: 8px 12px; }
     .card.mini .bar, .card.mini .shot, .card.mini .note, .card.mini .times,
-    .card.mini .foot, .card.mini .head .title, .card.mini .btn-prev, .card.mini .btn-skip { display: none; }
+    .card.mini .head .title, .card.mini .btn-prev, .card.mini .btn-skip { display: none; }
     .card.mini .head { display: contents; }
     .card.mini .counter { margin-left: 0; font-size: 0.72rem; }
-    .card.mini .text { flex: 1; min-width: 0; font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card.mini .body { flex: 1; min-width: 0; overflow: hidden; }
+    .card.mini .text { font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .card.mini .actions { display: contents; }
     .card.mini .btn-complete { flex: none; padding: 5px 10px; }
-    .card.mini .btn-complete .lbl { display: none; }
+    .card.mini .btn-complete .rest { display: none; }
   </style>
 </head>
 <body>
@@ -99,23 +102,24 @@
     <div class="head">
       🧭 <span class="title" id="title" title=""></span>
       <span class="counter" id="counter"></span>
-      <button class="iconbtn" id="toggle" title="折りたたみ / 展開">▾</button>
-      <button class="iconbtn" id="close" title="小窓を閉じる（全画面の実行モードに戻る）">✕</button>
+      <button class="iconbtn" id="toggle" title="小窓を1行にたたむ・元の大きさに戻す">▾ たたむ</button>
+      <button class="iconbtn" id="close" title="小窓を閉じて、全画面の表示に戻る">✕ 閉じる</button>
     </div>
     <div class="bar"><i id="bar"></i></div>
-    <div class="shot" id="shot" hidden title="クリックで拡大 / 縮小"><img id="img" alt="ステップ画像" /></div>
-    <div class="text" id="text"></div>
-    <div class="note" id="note" hidden></div>
+    <div class="shot" id="shot" hidden title="クリックで拡大 / 縮小"><img id="img" alt="手順の画像" /></div>
+    <div class="body" id="body">
+      <div class="text" id="text"></div>
+      <div class="note" id="note" hidden></div>
+    </div>
     <div class="times">
       <span>実測 <b id="elapsed">0:00</b></span>
-      <span id="stdwrap" hidden>標準 <b id="std"></b></span>
+      <span id="stdwrap" hidden>所要時間 <b id="std"></b></span>
     </div>
     <div class="actions">
-      <button class="gbtn btn-prev" id="prev" title="戻る">←</button>
-      <button class="gbtn primary btn-complete" id="complete">✓<span class="lbl"> 完了して次へ</span></button>
-      <button class="gbtn btn-skip" id="skip" title="スキップ（チェックなしで次へ）">→</button>
+      <button class="gbtn btn-prev" id="prev" title="前の手順に戻る">← 戻る</button>
+      <button class="gbtn primary btn-complete" id="complete">✓ 完了<span class="rest">して次へ</span></button>
+      <button class="gbtn btn-skip" id="skip" title="チェックを付けずに次へ">スキップ →</button>
     </div>
-    <div class="foot"><span id="fold">▾ 折りたたみ</span></div>
   </div>
 
   <script>
@@ -139,14 +143,15 @@
       }
       function render() {
         if (!cur) return;
+        const word = cur.word === '項目' ? '項目' : '手順'; // ToDo 型は「項目」
         $('title').textContent = cur.title || '';
         $('title').title = cur.title || '';
-        $('counter').innerHTML = 'ステップ <b>' + cur.index + '</b> / ' + cur.total;
+        $('counter').innerHTML = word + ' <b>' + cur.index + '</b> / ' + cur.total;
         $('bar').style.width = Math.round(((cur.index - 1) / (cur.total || 1)) * 100) + '%';
         const hasImg = !!cur.image;
         $('shot').hidden = !hasImg;
         if (hasImg) $('img').src = cur.image;
-        $('text').textContent = cur.text || '（無題の手順）';
+        $('text').textContent = cur.text || '（無題の' + word + '）';
         $('text').classList.toggle('empty', !cur.text);
         $('note').hidden = !cur.note;
         $('note').textContent = cur.note ? '💬 ' + cur.note : '';
@@ -154,7 +159,15 @@
         $('std').textContent = cur.stdMin ? fmt(cur.stdMin * 60) : '';
         $('elapsed').textContent = fmt(seconds);
         $('prev').disabled = cur.index <= 1;
+        $('body').scrollTop = 0;
+        fitBody();
       }
+      // 文章が入りきらない時だけ、その部分をスクロールできるようにする（それ以外は、つかんで窓を動かせる）
+      function fitBody() {
+        const b = $('body');
+        b.classList.toggle('scroll', !mini && b.scrollHeight > b.clientHeight + 1);
+      }
+      window.addEventListener('resize', fitBody);
       setInterval(() => {
         if (!cur) return;
         seconds += 1;
@@ -165,7 +178,7 @@
       // ウィンドウの大きさもメイン側で変える（guide:resize）。
       function applySize() {
         if (!api) return;
-        if (mini) api.resize({ width: 320, height: 56 });
+        if (mini) api.resize({ width: 500, height: 56 }); // 手順の内容が 10 文字以上読める幅
         else if (zoomed) api.resize({ width: 420, height: 620 });
         else api.resize({ width: 320, height: 430 });
       }
@@ -174,11 +187,10 @@
         if (mini) zoomed = false;
         elCard.classList.toggle('mini', mini);
         elCard.classList.toggle('zoomed', zoomed);
-        $('toggle').textContent = mini ? '▴' : '▾';
+        $('toggle').textContent = mini ? '▴ 広げる' : '▾ たたむ';
         applySize();
       }
       $('toggle').addEventListener('click', () => setMini(!mini));
-      $('fold').addEventListener('click', () => setMini(true));
       $('shot').addEventListener('click', () => {
         zoomed = !zoomed;
         elCard.classList.toggle('zoomed', zoomed);

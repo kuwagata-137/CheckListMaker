@@ -53,7 +53,7 @@ state
 
 ### `type` の違いは見た目だけではない
 
-`"todo"` にすると、**`time`（標準時間）・`note`（メモ）・`body`（詳細）が
+`"todo"` にすると、**`time`（所要時間）・`note`（メモ）・`body`（詳細）が
 Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxView` /
 `buildXlsxSheetData` にある `isTemplate` 判定）。表紙も出ない。
 手順書を作る目的なら `"template"` 以外にしてはいけない。
@@ -92,7 +92,7 @@ Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxV
 | `text` | string | **必須** | 手順の見出し。プレーンテキスト（HTML 不可・エスケープされる）。改行 `\n` を含めると、編集画面・印刷・Word・Excel でその位置で行が変わる |
 | `done` | boolean | 推奨 | チェック状態。新規作成なら `false` |
 | `note` | string | 任意 | 補足メモ。**プレーンテキスト**。Word では「（メモ）〜」の段落になる。改行 `\n` はその位置で行が変わる |
-| `time` | string | 任意 | 標準時間（分）を**文字列**で。例 `"5"`。`parseInt` で合計される |
+| `time` | string | 任意 | 所要時間（分）を**文字列**で。例 `"5"`。`parseInt` で合計される |
 | `images` | array | 任意 | 画像。後述 |
 | `body` | string | 任意 | 詳細本文。**サニタイズ済み HTML**。表や箇条書きが書ける |
 | `imageEdits` | array | 非推奨 | `images` と同じ長さの並行配列（注釈編集の元データ） |

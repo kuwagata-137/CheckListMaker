@@ -42,6 +42,7 @@ let mcpHandle = null;
 let mainWin = null;
 let gadgetWin = null;
 let guideWin = null; // ガイド小窓（3-R6）
+let guidePlaced = null; // 小窓の大きさを変えた後の位置と、その基準にした右上の位置
 
 // ── プラットフォーム ─────────────────────────────────────────
 // Linux/X11 では setContentProtection が効かないことがあるため、
@@ -709,6 +710,7 @@ function createGuideWindow(payload) {
   }
   const display = screen.getPrimaryDisplay();
   const { width } = display.workAreaSize;
+  guidePlaced = null;
   guideWin = new BrowserWindow({
     width: 320,
     height: 430,
@@ -773,7 +775,19 @@ ipcMain.on('guide:resize', (_e, size) => {
   if (!guideWin || guideWin.isDestroyed() || !size) return;
   const w = Math.max(220, Math.min(560, Math.round(size.width) || 320));
   const h = Math.max(48, Math.min(720, Math.round(size.height) || 430));
-  try { guideWin.setSize(w, h); } catch (_) { /* noop */ }
+  // 右上の位置を変えずに大きさを変える（ボタンの位置が動かない）。画面からはみ出す時は作業領域に収め、
+  // 次に大きさを変える時は、ユーザーが窓を動かしていなければ、収める前の位置を基準にする
+  try {
+    const b = guideWin.getBounds();
+    const moved = !guidePlaced || guidePlaced.x !== b.x || guidePlaced.y !== b.y || guidePlaced.width !== b.width;
+    const anchor = moved ? { right: b.x + b.width, top: b.y } : guidePlaced.anchor;
+    const area = screen.getDisplayMatching(b).workArea;
+    const fit = (v, from, room) => Math.max(from, Math.min(v, from + room));
+    guideWin.setBounds({
+      x: fit(anchor.right - w, area.x, area.width - w), y: fit(anchor.top, area.y, area.height - h), width: w, height: h,
+    });
+    guidePlaced = { ...guideWin.getBounds(), anchor };
+  } catch (_) { /* noop */ }
 });
 
 // 本体へ録画状態を送る。active = ガジェットが開いている（録画準備・録画中・録画停止中）。
@@ -1391,7 +1405,7 @@ function finalizeTyping({ enter = false, tick } = {}) {
   persistChain = persistChain
     .then(() => persistInput(t.uiaPromise, enter, framePromise))
     .catch((err) => {
-      console.error('入力ステップの保存に失敗しました:', err);
+      console.error('入力の手順の保存に失敗しました:', err);
     });
 }
 
@@ -1406,7 +1420,7 @@ function recordKeyStep(combo, tick) {
   persistChain = persistChain
     .then(() => persistKeyStep(combo, uiaPromise, framePromise))
     .catch((err) => {
-      console.error('キー操作ステップの保存に失敗しました:', err);
+      console.error('キー操作の手順の保存に失敗しました:', err);
     });
 }
 

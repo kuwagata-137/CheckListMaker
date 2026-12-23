@@ -95,7 +95,7 @@ const TOOLS = [
   },
   {
     name: 'get_checklist',
-    description: '手順書 1 冊の中身を返します。表紙・改訂履歴・フェーズ・手順（手順名 text・メモ note・標準時間 time・説明文 body〔HTML〕）と、画像の ID の一覧です。'
+    description: '手順書 1 冊の中身を返します。表紙・改訂履歴・フェーズ・手順（手順名 text・メモ note・所要時間 time・説明文 body〔HTML〕）と、画像の ID の一覧です。'
       + '大きい手順書は手順の区切りで分けて返します。その時は返事に part・parts・note と目次 toc（フェーズと手順の ID と名前）が入るので、part: 2 から parts まで続けて取得してください。',
     inputSchema: { type: 'object', properties: { checklistId: { type: 'string' }, part: { type: 'integer', minimum: 1, description: '分けて返す時の部分の番号（1 から。省略時は 1）' } }, required: ['checklistId'], additionalProperties: false },
     annotations: { readOnlyHint: true },

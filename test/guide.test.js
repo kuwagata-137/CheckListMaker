@@ -106,7 +106,7 @@ test('guide — プレイヤーの小窓モード（guideAPI スタブ）', asyn
     await waitFor(() => calls.open.length === 1, { label: 'guide open' });
     stub.closedCb();
     assert.equal(overlay.style.display, '', 'オーバーレイが再表示される');
-    assert.match(overlay.textContent, /ステップ 1 \/ 2/, '同じ位置から全画面で継続');
+    assert.match(overlay.textContent, /手順 1 \/ 2/, '同じ位置から全画面で継続');
     overlay.querySelector('[data-pl="exit"]').click();
   });
 

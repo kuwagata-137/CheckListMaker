@@ -1,6 +1,6 @@
 ---
 name: checklist-maker
-description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（表紙・標準時間・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
+description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（表紙・所要時間・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
 ---
 
 # checklist-maker — CheckListMaker 用の手順書データを作る
@@ -74,7 +74,7 @@ CLI もライブラリ API も無いので、ツールが無ければ JSON が�
         "text": "設定画面を開く",     // 1手順1動作・動詞で終える
         "done": false,
         "note": "補足・注意（プレーンテキスト）",
-        "time": "5",                 // 標準時間（分）を文字列で
+        "time": "5",                 // 所要時間（分）を文字列で
         "images": [],                // AI は必ず空にする
         "body": "<p>詳細。表も書ける</p>"   // 限定 HTML
       }]
