@@ -877,6 +877,43 @@ test('無作為: 入れ子・並べ替え・記入欄を組み合わせても、
   assert.ok(Object.values(seen).every((v) => v > 40), JSON.stringify(seen));
 });
 
+test('無作為: 行を並べ替えて行を足しても、端の段落の字下げと空の行が、知らせなく消えない', async (t) => {
+  const { tools } = await boot(t);
+  const fixed = await cutOne(tools, '<p>　甲の文</p><ul><li>乙の文</li></ul><p>丙の文</p>', '甲の文\n乙の文\n丙の文', { text: '乙の文\n甲の文\n新しい行\n丙の文' });
+  assert.equal(fixed, '<p>　乙の文</p><ul><li>甲の文</li><li>新しい行</li></ul><p>丙の文</p>', '字下げは、段落の位置に残る');
+  const count = (html, re) => (html.match(re) || []).length;
+  const seen = { front: 0, back: 0, both: 0, cut: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 1500); seed++) {
+    const n = rng(seed * 47);
+    const [front, back] = [['', '　', '\u00a0\u00a0', '<br>', '<br>　'][n(5)], ['', '　', '\u00a0', '<br><br>', '　<br><br>'][n(5)]];
+    const m = 2 + n(4);
+    const rows = Array.from({ length: m }, (_, i) => `${'甲乙丙丁戊'[i]}の行${i}${n(2) ? '<b>太字</b>' : ''}`);
+    let html = '';
+    rows.forEach((v, i) => {
+      const own = `${i ? '' : front}${v}${i === m - 1 ? back : ''}`;
+      html += n(3) ? `<p${n(3) ? '' : ' style="text-align: center;"'}>${own}</p>` : `<ul><li>${own}</li></ul>`;
+    });
+    html = tools.canon(html);
+    const text = tools.text(html);
+    const plain = rows.map((v) => v.replace(/<[^>]*>/g, ''));
+    const [start, end] = [text.indexOf(plain[0]), text.indexOf(plain[m - 1]) + plain[m - 1].length];
+    const lines = plain.slice();
+    for (let i = m - 1; i > 0; i--) { const j = n(i + 1); [lines[i], lines[j]] = [lines[j], lines[i]]; }
+    const cut = n(4) === 0 && m > 2 ? lines.splice(n(m), 1)[0] : '';
+    if (!cut) for (let i = 1 + n(2); i > 0; i--) lines.splice(n(lines.length + 1), 0, `新しい${i}`);
+    const r = tools.replace(html, start, end, { text: lines.join('\n') });
+    const label = `種 ${seed}: ${html} → ${JSON.stringify(lines)} = ${r.html || r.error}`;
+    assert.ok(r.html, label);
+    assert.ok(tools.sameOutside(html, start, end, r.html) || (r.loose && tools.sameOutside(html, start, end, r.html, r.loose)), label);
+    assert.deepEqual(tools.text(r.html).split('\n').map((v) => v.trim()).filter(Boolean), lines, label);
+    const kept = [front && cut !== plain[0] ? front : '', back && cut !== plain[m - 1] ? back : '']; // 削った行の字下げは、段落と一緒に消えてよい
+    assert.ok(count(r.html, /[　\u00a0]|&nbsp;/g) >= count(kept.join(''), /[　\u00a0]/g), `字下げ ${label}`);
+    if (!cut) assert.ok(count(r.html, /<br>/g) >= count(html, /<br>/g), `空の行 ${label}`);
+    if (cut) seen.cut += 1; else if (front && back) seen.both += 1; else if (front) seen.front += 1; else if (back) seen.back += 1;
+  }
+  assert.ok(Object.values(seen).every((v) => v > 50), JSON.stringify(seen));
+});
+
 test('無作為: html の返事の書式は、書いたとおりになり、範囲の外の書式は変わらない', async (t) => {
   const { win, tools } = await boot(t);
   const boxes = [['<p>', '</p>'], ['<p style="text-align: center;">', '</p>'], ['<ul><li>', '</li></ul>'], ['<table class="rb-table"><thead><tr><th>見出し</th></tr></thead><tbody><tr><td>', '</td></tr></tbody></table>']];

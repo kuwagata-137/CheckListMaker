@@ -4054,7 +4054,9 @@
     function keptLine(old, rows, i) {
       const now = lineKey(textOfParts(old[i].parts));
       const at = rows.findIndex((v) => lineKey(v) === now);
-      return at >= 0 ? at : rows.findIndex((v) => alikeLines(now, lineKey(v)));
+      if (at >= 0) return at;
+      const others = new Set(old.map((x) => lineKey(textOfParts(x.parts))));
+      return rows.findIndex((v) => alikeLines(now, lineKey(v)) && !others.has(lineKey(v))); // ほかの元の行と同じ文は、その行が移った物
     }
     // 文で書いた新しい行（lines）の、書式の元にする行を決める。place: [元の行ごとの新しい行の番号]。行は、どの位置に移っても、文が同じ元の行の書式を使う。
     // 戻り値は、新しい行ごとの { from: 元の行の番号（ない時は -1）, put: 入れる内容 }。put が null の時は、その場所で文だけを直す
@@ -4152,12 +4154,31 @@
       }
       return { to, add };
     }
-    // 範囲のすぐ外にある、端の行と同じ行の空白 [前, 後ろ]。記入欄を含む時だけ返し、ない時は null
-    function fieldsBeside(root, text, old, start, end) {
+    // 端の行（pin の、先頭・末尾）は、新しい行の先頭・末尾と組にし、間の行を matchLines で組にする
+    function matchBetween(old, lines, [first, last], { head, tail }) {
+      const [a, b] = [first ? 1 : 0, last ? 1 : 0];
+      const [m, n] = [old.length, lines.length];
+      const { to, add } = matchLines(old.slice(a, m - b), lines.slice(a, n - b), { head: head && !first, tail: tail && !last });
+      return { to: [...(first ? [0] : []), ...to.map((j) => (j < 0 ? -1 : j + a)), ...(last ? [n - 1] : [])], add: add.map(({ i, at }) => ({ i: i + a, at: at + a })) };
+    }
+    // 端の段落 box に、範囲の外の、画面に出る空白か空の行があるか。行と一緒に移す記入欄（before・after）は数えない
+    function hasBlankBeside(root, box, old, k, start, end) {
+      const edge = k ? old[old.length - 1] : old[0];
+      const carried = (k ? edge.after : edge.before) || [];
+      const mine = k ? edge.full[edge.full.length - 1].node : edge.full[0].node;
+      if ([...box.querySelectorAll('br')].some((br) => mine.compareDocumentPosition(br) & (k ? 4 : 2))) return true;
+      return rangeMap(root).nodes.some((x) => {
+        if (!box.contains(x.node) || carried.some((y) => y.node === x.node)) return false;
+        const v = k ? x.node.data.slice(Math.max(0, end - x.start)) : x.node.data.slice(0, Math.max(0, start - x.start));
+        return !!v && (/[^ \t\r\n]/.test(v) || blockAround(x.node, root) !== x.node.parentNode);
+      });
+    }
+    // 範囲のすぐ外にある、端の行と同じ行の空白 [前, 後ろ]。記入欄（indent の時は字下げも）を含む時だけ返し、ない時は null
+    function fieldsBeside(root, text, old, start, end, indent = false) {
       const { nodes } = rangeMap(root);
       return [[text.lastIndexOf('\n', start - 1) + 1, start], [end, `${text}\n`.indexOf('\n', end)]].map(([p, q]) => {
         const parts = nodes.map((x) => ({ node: x.node, a: Math.max(0, p - x.start), b: Math.min(x.node.data.length, q - x.start) })).filter((x) => x.a < x.b);
-        return parts.length && !textOfParts(parts).trim() && hasFillIn(copyParts(root, parts)) ? parts : null;
+        return parts.length && !textOfParts(parts).trim() && (hasFillIn(copyParts(root, parts)) || (indent && /[^ \t\r\n]/.test(textOfParts(parts)))) ? parts : null;
       });
     }
     // 元の行 i の文が、端の位置（edge）から離れるか
@@ -4183,7 +4204,19 @@
         const kept = (p, q) => nodes.some((x) => { const v = x.node.data.slice(Math.max(0, p - x.start), Math.max(0, q - x.start)); return v && (/[^ \t\r\n]/.test(v) || blockAround(x.node, root) !== x.node.parentNode); });
         const front = !old[0].before && kept(text.lastIndexOf('\n', start - 1) + 1, start);
         const back = !old[m - 1].after && kept(end, `${text}\n`.indexOf('\n', end));
-        const map = matchLines(old, lines, { head: front, tail: back });
+        let map = matchLines(old, lines, { head: front, tail: back });
+        // 端の行の文が残るのに、元の段落がなくなる時は、その段落の字下げと空の行も消える。端の段落を残して、ほかの行だけを組にする
+        const pin = [false, false];
+        const rows = lines.map((v) => (typeof v === 'string' ? v : v.textContent));
+        for (let again = true; again;) {
+          again = false;
+          for (const k of [0, 1]) {
+            const i = k ? m - 1 : 0;
+            if (pin[k] || map.to[i] >= 0 || !ends[k] || (pin[1 - k] && n < 2) || !hasBlankBeside(root, ends[k], old, k, start, end) || keptLine(old, rows, i) < 0) continue;
+            pin[k] = again = true;
+          }
+          if (again) map = matchBetween(old, lines, pin, { head: front, tail: back });
+        }
         // 入れ子の箇条書きの親の文だけを削除すると、空の項目が残るため、順に入れる
         const hollow = old.some((x, i) => { const li = map.to[i] < 0 && firstOf(x).parentElement.closest('li'); return li && root.contains(li) && old.some((y, k) => map.to[k] >= 0 && li.contains(firstOf(y)) && blockOf(firstOf(y)) !== blockOf(firstOf(x))); });
         return hollow ? matchLines(old, lines, { head: front, tail: back, keepOrder: true }) : map;
@@ -4216,11 +4249,21 @@
           return at >= 0 ? at !== edge : others(i).has(lineKey(plain[edge]));
         })) return { error: FILL_IN.move };
       } else if (strings) {
-        const moved = fields.map((parts, k) => parts && movesAway(mover.moves, map.to, k ? m - 1 : 0, k ? n - 1 : 0));
-        if (moved.some((x, k) => x && !ends[k])) return { error: FILL_IN.move };
-        if (moved.some(Boolean)) {
+        // 一方の端を移すと、行の組が変わり、もう一方の端も移ることがあるため、変わらなくなるまで調べる
+        for (;;) {
+          const moved = fields.map((parts, k) => parts && !(k ? old[m - 1].after : old[0].before) && movesAway(mover.moves, map.to, k ? m - 1 : 0, k ? n - 1 : 0));
+          if (moved.some((x, k) => x && !ends[k])) return { error: FILL_IN.move };
+          if (!moved.some(Boolean)) break;
           if (moved[0]) old[0].before = fields[0];
           if (moved[1]) old[m - 1].after = fields[1];
+          map = match();
+          mover = lineMover(root, old, lines, map.to);
+        }
+        // それでも、文が残る端の行の段落がなくなる時（入れ子の項目を、親から順に入れた時）は、字下げも行と一緒に移す
+        const carry = fieldsBeside(root, text, old, start, end, true).map((parts, k) => { const i = k ? m - 1 : 0; return parts && ends[k] && map.to[i] < 0 && !old[i][k ? 'after' : 'before'] && mover.moves.some((x) => x.from === i) ? parts : null; });
+        if (carry.some(Boolean)) {
+          if (carry[0]) old[0].before = carry[0];
+          if (carry[1]) old[m - 1].after = carry[1];
           map = match();
           mover = lineMover(root, old, lines, map.to);
         }
