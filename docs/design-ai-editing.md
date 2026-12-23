@@ -327,6 +327,26 @@ claude.ai の CSP で動かない場合
 - 枠の色と太さは、アプリが手本の図形の最も多い値を求め、Claude が色・太さを書かなかった図形に入れる。
 - 写していないかの検査: Claude が書いた文に、手本にあり、編集する手順書・指示・添付資料にない 30 字以上の文字列があれば、1 回直させる。残っていれば、その操作を受け付けない。
 
+### 10.1 手本の部品（`claude-examples.js`。PR 9 の A で決めた形）
+
+- 特徴: 文末は「〜してください」「〜ます・〜です」「〜こと」「〜する・〜である」「体言止め」「その他」に分け、手順の内容・本文・注意・メモごとに割合を出す。1 文と 1 手順の字数は中央の値を使う。
+- 文体の見本: 手順書を等しく 8 つに分け、それぞれから、使っている項目が最も多い手順を 1 つ選ぶ。数字、括弧（「」『』［］【】""）の中の語、URL、メールアドレス、フォルダのパスは「〇」に置き換えて渡す。手本だけにある名称と数値を、Claude が知らなければ写せないため。括弧のない名称は伏せられないので、「写さない」という文と写しの検査で防ぐ。
+- 依頼文の節: 手本の題・特徴・見本は、区切り記号で囲んだ 1 行の JSON にだけ入れる。指示が「手本にそろえる」ことを求めている時は対象のすべての手順を、ほかの指示の時は書く文と直す文だけをそろえさせる。利用者の指示とルールは、手本より優先する。
+- 枠の色と太さ: 図形の種類ごとに最も多い値を求める。手本に同じ種類がない時は、矢印・直線・四角・丸・×印・多角形を合わせた最も多い値を使う。番号と吹き出しは、手本に同じ種類がある時だけ色をそろえる。テキストは枠がない形が普通のため、変えない。
+- 写しの検査: 空白・改行・全角と半角・大文字と小文字の違いを除いて比べる。許す文は、その操作が変える手順書の文だけで、ほかの手順書にあるだけの文は写しとして扱う。断る操作が作る物（`ref`）を使う操作も、一緒に直させる。直させる文に入れる手本の文も、区切り記号で囲む。1 回直させるのは、依頼を分けて送る時は、部分ごとに 1 回とする。
+- 選択欄: 編集中の手順書と、手順がない手順書は、選べない形で表示する。選んだ手本そのものを開いている間は、選択を残したまま使わず、そのことを表示する。選んだ手本は、アプリを開き直すと「使わない」に戻る（登録は残る）。
+- 「手本の手順書」の窓: 追加する手順書は、名前と分類で検索できる一覧から選ぶ。同じ語の全角・半角と大文字・小文字は区別しない。空白で区切った語は、すべて含む物を表示する。消した手順書も 20 冊に数える。［元に戻す］で手順書が戻ると、手本としても元に戻る。
+
+つなぐ時の差し込み口
+
+| 場所 | つなぐ内容 |
+|---|---|
+| `claude-panel.js` の `setup` | `CLMExamples.create({ get, save: saveRecord, checklists: () => app().store.state.checklists })` を作り、`load()` する |
+| 指示欄の「対象」の下 | `examples.picker({ currentId })` の `node` を入れる。`clm:view` と手順書の変更の時に `sync()` を呼ぶ。`.cp-target-row` を持つため、修正指示の状態では今の CSS で隠れる |
+| 送信 | `picker.read()` の手順書から `CLMExamples.prepare({ example, checklists, scopeIds, texts, mark })` を 1 回作る。`texts` は、指示・添付資料の文字・質問への回答 |
+| 依頼文 | `prepare().section` を、`commands.rules` か `knowledge` の後ろに足す |
+| `claude-flow.js` の `handle` | 操作を適用する前に `prepare().filter(operations, { part })` を呼ぶ。戻り値の `feedback` が空でない時は、依頼に足してもう一度聞く（`again`）。今の `CLMProtocol.filters` は `operations` と `rejected` だけを読むため、`feedback` の受け取りを足す |
+
 登録した指示（基準 9-3・9-4）
 
 - 1 つの下書きに、指示を順番に行う。結果は会話の履歴の 1 件にし、「1 / 2 番目を処理中」と表示する。承認は最後に 1 回だけ行うため、［元に戻す］も 1 回になる。
@@ -450,7 +470,7 @@ A は `index.html`・`claude-changes.js`・`claude-approval.js`・`checklist-ops
 - `tools/build-artifact.js` の `PANEL` に、新しいファイルを次の位置で加える。中身は、名前を公開するだけの空の部品とする。
   - `claude-changes.js` の後ろ: `claude-approval.js`・`claude-protocol.js`・`claude-verify.js`・`claude-flow.js`
   - `claude-knowledge.js` の前: `claude-records.js`
-  - `claude-panel-view.js` の後ろ: `claude-cards.js`・`claude-requests.js`
+  - `claude-panel-view.js` の後ろ: `claude-cards.js`・`claude-requests.js`・`claude-examples.js`（PR 9）
 - `test/fake-draft.js`（14.9）を加える。
 - `checklist-ops.js` は、A が `applyOperations` と `normalizeImageEdit` だけ、B が `RULES`・`editPrompt` だけを変える。
 
