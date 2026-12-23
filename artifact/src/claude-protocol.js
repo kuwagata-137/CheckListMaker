@@ -1,18 +1,157 @@
 // claude-protocol.js — Claude が返事に書く命令の説明・読み取り・検証（CLMProtocol。画面に依存しない処理）
 //
-// 仕様: docs/design-ai-editing.md 3 章・14.4・14.10。
-// 今は名前を公開するだけの空の部品（docs/design-ai-editing.md 14.0）。登録の入れ物も空で、register はまだ何も記録しない。
+// 仕様: docs/design-ai-editing.md 3 章・11 章・14.4・14.10・16 章（質問の決まり）。
+// 返事は 1 行に 1 件の JSON。手順書を変える「操作」は checklist-ops.js が検証し、ここでは操作以外の「命令」（質問・画像を求める・対応できない）を扱う。
 //
 // 関数一覧
-//   register(command)  命令 { op, cap, rule, check, run } を登録する（14.10）
-//   filters            Claude の書いた操作を、下書きに適用する前に検査する関数の並び（14.10）
+//   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
+//   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }
+//   rules(caps, { canAsk, answer })   使える命令の説明（依頼文に加える節）
+//   readAsk(cmd)        質問を読む { question, options } か { error }
+//   readArea(area)      画像の範囲を読む（% の x・y・w・h）。ない時は null、正しくない時は undefined
+//   errorLine(no, op, text)   誤りの通知文の 1 行
+//   fence(mark, name, text)   データを、依頼ごとに変わる区切り記号の行で囲む（6-10）
+//   unavailable(name, cap)    使えない働きの、利用者への表示文。表示しない時は空
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMProtocol = factory();
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
+  const LIMITS = { question: 200, label: 40, detail: 80, options: 4, cannot: 5, cannotText: 300, minArea: 2 };
+  const table = new Map();
   const filters = [];
-  function register(/* command */) {}
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const clip = (v, max) => { const s = (typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim(); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
 
-  return { register, filters };
+  const register = (command) => { table.set(command.op, command); };
+  function split(operations) {
+    const out = { edits: [], commands: [], ask: null };
+    (operations || []).forEach((cmd, i) => {
+      const op = isObj(cmd) ? cmd.op : null;
+      if (op === 'ask') { out.ask = out.ask || cmd; return; }
+      if (table.has(op)) out.commands.push({ no: i + 1, cmd, command: table.get(op) });
+      else out.edits.push(cmd);
+    });
+    return out;
+  }
+  const errorLine = (no, op, text) => `${no} 件目（${op}）: 誤り — ${text}`;
+
+  // ---- 質問（6-4） -------------------------------------------------------------------
+  function readAsk(cmd) {
+    const question = clip(cmd && cmd.question, LIMITS.question);
+    const seen = new Set();
+    const options = [];
+    for (const o of Array.isArray(cmd && cmd.options) ? cmd.options : []) {
+      const label = clip(isObj(o) ? o.label : o, LIMITS.label);
+      if (!label || seen.has(label)) continue;
+      seen.add(label);
+      options.push({ label, detail: clip(isObj(o) ? o.detail : '', LIMITS.detail) });
+    }
+    if (!question) return { error: 'question（質問）がありません' };
+    if (options.length < 2) return { error: 'options（選択肢）を 2〜4 個書いてください' };
+    return { question, options: options.slice(0, LIMITS.options) };
+  }
+  // 質問する場面は、具体的な条件と例で書く。「結果が大きく変わる時だけ」という書き方では、Claude は推測で編集した（16 章の試験）
+  const ASK_RULES = [
+    '- {"op":"ask","question":"質問（200 字まで）","options":[{"label":"選択肢（40 字まで）","detail":"選んだ時にすること（80 字まで。省略可）"},…]}',
+    '  編集の前に、利用者へ質問する。この返事では ask の 1 行だけを書き、操作と最後の行は書かない。質問は 1 つ、選択肢は 2〜4 個。質問できるのは、この返事の 1 回だけ。',
+    '  次のどちらかに当てはまる時は、推測で決めずに、必ず質問する。',
+    '  (1) 手順・フェーズ・画像の削除、手順の統合、広い範囲の書き換えを頼まれ、その対象を、番号・名前・引用した文・画面で選んでいる手順のどれでも特定していない時。',
+    '      例: 「古い手順を消して」 → どれが古い手順かは指示に書かれていない。旧システムの手順らしい物が見つかっても削除せず、候補の手順（番号と名前）を選択肢にして、どれを消すかを聞く。',
+    '      例: 「いらない画像を消して」「似た手順をまとめて」 → 候補を選択肢にして聞く。',
+    '  (2) 仕上がりが 2 通り以上に分かれ、どれを選ぶかで、本文か画像の大半が変わる時。',
+    '      例: 「新人向けにして」 → 本文に操作を詳しく書き足すのか、画像に枠を付けるのか、用語の説明を加えるのかを聞く。',
+    '      例: 「画面の説明が分かりにくいので、直して」 → 本文を書き足すのか、画像に枠を付けるのか、両方かを聞く。',
+    '  次の時は質問せず、この返事で編集する。',
+    '  - 対象が、番号・名前・引用した文で分かる時。例: 「手順 7 を消して」「旧システムの手順を消して」「「申請する」に枠を付けて」。',
+    '  - 言い回し・文末・誤字・表記の修正。例: 「文末を「〜します」にそろえて」「誤字を直して」。',
+    '  - 添付資料に、書く内容がある時。',
+  ];
+  function answerRules({ question, answer }) {
+    return ['# 編集の前の質問と、利用者の回答',
+      `質問: ${question}`,
+      answer == null ? '回答: 利用者は「おまかせで編集する」を選びました。手順書の内容から最も合う方法を選び、選んだ方法を summary に書いてください。手順の削除は、対象が明らかな物だけにしてください。'
+        : `回答: ${answer}`,
+      'この回答に合わせて編集してください。もう一度質問することはできません。'].join('\n');
+  }
+
+  // ---- 画像を求める（6-2） --------------------------------------------------------------
+  const inside = (v) => Math.min(100, Math.max(0, v));
+  function readArea(area) {
+    if (area == null) return null;
+    if (!isObj(area) || !['x', 'y', 'w', 'h'].every((k) => Number.isFinite(area[k]))) return undefined;
+    const x = inside(area.x);
+    const y = inside(area.y);
+    const w = inside(area.x + area.w) - x;
+    const h = inside(area.y + area.h) - y;
+    return w < LIMITS.minArea || h < LIMITS.minArea ? undefined : { x, y, w, h };
+  }
+  const lookList = (cmd) => (Array.isArray(cmd.images) ? cmd.images : [cmd.imageId || cmd.id].filter(Boolean)).map((x) => (typeof x === 'string' ? { id: x } : x));
+  register({
+    op: 'look',
+    cap: 'images',
+    rule: () => ['- {"op":"look","images":[{"id":"画像の ID"},{"id":"画像の ID","area":{"x":..,"y":..,"w":..,"h":..}}]}',
+      '  画像の中身を見る。編集に必要な画像が、この依頼に添付されていない時に書く。手順書のどの画像も見られる。次の依頼で、求めた画像を添付する。',
+      '  area を書くと、その範囲を拡大し、位置の目盛りを付けて添付する（画像の左上を (0, 0)、右下を (100, 100) とした割合）。小さい文字やボタンの位置を確かめる時に使う。',
+      '  見なくても編集できる手順の操作は、look と同じ返事に書いてよい。添付された画像を見れば足りる時は、書かない。'].join('\n'),
+    check(cmd) {
+      const list = lookList(cmd);
+      if (!list.length || list.some((x) => !isObj(x) || typeof x.id !== 'string' || !x.id)) return 'images に、画像の ID を書いてください';
+      return list.some((x) => readArea(x.area) === undefined) ? 'area は、x・y・w・h を 0〜100 の数で書き、w と h は 2 以上にしてください' : '';
+    },
+    run: async (cmd, F) => {
+      for (const x of lookList(cmd)) F.looks.push({ id: x.id, area: readArea(x.area), grid: !!x.area });
+      return { again: true };
+    },
+  });
+
+  // ---- 対応できない要望（6-7） ------------------------------------------------------------
+  register({
+    op: 'cannot',
+    rule: () => ['- {"op":"cannot","request":"対応できない要望","reason":"理由","alternative":"代わりの方法"}',
+      '  指示の一部か全部が、上の操作と命令では実現できない時に書く。できる部分は、同じ返事で編集する。できないことを、できたように書かない。',
+      '  例: 動画・音声を入れる、ファイルを書き出す、印刷する。alternative には、このアプリの操作でできる方法を「〜します」の形で書く。ない時は空にする。'].join('\n'),
+    check: (cmd) => (clip(cmd.request, LIMITS.cannotText) && clip(cmd.reason, LIMITS.cannotText) ? '' : 'request（要望）と reason（理由）を書いてください'),
+    run: async (cmd, F) => {
+      const x = { request: clip(cmd.request, LIMITS.cannotText), reason: clip(cmd.reason, LIMITS.cannotText), alternative: clip(cmd.alternative, LIMITS.cannotText) };
+      const list = F.result.cannot;
+      if (list.length < LIMITS.cannot && !list.some((y) => y.request === x.request)) list.push(x);
+      return {};
+    },
+  });
+
+  // ---- 使える命令の説明 ---------------------------------------------------------------
+  const usable = (command, caps) => !command.cap || !!(caps[command.cap] && caps[command.cap].ok);
+  // 使えない働きのうち、その版にはある物（reason が none の働きは、説明にも表示にも出さない）
+  const blockedOps = (caps) => [...table.values()].filter((c) => c.cap && !usable(c, caps) && caps[c.cap] && caps[c.cap].reason !== 'none');
+  function rules(caps, { canAsk = false, answer = null } = {}) {
+    const lines = ['# 命令',
+      '操作のほかに、次の命令も、1 行に 1 件の JSON で書けます。必要な時だけ使ってください。',
+      `指示の対象と仕上がりが分かり、必要な画像も見えている時は、${canAsk ? '質問や画像の要求をせず、' : ''}この返事に必要な操作をすべて書き、最後の行（{"done":true,…}）で終わってください。`,
+      ...(canAsk ? ASK_RULES : [])];
+    for (const c of table.values()) if (usable(c, caps)) lines.push(c.rule(caps));
+    const blocked = blockedOps(caps);
+    if (blocked.length) {
+      lines.push('- この画面では、画像の中身を見られません。画像の中身が必要な変更（枠・矢印・番号・モザイクを付けるなど）はしないでください。'
+        + `そのような変更を頼まれた時は、最後の行に "wanted":${JSON.stringify(blocked.map((c) => c.op))} を加えてください。`);
+    }
+    if (answer) lines.push('', answerRules(answer));
+    return lines.join('\n');
+  }
+
+  // ---- 使えない働きの表示（6-9） ---------------------------------------------------------
+  const UNAVAILABLE = {
+    look: 'この画面では画像を Claude に送れないため、画像の編集は行いませんでした。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
+  };
+  const unavailable = (name, cap) => (cap && !cap.ok && cap.reason !== 'none' ? UNAVAILABLE[name] || '' : '');
+
+  // ---- データを囲む（6-10） ------------------------------------------------------------
+  function fence(mark, name, text) {
+    const body = String(text == null ? '' : text);
+    if (!mark) return body;
+    return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
+  }
+
+  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });
