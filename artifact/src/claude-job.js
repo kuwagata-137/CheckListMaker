@@ -209,7 +209,7 @@
   //   入力した値だけの違い（input）か、それ以外（change）かを答えさせる。
   //   同じ・state・input でつながった画像の並びは、最後の 1 枚を残し、前の画像を削除する。
   //   画像をすべて削除した手順は、注意・メモ・説明文・所要時間がなければ、最後の画像を残した手順へ統合する。
-  // 説明文: 続いて並ぶ手順のうち、後ろの文章が前の文章に含まれ、後ろの画面が前の画面と同じ組だけを Claude に全文で見せ、
+  // 説明文: 続いて並ぶ手順のうち、後ろの文章の行がすべて前の手順にもあり、後ろの画面が前の画面と同じ組だけを Claude に全文で見せ、
   //   同じ作業を誤って重ねて書いたものかを組ごとに 1 行で答えさせる。同じなら、後ろの手順を前の手順へ統合する（12.7.3）。
   const COMPARE = {
     diff: 8, // 違う画素とみなす差（R・G・B のうち最大の差）。原寸の画像は、変わっていない所の差が 0 になる
@@ -589,7 +589,7 @@
   const DEDUPE_PARALLEL = 4; // 同時に送る回数
   const DEDUPE_TIER = 'default';
   const DEDUPE_TEXT_RULES = [
-    'あなたは、手順書の重複を見分ける担当者です。アプリが、続いて並ぶ 2 つの手順のうち、後ろの手順の文章が前の手順の文章と同じか、その中に含まれる組を挙げています。組ごとに、同じ作業を誤って重ねて書いたものかどうかを、1 行の JSON で返してください。前置きや説明は書かないでください。',
+    'あなたは、手順書の重複を見分ける担当者です。アプリが、続いて並ぶ 2 つの手順のうち、後ろの手順の文章の行が、すべて前の手順にもある組を挙げています。組ごとに、同じ作業を誤って重ねて書いたものかどうかを、1 行の JSON で返してください。前置きや説明は書かないでください。',
     '',
     '# 判断の決まり',
     '- 同じ作業を誤って重ねて書いた（続けて 2 回書いた・書き写した）時は、同じ（"same":true）。アプリが後ろの手順を削除します。',
@@ -606,8 +606,14 @@
   const htmlText = (s) => str(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
   // 比べる前に、全角と半角をそろえ、続く空白を 1 つにする。記号は除かない（「1.5」と「15」を同じにしないため）
   const normText = (t) => str(t).normalize('NFKC').replace(/\s+/g, ' ').trim();
+  // 文章の行。段落・改行・箇条書き・表の行ごとに分ける（表の 1 行は、セルを空白でつないで 1 行にする）
+  const textLines = (t) => str(t).split(/\r?\n/).map(normText).filter(Boolean);
+  const htmlLines = (s) => str(s).replace(/\s+/g, ' ').split(/<br\b[^>]*>|<\/?(?:p|div|li|ul|ol|tr|table|h[1-6])\b[^>]*>/i).map((x) => normText(htmlText(x))).filter(Boolean);
+  // b の行が、すべて a に同じ行としてあるか。文字の一部の一致では「ある」としない（「削除しない」が
+  // 「管理者の承認なしに削除しない」に含まれるとみなすと、消してはいけない文章が消えるため）
+  const hasLines = (a, b) => b.every((x) => a.includes(x));
   // 対象の手順を、手順書の順に並べた情報。
-  // 戻り値: Map（手順の ID → { checklistId, sectionId, order, no, name（番号付き）, text, caution, note, body（タグを除いた文字）, time, prev, next, images（画像の ID） }）
+  // 戻り値: Map（手順の ID → { checklistId, sectionId, order, no, name（番号付き）, text, caution, note, body（タグを除いた文字）, bodyLines（その行）, time, prev, next, images（画像の ID） }）
   function stepInfo(full) {
     const map = new Map();
     let order = 0;
@@ -620,7 +626,7 @@
         order += 1;
         map.set(st.id, {
           checklistId: c.id, sectionId: x.sectionId, order, no: st.no, name: name(x),
-          text: str(st.text).trim(), caution: str(st.caution).trim(), note: str(st.note).trim(), body: htmlText(st.body), time: str(st.time).trim(),
+          text: str(st.text).trim(), caution: str(st.caution).trim(), note: str(st.note).trim(), body: htmlText(st.body), bodyLines: htmlLines(st.body), time: str(st.time).trim(),
           prev: name(steps[i - 1]), next: name(steps[i + 1]),
           images: (st.images || []).map((im) => (im && typeof im === 'object' ? im.id : im)).filter(Boolean),
         });
@@ -628,8 +634,8 @@
     }
     return map;
   }
-  // 説明文の候補の組（12.7.3）。同じフェーズの中で続いて並ぶ 2 つの手順のうち、後ろの手順の文章（手順名・注意・メモ・説明文）が
-  // 前の手順と同じか、その中に含まれ、所要時間が空か同じ組。後ろの手順を削除しても、失われる文章がない組だけである。
+  // 説明文の候補の組（12.7.3）。同じフェーズの中で続いて並ぶ 2 つの手順のうち、後ろの手順の文章（手順名・注意・メモ・説明文）の
+  // 行が、すべて前の手順の同じ欄に同じ行としてあり、所要時間が空か同じ組。後ろの手順を削除しても、失われる文章がない組だけである。
   // 戻り値: [{ g, stepIds（[前, 後ろ]）, line（Claude に送る 1 行） }]
   function textGroups(info) {
     const list = [...info].sort((x, y) => x[1].order - y[1].order);
@@ -638,9 +644,8 @@
       const [aId, a] = list[i - 1];
       const [bId, b] = list[i];
       if (a.checklistId !== b.checklistId || a.sectionId !== b.sectionId) continue;
-      const name = normText(b.text);
-      if (!name || !normText(a.text).includes(name)) continue;
-      if (!normText(a.caution).includes(normText(b.caution)) || !normText(a.note).includes(normText(b.note)) || !normText(a.body).includes(normText(b.body))) continue;
+      if (!normText(b.text)) continue;
+      if (!['text', 'caution', 'note'].every((k) => hasLines(textLines(a[k]), textLines(b[k]))) || !hasLines(a.bodyLines, b.bodyLines)) continue;
       if (normText(b.time) && normText(b.time) !== normText(a.time)) continue;
       const g = out.length + 1;
       const steps = [[aId, a], [bId, b]].map(([id, x]) => ({ id, step: x.name, caution: x.caution, note: x.note, body: x.body }));

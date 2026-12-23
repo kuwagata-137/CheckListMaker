@@ -25,7 +25,7 @@ function mergeChecklistsInto(state, incoming) → { added, updated }
 
 - `incoming.checklists` を先頭から見て、`state.checklists` に同一 `id` があれば**置換**、
   無ければ**末尾へ追加**する
-- 取り込む側に `category` の項目がない時は、今の分類を残す（v1.3.0。`spec-category-caution.md`）
+- 取り込む側に `category` の項目がない時は今の分類を、手順に `caution` の項目がない時は同じ ID の手順の今の注意を残す。項目があって空の時は、空にする（v1.3.0。`spec-category-caution.md`）
 - `settings` は**既存を保持**する（取り込み側のテーマ設定で上書きしない）
 - `incoming` が null／`checklists` が配列でない／要素がオブジェクトでない場合は
   **黙って無視**する（例外にしない）

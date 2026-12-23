@@ -2306,7 +2306,7 @@
     // 取り込んだ state を既存へマージする。同一 id は置換、無ければ末尾へ追加。
     // settings は既存を保持する（取り込み側のテーマ設定で上書きしない）。
     // HTML の取り込みでも使う。仕様は docs/spec-json-merge-import.md 参照。
-    // 分類の項目がないファイル（v1.2.0 以前・スキルで作ったデータ）で更新する時は、今の分類を残す。
+    // 分類・注意の項目がないファイル（v1.2.0 以前・スキルで作ったデータ）で更新する時は、今の分類と、同じ手順の今の注意を残す。
     function mergeChecklistsInto(state, incoming) {
       const list = incoming && Array.isArray(incoming.checklists) ? incoming.checklists : [];
       let added = 0;
@@ -2315,7 +2315,11 @@
         if (!cl || typeof cl !== 'object') continue;
         const idx = state.checklists.findIndex((c) => c.id === cl.id);
         if (idx >= 0) {
-          if (cl.category === undefined && state.checklists[idx].category) cl.category = state.checklists[idx].category;
+          const now = state.checklists[idx];
+          if (cl.category === undefined && now.category) cl.category = now.category;
+          const itemsOf = (c) => (Array.isArray(c.sections) ? c.sections : []).flatMap((s) => (s && Array.isArray(s.items) ? s.items : [])).filter(Boolean);
+          const cautions = new Map(itemsOf(now).filter((it) => it.caution).map((it) => [it.id, it.caution]));
+          for (const it of itemsOf(cl)) if (it.caution === undefined && cautions.has(it.id)) it.caution = cautions.get(it.id);
           state.checklists[idx] = cl;
           updated += 1;
         } else {
@@ -2576,19 +2580,26 @@
     }
     // 2つの手順を統合する純関数。cur を prev に吸収させ prev を返す（ユーザー確定仕様）。
     //  - text: 「、」連結（片方空はもう片方） / body(リッチ): 段落として連結
-    //  - caution・note: 改行連結（注意は、同じ文があれば重ねない） / time: 合算 / done: 両方完了のときだけ完了
+    //  - caution・note: 改行連結（注意は、まったく同じ行だけを省く） / time: 合算 / done: 両方完了のときだけ完了
     //  - 画像: 並行配列(images/imageEdits/imagesFull)を index を揃えてから連結
     function mergeItemInto(prev, cur) {
       prev.text = prev.text && cur.text ? `${prev.text}、${cur.text}` : (prev.text || cur.text || '');
       const pb = prev.body || '', cb = cur.body || '';
       prev.body = pb && cb ? pb + cb : (pb || cb || '');
-      const pc = prev.caution || '', cc = cur.caution || '';
-      prev.caution = pc.trim() && cc.trim() ? (pc.includes(cc.trim()) ? pc : `${pc}\n${cc}`) : (pc.trim() ? pc : cc);
+      prev.caution = joinCaution(prev.caution || '', cur.caution || '');
       const pn = prev.note || '', cn = cur.note || '';
       prev.note = pn && cn ? `${pn}\n${cn}` : (pn || cn || '');
       prev.time = mergeTimeValue(prev.time, cur.time);
       prev.done = !!prev.done && !!cur.done;
       // 並行配列を両者とも images 長に正規化してから連結（index 対応を保つ）
+    // 注意をつなぐ。行ごとに比べ、まったく同じ行だけを省く（文字の一部の一致で省くと、「削除しない」のような短い注意が
+    // 知らせなく消えるため）。checklist-ops.js の joinCaution と同じ決まり
+    function joinCaution(into, from) {
+      if (!into.trim() || !from.trim()) return into.trim() ? into : from;
+      const have = new Set(into.split('\n').map((x) => x.trim()));
+      const more = from.split('\n').filter((x) => !x.trim() || !have.has(x.trim())).join('\n').replace(/^(\s*\n)+|\s+$/g, '');
+      return more ? `${into}\n${more}` : into;
+    }
       const pI = itemImages(prev), pE = itemImageEdits(prev), pF = itemImagesFull(prev);
       const cI = itemImages(cur), cE = itemImageEdits(cur), cF = itemImagesFull(cur);
       prev.images = pI.concat(cI);
@@ -14345,6 +14356,7 @@
         reader.onerror = () => reject(new Error('ファイルの読み込みに失敗しました'));
         reader.readAsText(file);
       });
+        if (!el.value.trim()) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
     }
 
     fileInput.addEventListener('change', async () => {
