@@ -190,13 +190,14 @@
   // ---- 画像の編集（editImage。3.5） -----------------------------------------
   // 位置と大きさは、画像の幅・高さを 100 とした割合（%）。線の太さ・文字の大きさは、手順書の画面で見える px。
   // 図形の種類は画像編集画面の図形と同じ（多角形は polygon と書く。画面のデータでは freeform）。
-  const SHAPE_TYPES = ['arrow', 'line', 'rect', 'ellipse', 'cross', 'polygon', 'text', 'callout'];
-  const SHAPE_LABEL = { arrow: '矢印', line: '直線', rect: '四角', ellipse: '丸', cross: '×印', polygon: '多角形', text: 'テキスト', callout: '吹き出し' };
+  const SHAPE_TYPES = ['arrow', 'line', 'rect', 'ellipse', 'cross', 'polygon', 'text', 'callout', 'number'];
+  const SHAPE_LABEL = { arrow: '矢印', line: '直線', rect: '四角', ellipse: '丸', cross: '×印', polygon: '多角形', text: 'テキスト', callout: '吹き出し', number: '番号' };
   const SHAPE_COORDS = {
     arrow: ['x1', 'y1', 'x2', 'y2'], line: ['x1', 'y1', 'x2', 'y2'],
     rect: ['x', 'y', 'w', 'h'], ellipse: ['x', 'y', 'w', 'h'], cross: ['x', 'y', 'w', 'h'],
-    polygon: [], text: ['x', 'y'], callout: ['x', 'y', 'tipX', 'tipY'],
+    polygon: [], text: ['x', 'y'], callout: ['x', 'y', 'tipX', 'tipY'], number: ['x', 'y'],
   };
+  const NUMBER_MAX = 999; // 番号の数の最大（画像編集画面と同じ）
   const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
   const pct = (v) => typeof v === 'number' && Number.isFinite(v) && v >= -100 && v <= 200;
   const inRange = (v, a, b) => typeof v === 'number' && Number.isFinite(v) && v >= a && v <= b;
@@ -229,17 +230,28 @@
         if (!str(src.text).trim()) return { error: `${SHAPE_LABEL[t]}の text が空です` };
         out.text = src.text;
       }
-      if (src.fontSize !== undefined) {
-        if (!inRange(src.fontSize, 8, 200)) return { error: 'fontSize は 8〜200 にしてください' };
-        out.fontSize = Math.round(src.fontSize);
-      }
       if (src.bold !== undefined) out.bold = !!src.bold;
+    }
+    // 番号: n を省いた追加は、描く時にその画像の番号の最大値＋1 を付ける
+    if (t === 'number' && src.n !== undefined) {
+      if (!Number.isInteger(src.n) || src.n < 1 || src.n > NUMBER_MAX) return { error: `番号の n は 1〜${NUMBER_MAX} の整数にしてください` };
+      out.n = src.n;
+    }
+    if ((t === 'text' || t === 'callout' || t === 'number') && src.fontSize !== undefined) {
+      if (!inRange(src.fontSize, 8, 200)) return { error: 'fontSize は 8〜200 にしてください' };
+      out.fontSize = Math.round(src.fontSize);
     }
     for (const k of ['color', 'fill', 'textColor']) {
       if (src[k] === undefined) continue;
       if (src[k] === null || src[k] === 'none') { out[k] = null; continue; }
       if (typeof src[k] !== 'string' || !COLOR_RE.test(src[k])) return { error: `${k} は "#RRGGBB" か "none" で書いてください` };
       out[k] = src[k].toLowerCase();
+    }
+    if (t === 'number') { // 色は丸の色（color）だけ。fill に書いた色も丸の色とみなし、数字の色は画面が決める
+      if (out.color === undefined && out.fill) out.color = out.fill;
+      if (out.color === null) return { error: '番号の color（丸の色）は "none" にできません' };
+      delete out.fill;
+      delete out.textColor;
     }
     if (src.width !== undefined) {
       if (!inRange(src.width, 1, 40)) return { error: 'width（線の太さ）は 1〜40 にしてください' };
@@ -251,6 +263,7 @@
     }
     if (src.rotation !== undefined) {
       if (t === 'arrow' || t === 'line') return { error: '矢印・直線は回転できません（両端の位置で向きを決めてください）' };
+      if (t === 'number') return { error: '番号は回転できません' };
       if (!inRange(src.rotation, -360, 720)) return { error: 'rotation は 0〜359 の角度にしてください' };
       out.rotation = ((Math.round(src.rotation) % 360) + 360) % 360;
     }
@@ -1135,12 +1148,13 @@
   const IMAGE_RULES = [
     '# 画像の編集（editImage）',
     '- 位置と大きさは、画像の左上を (0, 0)、右下を (100, 100) とした割合で書く（小数も使える）。画像の縦横の比は「手順書」の images の width・height で分かる。',
-    '- 図形の書き方（共通の項目: color 線の色・fill 塗りの色〔"#RRGGBB" か "none"〕・width 線の太さ 1〜40・opacity 透過率 0〜90・rotation 回転 0〜359〔矢印・直線以外〕）:',
+    '- 図形の書き方（共通の項目: color 線の色・fill 塗りの色〔"#RRGGBB" か "none"〕・width 線の太さ 1〜40・opacity 透過率 0〜90・rotation 回転 0〜359〔矢印・直線・番号以外〕）:',
     '  矢印 {"type":"arrow","x1":..,"y1":..,"x2":..,"y2":..}（矢の先が x2, y2）／直線 {"type":"line", 同じ}',
     '  四角 {"type":"rect","x":..,"y":..,"w":..,"h":..}／丸 {"type":"ellipse", 同じ}／×印 {"type":"cross", 同じ}',
     '  多角形 {"type":"polygon","points":[[x,y],...],"closed":true}',
     '  テキスト {"type":"text","x":..,"y":..,"text":"文字","fontSize":14,"textColor":"#RRGGBB","bold":true}（x, y は文字の左上）',
     '  吹き出し {"type":"callout","x":..,"y":..,"text":"文字","tipX":..,"tipY":..,"fontSize":14}（x, y は本体の左上、tipX, tipY は尻尾の先）',
+    '  番号 {"type":"number","x":..,"y":..,"n":1,"fontSize":14}（色の付いた丸に白い数字。x, y は丸の中心。color は丸の色で、fill・textColor・width は書かない。n は 1〜999 で、省くとその画像の番号の最大値＋1。操作の順番を示す時に使い、押す所を隠さないよう対象のすぐ脇に置く）',
     '- 既定は、線の色 #ff3b30（赤）・太さ 2・塗りなし・文字 14・文字の色 赤。吹き出しの塗りは白。利用者に指定がなければ既定のまま書かない。',
     '- 既にある図形は、images の shapes に ID と位置が書いてある。直す時は update、消す時は remove に ID を書く。clear:true は図形とペン・マーカーの線をすべて消す。',
     '- mosaic はその範囲にモザイクをかける（元に戻せないため、個人名・メールアドレス・パスワードなど、隠すよう指示された所だけにかける）。crop は画像をその範囲だけにする。',

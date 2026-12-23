@@ -573,6 +573,12 @@
     color: var(--muted);
   }
   .ie-tool.active + .ie-toolname { color: var(--primary); }
+  /* 幅の狭い画面では間隔とスライダーを詰めて、道具と設定を 1 段ずつに収める（画像を表示する高さを減らさない） */
+  @media (max-width: 1160px) {
+    .ie-tools, .ie-controls { gap: 4px; }
+    .ie-toolitem { min-width: 46px; }
+    .ie-controls .ie-field input[type="range"] { width: 76px; }
+  }
   /* スライダー類も「名前が上・中身が下」に揃え、アイコンボタンと高さを合わせる。 */
   .ie-field { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
   .ie-field[hidden] { display: none; } /* display 指定が UA の [hidden] を上書きしてしまうため明示 */
@@ -711,6 +717,8 @@
     min-width: 40px;
     box-sizing: content-box;
   }
+  /* 番号の数の入力欄（丸の中央に重ねる） */
+  .ie-text-input.ie-number-input { min-width: 0; padding: 0; text-align: center; color: #202124; border-style: solid; background: #fff; white-space: nowrap; }
   /* 吹き出しの本文入力（透明背景で吹き出し本体の上に重ねる）。 */
   .ie-callout-input {
     position: absolute;
@@ -734,7 +742,15 @@
      これが無いとトリミング適用/取消ボタンが常時表示になる。 */
   .ie-crop-actions[hidden] { display: none; }
   .ie-crop-actions .btn { padding: 6px 10px; }
-  .ie-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .ie-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .ie-actions > .btn, .ie-nav > * { flex: 0 0 auto; }
+  .ie-notice { flex: 0 0 auto; font-size: 0.85rem; color: var(--primary); white-space: nowrap; }
+  /* 前後の画像への移動（v1.3.0。仕様 27.4）。手順の名前が長い時は、名前だけを「…」で省く */
+  .ie-nav { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0; }
+  .ie-nav > .ie-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; color: var(--muted); }
+  .ie-count { min-width: 5em; text-align: center; font-size: 0.9rem; white-space: nowrap; }
+  .ie-overlay.is-busy { cursor: progress; }
+  .ie-overlay.is-busy .img-editor { pointer-events: none; }
   /* 使い方はツールバー右上の「ヘルプ」から開く読み物にする（画面下の長文は廃止）。 */
   .modal.ie-help-doc { max-width: 760px; max-height: 84vh; display: flex; flex-direction: column; }
   .ie-help-body { overflow: auto; margin: 0 -4px; padding: 0 4px; }
@@ -7948,15 +7964,17 @@
     // デスクトップ版と素のブラウザは、alert・confirm を今までどおり使う。prompt は Electron で動かないため、
     // どの版でも画面の中の窓にする。どれも Promise を返す。
     const IS_ARTIFACT = !!window.__CLM_ARTIFACT__;
-    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null }) {
+    // danger は、ok を押すと入力した内容などが失われる時に付ける。ok を赤い字にし、最初に選ばれているボタンを cancel にする
+    // （Enter の連打で失わないように。v1.3.0）。
+    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null, danger = false }) {
       return new Promise((resolve) => {
         const overlay = buildModal(`
           ${title ? `<h3>${escapeHtml(title)}</h3>` : ''}
           <p class="app-dialog-msg">${htmlWithBreaks(message)}</p>
           ${input ? `<input class="app-dialog-input" type="text" value="${escapeHtml(input.value || '')}" aria-label="${escapeHtml(message)}" />` : ''}
           <div class="modal-actions">
-            <button class="btn primary" data-dlg="ok">${escapeHtml(ok)}</button>
-            ${cancel ? `<button class="btn" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}
+            <button class="btn ${danger ? 'danger' : 'primary'}" data-dlg="ok">${escapeHtml(ok)}</button>
+            ${cancel ? `<button class="btn${danger ? ' primary' : ''}" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}
           </div>`);
         let done = false;
         const field = overlay.querySelector('.app-dialog-input');
@@ -7971,7 +7989,7 @@
         // 背景のクリックで閉じた時（buildModal が閉じる）
         const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(field ? null : (cancel ? false : true)); });
         obs.observe(document.body, { childList: true });
-        (field || overlay.querySelector('[data-dlg="ok"]')).focus();
+        (field || overlay.querySelector(danger && cancel ? '[data-dlg="cancel"]' : '[data-dlg="ok"]')).focus();
         if (field) field.select();
       });
     }
@@ -8669,6 +8687,117 @@
       });
       return objects;
     }
+    // ── 番号（図形の種類 number。仕様 27.3）──
+    // データは { type: 'number', n（1〜999）, x, y, w, h（丸の外接正方形。w === h）, color（丸の色）, … }。
+    // 数字の大きさは丸の直径から決まる（別に持つと、丸と数字の大きさが食い違うことがあるため）。
+    const NUMBER_MAX = 999;
+    const NUMBER_RATIO = 1.8; // 丸の直径 ÷ 文字の大きさ
+    const NUMBER_MIN_D = 10;  // 丸の直径の最小（画像の画素）
+    const numberFs = (o) => (Number(o.w) || 0) / NUMBER_RATIO;
+    // 文字の大きさ（画像の画素）から丸の大きさを決める。中心は動かさない
+    function setNumberFs(o, fs) {
+      const cx = o.x + (o.w || 0) / 2, cy = o.y + (o.h || 0) / 2;
+      const d = Math.max(NUMBER_MIN_D, Math.round(fs * NUMBER_RATIO * 100) / 100);
+      o.w = d; o.h = d; o.x = cx - d / 2; o.y = cy - d / 2;
+      return o;
+    }
+    // 次に置く番号＝その画像にある番号の最大値＋1
+    function nextNumber(objects) {
+      const used = (Array.isArray(objects) ? objects : []).filter((o) => o && o.type === 'number').map((o) => Number(o.n) || 0);
+      return Math.min(NUMBER_MAX, Math.max(0, ...used) + 1);
+    }
+    // 入力した文字を番号にする（全角の数字と ①〜⑳ も受け付ける）。番号にできない時は null
+    function parseNumberText(v) {
+      const t = String(v == null ? '' : v).normalize('NFKC').trim();
+      return /^\d{1,3}$/.test(t) && Number(t) >= 1 ? Number(t) : null;
+    }
+    // 数字の色。基本は白。明るい色の丸では、白が読めないため黒にする
+    function numberTextColor(color) {
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color || '');
+      if (!m) return '#ffffff';
+      const [r, g, b] = m.slice(1).map((h) => parseInt(h, 16));
+      return 0.299 * r + 0.587 * g + 0.114 * b > 160 ? '#202124' : '#ffffff';
+    }
+    // 四隅のハンドルで大きさを変える。丸のまま（w === h）で、反対側の角は動かさない
+    function resizeNumber(o, s, mode, dx, dy) {
+      const gx = mode.includes('e') ? dx : -dx, gy = mode.includes('s') ? dy : -dy;
+      const d = Math.max(NUMBER_MIN_D, s.w + (Math.abs(gx) > Math.abs(gy) ? gx : gy));
+      o.w = d; o.h = d;
+      o.x = mode.includes('w') ? s.x + s.w - d : s.x;
+      o.y = mode.includes('n') ? s.y + s.h - d : s.y;
+    }
+    // ── 描画設定の記憶（仕様 27.2）──
+    // 1 組の値をどのツールでも使い、手順書のデータの settings.imageEditStyle に保存する。
+    //   noLine … 四角・丸などの「線なし」。 textLine … テキストに枠線を付けるか（既定は付けない。24章）。
+    //   calloutNoFill … 吹き出しの「塗りつぶしなし」。選ばない限り、塗りの色がない時の吹き出しは白地（24章）。
+    const IE_STYLE_DEFAULT = {
+      width: 2, color: '#ff3b30', noLine: false, fill: null, calloutNoFill: false, fontSize: 14, textColor: '#ff3b30', textLine: false,
+    };
+    // 保存した値を確かめる。壊れている項目は既定に戻す
+    function normalizeIeStyle(v) {
+      const src = v && typeof v === 'object' ? v : {};
+      const d = IE_STYLE_DEFAULT;
+      const int = (k, a, b) => (Number.isInteger(src[k]) && src[k] >= a && src[k] <= b ? src[k] : d[k]);
+      const hex = (k) => (typeof src[k] === 'string' && /^#[0-9a-f]{6}$/i.test(src[k]) ? src[k].toLowerCase() : d[k]);
+      return {
+        width: int('width', 1, 40), color: hex('color'), noLine: src.noLine === true, fill: hex('fill'), calloutNoFill: src.calloutNoFill === true,
+        fontSize: int('fontSize', 8, 200), textColor: hex('textColor'), textLine: src.textLine === true,
+      };
+    }
+    const LINE_ONLY_TYPES = ['arrow', 'line', 'cross', 'pen', 'marker', 'number']; // 線の色だけを使う（番号は丸の色）
+    // そのツールの色のボタンに表示する、次に描く線と塗りの色（null は「なし」）
+    function ieToolStyle(tool, m) {
+      if (LINE_ONLY_TYPES.includes(tool)) return { color: m.color, fill: null };
+      if (tool === 'text') return { color: m.textLine ? m.color : null, fill: m.fill };
+      if (tool === 'callout') return { color: m.noLine ? null : m.color, fill: m.fill || (m.calloutNoFill ? null : '#ffffff') };
+      return { color: m.noLine ? null : m.color, fill: m.fill };
+    }
+    // 実際に描く時の色。線も塗りもない四角・丸・多角形は見えないため、線を付ける（closed=false は開いた多角形）
+    function ieDrawStyle(tool, m, closed = true) {
+      const st = ieToolStyle(tool, m);
+      if (!closed) st.fill = null;
+      if (!st.color && !st.fill && tool !== 'text' && tool !== 'callout') st.color = m.color;
+      return st;
+    }
+    // 色を選んだ時の記憶の更新。kinds は、色を変えた図形の種類（図形を選んでいない時は今のツール）
+    function ieStyleWithColor(m, key, value, kinds) {
+      const out = { ...m };
+      const hex = typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+      if (value && !hex) return out;
+      if (key === 'textColor') { if (hex) out.textColor = hex; return out; }
+      if (key === 'fill') {
+        out.fill = hex;
+        if (kinds.includes('callout')) out.calloutNoFill = !hex;
+        return out;
+      }
+      if (hex) out.color = hex;
+      if (kinds.includes('text')) out.textLine = !!hex;
+      if (kinds.some((k) => k !== 'text' && !LINE_ONLY_TYPES.includes(k))) out.noLine = !hex;
+      return out;
+    }
+    // ── 変更の有無（仕様 27.1）──
+    // 図形の並びを比べるための文字列。描くたびに計算し直す大きさ（文字で決まる幅と高さ）と、角度 0 は除く。
+    // 矢印キーで動かして戻した時の小数の誤差は、丸めて同じとみなす。
+    function ieObjectsKey(objects) {
+      const auto = (o, k) => k === 'hidden' || o[k] === undefined || (k === 'rot' && !o.rot)
+        || ((o.type === 'text' || o.type === 'callout') && (k === 'h' || (k === 'w' && !o.wFixed)));
+      const list = (Array.isArray(objects) ? objects : []).map((o) => Object.keys(o).filter((k) => !auto(o, k)).sort().map((k) => [k, o[k]]));
+      return JSON.stringify(list, (_, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 + 0 : v));
+    }
+    // ── 前後の画像（仕様 27.4）──
+    // 手順書のすべての画像を、表示する順（フェーズ → 手順 → 画像）に並べる
+    function checklistImages(checklist) {
+      return thumbStepModel(checklist).flatMap((sec, si) => sec.items.flatMap((it, ii) => {
+        const imgs = checklist.sections[si].items[ii].images;
+        const n = Array.isArray(imgs) ? imgs.length : 0;
+        return Array.from({ length: n }, (_, index) => ({ sectionId: sec.id, itemId: it.id, index, of: n, no: it.no, text: it.text, phase: sec.title }));
+      }));
+    }
+    // 「手順 2「申請書を開く」（準備）」。1 件に画像が 2 枚以上ある時は、何枚目かも書く
+    function imagePlaceText(checklist, im) {
+      const nth = im.of > 1 ? `の画像 ${im.index + 1}` : '';
+      return `${stepWordOf(checklist)} ${im.no}${im.text ? `「${im.text.replace(/\s+/g, ' ')}」` : '（未入力）'}${nth}（${im.phase}）`;
+    }
     // 選択オブジェクトの操作ハンドル一覧（kind はドラッグ時の役割）。
     // ── テキストの自動折り返し（仕様は docs/spec-image-editor-enhancements.md 14章）──
     // 既定の折り返し幅は全角12文字ぶん（fs × 12。全角1字 ≒ 1em）。
@@ -8880,6 +9009,7 @@
       else if (o.type === 'freeform') drawFreeformObj(g, o);
       else if (o.type === 'text') drawTextObj(g, o);
       else if (o.type === 'callout') drawCalloutObj(g, o, true);
+      else if (o.type === 'number') drawNumberObj(g, o);
       if (rot) g.restore();
     }
     function calloutBox(text, fs, style) {
@@ -8945,16 +9075,38 @@
       }
       g.restore();
     }
+    // 番号: 塗りつぶした丸と、中央の数字。3 桁などで丸からはみ出す時は、数字を小さくする
+    function drawNumberObj(g, o) {
+      const d = Number(o.w) || 0, cx = o.x + d / 2, cy = o.y + d / 2;
+      const color = o.color || '#ff3b30', text = String(o.n);
+      g.save();
+      g.globalAlpha = o.opacity;
+      g.fillStyle = color;
+      g.beginPath(); g.arc(cx, cy, d / 2, 0, Math.PI * 2); g.fill();
+      let fs = numberFs(o);
+      g.font = `bold ${fs}px sans-serif`;
+      let m = g.measureText(text);
+      if (m.width > d * 0.78) {
+        fs *= d * 0.78 / m.width;
+        g.font = `bold ${fs}px sans-serif`;
+        m = g.measureText(text);
+      }
+      g.fillStyle = numberTextColor(color);
+      g.textAlign = 'center';
+      g.textBaseline = 'alphabetic';
+      g.fillText(text, cx, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+      g.restore();
+    }
       return { hasStroke, hasFill, objUnit, textBoxPad, objFont, setupObjStroke, paintPath, drawArrowObj, drawLineObj, drawRectObj,
         drawEllipseObj, drawCrossObj, drawFreeformObj, textLayout, drawTextObj, calloutBox, calloutPath, drawCalloutObj, drawObject };
     }
     // モザイク：g（元画像の層）の範囲を、block px 四方の平均の色で塗る（画像編集画面と Claude の画像の編集で共用。v1.1.0）。
-    // W・H は層の大きさ（範囲がはみ出した分は切り詰める）。
+    // W・H は層の大きさ（範囲がはみ出した分は切り詰める）。塗った時は true を返す。
     function mosaicRegion(g, rx, ry, rw, rh, block, W, H) {
       rx = Math.max(0, Math.round(rx)); ry = Math.max(0, Math.round(ry));
       rw = Math.min(W - rx, Math.round(rw));
       rh = Math.min(H - ry, Math.round(rh));
-      if (rw <= 0 || rh <= 0) return;
+      if (rw <= 0 || rh <= 0) return false;
       const data = g.getImageData(rx, ry, rw, rh).data;
       g.globalAlpha = 1;
       for (let by = 0; by < rh; by += block) {
@@ -8969,6 +9121,7 @@
           g.fillRect(rx + bx, ry + by, xmax - bx, ymax - by);
         }
       }
+      return true;
     }
     // 矩形の四つ角＋各辺の中点の8か所（四角・丸・×印・吹き出し）。n/s/e/w は縦のみ／横のみのリサイズ
     function boxHandles(o) {
@@ -8984,6 +9137,7 @@
         return [{ kind: 'p1', x: o.x1, y: o.y1 }, { kind: 'p2', x: o.x2, y: o.y2 }];
       }
       if (o.type === 'rect' || o.type === 'ellipse' || o.type === 'cross') return boxHandles(o);
+      if (o.type === 'number') return boxHandles(o).filter((h) => h.kind.length === 2); // 丸のまま大きさを変えるため、四隅だけ
       if (o.type === 'freeform') {
         return (Array.isArray(o.pts) ? o.pts : []).map((p, i) => ({ kind: `pt${i}`, x: p.x, y: p.y }));
       }
@@ -9079,6 +9233,7 @@
           dx = v.x; dy = v.y;
         }
         if (o.type === 'callout') { resizeCallout(d, o, s, rot, dx, dy); return; }
+        if (o.type === 'number') { resizeNumber(o, s, d.mode, dx, dy); return; }
         let x1 = s.x, y1 = s.y, x2 = s.x + s.w, y2 = s.y + s.h;
         if (d.mode.includes('w')) x1 = Math.min(x2 - 4, x1 + dx);
         if (d.mode.includes('e')) x2 = Math.max(x1 + 4, x2 + dx);
@@ -9231,9 +9386,19 @@
       return '';
     }
 
-    async function openImageEditor(c, sectionId, itemId, index) {
+    // 描画設定（仕様 27.2）を保存する。［元に戻す］の対象にしないため、履歴の中の設定も同じ値にする
+    // （履歴は設定も含めて控えているので、そのままでは手順書を元に戻した時に古い設定へ戻る）。
+    function saveIeStyle(style) {
+      const next = normalizeIeStyle(style);
+      if (JSON.stringify((store.state.settings || {}).imageEditStyle) === JSON.stringify(next)) return;
+      commitInPlace((s) => { s.settings = s.settings || {}; s.settings.imageEditStyle = next; }, { history: false });
+      for (const past of [...store.undoStack, ...store.redoStack]) past.settings = { ...(past.settings || {}), imageEditStyle: { ...next } };
+    }
+    // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close }。
+    // 開けた時は true を返す。
+    async function openImageEditor(c, sectionId, itemId, index, from = null) {
       const item = findItemLive(c.id, sectionId, itemId);
-      if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return;
+      if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return false;
       // 参照化されている場合は実データ（dataURL）に解決してから編集を開く
       const srcUrl = await resolveImageAsync(item.images[index]);
       // 原寸（3-B）: 原寸があれば編集も原寸解像度で行い、印刷まで鮮明に保つ。
@@ -9249,9 +9414,15 @@
         : (fullUrl || srcUrl);
       const strokesSrc = (isV1 && savedEdit.strokes) ? await resolveImageAsync(savedEdit.strokes) : '';
 
+      // 手順書の中での位置（仕様 27.4）。画像を読み込む間に手順書が変わり、画像がなくなった時は開かない
+      const liveImages = () => checklistImages(M.findChecklist(store.state, c.id));
+      const hereIn = (list) => list.findIndex((im) => im.sectionId === sectionId && im.itemId === itemId && im.index === index);
+      const images = liveImages();
+      const at = hereIn(images);
+      if (at < 0) return false;
+
       const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay ie-overlay';
-      document.documentElement.classList.add('ie-open'); // 背面のスクロールを止める（close で戻す）
+      overlay.className = 'modal-overlay ie-overlay'; // 開いている間は html.ie-open で背面のスクロールを止める（close で戻す）
       overlay.innerHTML = `
         <div class="modal img-editor" role="dialog" aria-modal="true">
           <div class="ie-toolbar">
@@ -9269,6 +9440,7 @@
               <span class="ie-toolitem"><button class="ie-tool" data-tool="marker" title="ハイライト"><svg class="ie-ic" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button><span class="ie-toolname">マーカー</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="eraser" title="消しゴム（描いた注釈だけ消す）"><svg class="ie-ic" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg></button><span class="ie-toolname">消しゴム</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="text" title="テキスト"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M4.5 6.5h15"/><path d="M4.5 12h15"/><path d="M4.5 17.5h9"/></svg></button><span class="ie-toolname">テキスト</span></span>
+              <span class="ie-toolitem"><button class="ie-tool" data-tool="number" title="番号（画像を押すたびに、1・2・3 と増える番号を置く。ダブルクリックで数を直す）"><svg class="ie-ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.6 12.4 7.8V16.4"/></svg></button><span class="ie-toolname">番号</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="mosaic" title="モザイク/ぼかし"><svg class="ie-ic" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg></button><span class="ie-toolname">モザイク</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="crop" title="トリミング（もう一度押すと適用）"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M6.5 2v15.5H22"/><path d="M2 6.5h15.5V22"/></svg></button><span class="ie-toolname">トリミング</span></span>
             </div>
@@ -9276,7 +9448,6 @@
             <div class="ie-controls">
               <span class="ie-toolitem ie-color">
                 <button type="button" class="ie-tool ie-color-btn" title="線の色（Excel風パレットから選択）"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M3.5 17.5 20.5 6.5" stroke-width="3"/></svg><span class="ie-color-chip"></span></button>
-                <input type="color" value="#ff3b30" hidden />
                 <span class="ie-toolname">線色</span>
               </span>
               <span class="ie-toolitem ie-fill">
@@ -9337,8 +9508,17 @@
           <div class="ie-actions">
             <button class="btn primary ie-save">保存</button>
             <button class="btn ie-cancel">キャンセル</button>
+            <span class="ie-notice" role="status"></span>
+            <div class="ie-nav" role="group" aria-label="前後の画像">
+              <span class="ie-where"></span>
+              <button type="button" class="btn ie-prev" title="前の画像を編集します。変更は自動で保存します">← 前の画像</button>
+              <span class="ie-count"></span>
+              <button type="button" class="btn ie-next" title="次の画像を編集します。変更は自動で保存します">次の画像 →</button>
+            </div>
           </div>
         </div>`;
+      if (from) from.close(); // 前の画像の画面は、次の画像の用意ができてから閉じる（一覧が一瞬見えるのを防ぐ）
+      document.documentElement.classList.add('ie-open');
       document.body.appendChild(overlay);
       // 背面の入力欄にフォーカスが残っていると、Delete キーが「入力中」扱いで図形削除に
       // 効かない（キー入力も背面の欄へ流れる）。開いた時点で外しておく。
@@ -9350,7 +9530,6 @@
       const canvas = overlay.querySelector('.ie-canvas');
       const canvasWrap = overlay.querySelector('.ie-canvas-wrap');
       const ctx = canvas.getContext('2d');
-      const colorInput = overlay.querySelector('.ie-color input');
       const sizeInput = overlay.querySelector('.ie-size input');
       const toolBtns = overlay.querySelectorAll('.ie-tool[data-tool]');
       // 既定モードは2つ（選択・ハンド）。'select' は描かずに選択・移動・範囲選択だけを行う。
@@ -9395,8 +9574,19 @@
       const clearSelection = () => { selectedIds = []; };
       const deselect = (id) => { const i = selectedIds.indexOf(id); if (i >= 0) selectedIds.splice(i, 1); };
 
+      // ---- 描画設定の記憶（仕様 27.2）----
+      let style = normalizeIeStyle((store.state.settings || {}).imageEditStyle);
+      let styleTimer = 0;
+      const flushStyle = () => { clearTimeout(styleTimer); styleTimer = 0; saveIeStyle(style); };
+      function rememberStyle(patch) {
+        style = { ...style, ...patch };
+        clearTimeout(styleTimer);
+        styleTimer = setTimeout(flushStyle, 300); // つまみを動かしている間、1px ごとに保存しない
+      }
+
       // ---- ツール別の透過率（%）。スライダーはツール切替でそのツールの値に同期 ----
-      const toolOpacity = { pen: 0, marker: 60, arrow: 0, line: 0, rect: 0, ellipse: 0, cross: 0, freeform: 0, text: 0, callout: 0 };
+      const toolOpacity = { pen: 0, marker: 60, arrow: 0, line: 0, rect: 0, ellipse: 0, cross: 0, freeform: 0, text: 0, number: 0, callout: 0,
+        ...(from && from.toolOpacity) };
       const opacityWrap = overlay.querySelector('.ie-opacity');
       const opacityInput = overlay.querySelector('.ie-opacity input[type="range"]');
       const opacityNum = overlay.querySelector('.ie-opacity-num');
@@ -9431,14 +9621,11 @@
       // ---- 線の太さ ----
       // 透過率と同じく、選択中の図形があればその太さを即時に変える（テキストの枠線・吹き出し・
       // 矩形などすべて。要望 2026-09-11: テキストの枠線の太さが作成時の値で固定だった）。
-      // 選択が無いときに動かした値だけを「次に描く太さ」nextSize として覚える。
-      // 既定の太さはプレビュー px（仕様 21章。v1.0.8 の単位変更で 6 のままだと一覧で太すぎたため 2 に）。
-      const DEFAULT_SIZE = 2;
-      let nextSize = DEFAULT_SIZE;
+      // 「次に描く太さ」は style.width（プレビュー px。既定は 2＝仕様 21章）。
       const sizeNum = overlay.querySelector('.ie-size-num');
       // スライダーと数値入力の両方から呼ぶ。1〜40 に丸めて両方の欄へ映し、
       // 選択中の図形があれば即時反映する。丸めた値を返す。
-      // 「次に描く太さ」nextSize は選択の有無によらず常に更新する。描いた直後の図形は
+      // 「次に描く太さ」は選択の有無によらず常に更新する。描いた直後の図形は
       // 自動選択されるため、そこで調整した太さが次の図形へ引き継がれず「配置するたびに
       // リセットされる」ように見えていた（要望 2026-09-14。色・透過率と同じ扱いに揃える）。
       // 欄の値はプレビュー px（手順一覧で見える太さ。仕様 20章）。図形の o.size はキャンバス px
@@ -9447,7 +9634,7 @@
         const v = Math.max(1, Math.min(40, Math.round(Number(raw) || 1)));
         sizeInput.value = v;
         if (document.activeElement !== sizeNum) sizeNum.value = v;
-        nextSize = v;
+        rememberStyle({ width: v });
         const sels = selectedObjs();
         if (sels.length) {
           const cv = sizeToCanvas(v), k = fsScale();
@@ -9468,7 +9655,7 @@
         const sel = selectedObj();
         let v = null;
         if (sel && Number.isFinite(sel.size)) v = Math.max(1, Math.min(40, Math.round(sizeToPrev(sel.size))));
-        else if (!selectedIds.length) v = nextSize;
+        else if (!selectedIds.length) v = style.width;
         if (v === null) return;
         sizeInput.value = v;
         if (document.activeElement !== sizeNum) sizeNum.value = v;
@@ -9520,12 +9707,7 @@
       //  color … 線（枠線）の色。null = 線なし
       //  fill  … 塗りつぶしの色。null = 塗りなし
       //  textColor … 文字の色（テキスト・吹き出しだけ）
-      const DEFAULT_LINE_COLOR = '#ff3b30'; // 線色・文字色の既定（ツールバーの color input の初期値と同じ）
-      let fillValue = null;              // 次に描く図形の塗り（既定は塗りなし＝従来どおり）
-      let textColorValue = DEFAULT_LINE_COLOR; // 次に描くテキスト・吹き出しの文字色
-      let lineNone = false;              // 線なしを選んでいるか（colorInput は最後に選んだ実色を保つ）
-      // 次に描く図形の線の色。ペン・ハイライトは「線なし」があり得ないので colorInput を直に使う。
-      const lineColor = () => (lineNone ? null : colorInput.value);
+      // 次に描く図形の色は style（記憶した 1 組の値）から、ツールごとに ieToolStyle・ieDrawStyle で決める。
       const fillBtn = overlay.querySelector('.ie-fill .ie-color-btn');
       const fillChip = overlay.querySelector('.ie-fill .ie-color-chip');
       const textColorWrap = overlay.querySelector('.ie-textcolor');
@@ -9542,21 +9724,21 @@
       // 文字色は書式コントロールと同じ条件（テキスト・吹き出しのとき）だけ出す。
       function syncColorUI() {
         const sel = selectedObj();
-        paintChip(colorChip, sel ? sel.color : lineColor());
-        paintChip(fillChip, sel ? sel.fill : fillValue);
+        const next = ieToolStyle(tool, style);
+        paintChip(colorChip, sel ? sel.color : next.color);
+        paintChip(fillChip, sel ? sel.fill : next.fill);
         const showText = isTextObj(sel) || (!sel && (tool === 'text' || tool === 'callout'));
         textColorWrap.hidden = !showText;
-        paintChip(textColorChip, isTextObj(sel) ? sel.textColor : textColorValue);
+        paintChip(textColorChip, isTextObj(sel) ? sel.textColor : style.textColor);
       }
       // 選択中オブジェクトへ色を反映する（連続操作を1回の undo にまとめる）。
       // 対象外の図形（例: 直線に塗り）には効かせない。
       function applyColor(key, col) {
         const value = col === 'none' ? null : col;
-        if (key === 'color') { lineNone = !value; if (value) colorInput.value = value; }
-        else if (key === 'fill') fillValue = value;
-        else textColorValue = value || textColorValue; // 文字色に「なし」は無い
-        // 選択中のうち、その色を持てる図形だけに効かせる（直線に塗りは無い等）。
-        const targets = selectedObjs().filter((o) => colorTargets(o).includes(key));
+        const sels = selectedObjs();
+        rememberStyle(ieStyleWithColor(style, key, value, sels.length ? sels.map((o) => o.type) : [tool]));
+        // 選択中のうち、その色を持てる図形だけに効かせる（直線に塗りは無い・番号の丸に「なし」は無い等）。
+        const targets = sels.filter((o) => colorTargets(o).includes(key) && !(o.type === 'number' && !value));
         if (!selectedIds.length) colorGestureFor = null;
         if (targets.length) {
           const gesture = selectedIds.join(',') + key;
@@ -9571,17 +9753,14 @@
         if (!o) return [];
         if (o.type === 'text' || o.type === 'callout') return ['color', 'fill', 'textColor'];
         if (o.type === 'rect' || o.type === 'ellipse' || o.type === 'freeform') return ['color', 'fill'];
-        return ['color']; // arrow / line / cross
+        return ['color']; // arrow / line / cross / number（丸の色。数字の色は numberTextColor が決める）
       }
-      // 塗れる面を持つ描画ツールか（矢印・直線・×印は線だけなので塗らない）
-      const canFillShape = (t) => t === 'rect' || t === 'ellipse';
       // 「色の設定」画面の「現在」の見本に表示する色（v1.0.14）。ボタンの色見本（syncColorUI）と同じ決め方で、
       // 図形を選んでいれば図形の色、選んでいなければ次に描く色。「なし」は null（画面では白）。
       function currentColorFor(key) {
         const sel = selectedObj();
-        if (key === 'color') return sel ? sel.color : lineColor();
-        if (key === 'fill') return sel ? sel.fill : fillValue;
-        return isTextObj(sel) ? sel.textColor : textColorValue;
+        if (key === 'color' || key === 'fill') return sel ? sel[key] : ieToolStyle(tool, style)[key];
+        return isTextObj(sel) ? sel.textColor : style.textColor;
       }
       // 色ボタン: Excel風パレットを開く。開いた状態でもう一度押したら閉じる
       //（document の mousedown が先に閉じるため、mousedown 時点で開いていたかを覚えておく）。
@@ -9628,17 +9807,21 @@
       const sizeToCanvas = (v) => prevToCanvasPx(v, fsScale());
       const sizeToPrev = (v) => canvasToPrevPx(v, fsScale());
       const curSize = () => sizeToCanvas(Number(sizeInput.value)); // 次に描く太さ（キャンバス px）
-      // 新規作成の既定書式（fs は表示px）。一覧の本文 16px より少し小さい 14（仕様 21章）。
-      const textFmt = { fs: 14, bold: true, italic: false };
+      // 新規作成の書式（fs は表示px）。文字の大きさは記憶した値（既定は一覧の本文 16px より少し小さい 14。仕様 21章）。
+      const textFmt = { fs: style.fontSize, bold: from ? from.bold : true, italic: from ? from.italic : false };
       let fmtTarget = null; // その場編集中の入力欄が登録するフック { get(), set(changes) }
       const isTextObj = (o) => !!o && (o.type === 'text' || o.type === 'callout');
+      const isNumberObj = (o) => !!o && o.type === 'number';
       function syncTextFmtUI() {
         const sel = selectedObj();
         const src = fmtTarget ? fmtTarget.get()
           : isTextObj(sel) ? sel
-          : (tool === 'text' || tool === 'callout') ? textFmt : null;
+          : isNumberObj(sel) ? { fs: numberFs(sel) }
+          : (tool === 'text' || tool === 'callout' || tool === 'number') ? textFmt : null;
         textFmtWrap.hidden = !src;
         if (!src) return;
+        // 番号は文字の大きさだけを変えられる（丸も一緒に大きくなる。数字はいつも太字）
+        boldBtn.hidden = italicBtn.hidden = !fmtTarget && (sel ? isNumberObj(sel) : tool === 'number');
         // 入力中のカーソルを飛ばさないよう、フォーカス中は値を書き戻さない。
         // textFmt（新規の既定）は表示px、それ以外（オブジェクト・編集中フック）は
         // キャンバスpx なので表示px へ換算して映す。
@@ -9652,13 +9835,14 @@
       // フックへはキャンバスpx へ換算して渡し、textFmt には表示px のまま引き継ぐ。
       function applyTextFmt(changes) {
         Object.assign(textFmt, changes); // 次回の新規作成にも引き継ぐ
+        if ('fs' in changes) rememberStyle({ fontSize: textFmt.fs });
         const conv = ('fs' in changes) ? { ...changes, fs: fsToCanvas(changes.fs) } : changes;
         if (fmtTarget) { fmtTarget.set(conv); syncTextFmtUI(); return; }
-        const targets = selectedObjs().filter(isTextObj);
+        const targets = selectedObjs().filter((o) => isTextObj(o) || (isNumberObj(o) && 'fs' in conv));
         if (targets.length) {
           const gesture = targets.map((o) => o.id).join(',');
           if (fmtGestureFor !== gesture) { pushUndo(); fmtGestureFor = gesture; }
-          targets.forEach((o) => Object.assign(o, conv));
+          targets.forEach((o) => { if (isNumberObj(o)) setNumberFs(o, conv.fs); else Object.assign(o, conv); });
           recomposite();
         }
         syncTextFmtUI();
@@ -9821,6 +10005,7 @@
         annoCtx.globalAlpha = liveStroke.alpha;
         annoCtx.drawImage(strokeCanvas, 0, 0);
         annoCtx.restore();
+        touchAnno();
         liveStroke = null;
         strokeCtx.clearRect(0, 0, strokeCanvas.width, strokeCanvas.height);
       }
@@ -9853,7 +10038,6 @@
         finishFreeformIfAny(); // 描きかけのフリーフォームも確定（頂点不足なら破棄）
         lineAnchor = null; // 始点スナップ待ちはツール切替で破棄
         if (t !== 'crop') exitCropMode(); // crop 以外へ移ると選択枠を破棄
-        resetDrawStyleIfToolChanged(t);
         tool = t;
         if (DEFAULT_TOOLS.includes(t)) lastDefaultTool = t;
         clearSelection(); // ツール切替で選択解除
@@ -9865,27 +10049,6 @@
         syncOpacityUI();
         if (t === 'crop') enterCropMode();
         recomposite();
-      }
-      // 別の描画コマンドへ移ったら「次に描く」線色・塗り・文字色・太さを既定に戻す
-      //（要望 2026-09-11: 丸を青・塗りありで描いた後に四角へ移ると、その設定が持ち越されて
-      // いた）。同じコマンドに戻る（四角 → 選択 → 四角）ときは保持する。透過率はツール別
-      //（toolOpacity）なので対象外。
-      const DRAW_TOOLS = ['pen', 'marker', 'arrow', 'line', 'rect', 'ellipse', 'cross', 'freeform', 'text', 'callout'];
-      let lastDrawTool = null;
-      function resetDrawStyleIfToolChanged(t) {
-        if (!DRAW_TOOLS.includes(t)) return;
-        if (t === lastDrawTool) return;
-        lastDrawTool = t;
-        // テキストは枠線なしで始める（線色を選んだときだけ枠線が付く。仕様 24章）。
-        // colorInput には既定の赤を残す（線色を選び直すときの元の色）。
-        lineNone = t === 'text';
-        colorInput.value = DEFAULT_LINE_COLOR;
-        // 吹き出しは白地で始める。「塗りつぶしなし」を選んだときだけ透明にする（仕様 24章）。
-        fillValue = t === 'callout' ? '#ffffff' : null;
-        textColorValue = DEFAULT_LINE_COLOR;
-        nextSize = DEFAULT_SIZE;
-        sizeInput.value = DEFAULT_SIZE;
-        sizeNum.value = DEFAULT_SIZE;
       }
       // 選択とハンドを行き来する（左クリック押下中の右クリック。仕様12章）
       function toggleDefaultTool() {
@@ -9899,6 +10062,35 @@
         selectTool(t === tool ? 'select' : t);
       }));
 
+      // ---- 変更の有無（仕様 27.1）----
+      // 元画像の層と手描き線の層には、中身を変えるたびに新しい番号を付け、元に戻すとその時の番号に戻す。
+      let loaded = false;      // 画像を読み込み終えたか。終えるまでは、保存しない（空の画像で上書きするのを防ぐ）
+      let layerSeq = 0, baseRev = 0, annoRev = 0;
+      let openedKey = '';      // 開いた時の図形
+      let openedStrokes = null; // 開いた時の手描き線（画像。無ければ null）
+      const touchBase = () => { baseRev = ++layerSeq; };
+      const touchAnno = () => { annoRev = ++layerSeq; };
+      function markOpened(strokesImg) {
+        openedStrokes = strokesImg;
+        openedKey = ieObjectsKey(objects);
+        loaded = true;
+      }
+      // 手描き線が開いた時と同じか。何もない所を消しゴムでなぞった時や、描いた線をすべて消した時は、同じとみなす
+      function annoAsOpened() {
+        if (annoRev === 0) return true;
+        const t = document.createElement('canvas');
+        t.width = annoCanvas.width; t.height = annoCanvas.height;
+        const g = t.getContext('2d');
+        if (openedStrokes) g.drawImage(openedStrokes, 0, 0);
+        try {
+          const a = g.getImageData(0, 0, t.width, t.height).data;
+          const b = annoCtx.getImageData(0, 0, t.width, t.height).data;
+          for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+          return true;
+        } catch (_) { return false; }
+      }
+      const isChanged = () => loaded && (!!activeFreeform || baseRev !== 0 || ieObjectsKey(objects) !== openedKey || !annoAsOpened());
+
       const baseImg = new Image();
       baseImg.onload = () => {
         setLayerSize(baseImg.naturalWidth, baseImg.naturalHeight);
@@ -9906,10 +10098,10 @@
         // 分離保存された手描き線（ペン・ハイライト）のラスター層を復元
         if (strokesSrc) {
           const si = new Image();
-          si.onload = () => { annoCtx.drawImage(si, 0, 0); recomposite(); };
-          si.onerror = () => recomposite();
+          si.onload = () => { annoCtx.drawImage(si, 0, 0); markOpened(si); recomposite(); };
+          si.onerror = () => { markOpened(null); recomposite(); };
           si.src = strokesSrc;
-        }
+        } else markOpened(null);
         recomposite();
         // 開いたときは編集画面の枠いっぱい（仕様 22章）。枠のレイアウトが決まってから測る。
         // 以後ユーザーが自由に拡大縮小できる。
@@ -9925,6 +10117,7 @@
           base: baseCanvas.toDataURL('image/png'),
           anno: annoCanvas.toDataURL('image/png'),
           objects: JSON.parse(JSON.stringify(objects)),
+          baseRev, annoRev,
         };
       }
       function pushUndo() {
@@ -9934,11 +10127,14 @@
         redoStack.length = 0; // 新規操作でやり直し履歴は消える（一般的な履歴規約）
         syncHistoryButtons();
       }
+      let restoring = Promise.resolve(); // 元に戻した絵を読み込み終えるまで。保存はこれを待つ
       function restore(snap) {
         objects = JSON.parse(JSON.stringify(snap.objects || []));
+        baseRev = snap.baseRev; annoRev = snap.annoRev;
         clearSelection();
-        let pending = 2;
-        const done = () => { if (--pending === 0) { refreshZoom(); recomposite(); } };
+        let pending = 2, finished;
+        restoring = new Promise((resolve) => { finished = resolve; });
+        const done = () => { if (--pending === 0) { refreshZoom(); recomposite(); finished(); } };
         setLayerSize(snap.w, snap.h);
         const bi = new Image();
         bi.onload = () => { baseCtx.clearRect(0, 0, snap.w, snap.h); baseCtx.drawImage(bi, 0, 0); done(); };
@@ -9988,8 +10184,8 @@
       }
       // 指定 ctx（プレビュー時は表示 ctx、確定時は annoCtx）へ描く。
       function setupStroke(g, alpha) {
-        g.strokeStyle = colorInput.value;
-        g.fillStyle = colorInput.value;
+        g.strokeStyle = style.color;
+        g.fillStyle = style.color;
         g.lineWidth = curSize();
         g.lineCap = 'round';
         g.lineJoin = 'round';
@@ -9998,7 +10194,7 @@
       function drawObjects(g) { objects.forEach((o) => drawObject(g, o)); }
       // ドラッグ中の始点・終点から図形オブジェクトを組み立てる（プレビューと確定で共用）。
       function shapeFromDrag(t, a, b, shift) {
-        const common = { color: lineColor(), fill: canFillShape(t) ? fillValue : null, size: curSize(), u: fsScale(), opacity: toolAlpha(t) };
+        const common = { ...ieDrawStyle(t, style), size: curSize(), u: fsScale(), opacity: toolAlpha(t) };
         let bb = b;
         if (t === 'line' && shift) { // Shift で 45° 刻みにスナップ
           const d = Math.hypot(b.x - a.x, b.y - a.y);
@@ -10018,7 +10214,7 @@
         if (o.type === 'arrow' || o.type === 'line') {
           return { x: Math.min(o.x1, o.x2), y: Math.min(o.y1, o.y2), w: Math.abs(o.x2 - o.x1), h: Math.abs(o.y2 - o.y1) };
         }
-        if (o.type === 'rect' || o.type === 'ellipse' || o.type === 'cross') return { x: o.x, y: o.y, w: o.w, h: o.h };
+        if (['rect', 'ellipse', 'cross', 'number'].includes(o.type)) return { x: o.x, y: o.y, w: o.w, h: o.h };
         if (o.type === 'freeform') return freeformBounds(o.pts);
         if (o.type === 'text') {
           const lay = textLayout(o);
@@ -10070,7 +10266,7 @@
           g.strokeStyle = '#1a73e8';
           g.lineWidth = 2 * s;
           objHandles(sole).forEach((h) => {
-            const wp = toWorldPoint(sole, h); // 回転している図形はハンドルも回転後の位置へ
+            const wp = handlePoint(sole, h);
             g.beginPath();
             g.arc(wp.x, wp.y, hr, 0, Math.PI * 2);
             g.fill();
@@ -10155,6 +10351,7 @@
           if (hasFill(o)) return nd <= 1 + tol / Math.min(rx, ry);
           return Math.abs(nd - 1) * Math.min(rx, ry) <= tol;
         }
+        if (o.type === 'number') return Math.hypot(p.x - (o.x + o.w / 2), p.y - (o.y + o.h / 2)) <= o.w / 2 + (pad || 0);
         // text / callout はバウンディングボックス（callout は尻尾先端も）
         const b = objBounds(o);
         if (p.x >= b.x - tol && p.x <= b.x + b.w + tol && p.y >= b.y - tol && p.y <= b.y + b.h + tol) return true;
@@ -10169,8 +10366,16 @@
         }
         return null;
       }
+      // ハンドルを置く位置。回転している図形は回転後の位置、番号は小さくても数字が隠れないよう丸の外側へ離す
+      function handlePoint(o, h) {
+        if (!isNumberObj(o)) return toWorldPoint(o, h);
+        const out = 6 * dispScale();
+        return { x: h.x + (h.kind.includes('e') ? out : -out), y: h.y + (h.kind.includes('s') ? out : -out) };
+      }
       function hitObjHandle(o, p) {
         const tol = 11 * dispScale();
+        // 小さい番号は、丸の内側まで四隅のハンドルの当たり判定に入る。丸の内側では、動かす方を優先する
+        if (isNumberObj(o) && Math.hypot(p.x - (o.x + o.w / 2), p.y - (o.y + o.h / 2)) < o.w * 0.45) return null;
         if (canRotate(o)) { // 回転ハンドル（枠の上に浮かぶ丸）
           const rp = rotateHandleWorldPos(o);
           if (Math.abs(p.x - rp.x) <= tol && Math.abs(p.y - rp.y) <= tol) return 'rotate';
@@ -10178,7 +10383,7 @@
         // 吹き出しの尻尾は本体のハンドル 8 個より先に見る（重なっても、上に描いた尻尾を掴める。仕様 26章）
         const hs = objHandles(o);
         for (const h of hs.filter((x) => x.kind === 'tip').concat(hs.filter((x) => x.kind !== 'tip'))) {
-          const wp = toWorldPoint(o, h); // 回転している図形はハンドルもワールドへ写して判定
+          const wp = handlePoint(o, h);
           if (Math.abs(p.x - wp.x) <= tol && Math.abs(p.y - wp.y) <= tol) return h.kind;
         }
         return null;
@@ -10246,7 +10451,7 @@
         pushUndo();
         const o = {
           id: newObjId(), type: 'freeform', pts, closed: !!closed,
-          color: lineColor(), fill: closed ? fillValue : null,
+          ...ieDrawStyle('freeform', style, closed),
           size: curSize(), u: fsScale(), opacity: toolAlpha('freeform'),
         };
         objects.push(o);
@@ -10271,14 +10476,14 @@
         if (ff.pts.length >= 2) {
           drawFreeformObj(g, {
             pts: ff.pts, closed: false, fill: null,
-            color: lineColor() || colorInput.value, size: curSize(), opacity: toolAlpha('freeform'),
+            color: style.color, size: curSize(), opacity: toolAlpha('freeform'),
           });
         }
         // カーソルまでの次の辺（点線プレビュー）
         const last = ff.pts[ff.pts.length - 1];
         if (ff.cursor) {
           g.globalAlpha = 0.7;
-          g.strokeStyle = colorInput.value;
+          g.strokeStyle = style.color;
           g.lineWidth = Math.max(1, curSize() / 2);
           g.setLineDash([6 * s, 5 * s]);
           g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(ff.cursor.x, ff.cursor.y); g.stroke();
@@ -10317,7 +10522,7 @@
       function applyMosaic(g, rx, ry, rw, rh) {
         // ブロックの大きさも太さと同じくプレビュー px 基準（一覧で見たときの粗さをそろえる）
         const block = Math.max(1, Math.round(Math.max(8 * fsScale(), curSize() * 2)));
-        mosaicRegion(g, rx, ry, rw, rh, block, canvas.width, canvas.height);
+        if (mosaicRegion(g, rx, ry, rw, rh, block, canvas.width, canvas.height)) touchBase();
       }
 
       // ---- テキスト（Electron の prompt 不可対策：その場編集の入力欄を出す）----
@@ -10338,7 +10543,8 @@
           : { fs: fsToCanvas(textFmt.fs), bold: textFmt.bold, italic: textFmt.italic };
         const pos = existing ? { x: existing.x, y: existing.y } : p;
         // 入力欄に映すのは文字色（枠線色 color とは別。旧データは textColor へ移行済み）
-        const textCol = existing ? existing.textColor : textColorValue;
+        const textCol = existing ? existing.textColor : style.textColor;
+        const next = ieDrawStyle('text', style); // 新しいテキストの枠線と塗り（仕様 24章・27.2）
         const ta = document.createElement('textarea');
         ta.className = 'ie-text-input';
         ta.rows = 1;
@@ -10347,8 +10553,8 @@
         ta.style.color = textCol;
         // 入力中の欄にも、できあがりの塗りと枠線の色を映す（仕様 24章）。
         // どちらも無いときは CSS の既定（白92%の背景・青い破線）のまま。
-        const boxFill = existing ? existing.fill : fillValue;
-        const boxLine = existing ? existing.color : lineColor();
+        const boxFill = existing ? existing.fill : next.fill;
+        const boxLine = existing ? existing.color : next.color;
         if (boxFill) ta.style.background = boxFill;
         if (boxLine) { ta.style.borderColor = boxLine; ta.style.borderStyle = 'solid'; }
         const applyTaStyle = () => { ta.style.font = objFont(fmt, scale); };
@@ -10400,7 +10606,7 @@
           const obj = {
             id: newObjId(), type: 'text', x: pos.x, y: pos.y, text,
             fs: fmt.fs, bold: fmt.bold, italic: fmt.italic,
-            textColor: textCol, color: lineColor(), fill: fillValue, // そのときの線色・塗りを反映（仕様 24章）
+            textColor: textCol, ...ieDrawStyle('text', style), // そのときの線色・塗りを反映（仕様 24章）
             size: curSize(), u: fsScale(), opacity: toolAlpha('text'),
           };
           objects.push(obj);
@@ -10423,6 +10629,58 @@
         });
         ta.addEventListener('blur', commit);
         ta.addEventListener('input', fit);
+      }
+
+      // ---- 番号（押した所に置く。数はダブルクリックで直す。仕様 27.3）----
+      function placeNumber(p) {
+        pushUndo();
+        const o = setNumberFs({
+          id: newObjId(), type: 'number', n: nextNumber(objects), x: p.x, y: p.y, w: 0, h: 0,
+          ...ieDrawStyle('number', style), size: curSize(), u: fsScale(), opacity: toolAlpha('number'),
+        }, fsToCanvas(textFmt.fs));
+        objects.push(o);
+        setSelection([o.id]); // 置いた直後は選択状態（色や大きさをすぐ変えられる）。続けて別の所を押すと次の番号を置く
+        recomposite();
+      }
+      function editNumber(o) {
+        const scale = canvas.offsetWidth ? canvas.offsetWidth / canvas.width : 1;
+        const d = Math.max(o.w * scale, 44); // 小さい丸でも 3 桁まで読める幅にする
+        const fs = Math.max(numberFs(o) * scale, 14);
+        const h = Math.round(fs * 1.3);
+        const ta = document.createElement('textarea');
+        ta.className = 'ie-text-input ie-number-input';
+        ta.rows = 1;
+        ta.maxLength = 3;
+        ta.setAttribute('inputmode', 'numeric');
+        ta.setAttribute('aria-label', '番号（1〜999）');
+        ta.title = '1〜999 の数を入力します。Enter で確定、Esc で取りやめ';
+        ta.style.font = `bold ${fs}px sans-serif`;
+        ta.style.lineHeight = h + 'px';
+        ta.style.width = d + 'px';
+        ta.style.height = h + 'px';
+        ta.style.left = (canvas.offsetLeft + (o.x + o.w / 2) * scale - d / 2 - 1) + 'px';
+        ta.style.top = (canvas.offsetTop + (o.y + o.h / 2) * scale - h / 2 - 1) + 'px';
+        ta.value = String(o.n);
+        canvasWrap.appendChild(ta);
+        editingText = true;
+        ta.focus();
+        ta.select();
+        let done = false;
+        const finishEdit = (ok) => {
+          if (done) return; done = true;
+          editingText = false;
+          const n = ok ? parseNumberText(ta.value) : null; // 数でない時は、元の番号のまま
+          ta.remove();
+          if (n !== null && n !== o.n) { pushUndo(); o.n = n; }
+          recomposite();
+        };
+        ta.addEventListener('keydown', (ev) => {
+          ev.stopPropagation();
+          if (ev.isComposing) return;
+          if (ev.key === 'Enter') { ev.preventDefault(); finishEdit(true); }
+          else if (ev.key === 'Escape') { ev.preventDefault(); finishEdit(false); }
+        });
+        ta.addEventListener('blur', () => finishEdit(true));
       }
 
       // ---- 吹き出し（クリックで挿入 → その場編集。未確定の間だけ尻尾の向きを調整）----
@@ -10471,9 +10729,8 @@
         ac.render = () => {
           if (activeCallout !== ac) return;
           // 編集中の見た目は本体だけ描き、文字は textarea 側に出す。
-          const color = existing ? existing.color : lineColor();
-          const fill = existing ? existing.fill : fillValue; // 吹き出しへ切り替えた直後は白（仕様 24章）
-          const textCol = existing ? existing.textColor : textColorValue;
+          const { color, fill } = existing || ieDrawStyle('callout', style); // 塗りの色を選んでいない時は白（仕様 24章）
+          const textCol = existing ? existing.textColor : style.textColor;
           const size = existing ? existing.size : curSize();
           const u = existing ? existing.u : fsScale();
           const opacity = existing ? existing.opacity : toolAlpha('callout');
@@ -10564,7 +10821,7 @@
           id: newObjId(), type: 'callout', x: ac.x, y: ac.y, text,
           fs: ac.fs, bold: ac.bold, italic: ac.italic,
           tip: { x: ac.tip.x, y: ac.tip.y },
-          color: lineColor(), fill: fillValue, textColor: textColorValue, // 塗りなしも選べる（仕様 24章）
+          ...ieDrawStyle('callout', style), textColor: style.textColor, // 塗りなしも選べる（仕様 24章）
           size: curSize(), u: fsScale(), opacity: toolAlpha('callout'),
         };
         objects.push(obj);
@@ -10677,6 +10934,7 @@
         setLayerSize(rw, rh);
         baseCtx.drawImage(tb, 0, 0);
         annoCtx.drawImage(tak, 0, 0);
+        touchBase(); touchAnno();
         // オブジェクトは切り出し位置に合わせて平行移動する（範囲外に出たものも
         // 消さずに残す＝描画時にクリップされるだけで、移動で戻せる）。
         objects.forEach((o) => translateObj(o, o, -rx, -ry));
@@ -10712,7 +10970,9 @@
       // オブジェクトを配置する系のツール＋ハンドでは、既存オブジェクトのクリックを
       // 「選択・移動」として扱う（Excel と同じ感覚）。ペン・ハイライト・消しゴム・
       // モザイク・トリミングは描く／消すが優先なので選択しない。
-      const OBJECT_TOOLS = ['hand', 'arrow', 'line', 'rect', 'ellipse', 'cross', 'freeform', 'text', 'callout'];
+      const OBJECT_TOOLS = ['hand', 'arrow', 'line', 'rect', 'ellipse', 'cross', 'freeform', 'text', 'callout', 'number'];
+      // 番号ツールで掴めるのは番号だけ。塗った四角などの上にも、押すたびに番号を置けるようにする（仕様 27.3）。
+      const grabbable = (p) => { const h = hitObject(p); return tool === 'number' && !isNumberObj(h) ? null : h; };
       // ドラッグ（押して離す）で1つの図形を配置するツール群
       const SHAPE_DRAG_TOOLS = ['arrow', 'line', 'rect', 'ellipse', 'cross'];
       // テキスト・吹き出しの「配置待ち」。押した位置を覚えておき、離した時に配置する
@@ -10860,7 +11120,7 @@
             canvas.setPointerCapture(e.pointerId);
             return;
           }
-          const hit = hitObject(p);
+          const hit = grabbable(p);
           if (hit) {
             // Ctrl＋クリックは選択の足し引き。ただし Ctrl＋ドラッグはコピーなので、
             // 選択済みを外すのは「動かさずに離した」ときだけ（pointerup で判定）。
@@ -10889,8 +11149,8 @@
             return;
           }
           // 描画ツール中の空白クリックは選択解除のみ（新しい図形は配置しない。
-          // もう一度クリックで描画開始）
-          if (selectedIds.length) { clearSelection(); recomposite(); return; }
+          // もう一度クリックで描画開始）。番号は、押すたびに続けて置くので対象外。
+          if (selectedIds.length && tool !== 'number') { clearSelection(); recomposite(); return; }
         }
         if (tool === 'select') return; // 選択モードは描画・パンへ進まない（選択・移動のみ）
         if (tool === 'hand') { startPan(e); return; }
@@ -10906,7 +11166,7 @@
         }
         // テキスト・吹き出しは押した瞬間ではなく離した時に配置する（配置座標は押下位置）。
         // 押している間に右クリックすればハンドツールへ逃げられる（仕様6章）。
-        if (tool === 'text' || tool === 'callout') {
+        if (tool === 'text' || tool === 'callout' || tool === 'number') {
           pendingPlace = { tool, p };
           canvas.setPointerCapture(e.pointerId);
           return;
@@ -10917,6 +11177,7 @@
         if (tool === 'pen' || tool === 'marker' || tool === 'eraser') {
           pushUndo();
           if (tool === 'eraser') {
+            touchAnno();
             annoCtx.save();
             annoCtx.globalCompositeOperation = 'destination-out';
             annoCtx.globalAlpha = 1;
@@ -10930,7 +11191,7 @@
             //（annoCtx へ直描きすると move ごとの重ね塗りで透過色が濃くなる）。
             liveStroke = {
               pts: [p],
-              color: colorInput.value,
+              color: style.color,
               width: curSize() * (tool === 'marker' ? 3 : 1), // プレビュー px 基準の太さ（仕様 20章）
               alpha: toolAlpha(tool),
             };
@@ -11005,7 +11266,7 @@
             // 辺の中点ハンドルは縦のみ／横のみのリサイズなので専用カーソルを出す
             canvas.style.cursor = hk
               ? (hk === 'n' || hk === 's' ? 'ns-resize' : hk === 'e' || hk === 'w' ? 'ew-resize' : 'grab')
-              : (hitObject(p2) ? 'move' : '');
+              : (grabbable(p2) ? 'move' : '');
           }
           return;
         }
@@ -11043,7 +11304,7 @@
         if (pendingPlace) {
           const { tool: pt, p: pp } = pendingPlace;
           pendingPlace = null;
-          if (pt === 'text') beginText(pp); else beginCallout(pp);
+          if (pt === 'text') beginText(pp); else if (pt === 'number') placeNumber(pp); else beginCallout(pp);
           return;
         }
         // 吹き出しの尻尾ドラッグ終了（編集は継続。本文入力へ戻せるよう再フォーカス）。
@@ -11071,6 +11332,9 @@
             if (objDrag.additive) { if (objDrag.wasSelected) deselect(objDrag.clickId); }
             else setSelection([objDrag.clickId]);
           }
+          // 番号の大きさをハンドルで変えた時も、文字の大きさとして記憶する（次の番号も同じ大きさになる）
+          const sized = objDrag.moved && objDrag.mode !== 'move' && objDrag.items[0].obj;
+          if (isNumberObj(sized)) { textFmt.fs = clampFs(fsToDisp(numberFs(sized))); rememberStyle({ fontSize: textFmt.fs }); }
           objDrag = null; canvas.style.cursor = ''; recomposite(); return;
         }
         if (tool === 'hand') { endPan(); return; }
@@ -11128,12 +11392,13 @@
         if (activeCallout || cropMode) return;
         if (!(tool === 'select' || OBJECT_TOOLS.includes(tool))) return; // 選択モードでも再編集可
         const p = xy(e);
-        const hit = hitObject(p);
-        if (hit && (hit.type === 'text' || hit.type === 'callout')) {
+        const hit = grabbable(p);
+        if (isTextObj(hit) || isNumberObj(hit)) {
           e.preventDefault();
           setSelection([hit.id]);
           objDrag = null;
-          if (hit.type === 'text') beginText(p, hit);
+          if (isNumberObj(hit)) editNumber(hit);
+          else if (hit.type === 'text') beginText(p, hit);
           else beginCallout(p, hit);
           return;
         }
@@ -11221,6 +11486,7 @@
           '「選択」モードで何も無い所からドラッグすると範囲選択になります。<strong>枠に丸ごと入った図形だけ</strong>が選ばれます（<kbd>Ctrl</kbd> か <kbd>Shift</kbd> を押しながらだと今の選択に足します）。',
           '選んだ図形はドラッグで移動できます。複数選んでいればまとめて動きます。',
           '白丸のハンドルで変形できるのは、1つだけ選んでいるときです（辺の中央は縦だけ・横だけ）。',
+          '番号は、四隅の白丸をドラッグすると、丸のまま大きさが変わります。',
           '四角・丸・×印・テキスト・多角形・吹き出しは、選択したときに枠の上へ出る丸いハンドルをドラッグすると回転できます（<kbd>Shift</kbd> で15°刻み）。角度はツールバーの「回転」欄でも指定できます（▾に90°刻みの候補、直接入力も可）。',
           '直線・矢印は端点を動かして向きを変えてください（回転ハンドルは出ません）。',
           '図形の外をクリックすると選択が外れます。',
@@ -11233,6 +11499,8 @@
           '多角形はクリックで頂点を足し、始点をクリックで閉じて確定します（ダブルクリックで開いたまま確定、<kbd>Esc</kbd>で中止）。',
           '直線は <kbd>Shift</kbd> を押しながらで45°刻みになります。',
           '矢印・直線モードでは、既存の線の端点や図形の頂点の近くでダブルクリックすると、その点を始点に描き始められます（カーソルに線が付いてくるので、クリックで終点を決めます。<kbd>Esc</kbd> か右クリックで中止）。',
+          '「番号」は、画像を押すたびに 1・2・3 と増える番号を置きます。次の番号は、その画像にある番号の最大値＋1 です。番号をダブルクリックすると数を直せます（1〜999）。',
+          '番号の丸の色は「線色」、大きさは「文字の書式」の数字で変えられます。数字は白で、明るい色の丸では黒になります。',
           'テキストと吹き出しは、ダブルクリックで文字を編集し直せます。<kbd>Enter</kbd> で確定、<kbd>Shift</kbd>+<kbd>Enter</kbd> か <kbd>Alt</kbd>+<kbd>Enter</kbd> で改行します。',
           'テキストと吹き出しの文字は全角12字で自動的に折り返します。テキストボックスは左右の白丸ハンドルで幅を変えられ、変えた後はその幅で折り返して高さだけが文字量に合わせて変わります。',
           '吹き出しは、1つだけ選ぶと四角と同じく四隅と各辺の中央に白丸のハンドルが表示され、ドラッグで幅と高さを変えられます。幅を変えた後はその幅で折り返します。高さは文字が入る高さより小さくできません。大きさを変えても、尻尾の先は動きません。',
@@ -11243,10 +11511,10 @@
           '何も無い所を右クリックすると、この2つが入れ替わります。',
           '描画ツールを使っている最中に右クリックすると、直前の既定モードへ戻ります（描きかけは取りやめ）。',
           '左ボタンを押したまま右クリックすると、その場で「選択」と「ハンド」が入れ替わります（どちらのボタンを先に離しても同じです）。',
-          '別の描画ツールに切り替えると、線色・塗りつぶし・文字色・線の太さは既定に戻ります（同じツールに戻ったときはそのままです）。テキストは「線なし」、吹き出しは白の塗りから始まります。',
-          '同じツールで描き続けている間は、これらの設定は図形を置いても保持されます。選択中の図形に加えた変更（太さ・色・透過率）も、次に描く図形へそのまま引き継がれます。',
         ]],
         ['色と書式', [
+          '線の太さ・線色・塗りつぶし・文字の大きさ・文字色は、最後に使った値を記憶します。ほかのツール、次に開いた画像、アプリを開き直した後にも、同じ値で描けます。選択中の図形だけを変えた時も、その値を記憶します。',
+          'テキストは、テキストに線色を選ぶまで枠線が付きません。吹き出しは、塗りつぶしの色を選んでいない時は白になります。',
           '色は「線色」「塗りつぶし」「文字色」の3つに分かれています。図形を選んでから変えると、その図形に反映されます（複数選んでいればまとめて）。',
           '色パレットで「🎨 その他の色…」を押すと、Office と同じ「色の設定」画面が開きます。タブ「標準」では六角形の色見本から、タブ「ユーザー設定」では色の面・明るさのバー・数値（RGB・HSL・16 進）で色を決めます。「OK」を押すと、色パレットの色見本を押した時と同じように色が変わります。六角形をダブルクリックしても同じです。「OK」で決めた色は、色パレットの「最近使用した色」に、新しい順で 10 色まで表示されます。',
           '「線の太さ」も同じで、図形を選んでから動かすとその図形の線（テキストボックスの枠線・吹き出しの枠も）が太くなったり細くなったりします。',
@@ -11254,8 +11522,8 @@
           '四角・丸・多角形（閉じたもの）・テキストボックス・吹き出しは塗りつぶせます。「塗りつぶしなし」で透明に戻せます。',
           'テキストボックスは「線色」で枠線を付けられます。文字の色は「文字色」で別に決めます。',
           '矢印・直線・×印は線だけの図形なので、塗りつぶしはありません。',
-          '文字サイズ・太字・斜体は、テキストか吹き出しを使っているときだけ出ます。',
-          '文字サイズと線の太さの数字は「手順詳細で表示される大きさ（px）」です。大きなスクリーンショットでも、文字 14 なら手順詳細でおよそ14pxの文字、太さ 2 ならおよそ2pxの線になります（新しく描くときの既定は文字 14・太さ 2）。トリミングしたあとも、切り出した画像が手順詳細で見える大きさを基準に入ります。',
+          '文字サイズ・太字・斜体は、テキストか吹き出しを使っているときだけ出ます（番号では文字サイズだけが出ます）。',
+          '文字サイズと線の太さの数字は「手順詳細で表示される大きさ（px）」です。大きなスクリーンショットでも、文字 14 なら手順詳細でおよそ14pxの文字、太さ 2 ならおよそ2pxの線になります（最初の値は文字 14・太さ 2）。トリミングしたあとも、切り出した画像が手順詳細で見える大きさを基準に入ります。',
           '透過率はツールごとに覚えます（0%＝不透明）。',
         ]],
         ['位置の微調整', [
@@ -11265,6 +11533,10 @@
         ['取り消し', [
           '元に戻す＝<kbd>Ctrl</kbd>+<kbd>Z</kbd>、やり直す＝<kbd>Ctrl</kbd>+<kbd>Y</kbd>（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>も同じ）。',
           '直前の20操作までさかのぼれます。',
+        ]],
+        ['保存と前後の画像', [
+          '「保存」で手順の画像に反映して閉じます。変更があるときに「キャンセル」か <kbd>Esc</kbd> を押すと、変更を破棄するかを確認します。',
+          '右下の「← 前の画像」「次の画像 →」で、手順書のすべての画像を順番に編集できます。変更は自動で保存します。画像 1 枚の変更は、画像編集を閉じた後の「元に戻す」1 回で戻ります。',
         ]],
         ['トリミングと表示', [
           '「トリミング」ボタンを押すと、画像全体がトリミング範囲になります。画像の上をドラッグすると、押した所から離した所までの長方形が新しいトリミング範囲になります（範囲選択と同じ操作です）。',
@@ -11295,6 +11567,8 @@
       overlay.querySelector('.ie-help-btn').addEventListener('click', openImageEditorHelp);
 
       function close() {
+        flushStyle(); // 記憶した描画設定を保存する
+        clearTimeout(noticeTimer);
         closeHelp(); // ヘルプを開いたままエディタを閉じた場合の取り残し防止
         cancelCallout(); // 編集中の吹き出しは破棄
         cancelFreeform(); // 描きかけのフリーフォームも破棄（閉じる＝保存しない）
@@ -11312,6 +11586,13 @@
           if (ev.key === 'Escape') { ev.preventDefault(); closeHelp(); }
           return;
         }
+        // 破棄の確認を開いている間も同じ。窓の外を押した後の Esc は窓に届かないので、ここで［編集に戻る］にする。
+        if (asking) {
+          if (ev.key === 'Escape' && !ev.defaultPrevented) { ev.preventDefault(); document.querySelector('[data-dlg="cancel"]')?.click(); }
+          return;
+        }
+        if (busy) { ev.preventDefault(); return; }
+        if (ev.key === 'Escape' && ev.defaultPrevented) return; // 確認の窓を閉じた Esc で、もう一度確認しない
         // テキスト・吹き出しの入力欄は自前の keydown で stopPropagation するため
         // ここへは届かない。他の入力要素上でも誤動作しないようガードする。
         const t = ev.target;
@@ -11328,7 +11609,8 @@
           if (cropMode) { selectTool('select'); return; } // トリミングは取消（エディタは閉じない）
           if (marquee) { marquee = null; recomposite(); return; } // 範囲選択の途中は取りやめ
           if (selectedIds.length) { clearSelection(); recomposite(); return; } // まず選択解除、もう一度で閉じる
-          close();
+          ev.preventDefault();
+          requestClose();
         } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedIds.length && !inField) {
           ev.preventDefault();
           deleteSelection();
@@ -11372,7 +11654,27 @@
       }
       document.addEventListener('keydown', onDragMod);
       document.addEventListener('keyup', onDragMod);
-      overlay.querySelector('.ie-cancel').addEventListener('click', close);
+      // ---- 閉じる前の確認（仕様 27.1）----
+      let asking = false; // 破棄の確認を開いている間
+      let busy = false;   // 保存・前後の画像への移動の途中
+      // 入力欄に入力中の文字と番号は、欄の外を押した時と同じく確定する
+      function commitInputs() {
+        const ta = canvasWrap.querySelector('.ie-text-input');
+        if (ta) ta.blur();
+        commitCallout();
+      }
+      async function requestClose() {
+        if (asking || busy) return;
+        commitInputs();
+        if (!isChanged()) { close(); return; }
+        rbClosePalette();
+        asking = true;
+        const discard = await appDialog({ message: '変更を破棄しますか？', ok: '破棄する', cancel: '編集に戻る', danger: true });
+        asking = false;
+        if (discard) close();
+      }
+      overlay.querySelector('.ie-cancel').addEventListener('click', requestClose);
+      overlay.addEventListener('pointerdown', (e) => { if (e.target === overlay) requestClose(); }); // 背景
       // 注釈層（手描き線）が完全に透明かどうか（空なら strokes を保存しない容量対策）
       function isCanvasBlank(cv) {
         try {
@@ -11381,13 +11683,17 @@
           return true;
         } catch (_) { return false; }
       }
-      overlay.querySelector('.ie-save').addEventListener('click', async () => {
-        commitCallout(); // 未確定の吹き出しを確定してから書き出す
+      // 保存する。保存できた時は true（画面は閉じない）。［保存］と、前後の画像への移動で使う。
+      async function saveEdits() {
+        if (!loaded) return false; // 画像を読み込めていない
+        await restoring;
+        commitInputs(); // 入力中のテキスト・吹き出し・番号を確定してから書き出す
         finishFreeformIfAny(); // 描きかけのフリーフォームも確定してから書き出す
         // トリミング中なら終えて［選択］に戻る（保存に失敗して画像編集画面に残った時も、［トリミング］が
         // 選ばれたまま残らないように。質問 Q6 の回答。v1.0.14・計画外）
         if (tool === 'crop') selectTool('select');
         clearSelection();
+        flushStyle();
         // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
         // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
         const out = document.createElement('canvas');
@@ -11424,14 +11730,64 @@
             storedThumb = await storeImage(composite); // ブラウザは従来どおり単一
             storedFull = null;
           }
-          const ok = commitImage((s) =>
+          return commitImage((s) =>
             M.replaceItemImage(M.findChecklist(s, c.id), sectionId, itemId, index, storedThumb, edit, storedFull)
           );
-          if (ok) close();
         } catch (e) {
           appAlert('画像の保存に失敗しました: ' + (e.message || e));
+          return false;
         }
+      }
+      // 保存・移動の途中は、ほかの操作を受け付けない
+      async function whileBusy(fn) {
+        if (busy || asking) return;
+        busy = true;
+        overlay.classList.add('is-busy');
+        try { await fn(); } finally { busy = false; overlay.classList.remove('is-busy'); }
+      }
+      overlay.querySelector('.ie-save').addEventListener('click', () => whileBusy(async () => { if (await saveEdits()) close(); }));
+
+      // ---- 前後の画像（仕様 27.4）----
+      const prevBtn = overlay.querySelector('.ie-prev');
+      const nextBtn = overlay.querySelector('.ie-next');
+      let noticeTimer = 0;
+      function showNotice(text) {
+        const el = overlay.querySelector('.ie-notice');
+        el.textContent = text;
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => { el.textContent = ''; }, 6000);
+      }
+      const where = overlay.querySelector('.ie-where');
+      where.textContent = where.title = imagePlaceText(c, images[at]);
+      overlay.querySelector('.ie-count').textContent = `${at + 1} / ${images.length}枚`;
+      prevBtn.disabled = at === 0;
+      nextBtn.disabled = at === images.length - 1;
+      // 変更がある時だけ自動で保存してから、dir（-1・1）の画像を開く
+      const goImage = (dir) => whileBusy(async () => {
+        await restoring;
+        commitInputs();
+        const changed = isChanged();
+        if (changed && !(await saveEdits())) return;
+        const list = liveImages(); // 開いた後に、Claude などが手順書を変えていることがある
+        const now = hereIn(list);
+        const to = now < 0 ? null : list[now + dir];
+        if (!to) return;
+        const notice = changed ? '変更を保存しました' : '';
+        // 手順詳細も、編集する画像の手順にする（閉じた時に、編集した手順が表示されるように）
+        if (to.itemId !== itemId) { selectThumb(to.itemId, {}); setDetail({ item: to.itemId }); }
+        const opened = await openImageEditor(c, to.sectionId, to.itemId, to.index, {
+          tool: tool === 'crop' ? 'select' : tool, lastDefaultTool, toolOpacity, bold: textFmt.bold, italic: textFmt.italic, notice, close,
+        });
+        if (!opened && notice) showNotice(notice);
       });
+      prevBtn.addEventListener('click', () => goImage(-1));
+      nextBtn.addEventListener('click', () => goImage(1));
+      if (from) {
+        lastDefaultTool = from.lastDefaultTool;
+        selectTool(from.tool);
+        if (from.notice) showNotice(from.notice);
+      }
+      return true;
     }
 
     // ---- 入力欄の編集中でも確実に押せるボタン群（pointerdown 処理）----
@@ -12292,6 +12648,9 @@
       else if (o.type === 'freeform') Object.assign(sh, { points: (o.pts || []).map((q) => [px(q.x), py(q.y)]), closed: !!o.closed });
       else Object.assign(sh, { x: px(o.x), y: py(o.y) });
       if (['rect', 'ellipse', 'cross'].includes(o.type)) Object.assign(sh, { w: px(o.w), h: py(o.h) });
+      if (o.type === 'number') { // 位置は丸の中心（大きさは文字の大きさから決まるため、左上では狙った所に置けない）
+        return Object.assign(sh, { x: px(o.x + o.w / 2), y: py(o.y + o.h / 2), n: o.n, fontSize: Math.round(numberFs(o) / k), color: o.color || null });
+      }
       if (o.type === 'text' || o.type === 'callout') {
         sh.text = String(o.text || '');
         sh.fontSize = Math.round((Number(o.fs) || 16) / k);
@@ -12306,6 +12665,15 @@
     // Claude の書いた項目（割合・画面の px）を、図形 o（元画像の px）に書く。追加と変更で共用
     function applyAiShapeFields(o, sh, W, H, k) {
       const X = (v) => v / 100 * W, Y = (v) => v / 100 * H;
+      if (o.type === 'number') { // x・y は丸の中心
+        if (sh.fontSize !== undefined) setNumberFs(o, Math.max(1, Math.round(sh.fontSize * k)));
+        if (sh.x !== undefined) o.x = X(sh.x) - o.w / 2;
+        if (sh.y !== undefined) o.y = Y(sh.y) - o.h / 2;
+        if (sh.n !== undefined) o.n = sh.n;
+        if (sh.color) o.color = sh.color;
+        if (sh.opacity !== undefined) o.opacity = 1 - sh.opacity / 100;
+        return o;
+      }
       for (const [a, f] of [['x1', X], ['y1', Y], ['x2', X], ['y2', Y], ['x', X], ['y', Y], ['w', X], ['h', Y]]) if (sh[a] !== undefined) o[a] = f(sh[a]);
       if (sh.tipX !== undefined || sh.tipY !== undefined) {
         const t = o.tip || { x: o.x, y: o.y };
@@ -12324,11 +12692,13 @@
     }
     // 新しい図形。既定は画像編集画面で描き始めた時と同じ（線は赤・太さ 2・塗りなし。テキストは枠線なし、吹き出しは白地。文字 14）
     let aiObjSeq = 0;
-    function aiShapeToObj(sh, W, H, k) {
+    // objects は、その画像に今ある図形（番号 n を省いた時に、最大値＋1 を付ける）
+    function aiShapeToObj(sh, W, H, k, objects) {
       const type = sh.type === 'polygon' ? 'freeform' : sh.type;
       const o = { id: 'o' + Date.now().toString(36) + '-ai' + (aiObjSeq++), type, color: '#ff3b30', fill: null,
         size: prevToCanvasPx(2, k), u: k, opacity: 1 };
       if (type === 'freeform') o.closed = true;
+      if (type === 'number') setNumberFs(Object.assign(o, { n: nextNumber(objects), x: 0, y: 0 }), Math.max(1, Math.round(14 * k)));
       if (type === 'text' || type === 'callout') {
         Object.assign(o, { fs: Math.max(1, Math.round(14 * k)), bold: true, italic: false, textColor: '#ff3b30' });
         if (type === 'text') o.color = null;
@@ -12393,7 +12763,7 @@
         const o = objects.find((x) => x.id === u.id);
         if (o) applyAiShapeFields(o, u, W, H, k);
       }
-      for (const a of edit.add) objects.push(aiShapeToObj(a, W, H, k));
+      for (const a of edit.add) objects.push(aiShapeToObj(a, W, H, k, objects));
       const block = Math.max(1, Math.round(Math.max(8 * k, prevToCanvasPx(2, k) * 2)));
       for (const m of edit.mosaic) mosaicRegion(base.ctx, m.x / 100 * W, m.y / 100 * H, m.w / 100 * W, m.h / 100 * H, block, W, H);
       if (edit.crop) {
@@ -12892,6 +13262,9 @@
         cropIconRects, hitCropIcon, cropIsWhole, cropDragMode, cropDragRect, cropDragEndRect, cropCursor,
         // 吹き出しの行組みと文字の位置（仕様 26章）
         calloutLayout, calloutTextOffset,
+        // 番号・描画設定の記憶・変更の有無・前後の画像（仕様 27章）
+        setNumberFs, numberFs, nextNumber, parseNumberText, numberTextColor, IE_STYLE_DEFAULT, normalizeIeStyle, ieToolStyle, ieDrawStyle,
+        ieStyleWithColor, saveIeStyle, ieObjectsKey, checklistImages, imagePlaceText, objToAiShape, aiShapeToObj, applyAiShapeFields,
         // 同時に開いた時の保存（docs/spec-claude-edition-mcp.md 6.3。操作マニュアルの画面）
         showSaveConflict,
         // PDF出力の倍率・用紙・向き
