@@ -755,21 +755,21 @@ function textInfo(steps) {
 }
 const pairsOf = (steps) => J.textGroups(textInfo(steps)).map((g) => g.stepIds.join('+'));
 
-test('textGroups: 同じフェーズで続いて並び、後ろの文章の行がすべて前の手順にもある組だけを候補にする（12.7.3）', () => {
+test('textGroups: 同じフェーズで続いて並び、後ろの文章が前の文章に含まれる組だけを候補にする（12.7.3）', () => {
   // 続いて並ぶ同じ手順名
   assert.deepEqual(pairsOf([{ id: 'a', text: '「登録」をクリック' }, { id: 'b', text: '「登録」をクリック' }]), ['a+b']);
   // 離れた位置の同じ手順名は、候補にしない
   assert.deepEqual(pairsOf([{ id: 'a', text: '「登録」をクリック' }, { id: 'x', text: '金額を入力' }, { id: 'b', text: '「登録」をクリック' }]), []);
   // 別のフェーズは、続いて並んでいても候補にしない
   assert.deepEqual(pairsOf([{ id: 'a', text: '保存する' }, { id: 'b', text: '保存する', sec: 'sec2' }]), []);
-  // 後ろの説明文の行が、すべて前の説明文にある
-  assert.deepEqual(pairsOf([{ id: 'a', text: '保存する', body: '<p>確認画面が表示される。</p><p>注意: 金額を確かめる</p>' }, { id: 'b', text: '保存する', body: '<p>確認画面が表示される。</p>' }]), ['a+b']);
-  // 文字の一部だけが同じ行は、同じとみなさない（消すと、意味の違う文章が消える）
+  // 後ろの説明文が前の説明文に含まれる
+  assert.deepEqual(pairsOf([{ id: 'a', text: '保存する', body: '<p>確認画面が表示される。注意: 金額を確かめる</p>' }, { id: 'b', text: '保存する', body: '<p>確認画面が表示される。</p>' }]), ['a+b']);
+  // 注意だけは行ごとに比べ、一部だけが同じ行は、同じとみなさない。手順名・メモ・説明文は、含まれていれば候補にする
   for (const k of ['text', 'caution', 'note', 'body']) {
     const [x, y] = [{ id: 'a', text: '保存する' }, { id: 'b', text: '保存する' }];
     x[k] = '管理者の承認なしに削除しない'; y[k] = '削除しない';
-    assert.deepEqual(pairsOf([x, y]), [], k);
-    x[k] = k === 'body' ? '<ul><li>管理者の承認なしに削除しない</li><li>削除しない</li></ul>' : '管理者の承認なしに削除しない\n削除しない';
+    assert.deepEqual(pairsOf([x, y]), k === 'caution' ? [] : ['a+b'], k);
+    x[k] = '管理者の承認なしに削除しない\n削除しない';
     assert.deepEqual(pairsOf([x, y]), ['a+b'], k);
   }
   // 後ろにだけある注意書き（統合すると消える文章）がある時は、候補にしない

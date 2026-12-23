@@ -168,6 +168,10 @@ test('注意の欄 — 入力例と説明を表示し、空白と改行だけの
     x.value = ' \n　';
     x.dispatchEvent(new b.win.Event('change', { bubbles: true }));
     assert.deepEqual([x.value, b.get('c1').sections[0].items.find((i) => i.id === id)[field]], ['', ''], field);
+    const n = b.T.store.undoStack.length;
+    x.value = '  ';
+    x.dispatchEvent(new b.win.Event('change', { bubbles: true }));
+    assert.deepEqual([x.value, b.T.store.undoStack.length], ['', n], `${field}: 値が変わらない時は、元に戻すの履歴を増やさない`);
   }
 });
 
@@ -337,7 +341,14 @@ test('Claude — 注意の変更・追加・手順の統合での引き継ぎ', 
   const p = apply(s, [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'c' }]);
   assert.equal(find(p.state, 'c1').sections[0].items.find((x) => x.id === 'c').caution, '管理者の承認なしに削除しない\n控えを取る\n削除しない');
   assert.match(p.changes[0].label, /注意を移動/);
-  // 注意の欄がない ToDo 型へは、統合も移動もしない
+  // ToDo どうしの統合は断らない。データに残っている注意は消さず、一覧には書かない
+  const todo2 = state();
+  todo2.checklists.find((x) => x.id === 'c3').sections[0].items.push(item('e2', '資料を配る'));
+  const q = apply(todo2, [{ op: 'mergeSteps', stepId: 'e', intoStepId: 'e2' }]);
+  assert.equal(q.changes.length, 1, reasons(q));
+  assert.doesNotMatch(q.changes[0].label, /注意/);
+  assert.deepEqual(find(q.state, 'c3').sections[0].items.map((x) => [x.id, x.caution]), [['e2', 'ToDo の注意']]);
+  // 注意の欄がない ToDo 型へは、手順書型の注意のある手順を統合も移動もしない
   for (const op of [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'e' }, { op: 'moveStep', stepId: 'a', sectionId: 'c3-s' }]) assert.match(reasons(apply(state(), [op])), /手順書型だけ/, op.op);
 });
 

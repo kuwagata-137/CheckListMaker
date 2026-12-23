@@ -245,7 +245,7 @@
   /* 分類が多い時は、分類の並びだけをスクロールする。種類は常に見える（v1.3.0） */
   .home-types {
     display: flex; flex-direction: column; gap: 12px; position: sticky; top: calc(var(--topbar-h, 100px) + 12px);
-    max-height: calc(100vh - var(--topbar-h, 100px) - 24px);
+    max-height: calc(100vh - var(--home-top, 180px) - 12px); /* 一覧の先頭を表示している時も、見出しの下から画面の下までに収める */
   }
   .home-filter { display: flex; flex-direction: column; flex: none; }
   .home-filter.is-category { flex: 0 1 auto; min-height: 120px; }
@@ -5367,6 +5367,9 @@
       document.documentElement.style.setProperty('--topbar-h', tb.offsetHeight + 'px');
       // 手順一覧の上端。帯の上に通知（保存の停止など）がある時は、そのぶん下がる
       document.documentElement.style.setProperty('--list-top', Math.max(0, Math.round(tb.getBoundingClientRect().bottom)) + 'px');
+      // 一覧の先頭を表示している時の、左の欄の上端（見出しが 2 行になる時・通知がある時は下がる）
+      const home = app.querySelector('.home-body');
+      if (home) document.documentElement.style.setProperty('--home-top', Math.ceil(home.getBoundingClientRect().top + window.scrollY) + 'px');
     }
     // 所要時間の候補（1〜60分・1分刻み）を datalist に流し込む。テキスト直接入力は
     // そのまま残し、入力欄の list 属性からこの候補をドロップダウン表示する。
@@ -8528,6 +8531,8 @@
         app.innerHTML = renderHome(store.state);
         const next = top && app.querySelector('.home-filter-list');
         if (next) next.scrollTop = top;
+        syncTopbarHeight();
+        revealHomeCategory();
         updateThumbSidebar(null);
       }
       updateTopbar();
@@ -8610,6 +8615,15 @@
     }
 
     // ---- 分類（v1.3.0。docs/spec-category-caution.md 3 章）----
+    // 選んだ分類のボタンが、分類の欄の外にある時だけ、見える所まで送る
+    function revealHomeCategory() {
+      const box = app.querySelector('.home-filter-list');
+      const on = box && homeCategory !== null && box.querySelector('[aria-pressed="true"]');
+      if (!on) return;
+      const [b, r] = [box.getBoundingClientRect(), on.getBoundingClientRect()];
+      if (r.top < b.top) box.scrollTop -= b.top - r.top;
+      else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+    }
     // 絞り込みを変えて描き直し、押したボタンにフォーカスを戻す（キー操作を続けられるように）
     function refilterHome(btn) {
       const same = [...btn.attributes].filter((a) => a.name.startsWith('data-'));
@@ -14357,6 +14371,8 @@
         );
       } else if (el.matches('[data-action="edit-note"], [data-action="edit-caution"]')) {
         if (!el.value.trim()) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
+        const item = c.sections.flatMap((s) => s.items).find((x) => x.id === el.dataset.item);
+        if (item && (item[el.dataset.action.slice(5)] || '') === el.value) return; // 値が変わらない時は、元に戻すの履歴を増やさない
         commitInPlace((s) =>
           M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value)
         );
@@ -14475,7 +14491,7 @@
     fillStepTimeOptions();
     // 編集画面ヘッダーの固定位置（top）に使うトップバー高さを実測して CSS 変数へ反映。
     syncTopbarHeight();
-    window.addEventListener('resize', syncTopbarHeight);
+    window.addEventListener('resize', () => { syncTopbarHeight(); revealHomeCategory(); });
     window.addEventListener('scroll', syncTopbarHeight, { passive: true });
     // ツールの段の横スクロールバーの出入りや、編集画面と一覧画面の切り替えでも高さが変わる
     if (window.ResizeObserver && document.getElementById('topbar')) {

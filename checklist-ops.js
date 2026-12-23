@@ -701,10 +701,10 @@
           const label = `${stepLabel(a.checklist, a.item)}を${stepLabel(b.checklist, b.item)}へ統合`;
           const moved = recs.get(a.item.id) || [];
           // 注意は、消える手順と一緒に失われないように、残す手順へ足す（まったく同じ行だけは足さない）
-          if (b.checklist.type === 'todo' && str(a.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
+          if (b.checklist.type === 'todo' && a.checklist.type !== 'todo' && str(a.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
           const joined = joinCaution(str(b.item.caution), str(a.item.caution));
-          const carried = joined.trim() !== str(b.item.caution).trim();
-          if (carried) b.item.caution = joined;
+          const carried = b.checklist.type !== 'todo' && joined.trim() !== str(b.item.caution).trim(); // ToDo 型の注意は画面に表示しないため、一覧に書かない
+          b.item.caution = joined;
           recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
           const t = had.get(b.item.id), u = had.get(a.item.id) || {};
           had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });

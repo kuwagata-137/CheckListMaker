@@ -135,3 +135,34 @@ homeTest('画像の拡大の注意は 2 行までにし、入りきらない時�
   assert.deepEqual(await show('申請した後は、金額を直せません'), { lines: 1, more: false, wide: false });
   assert.deepEqual(await show('申請した後は、金額を直せません。'.repeat(30)), { lines: 2, more: true, wide: false });
 });
+
+homeTest('左の欄は、一覧の先頭を表示している時も画面に収まり、選んだ分類のボタンが見える', async (page, { press, down }) => {
+  await page.evaluate(() => {
+    const { M, store } = window.__test__;
+    store.commit((s) => s.checklists.forEach((c, i) => M.setCategory(c, i % 13 ? `分類 ${String(i % 13).padStart(2, '0')}` : '')));
+  });
+  const nav = () => page.evaluate(() => {
+    const on = document.querySelector('.is-category [aria-pressed="true"]').getBoundingClientRect();
+    const box = document.querySelector('.home-filter-list').getBoundingClientRect();
+    return { y: Math.round(scrollY), fits: document.querySelector('.home-types').getBoundingClientRect().bottom <= innerHeight, seen: on.top >= box.top - 1 && on.bottom <= Math.min(box.bottom, innerHeight) + 1 };
+  });
+  for (const [width, height] of [[1366, 768], [1366, 680], [700, 680]]) {
+    const size = { width, height };
+    await (page.setViewportSize ? page.setViewportSize(size) : page.setViewport(size));
+    for (const name of ['', '分類 01', '分類 12']) {
+      await down(1200);
+      await press(`.home-type[data-category="${name}"]`);
+      assert.deepEqual(await nav(), { y: 0, fits: true, seen: true }, `${width}×${height} ${name || '分類なし'}`);
+    }
+  }
+  // 選んだ後に窓を低くした時も、編集画面から戻った時も、見える
+  await press('.home-type[data-category=""]');
+  await (page.setViewportSize ? page.setViewportSize({ width: 1366, height: 600 }) : page.setViewport({ width: 1366, height: 600 }));
+  await page.waitForFunction(() => document.querySelector('.home-types').getBoundingClientRect().bottom <= innerHeight);
+  assert.ok((await nav()).seen);
+  await press('.card .card-open');
+  await page.waitForFunction(() => document.querySelector('.title-input'));
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.waitForFunction(() => document.querySelector('.home-types'));
+  assert.ok((await nav()).seen);
+});
