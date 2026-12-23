@@ -47,6 +47,21 @@ test('質問のカード: 選択肢で答えると、答えを入れて送り、
   t.app.close();
 });
 
+test('質問のカード: 最初の返事の形に誤りがあっても、書き直しの返事で質問でき、回答に合わせて編集する', async () => {
+  const t = await open();
+  t.go('古い手順を消して', '古い手順を削除します。', row(ASK), row({ op: 'deleteStep', stepId: t.ids[2] }, DONE));
+  const c = await t.card('.cc-question');
+  assert.equal(t.fake.prompts.length, 2);
+  assert.match(t.fake.prompts[1].prompt, /"op":"ask"/);
+  click(c.querySelector('input[type="radio"]'));
+  click(buttonOf(c, '回答して編集を始める'));
+  await t.press('.cc-approval', 'すべて反映する');
+  await t.idle(1);
+  assert.doesNotMatch(t.fake.prompts[2].prompt, /"op":"ask"/);
+  assert.equal(t.items().length, 2);
+  t.app.close();
+});
+
 test('質問のカード: ほかの答えは、空なら送らない。おまかせと［止める］も使える', async () => {
   const t = await open();
   t.go('古い手順を消して', row(ASK), row(note(t.ids[0]), DONE));
@@ -524,7 +539,8 @@ test('確認のカード: フェーズごと削除する時は、フェーズも
   const del = [{ op: 'deleteStep', stepId: 'z1' }, { op: 'deleteStep', stepId: 'z2' }, { op: 'deleteSection', sectionId: 'old' }];
   t.go('④のフェーズを丸ごと消して', row(...del, note(t.ids[0]), { op: 'addSection', title: '後片付け' }, { op: 'renameSection', sectionId: 'last', title: '保管する' }, { op: 'moveSection', sectionId: 'last' }, { op: 'deleteSection', sectionId: 'empty' }, DONE));
   const c = await t.card('.cc-approval');
-  assert.match(c.textContent, /手順を 2 件削除・フェーズを 1 件削除・メモを 1 件変更・フェーズ名を 1 件変更・フェーズを 1 件追加・フェーズを 1 件移動・フェーズを 1 件削除します。/);
+  assert.match(c.textContent, /手順を 2 件削除・フェーズを 1 件削除・メモを 1 件変更・フェーズ名を 1 件変更・フェーズを 1 件追加・フェーズを 1 件移動・空のフェーズを 1 件削除します。/);
+  assert.doesNotMatch(c.textContent, /手順を移して空になった/, '初めから空のフェーズには書かない');
   assert.equal(c.querySelector('.cc-delete').textContent, '手順を 2 件削除・フェーズを 1 件削除');
   assert.ok([...c.querySelectorAll('b')].some((x) => x.textContent === '削除する手順とフェーズ'));
   assert.deepEqual([...c.querySelectorAll('.cc-list li')].map((x) => x.textContent), ['フェーズ「④ 旧システム」', '手順 4　旧画面を開く', '手順 5　印刷する']);
@@ -543,6 +559,45 @@ test('確認のカード: フェーズごと削除する時は、フェーズも
   assert.ok(heads(open2).includes('フェーズ「④ 旧システム」を削除'), heads(open2).join('／'));
   assert.doesNotMatch(open2.textContent, /（削除）のフェーズ名/);
   t.app.close();
+});
+
+test('確認のカード: 手順を移して空になったフェーズを消す時は、［削除以外を反映する］でも削除することを書く', async () => {
+  const t = await open();
+  const cid = t.A.currentChecklist().id;
+  const sections = () => t.A.store.state.checklists.find((x) => x.id === cid).sections;
+  t.A.store.commit((s) => { s.checklists.find((y) => y.id === cid).sections.push({ id: 'old', title: '旧', items: [{ id: 'z1', text: '旧画面を開く', images: [] }] }); });
+  const move = [{ op: 'moveStep', stepId: 'z1', sectionId: sections()[0].id }, { op: 'deleteSection', sectionId: 'old' }];
+  const line = '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。';
+  t.go('まとめて', row(...move, { op: 'deleteStep', stepId: t.ids[2] }, DONE));
+  const c = await t.card('.cc-approval');
+  assert.ok([...c.querySelectorAll('.cp-note')].some((x) => x.textContent === line), c.textContent);
+  assert.match(c.textContent, /手順を 1 件削除・手順を 1 件移動・フェーズを 1 件削除します。/, 'フェーズの削除が 1 か所だけの時は「空の」を付けない');
+  await t.press('.cc-approval', '削除以外を反映する');
+  await t.idle(1);
+  assert.equal(sections().some((x) => x.id === 'old'), false, '書いたとおりに、フェーズは消える');
+  assert.ok(sections()[0].items.some((x) => x.id === t.ids[2]) && sections()[0].items.some((x) => x.id === 'z1'));
+  t.app.close();
+});
+
+test('手順書の題: 待つ間に別の手順書へ移した手順を削除・統合した結果にも、番号と同じ手順書の題を付ける', async () => {
+  for (const [op, tail] of [[(t) => ({ op: 'deleteStep', stepId: t.ids[2] }), () => 'を削除'], [(t) => ({ op: 'mergeSteps', stepId: t.ids[2], intoStepId: t.ids[0] }), (t, title) => `を${title(t.first)}手順 1「請求書を集める」へ統合`]]) {
+    const t = await twoLists();
+    const book = (id) => t.A.store.state.checklists.find((c) => c.id === id);
+    const title = (id) => `「${book(id).title}」の`;
+    t.go('直して', row(op(t), note(t.ids[1]), DONE));
+    const c = await t.card('.cc-approval');
+    t.A.store.commit((s) => { const [from, to] = [t.first, t.other].map((x) => s.checklists.find((y) => y.id === x).sections[0].items); to.unshift(from.splice(from.findIndex((x) => x.id === t.ids[2]), 1)[0]); });
+    t.d.dispatchEvent(new t.w.CustomEvent('clm:view'));
+    assert.ok(c.querySelector('.cc-list').textContent.startsWith(`${title(t.other)}手順 1　旧システムを開く`), c.querySelector('.cc-list').textContent);
+    await t.press('.cc-approval', 'すべて反映する');
+    await t.idle(1);
+    const rows = () => [...t.panel.querySelectorAll('.cp-label-line')].map((x) => x.textContent);
+    const want = `${title(t.other)}手順 1「旧システムを開く」${tail(t, title)}`;
+    assert.ok(rows().some((x) => x === want || x === want.replace(`を${title(t.first)}`, 'を')), `${want} ← ${rows().join(' / ')}`);
+    await t.show(t.other);
+    assert.ok(rows().some((x) => x.startsWith('手順 1「旧システムを開く」')), rows().join(' / '));
+    t.app.close();
+  }
 });
 
 test('手順別AI編集: 対象の手順の番号も、並びが変わった時に今の番号に書き直す', async () => {

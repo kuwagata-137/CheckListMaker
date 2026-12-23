@@ -62,9 +62,9 @@
   // ---- 反映の前の確認（6-5） ------------------------------------------------------------
   // 内訳の文。欄は「本文を 2 件変更」、「手順の追加」などは「手順を 1 件追加」と書く。1 件の手順が 2 つの欄に入ることがある
   function changeText(measure, fields = measure.fields) {
-    const parts = fields.map(({ label, n }) => {
+    const parts = fields.map(({ label, n, empty }) => { // empty: 手順と一緒に消えるフェーズも別に書く時。同じ文が 2 回並ばないようにする
       const m = /^(.+)の(追加|移動|統合|削除|作成)$/.exec(label);
-      return m ? `${m[1]}を ${n} ${m[1] === '手順書' ? '冊' : '件'}${m[2]}` : `${label}を ${n} 件変更`;
+      return m ? `${empty ? '空の' : ''}${m[1]}を ${n} ${m[1] === '手順書' ? '冊' : '件'}${m[2]}` : `${label}を ${n} 件変更`;
     });
     return parts.length ? `${parts.join('・')}します。` : '';
   }
@@ -105,7 +105,7 @@
     const { deletes, deletedLists, goneSections } = measure;
     const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : '', goneSections.length ? `フェーズを ${goneSections.length} 件削除` : ''].filter(Boolean).join('・');
     // 手順と一緒に消えるフェーズは、削除の一覧に出し、変更の内訳と件数から除く
-    const text = changeText(measure, measure.fields.map((f) => (f.label === 'フェーズの削除' ? { label: f.label, n: f.n - goneSections.length } : f)).filter((f) => f.n));
+    const text = changeText(measure, measure.fields.map((f) => (f.label === 'フェーズの削除' ? { label: f.label, n: f.n - goneSections.length, empty: goneSections.length > 0 } : f)).filter((f) => f.n));
     const changed = measure.changed - goneSections.length;
     const gone = new Set(deletes.filter((d) => !d.merged && !d.emptied).map((d) => d.stepId).concat(goneSections.map((s) => s.id)));
     const deleting = new Set(measure.deletingUnitIds);
@@ -113,7 +113,7 @@
     // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
     const unitNode = (u) => {
       const d = diff(request, u, gone);
-      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: window.CLMResultText.plain(t) }))));
+      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: t }))));
     };
     const more = el('div', { class: 'cc-more', hidden: true });
     const label = `${changed} 件の変更を表示`;
@@ -138,6 +138,7 @@
       el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
       ...lists, changed && units.length ? el('div', null, toggle) : null, more,
       removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
+      removed && canExclude && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));
     box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
     return box;
