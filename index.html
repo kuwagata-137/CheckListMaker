@@ -11851,7 +11851,7 @@
             const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
             await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
           } catch (e) { appAlert('画像をコピーできませんでした。描いた内容は、画像編集に残っています。'); return; }
-          showToast('画像をコピーしました');
+          showToast(`画像をコピーしました。残したい${stepWordOf(c)}を選び、Ctrl＋V で貼り付けてください`);
         }
         if (answer !== 'back') close();
       }
