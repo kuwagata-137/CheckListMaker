@@ -27,7 +27,8 @@ async function start(s) {
       document.querySelector('.cp-send .btn.primary').click();
     }, [text, answers]);
   };
-  t.window = () => t.page.waitForSelector('.cmp-dialog');
+  // 窓は自動では開かない。会話の履歴のカードのボタンを、マウスで押して開く
+  t.window = async () => { await t.card('.cc-offer'); assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false); await t.press('編集案を比べる'); return t.page.waitForSelector('.cmp-dialog'); };
   t.gone = () => t.page.waitForFunction(() => !document.querySelector('.cmp-dialog'));
   t.pick = (no) => realClick(t.page, (n) => document.querySelector(`.cmp-dialog input[value="${n}"]`), no);
   t.go = () => realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
@@ -116,7 +117,7 @@ browserTest('案の比較: 指示欄を閉じている時は、窓を急に出�
   await t.run(() => window.__clmClaudePanel.setOpen(false)); // 送り直すまでの 3 秒の間に閉じる
   await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
   assert.equal(await t.run(() => document.querySelector('.tb-wait').textContent), '選択待ち');
-  assert.match(await t.run(() => document.body.textContent), /Claude の編集案ができました。案を選ぶと、手順書に反映します。/);
+  assert.match(await t.run(() => document.body.textContent), /Claude の編集案ができました。選ぶまで、手順書は変わりません。/);
   await t.run(async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 75)); }); // 窓を出さないことの確かめなので、待つ物がない
   assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false);
   await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items[2].note = '利用者のメモ'; }));
@@ -172,7 +173,9 @@ browserTest('案の比較: 選べる案がない時は、Claude の要約を表�
   await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
   await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items.splice(2, 1); }));
   await t.open();
+  await t.press('編集案を比べる');
   await t.idle();
+  assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false);
   assert.match(await t.last(), /手順書は変更していません。/);
   assert.doesNotMatch(await t.last(), /案を作りました|例を付ける案/);
   // 使える案が 3 回返らなかった

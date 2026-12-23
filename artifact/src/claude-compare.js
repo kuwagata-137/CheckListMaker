@@ -10,7 +10,7 @@
   const CSS = `
   .modal.cmp-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
   .cmp-dialog [hidden] { display: none; }
-  .cmp-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
+  .cmp-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; outline: none; }
   .cmp-dialog p { margin: 0; font-size: 0.9rem; overflow-wrap: anywhere; }
   .cmp-dialog .cmp-msg:empty { display: none; }
   .cmp-dialog .cmp-msg { color: var(--text); margin-top: 6px; }
@@ -48,7 +48,7 @@
   .cmp-acts .cmp-quit:hover { color: var(--text); }
   @media (max-width: 900px) { .cmp-acts { gap: 5px; } .cmp-acts > .cmp-space { flex-basis: 0; min-width: 0; } .cmp-acts .btn { padding: 7px; font-size: 0.86rem; } }
   `;
-  const LIMITS = { hold: 500 }; // hold（ミリ秒）: 窓を開いた時と場所を切り替えた時に、ボタンと Enter を受け付けない時間（ダブルクリックや入力の続きで、見ていない案を決めないため）。過ぎた後は、続けて押した操作も受け付ける
+  const LIMITS = { hold: 500 }; // hold（ミリ秒）: 窓を開いた時と場所を切り替えた時に、ボタンを受け付けない時間（ダブルクリックで、見ていない案を決めないため）。過ぎた後は、続けて押した操作も受け付ける
   const PIC_EDGE = 900; // 並べる画像の長辺。画面の拡大率が 2 倍の時も、細かい字が読める大きさ
   const TEXT = {
     esc: '案を選んで反映するか、［反映しない］を押してください。',
@@ -97,8 +97,9 @@
     if (quit) { quit.classList.add('cmp-quit'); quit.title = '窓を閉じます。手順書は変わりません。送った指示は、入力欄に戻ります'; }
     const again = button('別の案を作る', makeMore);
     const go = el('button', { class: 'btn primary', type: 'submit' });
+    const title = el('h2', { id: `${id}-title`, tabindex: '-1', text: '編集案を比べる' });
     const form = el('form', { class: 'modal cmp-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
-      el('h2', { id: `${id}-title`, text: '編集案を比べる' }), lead, rest, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
+      title, lead, rest, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
     const overlay = el('div', { class: 'modal-overlay' }, form);
 
     const say = (text, isError = false) => { msg.textContent = text; msg.classList.toggle('is-error', isError); };
@@ -126,8 +127,9 @@
       }
     }
     const home = () => cards.querySelector('input:checked');
-    // focus: 選んでいる案にフォーカスを移す
-    function show({ focus = true } = {}) {
+    // 表示した直後の入力先は、見出しにする。続けて押した Enter・Space で、見ていない案を決めないため
+    const toTitle = () => title.focus({ preventScroll: true });
+    function show() {
       const v = plans.view(order[at]);
       const turn = (drawn += 1);
       const jobs = [];
@@ -163,7 +165,7 @@
       say(choice[order[at]] === null ? TEXT.skipped : '');
       syncGo();
       ready = performance.now() + LIMITS.hold;
-      if (focus) home().focus();
+      toTitle();
       loadImages(jobs, turn);
     }
     function stopMaking() {
@@ -180,7 +182,7 @@
       again.textContent = '作っています…';
       again.disabled = true;
       again.setAttribute('aria-busy', 'true');
-      if (!form.contains(document.activeElement) || document.activeElement === again) cards.querySelector('input:checked').focus();
+      if (!form.contains(document.activeElement) || document.activeElement === again) toTitle();
       say(TEXT.making);
       let r;
       try { r = await more(order[at], ctrl.signal); } catch (e) { r = { ok: false, reason: (e && (e.text || e.message)) || '' }; }
@@ -206,8 +208,7 @@
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); say(quit ? TEXT.escAll : TEXT.esc); }
-      if (document.activeElement !== form) return;
-      if (e.key === 'Enter' && !e.repeat && accepts()) { e.preventDefault(); decide(picked()); }
+      if (![form, title].includes(document.activeElement)) return;
       if (e.key.startsWith('Arrow')) { e.preventDefault(); home().focus(); }
     }
 
@@ -226,7 +227,7 @@
       if (signal && signal.aborted) { stop(); return; }
       if (signal) signal.addEventListener('abort', stop, { once: true });
       document.body.append(overlay);
-      window.CLMPanelView.keepInside(overlay, { home, onKey });
+      window.CLMPanelView.keepInside(overlay, { home: () => title, onKey });
       show();
     });
   }

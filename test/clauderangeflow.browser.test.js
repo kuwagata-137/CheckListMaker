@@ -69,6 +69,8 @@ browserTest('範囲の指示: 下書きはすべて、範囲の制限を受け�
   await t.pick('.rb-body', '往復');
   await t.run(() => document.getElementById('cp-compare').click());
   await t.order('直して', row(plan('p1', 1, '甲', put('r2', '片道')), plan('p1', 2, '乙', put('r2', '行き帰り')), DONE), row(plan('p1', 1, '丙', put('r2', '帰り')), DONE));
+  await t.card('.cc-offer');
+  await t.press('編集案を比べる');
   await t.page.waitForSelector('.cmp-dialog');
   await t.press('別の案を作る', '.cmp-dialog');
   await t.page.waitForFunction(() => /別の案を 1 つ表示/.test(document.querySelector('.cmp-dialog').textContent));
@@ -90,6 +92,8 @@ browserTest('範囲の指示と案の比較: 選んだ文字だけを並べ、�
     plan('p2', 1, '税抜き', put('r2', '税抜き')), plan('p2', 2, '外だけ', note('d', '外のメモ')), DONE),
   row(plan('p1', 1, '別の言い方', put('r1', '使った'), note('a', '外のメモ')), plan('p1', 2, '注意を直す', put('r2', '別の所')), DONE));
   const box = () => t.run(() => document.querySelector('.cmp-dialog').textContent);
+  await t.card('.cc-offer');
+  await t.press('編集案を比べる');
   await t.page.waitForSelector('.cmp-dialog');
   const first = await box();
   assert.match(first, /手順 1 の本文[\s\S]*払った[\s\S]*支払った[\s\S]*出した/);

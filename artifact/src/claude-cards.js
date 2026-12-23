@@ -11,6 +11,7 @@
 //                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
+//   offer({ title, text, label }, done)     窓を開くボタンのカード
 //   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
@@ -165,5 +166,10 @@
       item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
   }
 
-  return { question, answerText, approval, limit, cannot, changeText };
+  // ---- 窓を開くボタン（窓は自動では開かない。打っている文字が、窓に入らないようにするため） ----------------
+  function offer({ title, text, label }, onDone) {
+    return card('cc-offer', title, el('p', { class: 'cc-text', text }), el('div', { class: 'cp-acts' }, button(label, once(onDone), { class: 'btn primary' })));
+  }
+
+  return { question, answerText, approval, limit, cannot, offer, changeText };
 });
