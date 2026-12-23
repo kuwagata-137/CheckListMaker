@@ -32,7 +32,8 @@ async function drag(page, selector, from, to = null) {
 // 画像の上で、割合の位置 box（%）を囲む
 async function circle(page, stepId, index, box) {
   await realClick(page, ([id, i]) => document.querySelector(`.item.is-open [data-range-image="${id}"][data-index="${i}"]`), [stepId, index]);
-  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  // 画像は、読み込みの知らせ（load）が届いてから表示し、囲めるようになる。complete は、その前に true になるため見ない
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.getClientRects().length > 0; });
   const r = await page.evaluate(() => { const b = document.querySelector('.crv-stage img').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
   const at = (x, y) => [r[0] + r[2] * x / 100, r[1] + r[3] * y / 100];
   await page.mouse.move(...at(box.x, box.y));
