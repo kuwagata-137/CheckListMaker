@@ -162,6 +162,7 @@ async function bootTools(t, { y = 400, body = '<p>一行目</p><p>二行目</p>'
       if (this.matches('.rb-toolbar')) return open ? box(Math.max(100, 600 - scroll), 50) : box(0, 0);
       if (this.matches('.rb-body')) return box(600 + open - scroll, 300);
       if (this.closest('.rb-body')) return box(610 + open - scroll + 100 * [...this.closest('.rb-body').children].indexOf(this), 20);
+      if (this.matches('.step-caution-input')) return box(550 - scroll, 30);
       if (this.matches('.step-note-input')) return box(950 + open - scroll, 30);
       return box(0, 0);
     };
@@ -268,6 +269,32 @@ test('書式ボタン — 矢印キーで移った行が書式ボタンの裏に
   b.el('.rb-body').dispatchEvent(new b.win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
   b.app.document.dispatchEvent(new b.win.Event('selectionchange'));
   assert.ok(b.top('.rb-body p') >= 150, `行の上端 ${b.top('.rb-body p')}`);
+});
+
+test('入力中の行 — 帯や書式ボタンの裏まで送ってから、消す・切り取る・元に戻すと、見える所に戻す。見えている時は動かさない', async (t) => {
+  const b = await bootTools(t);
+  const input = (s, inputType, more = {}) => b.el(s).dispatchEvent(new b.win.InputEvent('input', { bubbles: true, inputType, ...more }));
+  await b.press('.rb-body'); await b.release('.rb-body');
+  b.win.getSelection().collapse(b.el('.rb-body p').firstChild, 1);
+  for (const type of ['deleteContentBackward', 'deleteContentForward', 'deleteByCut', 'historyUndo', 'historyRedo']) {
+    b.y(600); // 1 行目が書式ボタン（100〜150px）の裏
+    input('.rb-body', type);
+    assert.ok(b.top('.rb-body p') >= 150, `${type}: ${b.top('.rb-body p')}`);
+  }
+  const at = b.y();
+  input('.rb-body', 'insertCompositionText', { isComposing: true });
+  assert.equal(b.y(), at, '変換中');
+
+  for (const s of ['.item-text', '.step-caution-input', '.step-note-input']) { // 書式ボタンのない欄は、帯（0〜100px）の裏に入れない
+    b.el(s).focus();
+    await b.tick();
+    b.y(b.y() + b.top(s) - 40);
+    input(s, 'deleteContentBackward');
+    assert.ok(b.top(s) >= 100, `${s}: ${b.top(s)}`);
+    const y = b.y();
+    input(s, 'insertCompositionText', { isComposing: true });
+    assert.equal(b.y(), y, `${s}: 変換中`);
+  }
 });
 
 test('書式ボタン — 描き直しの後も、入力中の行の高さを変えない', async (t) => {

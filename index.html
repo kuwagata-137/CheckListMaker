@@ -4585,14 +4585,18 @@
       const line = screenBox(rb.querySelector('[data-rb-edit]'));
       return { top: line.top, bottom: Math.min(line.bottom, line.top + 40), bar: rb.querySelector('.rb-toolbar').getBoundingClientRect().bottom * unit };
     }
-    // 矢印キーなどで移った行が、帯か書式ボタンの裏に入った時は、見える所まで送る。
+    // 矢印キーで移った行や、文字を消した行・元に戻した行が、帯か書式ボタンの裏にある時は、見える所まで送る。
+    // 本文と、メモなどの複数行の欄（すべての textarea）に使う。
     // html の scroll-padding は使わない（帯の中の検索欄などへ移った時にも、ブラウザがページを送るため）
     function revealLine() {
-      if (!toolsRb || !toolsRb.isConnected || !toolsRb.contains(document.activeElement)) return;
-      const { top, bar } = toolsLine(toolsRb);
-      const low = toolsRb.classList.contains('is-low') && app.contains(toolsRb);
-      const limit = low ? document.getElementById('topbar').getBoundingClientRect().bottom : bar;
-      if (top < limit) scrollerOf(toolsRb).scrollTop -= limit - top + 6;
+      const el = document.activeElement;
+      if (!el || !el.matches('[data-rb-edit], textarea')) return;
+      const rb = toolsRb && toolsRb.contains(el) ? toolsRb : null;
+      if (!rb && !app.contains(el)) return;
+      const under = !rb || (rb.classList.contains('is-low') && app.contains(rb)); // 裏になるのが、書式ボタンではなく上の帯だけの時
+      const limit = under ? document.getElementById('topbar').getBoundingClientRect().bottom : toolsLine(rb).bar;
+      const { top } = screenBox(el);
+      if (top < limit) scrollerOf(el).scrollTop -= limit - top + 6;
     }
     // ページを送った後・行を移った後。入力中の行に重ならなくなったら、画面の上に残す位置へ戻す
     function settleBar() {
@@ -4676,6 +4680,7 @@
       document.addEventListener('keydown', () => { keyMoving = true; }, true);
       document.addEventListener('wheel', () => { keyMoving = false; }, { capture: true, passive: true });
       document.addEventListener('selectionchange', () => { if (keyMoving) revealLine(); });
+      document.addEventListener('input', revealLine); // 消す・切り取り・元に戻すでは、カーソルの移動が伝わらないことがある
       document.addEventListener('scroll', () => {
         clearTimeout(toolsTimer);
         toolsTimer = setTimeout(() => {
