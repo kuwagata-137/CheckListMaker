@@ -112,7 +112,11 @@
     const mark = () => { marked[order[at]] = picked(); };
     const isLast = () => at === order.length - 1;
     // 最後の場所までは手順書に反映しないため、名前を分ける
-    const syncGo = () => { go.textContent = `案 ${picked()} を${isLast() ? '反映する' : '選んで次へ'}`; };
+    const syncGo = () => {
+      const no = picked();
+      go.disabled = no === null; // 選ぶまで押せない
+      go.textContent = no === null ? `案を選んで${isLast() ? '反映する' : '次へ'}` : `案 ${no} を${isLast() ? '反映する' : '選んで次へ'}`;
+    };
     const chosenBefore = () => order.slice(0, at).filter((x) => choice[x]).length;
     const restText = () => {
       if (!isLast()) return `残り ${order.length - 1 - at} か所を選ぶと、手順書に反映します。`;
@@ -131,7 +135,7 @@
         }
       }
     }
-    const home = () => cards.querySelector('input:checked');
+    const home = () => cards.querySelector('input:checked') || cards.querySelector('input');
     // 表示した直後の入力先は、見出しにする。続けて押した Enter・Space で、見ていない案を決めないため
     const toTitle = () => title.focus({ preventScroll: true });
     function show() {
@@ -145,7 +149,7 @@
       hidden.textContent = v.hidden ? TEXT.hidden(v.hidden) : '';
       const image = (alt) => (pic) => { const node = el('img', { alt }); jobs.push({ pic, node }); return node; };
       const cellsOf = (get, name) => v.rows.map((r) => el('div', { class: 'cmp-cell' }, v.rows.length > 1 ? el('span', { class: 'cmp-label', text: r.label }) : null, cellNode(get(r), image(`${name}の画像`))));
-      const chosen = v.plans.some((p) => p.no === marked[order[at]]) ? marked[order[at]] : v.plans[0].no;
+      const chosen = v.plans.some((p) => p.no === marked[order[at]]) ? marked[order[at]] : (v.plans.find((p) => !p.warn) || { no: null }).no; // 注意のある案（選んだ文が消える案）は、初めに選ばない
       const planCard = (p) => {
         const radio = el('input', { type: 'radio', name: `${id}-plan`, value: String(p.no), id: `${id}-p${p.no}`, 'aria-describedby': `${id}-c${p.no}`, onchange: () => { mark(); syncGo(); } });
         radio.checked = p.no === chosen;
@@ -209,7 +213,7 @@
       choice[order[at]] = no;
       if (!isLast()) { at += 1; show(); } else finish.done(choice);
     }
-    form.addEventListener('submit', (e) => { e.preventDefault(); if (accepts()) decide(picked()); });
+    form.addEventListener('submit', (e) => { e.preventDefault(); if (accepts() && picked() !== null) decide(picked()); });
     // 窓の字や余白を押した後も、矢印と Enter で選べるようにする。文字を選んでいる時は、動かさない
     form.addEventListener('click', (e) => { if (!e.target.closest('button, input, label, a') && window.getSelection().isCollapsed) home().focus({ preventScroll: true }); });
     // 押し続けた Enter では、決めない

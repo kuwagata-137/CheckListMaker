@@ -328,6 +328,8 @@ browserTest('案の比較: 範囲の外の変更が必要な指示では、選�
   await openWindow(t);
   assert.deepEqual(await warns(t), ['選んだ文が消えます。範囲の外の変更は含みません。', '選んだ文が短くなります。範囲の外の変更は含みません。', '']);
   await shot(t, 'compare-warn');
+  const pick = (x) => x.run(() => [(document.querySelector('.cmp-card input:checked') || { value: null }).value, document.querySelector('.cmp-acts .primary').disabled, document.querySelector('.cmp-acts .primary').textContent]);
+  assert.deepEqual(await pick(t), ['3', false, '案 3 を反映する'], '注意のある案は、初めに選ばない');
   await choose(t, 1);
   await t.card('.cc-approval');
   assert.deepEqual((await cardText(t)).slice(0, 2), [SECOND['消すだけ'].text, '範囲の外の変更は反映しません。']);
@@ -335,6 +337,17 @@ browserTest('案の比較: 範囲の外の変更が必要な指示では、選�
   await wait(t, 1);
   assert.equal((await t.state()).json, before);
   await t.page.close();
+  // 注意のない案がない時は、何も選ばない。選ぶまで反映できない
+  const z = await compare(s, row(plan(1, '消す', put('')), plan(2, '短くする', put('払った合計を入れる。')), OUT, DONE));
+  await openWindow(z.t);
+  assert.deepEqual(await pick(z.t), [null, true, '案を選んで反映する']);
+  await shot(z.t, 'compare-warn-all');
+  await z.t.page.keyboard.press('Enter');
+  assert.deepEqual(await pick(z.t), [null, true, '案を選んで反映する'], 'Enter でも進まない');
+  await z.t.page.keyboard.press('ArrowDown');
+  await z.t.page.keyboard.press('Space');
+  assert.deepEqual(await pick(z.t), ['1', false, '案 1 を反映する']);
+  await z.t.page.close();
   // 印がない時は、消す指示と区別できないため、書かない
   const x = await compare(s, row(plan(1, '消す', put('')), plan(2, '言い換える', put('電車とバスに払った合計を入れる。')), DONE));
   await openWindow(x.t);
