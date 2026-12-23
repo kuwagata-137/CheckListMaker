@@ -393,7 +393,7 @@
     away, targeted,
     where: (entry, cid, title) => live(window.CLMPanelView.el('span', { class: 'cp-where' }), () => whereText(entry, cid, title)),
     lists: (ids) => ids.map((id) => app().M.findChecklist(app().store.state, id)).filter(Boolean),
-    image: (ref) => app().resolveImageAsync(ref),
+    image: (ref) => app().imageForView(ref),
     zoom: (images, index, word, from) => app().openImageZoom({ images, index, word, onClose: () => { if (from.isConnected) from.focus({ preventScroll: true }); } }),
     toggleUnit(entry, id) { if (!entry.openUnits.delete(id)) entry.openUnits.add(id); redraw(entry); },
     goStep(id) { const f = findStep(id); if (!f) return; app().showStep(f.c.id, id); if (st.over) setOpen(false); },

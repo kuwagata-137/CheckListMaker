@@ -49,7 +49,7 @@ const files = (edit) => (at) => {
   if (at === '/') return edit(buildHtml().replace('<head>', () => `<head><script>${FAKE}</script>`), 'index.html');
   if (at === '/desktop') return edit(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'), 'index.html');
   const f = at.slice(1);
-  if (f === 'checklist-ops.js') return fs.readFileSync(path.join(ROOT, f), 'utf8');
+  if (['checklist-ops.js', 'data-files.js'].includes(f)) return fs.readFileSync(path.join(ROOT, f), 'utf8');
   const known = ['artifact-boot.js', 'artifact-pdf.js', ...PANEL, ...DXTM.map((x) => `dxtm/${x}`)];
   return known.includes(f) ? edit(fs.readFileSync(path.join(SRC, f), 'utf8'), f) : null;
 };

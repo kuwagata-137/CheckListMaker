@@ -8,7 +8,7 @@ const { buildHtml, DXTM, PANEL } = require('../tools/build-artifact');
 
 const SRC = path.join(ROOT, 'artifact', 'src');
 const read = (p) => fs.readFileSync(p, 'utf8');
-const BOOT = read(path.join(SRC, 'artifact-boot.js'));
+const BOOT = read(path.join(ROOT, 'data-files.js')) + '\n' + read(path.join(SRC, 'artifact-boot.js'));
 const PANEL_SRC = PANEL.map((f) => read(path.join(SRC, f)));
 const DXTM_SRC = DXTM.map((f) => read(path.join(SRC, 'dxtm', f)));
 const LIMIT = 256 * 1024;
