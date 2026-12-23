@@ -10,7 +10,7 @@
 //   approval({ measure, request, canExclude }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit) は変更箇所の要素
 //   limit({ kind, reason, changed, canContinue }, done)      上限と失敗。done('apply'・'continue'・'discard')
 //   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
-//   changeText(measure)                     変更の件数の文（「本文を 2 件・注意を 1 件変更します。」）
+//   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMCards = factory();
@@ -57,15 +57,13 @@
   const answerText = ({ answer }) => `回答: ${answer == null ? 'おまかせ' : answer}`;
 
   // ---- 反映の前の確認（6-5） ------------------------------------------------------------
-  // 欄の名前（本文・注意など）は「本文を 2 件」、それ以外（手順の追加など）は「手順の追加 1 件」と書く
-  const FIELDS = new Set(['手順の内容', '注意', '所要時間', '本文', 'メモ', '画像', '表紙', '分類', '手順書の題', 'フェーズ名']);
+  // 内訳の文。欄は「本文を 2 件変更」、「手順の追加」などは「手順を 1 件追加」と書く。1 件の手順が 2 つの欄に入ることがある
   function changeText(measure) {
-    if (!measure.changed) return '';
-    const edits = measure.fields.filter((f) => FIELDS.has(f.label)).map((f) => `${f.label}を ${f.n} 件`);
-    const others = measure.fields.filter((f) => !FIELDS.has(f.label)).map((f) => `${f.label} ${f.n} 件`);
-    if (edits.length && !others.length) return `${edits.join('・')}変更します。`;
-    if (others.length) return `${measure.changed} 件を変更します（${edits.concat(others).join('・')}）。`;
-    return `${measure.changed} 件を変更します。`;
+    const parts = measure.fields.map(({ label, n }) => {
+      const m = /^(.+)の(追加|移動|統合|削除|作成)$/.exec(label);
+      return m ? `${m[1]}を ${n} ${m[1] === '手順書' ? '冊' : '件'}${m[2]}` : `${label}を ${n} 件変更`;
+    });
+    return parts.length ? `${parts.join('・')}します。` : '';
   }
   const stepText = (d) => `手順 ${d.no}　${d.text || '（未入力）'}${d.merged ? (d.into ? `（手順 ${d.into.no} へ統合）` : '（新しい手順へ統合）') : ''}`;
   function approval({ measure, request, canExclude }, diff, onDone) {
@@ -75,7 +73,7 @@
     const text = changeText(measure);
     const many = new Set(deletes.map((d) => d.listTitle)).size > 1; // 2 冊以上から削除する時は、手順書の題も書く
     const deleting = new Set(measure.deletingUnitIds);
-    const units = request.units.filter((u) => u.keys.length && (u.stepIds.length || !deleting.has(u.id))); // 削除だけの物は、上の一覧に出している
+    const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id])); // 削除だけの物は、上の一覧に出している
     // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
     const unitNode = (u) => {
       const d = diff(request, u);

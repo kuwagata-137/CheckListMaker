@@ -266,12 +266,13 @@
   const cannotNodes = (entry, act) => entry.cannot.map((x) => window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) }))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
   // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
-  //   notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
+  //   alert（一部だけを反映した理由）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
       entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
     if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
+    if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     result.append(...notesNode(entry));
     if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));

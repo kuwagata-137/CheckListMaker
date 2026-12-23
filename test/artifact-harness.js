@@ -11,7 +11,6 @@ const read = (p) => fs.readFileSync(p, 'utf8');
 const BOOT = read(path.join(SRC, 'artifact-boot.js'));
 const PANEL_SRC = PANEL.map((f) => read(path.join(SRC, f)));
 const DXTM_SRC = DXTM.map((f) => read(path.join(SRC, 'dxtm', f)));
-const FAKE_BRIDGE = read(path.join(__dirname, 'fake-bridge.js')); // 下書きと承認がまだない時だけ、偽物を入れる（本物がある時は何もしない）
 const LIMIT = 256 * 1024;
 
 // 偽のデータベース。1 件の大きさを、JSON にした時の UTF-8 のバイト数で確かめる（Artifact の db と同じ上限）
@@ -84,7 +83,6 @@ function bootArtifact(fake) {
       w.eval(BOOT);
       for (const src of DXTM_SRC) w.eval(src);
       for (const src of PANEL_SRC) w.eval(src);
-      w.eval(FAKE_BRIDGE);
     },
   });
 }

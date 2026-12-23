@@ -184,7 +184,7 @@
   function addEntry(props) {
     const entry = Object.assign({ title: '', target: '', files: [], state: 'busy', notice: '', summary: '', elapsed: '', message: '', isError: false, request: null,
       undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null,
-      learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
+      learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
     entry.node = window.CLMPanelView.entryNode(entry, act);
@@ -434,7 +434,7 @@
     if (entry.afterShown) entry.afterShown();
     if (typed && (view.root.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
     toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
-    if (!st.open) app().showToast(entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', { type: entry.isError ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
+    if (!st.open) app().showToast(entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', { type: entry.isError || entry.alert ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 画像の確認の結果（基準 6-3）
@@ -445,7 +445,7 @@
   function notesOf(r) {
     const notes = r.notices.slice();
     const nos = [...new Set(r.verify.unsure.map((id) => (findStep(id.replace(/#\d+$/, '')) || {}).no).filter(Boolean))].sort((a, b) => a - b);
-    if (nos.length) notes.push(`手順 ${nos.join('・')}の画像は、${r.verify.noun}の位置が合っていることを確かめられませんでした。位置を確かめてください。`);
+    if (nos.length) notes.push(`手順 ${nos.join('・')} の画像は、${r.verify.noun}の位置が合っていることを確かめられませんでした。位置を確かめてください。`);
     if (r.excluded) {
       notes.push(`削除 ${r.excluded.deletes} 件は反映していません。`
         + (r.excluded.changes ? `削除に関わる変更 ${r.excluded.changes} 件も反映していません。削除しなかった手順と、同じ内容が重なっていないかを確かめてください。` : '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。'));
@@ -470,7 +470,7 @@
     // 一部だけを反映した時は、Claude の要約が結果と合わないため、編集案の要約だと分かるように書く
     const summary = r.summaries.filter(Boolean).join('\n') + (r.ended === 'applied' ? verifyText(r.verify) : '');
     entry.summary = summary && r.excluded ? `編集案の要約（削除は反映していません）: ${summary}` : summary;
-    if (r.partial) { entry.isError = true; entry.message = [r.error ? errorOf(r.error) : '', TEXT.partial].join(''); }
+    if (r.partial) entry.alert = [r.error ? errorOf(r.error) : '', TEXT.partial].join('');
     if (r.ended === 'nothing') { if (!n && r.cannot.length && !r.rejected.length) entry.notice = '手順書は変更していません。'; return !r.rejected.length; }
     entry.request = r.request;
     entry.created = r.created.slice();
@@ -579,10 +579,10 @@
     return submit(entry, async () => {
       const r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: last.only, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`)));
       const ok = settle(entry, r);
-      const bad = entry.isError || r.ended === 'discarded' ? entry.message : '';
+      const bad = entry.alert || (entry.isError || r.ended === 'discarded' ? entry.message : '');
       if (r.ended !== 'cancelled') {
         entry.report = D().claudeRevise.reportOf({ instruction: text, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: bad || undefined, rejected: [] });
-        if (bad) entry.message = '';
+        if (bad) { entry.message = ''; entry.alert = ''; }
       }
       entry.only = last.only;
       return ok;

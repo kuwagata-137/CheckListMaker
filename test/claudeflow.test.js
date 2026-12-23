@@ -8,9 +8,7 @@ const src = (name) => require(path.join(ROOT, 'artifact', 'src', name));
 const Ops = require('../checklist-ops.js');
 const Changes = src('claude-changes.js');
 const Job = src('claude-job.js');
-const Approval = src('claude-approval.js');
 const Flow = src('claude-flow.js');
-if (!Approval.measure) Object.assign(Approval, require('./fake-bridge.js').approval); // 本物ができるまでは偽物を使う
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const PX = 'data:image/png;base64,iVBORw0KGgo=';
