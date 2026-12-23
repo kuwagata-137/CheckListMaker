@@ -2118,7 +2118,7 @@
     const CLMInput = window.CLMInput = (() => {
       let framed;
       try { framed = window.top !== window; } catch (_) { framed = true; }
-      const st = { field: null, at: 0, tab: false, composing: null, later: new Set() };
+      const st = { field: null, at: 0, tab: false, press: null, composing: null, later: new Set() };
       const NOT_TEXT = 'input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="range"], [type="color"], [type="image"])';
       const fieldOf = (t) => {
         const el = t && t.closest ? t.closest('input, textarea, [contenteditable="true"]') : null;
@@ -2136,9 +2136,11 @@
         typed(e);
         if (e.key === 'Tab') { st.tab = true; setTimeout(() => { st.tab = false; }); }
       });
-      listen('focusin', (e) => { if (st.tab && fieldOf(e.target)) st.field = fieldOf(e.target); }); // Tab で移った欄は、まだ打っていなくても、使っている欄に数える
+      // 押した欄と、Tab で移った欄は、まだ打っていなくても、使っている欄に数える。click を待つと、ボタンを離すまでの間に窓が閉じる
+      listen('pointerdown', (e) => { st.press = fieldOf(e.target); if (st.press && st.press === document.activeElement) st.field = st.press; });
+      listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; });
       listen('input', typed);
-      listen('click', (e) => { const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
+      listen('click', (e) => { st.press = null; const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
       listen('compositionstart', (e) => { typed(e); st.composing = e.target; });
       const settle = () => {
         if (!st.composing) return;
