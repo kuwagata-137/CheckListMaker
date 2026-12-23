@@ -1975,6 +1975,7 @@
   }
   /* 画像編集を開いている間は、下端の［保存］や前後の画像のボタンに重ならない高さに表示する */
   html.ie-open #toast-host { bottom: 72px; }
+  html.is-toast-top #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない（watchCovers） */
   .toast {
     background: var(--surface); color: var(--text);
     border: 1px solid var(--border); border-left: 4px solid var(--accent);
@@ -10889,6 +10890,9 @@
     function watchCovers() {
       const root = document.documentElement;
       new MutationObserver(() => {
+        // 通知を画面の上に出す窓（ボタンが画面の下にある窓に、data-toast-top を付ける）。CSS の body:has(…) では書かない。
+        // 1 字打つたびに画面の全体のスタイルを計算し直し、指示欄に 1,000 件の変更がある時に、1 字ごとに 0.3 秒止まるため
+        root.classList.toggle('is-toast-top', [...document.body.children].some((x) => x.matches('.modal-overlay') && !!x.querySelector('[data-toast-top]')));
         const on = [...document.body.children].some(coversPage);
         if (on === root.classList.contains('is-covered')) return;
         if (on) root.style.setProperty('--bar-w', `${window.innerWidth - root.getBoundingClientRect().width}px`); // 隠す前のスクロールバーの幅

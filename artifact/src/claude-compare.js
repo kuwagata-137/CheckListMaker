@@ -41,7 +41,6 @@
   .cmp-none { color: var(--muted); }
   .cmp-notes { margin: 0; padding-left: 1.3em; }
   .cmp-notes li, .cmp-dialog .cmp-msg { white-space: pre-line; }
-  body:has(.cmp-dialog) #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない */
   .cmp-pics { display: grid; gap: 6px; }
   .cmp-pics img { display: block; width: 100%; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
   .cmp-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -103,7 +102,7 @@
     const again = button('別の案を作る', makeMore);
     const go = el('button', { class: 'btn primary', type: 'submit' });
     const title = el('h2', { id: `${id}-title`, tabindex: '-1', text: '編集案を比べる' });
-    const form = el('form', { class: 'modal cmp-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
+    const form = el('form', { class: 'modal cmp-dialog', 'data-toast-top': '', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
       title, lead, rest, hidden, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
     const overlay = el('div', { class: 'modal-overlay' }, form);
 

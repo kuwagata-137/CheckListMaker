@@ -62,7 +62,6 @@
   .crv-stage > span { position: relative; display: inline-block; max-width: 100%; }
   .crv-stage img { display: block; max-width: 100%; max-height: calc(100vh - 290px); -webkit-user-drag: none; }
   .crv-stage i { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, .12); pointer-events: none; }
-  body:has(.crv-dialog) #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない */
   @media print { .crv-add { display: none !important; } }
   `;
   const el = (...a) => window.CLMPanelView.el(...a);
@@ -271,7 +270,7 @@
         const at = list.indexOf(document.activeElement);
         list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
       }
-      const modal = el('div', { class: 'modal crv-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), el('p', { class: 'cp-note', text: TEXT.keys }), stage,
+      const modal = el('div', { class: 'modal crv-dialog', 'data-toast-top': '', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), el('p', { class: 'cp-note', text: TEXT.keys }), stage,
         el('div', { class: 'modal-actions' }, el('button', { class: 'btn', type: 'button', text: TEXT.cancel, onclick: close }), ok));
       const overlay = el('div', { class: 'modal-overlay' }, modal);
       // 画像の幅・高さを 100 とした位置（画像の外は、端に寄せる）
