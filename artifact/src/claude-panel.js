@@ -574,7 +574,7 @@
           return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
         }),
         now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.missed.some((x) => x.out) ? 'outside' : 'loss', items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
-        missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
+        missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), cannots: window.CLMResultText.cannotText(loss.cannots), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
       (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
       const { renew } = card;
       card.renew = () => { see(); renew(); };

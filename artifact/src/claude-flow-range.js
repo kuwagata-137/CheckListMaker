@@ -107,7 +107,11 @@
         const items = Range.losses(draft.texts(limit.filter((r) => steps.has(r.stepId))));
         if (!items.length) return null;
         const missed = missedOf(F, limit, draft);
-        return missed.length || all ? { items, missed } : null;
+        const { cannots } = F;
+        if (missed.length || all) return { items, missed, cannots };
+        // 対応できないと答えた要望だけがある時。移し先を作れずに、元の文だけが消えることがある。関係があるかは決められないため、消える時は確かめる。減るだけの時は、短くする指示と見分けられないため、含めない
+        const gone = items.filter((x) => Range.blank(x.now));
+        return cannots.length && gone.length ? { items: gone, missed, cannots } : null;
       },
       committed(r) { (r.lostIds || []).forEach((id) => lost.add(id)); },
       finish(r) {

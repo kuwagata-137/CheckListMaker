@@ -224,15 +224,19 @@ browserTest('書き直しの返事: ［この変更だけを反映する］の�
   await t.page.close();
 });
 
-browserTest('書き直しの返事: 範囲の外を変えない指示では、消す時も短くする時も確かめない。1 回の返事で消して、ほかはできないと答えた時は確かめる', async (s) => {
-  for (const [ops, card] of [[[put('')], false], [[put('払った合計を入れる。')], false], [[put(''), cannot({ outside: true })], true]]) {
+browserTest('書き直しの返事: 範囲の外を変えない指示では、消す時も短くする時も確かめない。1 回の返事で消して、ほかはできないと答えた時は、理由を問わず確かめる', async (s) => {
+  for (const [ops, card, buttons] of [[[put('')], false], [[put('払った合計を入れる。')], false], [[put(''), cannot({ outside: true })], ['反映しない変更: 選んだ範囲の外の変更', '対応できなかった事: 注意の欄に移す（注意の欄には書けないため）'], [WIDER, ONLY, '反映しない']],
+    [[put(''), cannot({ request: '画像に書き写す', reason: '画像がありません。' })], ['対応できなかった事: 画像に書き写す（画像がありません）'], [ONLY, '反映しない']],
+    [[put('払った合計を入れる。'), cannot({ request: '画像に書き写す', reason: '画像がありません。' })], false]]) {
     const t = await start(s);
     const before = (await t.state()).json;
     await sentence(t);
     await t.order('直して', row(...ops, DONE));
     if (card) {
       await t.card('.cc-approval');
-      assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '反映しない変更: 選んだ範囲の外の変更']);
+      assert.deepEqual((await cardText(t)).slice(0, card.length + 1), [`選んだ文「${SENTENCE}」が消えます。`, ...card]);
+      assert.deepEqual((await labels(t, '.cc-approval')).filter((x) => !/変更を表示/.test(x)), buttons);
+      await shot(t, `cannot-${buttons.length}`);
       await t.press('反映しない', '.cc-approval');
     }
     await wait(t, 1);

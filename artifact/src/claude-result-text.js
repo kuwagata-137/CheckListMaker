@@ -10,7 +10,7 @@
 //   summary(r)         要約（重複の整理・Claude の要約・画像の確認）
 //   skipped(r)         待つ間に手順書が編集されたため、反映しなかった変更の件数の文。ない時は空
 //   rejection(text)    受け付けなかった理由の文を、画面の言葉に直す（英語の操作名・ID・項目名を書かない）。Claude と MCP連携へ返す文は、checklist-ops.js の文のまま
-//   outsideText(r, to（変えた後の対象の名前。送れない時は ''）)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文。missedText は、反映の前の確認に書く、反映しない変更と理由
+//   outsideText(r, to（変えた後の対象の名前。送れない時は ''）)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文。missedText は、反映の前の確認に書く、反映しない変更と理由。cannotText は、対応できなかった事と理由
 //   notes(r, placeOf)  補足の文の並び。placeOf(stepId) は、今の手順書での { no（番号）, text（名前）, where（「○○」の。表示中の手順書だけの時は空） }。手順がない時は null
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -188,6 +188,12 @@
     }))];
     return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;
   }
+  // 反映の前の確認に書く、対応できなかった事「画像に書き写す（理由）」。長くならないよう、3 件まで書く
+  function cannotText(list) {
+    const cut = (v) => { const s = String(v || '').replace(/。$/, ''); return s.length > 80 ? `${s.slice(0, 80)}…` : s; };
+    const texts = list.map(({ request, reason }) => `${cut(request) || '要望'}${reason ? `（${cut(reason)}）` : ''}`);
+    return `${texts.slice(0, 3).join('、')}${texts.length > 3 ? ` ほか ${texts.length - 3} 件` : ''}`;
+  }
   function outsideChanges(r, placeOf) {
     const places = outsidePlaces(r.outside.changes, placeOf);
     return places && `反映していない、範囲の外の変更: ${places}`;
@@ -205,5 +211,5 @@
     return out;
   }
 
-  return { notice, summary, skipped, notes, rejection, outsideText, outsidePlaces, missedText, outsideChanges };
+  return { notice, summary, skipped, notes, rejection, outsideText, outsidePlaces, missedText, cannotText, outsideChanges };
 });

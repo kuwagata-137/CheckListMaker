@@ -171,6 +171,7 @@
     if (kinds.has('text')) {
       out.push('- 文章の範囲は、次の操作で書き換える。ほかの文章の操作は使わない。',
         '  {"op":"replaceRange","range":"範囲の ID","text":"新しい文"}',
+        ...(ranges.some((r, i) => r.kind === 'text' && ranges.findIndex((x) => x.kind === 'text' && x.stepId === r.stepId && x.field === r.field) !== i) ? ['  同じ手順の同じ欄に範囲が 2 つ以上ある時も、欄の全体は書かず、範囲ごとに 1 件ずつ書く。'] : []),
         '  text には、範囲の文字と入れ替える文だけを書く。before と after の文は書かない。範囲の文を削除する時は "" と書く。',
         '  範囲の text に改行（\\n）がある時は、1 行が 1 つの段落・箇条書きの項目・表のセルにあたる。段落や項目を増減する指示でない限り、元と同じ行数で、同じ順に書く。アプリが、行ごとに元の段落・項目・セルに入れる。',
         '  表の複数のセルにまたがる範囲は、必ず元と同じ行数で書く。空のセルは空の行にあたる。空のセルに文を入れる時は、その行に書き、空のままにする時は、空の行のまま残す。',
@@ -510,6 +511,7 @@
   }
   // 空白と記号を除いた文字。句点を足しただけの時などを、新しい文とみなさないため
   const wordsOf = (v) => [...String(v || '')].filter((c) => !/[\s\p{P}\p{Z}]/u.test(c)).join('');
+  const blank = (v) => !wordsOf(v); // 空白と記号のほかに、文字がないか
   // now が、was の文字を順に残しただけの物か
   function onlyCut(was, now) {
     let i = 0;
@@ -543,5 +545,5 @@
     return { ranges: ranges.map((r) => out.get(r.id)).filter(Boolean), failed: ranges.filter((r) => !out.has(r.id)).length };
   }
 
-  return { TEXT, FIELD_LABEL, MARGIN, label, listOf, quoteText, check, addTo, scope, limits, nthOf, assertRanges, prompt, guard, keepUnits, follow, losses, trimmed, stepIn };
+  return { TEXT, FIELD_LABEL, MARGIN, label, listOf, quoteText, check, addTo, scope, limits, nthOf, assertRanges, prompt, guard, keepUnits, follow, losses, blank, trimmed, stepIn };
 });
