@@ -182,3 +182,43 @@ browserTest('結果の文: 確認の返事と終わり方のどの組み合わ�
   assert.equal(seen.length, 36);
   await t.page.close();
 });
+
+browserTest('変更の一覧: 行の数が、一番上の件数と同じになる。画像を移した先にほかの変更もある時は、同じ枠の別の行に書く。前後で変わらない操作は書かない', async (s) => {
+  const t = await open(s);
+  const before = await t.state();
+  await t.send('画像を移して', row({ op: 'moveImage', imageId: 'a#0', toStepId: 'c' }, note('c', '起動に 1 分かかる'), note('d', 'メモ'), { op: 'moveStep', stepId: 'b', sectionId: 's1', afterStepId: 'a' }, DONE));
+  assert.match(await t.idle(), /Claude が 3 件を変更しました。/);
+  const rows = await t.run(() => [...document.querySelectorAll('.cp-changes > li')].map((li) => [...li.querySelectorAll('p')].map((p) => p.textContent)));
+  assert.deepEqual(rows, [['手順 1「申請する」の画像を手順 3「旧システムを開く」へ移動', '手順 3「旧システムを開く」のメモを変更'], ['手順 4「旧システムで印刷する」のメモを変更']]);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/count-rows.png` });
+  await t.press('すべて元に戻す');
+  assert.equal((await t.state()).json, before.json);
+  await t.page.close();
+});
+
+browserTest('変更の一覧: 50 件を超える時も、見えていない行へ送ると表示し、［該当手順へ移動］と［元に戻す］を使える', async (s) => {
+  const t = await open(s);
+  const n = 120;
+  await t.run((k) => window.__test__.store.commit((st) => { const it = st.checklists[0].sections[0].items; for (let i = 0; i < k; i++) it.push({ id: `L${i}`, text: `手順 ${i}`, done: false, caution: '', note: '', time: '', body: '', images: [] }); }), n);
+  await t.send('メモを付けて', row(...Array.from({ length: n }, (_, i) => note(`L${i}`, `メモ ${i}`)), DONE));
+  await t.card('.cc-approval');
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-card.png` });
+  await t.press(`${n} 件の変更を表示`, '.cc-approval');
+  assert.equal(await t.run(() => document.querySelectorAll('.cc-more.is-long > .cc-unit').length), n);
+  await t.page.waitForTimeout(100);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-card-open.png` });
+  await t.press('すべて反映する');
+  assert.match(await t.idle(), /Claude が 120 件を変更しました。/);
+  // 結果の先頭が見えている
+  const top = await t.run(() => { const [a, b] = ['.cp-result', '.cp-log'].map((q) => document.querySelector(q).getBoundingClientRect().top); return a - b; });
+  assert.ok(top >= 0 && top < 60, `結果の先頭の位置 ${top}`);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-list-top.png` });
+  await t.run(() => document.querySelectorAll('.cp-changes > li')[99].scrollIntoView({ block: 'center' }));
+  await t.page.waitForTimeout(200);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-list-middle.png` });
+  const seen = await t.run(() => { const li = document.querySelectorAll('.cp-changes > li')[99]; const [r, log] = [li, document.querySelector('.cp-log')].map((x) => x.getBoundingClientRect()); const b = [...li.querySelectorAll('button')].pop().getBoundingClientRect(); return { inside: r.top >= log.top && r.bottom <= log.bottom, hit: document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2).textContent }; });
+  assert.deepEqual(seen, { inside: true, hit: '元に戻す' });
+  await t.run(() => [...document.querySelectorAll('.cp-changes > li')[99].querySelectorAll('button')].pop().click());
+  assert.deepEqual(await t.run(() => { const it = window.__test__.store.state.checklists[0].sections[0].items; return [it[102].note, it[103].note, it[104].note]; }), ['メモ 98', '', 'メモ 100']);
+  await t.page.close();
+});

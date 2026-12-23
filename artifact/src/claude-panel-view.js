@@ -36,6 +36,9 @@
   .cp-errors { font-size: 0.85rem; }
   .cp-changes, .cp-findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .cp-changes > li, .cp-findings > li { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+  /* 件数の多い一覧。見えていない行の配置と描画は、見える時まで行わない（見た目は変わらない）。高さの 86px・120px は、まだ配置していない行の見込み */
+  .cp-changes.is-long > li { content-visibility: auto; contain-intrinsic-size: auto 86px; }
+  .cc-more.is-long > .cc-unit { content-visibility: auto; contain-intrinsic-size: auto 120px; }
   .cp-changes > li.is-undone .cp-label-line { text-decoration: line-through; color: var(--muted); }
   .cp-acts { display: flex; flex-wrap: wrap; gap: 6px; }
   .cp-rejected, .cp-report { margin: 0; padding-left: 1.3em; font-size: 0.86rem; overflow-wrap: anywhere; }
@@ -262,6 +265,7 @@
       return row;
     }), ...(rows.length ? [] : [el('p', { class: 'cp-note', text: '変更前と同じ内容です。' })]));
   }
+  const LONG = 50; // 行がこの件数を超える変更の一覧は、見えている行だけを配置する
   function changeNode(entry, unit, act) {
     const undone = entry.undone.has(unit.id);
     const open = entry.openUnits.has(unit.id);
@@ -272,7 +276,10 @@
     if (unit.keys.length && !undone) acts.append(button('元に戻す', () => act.undo(entry, [unit.id])));
     if (undone) acts.append(el('span', { class: 'cp-note', text: '元に戻しました。' }));
     const failed = entry.unitErrors.get(unit.id);
-    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
+    // 1 行を 1 件とする。行の数は、一番上の件数と同じ（claude-approval.js の rowsOf）。分けて戻せない変更は、1 つの枠に 2 行以上ある
+    const rows = entry.result && entry.result.rows && entry.result.rows.get(unit.id);
+    const texts = rows ? rows.map(window.CLMApproval.rowText) : unit.labels;
+    return el('li', { class: undone ? 'is-undone' : null }, ...texts.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
       failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
   }
 
@@ -306,7 +313,7 @@
   }
   function requestNodes(entry, act) {
     const kids = [];
-    if (entry.request && entry.request.units.length) kids.push(el('ol', { class: 'cp-changes' }, ...entry.request.units.map((x) => changeNode(entry, x, act))));
+    if (entry.request && entry.request.units.length) kids.push(el('ol', { class: `cp-changes${entry.request.units.length > LONG ? ' is-long' : ''}` }, ...entry.request.units.map((x) => changeNode(entry, x, act))));
     if (entry.rejected.length) kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }), el('ul', { class: 'cp-rejected' }, ...entry.rejected.map((x) => el('li', { text: x }))));
     if (entry.report) kids.push(reportNode(entry.report));
     const acts = el('div', { class: 'cp-acts cp-result-actions' });

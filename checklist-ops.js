@@ -15,6 +15,7 @@
 //   stampOf(checklist)                         手順書の更新の印（updatedAt の ISO 8601）
 //   normalizeImageEdit(op, shapes, { redo })   editImage の中身を確かめて { edit } か { error } を返す（3.5）
 //   summaryText(changes)                       「Claude が N 件を変更しました。」
+//   movedItems(was, is, given)                 移動の操作をした物のうち、実際に位置が変わった物の Set
 //   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
 //   hamming(a, b)                              2 つの dHash のハミング距離
 //   findDuplicateImages(entries, opts)         画像の重複の候補（3.4）
@@ -839,7 +840,7 @@
           if (b.checklist.type === 'todo' && a.checklist.type !== 'todo' && str(a.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
           const joined = joinCaution(str(b.item.caution), str(a.item.caution));
           const carried = b.checklist.type !== 'todo' && joined.trim() !== str(b.item.caution).trim(); // ToDo 型の注意は画面に表示しないため、一覧に書かない
-          b.item.caution = joined;
+          if (joined !== str(b.item.caution)) b.item.caution = joined; // 注意が増えない時は、手順を変えない
           recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
           const t = had.get(b.item.id), u = had.get(a.item.id) || {};
           had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });
@@ -1222,6 +1223,32 @@
     return null;
   }
 
+  // 移動の操作をした物（given）のうち、並び was から is で、実際に位置が変わった物。両方の並びにある物どうしの前後だけを比べる。
+  // 同じ位置への移動と、ほかの物を動かすだけで今の並びになる物は含めない（残した物だけを戻せば、元の並びになる）
+  function movedItems(was, is, given) {
+    const at = new Map(is.map((id, i) => [id, i]));
+    const list = was.filter((id) => at.has(id));
+    const out = new Set();
+    // 動かしていない物との前後が入れ替わった物
+    let max = -1;
+    for (const id of list) { if (!given.has(id)) max = Math.max(max, at.get(id)); else if (at.get(id) < max) out.add(id); }
+    let min = Infinity;
+    for (const id of list.slice().reverse()) { if (!given.has(id)) min = Math.min(min, at.get(id)); else if (at.get(id) > min) out.add(id); }
+    // 残りの動かした物どうしでは、順番を保っている物を、できるだけ多く残す（最長の増加する並び）
+    const rest = list.filter((id) => given.has(id) && !out.has(id));
+    const tails = []; // 長さ k + 1 の並びの、最後の物
+    const before = new Map();
+    for (const id of rest) {
+      let [lo, hi] = [0, tails.length];
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (at.get(tails[mid]) < at.get(id)) lo = mid + 1; else hi = mid; }
+      before.set(id, lo ? tails[lo - 1] : null);
+      tails[lo] = id;
+    }
+    const kept = new Set();
+    for (let id = tails.length ? tails[tails.length - 1] : null; id != null; id = before.get(id)) kept.add(id);
+    for (const id of rest) if (!kept.has(id)) out.add(id);
+    return out;
+  }
   // changes は、変更の並びか件数
   function summaryText(changes) {
     const n = Array.isArray(changes) ? changes.length : Number(changes) || 0;
@@ -1463,7 +1490,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsParts, shapeFieldText,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, movedItems, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsParts, shapeFieldText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

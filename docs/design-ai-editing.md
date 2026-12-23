@@ -182,7 +182,7 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 
 - 削除: 前にあって、後にない手順の数。`deleteStep`・`clearCompleted` で消える手順を数える。手順書の削除は、中の手順を含めて 1 冊で 1 件とし、`deletedLists` だけに入れる。手順が 0 件でも確認する。別の手順書へ移した手順と統合した手順は、手順書の中身に含めない。
 - **統合（`mergeSteps`）で消える手順は、手順の内容・注意・所要時間・本文・メモのどれかに文字がある時だけ、削除に数える**。所要時間も、失われる物がある時は必ず確認するために含める（統括役の決定 2026-12-23）。統合では画像と注意だけが移り、消える手順のほかの文章は残らないためである。画像だけの手順の統合は、失われる物がないため、変更にだけ数える（統括役の決定）。「手順 9 旧システムで印刷する（手順 8 へ統合）」と表示する。
-- 変更: 内容か位置が変わった手順・追加した手順・フェーズ・手順書の題と表紙を、それぞれ 1 件と数える。同じ手順の複数の欄を変えても 1 件とする。新しい手順書は 1 冊で 1 件、チェックだけの一括変更は 1 回で 1 件とする。
+- 変更: 内容か位置が変わった手順・追加した手順・フェーズ・手順書の題と表紙を、それぞれ 1 件と数える。同じ手順の複数の欄を変えても 1 件とする。新しい手順書は 1 冊で 1 件、チェックだけの一括変更は 1 回で 1 件とする。件数は、変更の一覧の行の数と必ず同じにする（場面ごとの表は `spec-ai-panel.md` 3.1）。
 - **空になる手順**: 文字と画像がすべてなくなる手順は、手順が残っていても削除に数える（`emptied`）。画像だけがなくなり、文字が残る手順は、変更に数える。文字も画像も失われない時（画像だけの手順から画像を移した時）は、削除に数えない。
 - **移した画像**: 反映の後に、ほかの手順に残る画像は、失われる枚数（`lost.images`）に数えない。移した後に描き直した画像も、`record.sources` でたどって同じ物とみなす。
 - 確認する条件: 削除が 1 件以上、または変更が 20 件以上。欄ごとの内訳（本文 42 件・注意 3 件）も表示する。
@@ -747,6 +747,7 @@ type FlowResult = {
   error;                       // 失敗・中止の誤り。［できた所までを反映する］を選んだ時も、理由を入れる
   partial: boolean;            // できた所までを反映したか
   count: number;               // 反映した変更の件数（まとめた後）
+  rows: Map<string, Row[]>;    // 変更の一覧の行（unit の ID → 行）。行の数は count と同じ。反映した時だけ
   skipped: number;             // 待つ間に手順書が編集されたため、反映しなかった変更の件数
   dedupe: object | null;       // 重複の整理のうち、反映した分。unapplied は反映しなかった件数
   verify: { ok: number;        // 位置が合っていることを確かめた画像の枚数。反映した画像だけを数える
@@ -888,9 +889,13 @@ CLMApproval.measure(preview) → {     // 同期。preview は draft.preview() �
   deletingUnitIds: string[],
   deletedSections: string[],         // フェーズを削除する unit の ID（1 件ずつ）
   goneSections: { unitId, id, title, listId, listTitle }[],   // 手順と一緒に消えるフェーズ。削除の一覧に出す
+  items: { unitId, key }[],          // 数えた物。件数と同じ数だけある。rowsOf が行にする。key は「step:手順の ID」「move:移動元 移動先」など
+  vanished: string[],                // 変更の対象のうち、反映した後に残らない手順の ID
   byUnit: { [unitId]: number } }     // unit ごとの、削除を除いた変更の件数。withoutDeletion が使う
 CLMApproval.withoutDeletion(request, measure) → { unitIds: string[]; excluded: { lists, steps, sections, changes } }
 CLMApproval.total(measure) → number          // 変更と削除を合わせた件数
+CLMApproval.rowsOf(request, measure) → Map<unitId, Row[]>   // 変更の一覧の行。行の数は total と同じ
+CLMApproval.rowText(row) → string            // 1 行の文。手順の番号を書き直した後は、もう一度呼ぶ
 CLMApproval.allUnits(request) → string[]     // keys が 1 つ以上ある unit
 ```
 
@@ -910,6 +915,7 @@ const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => String(i
   - 同じ手順の間で画像を何枚か移した時は、一覧の文が 1 つになるため、1 件とする。
   - 統合先や、画像を移した手順に、ほかの変更（本文の変更、画像の編集・追加・削除など）もある時は、その手順の 1 件を加える。
   - `deletes` の `carried` は、統合先へ移した物（「画像 1 枚と注意」）。確認のカードに「（手順 1 へ統合。画像 1 枚と注意を移動）」と書く。
+- 位置の変更は、移動の操作をした物のうち、並びの中の位置が実際に変わった物とする（`CLMOps.movedItems`。残した物だけを比べると、元の並びと同じになる、できるだけ少ない組）。`CLMChanges.tidy` も同じ決まりで、位置の変わらない移動を除く。
 - 数えない統合は `changed` に 1 件を加え、`fields` に「文字のない手順の統合」として入れる。［削除以外を反映する］でも反映する。
 - 注意は `caution`、分類は手順書の `category` とする（PR 5 の作業中の変更で確かめた名前）。
 - `withoutDeletion` は、`deletingUnitIds` を除いた unit を返す。`unitIds` が空の時は `canExclude` を false にする。`excluded.changes` は、外した unit に含まれる、削除以外の変更の件数とする。
