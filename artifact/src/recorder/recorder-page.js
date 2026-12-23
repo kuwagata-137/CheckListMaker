@@ -189,7 +189,10 @@ function spawnPowerShell({ desktop, csSource, workDir, sep, onMessage, onExit, o
 //   homeDir     … ピクチャのフォルダを調べられない時に使う
 //   csSource    … Recorder.cs の中身
 //   notify(text)… 画面の上に通知を表示する（起動に失敗した時など）
-//   onPreparing(on) … 録画ガジェットの準備を始めた時に true、表示した時・失敗した時に false で呼ぶ
+//   onPreparing(on, shown) … 録画ガジェットの準備を始めた時に true、表示した時・失敗した時に false で呼ぶ。
+//                 shown は、前に起動した時に PowerShell の窓が表示されたか
+//   onShownWindow() … 今の起動で、PowerShell の窓が表示された時に呼ぶ（録画ガジェットを表示した後）
+//   onAppData(dir) … 本物の %APPDATA% の場所が分かった時に呼ぶ
 //   spawnHost   … 試験用。spawnPowerShell と同じ形の関数
 //   now         … 試験用の時計
 function createRecorder(opts) {
@@ -271,6 +274,10 @@ function createRecorder(opts) {
   // 利用者が打っている文字を奪う場合があるため（仕様 11.5）。呼ばれるのは、利用者が［画像インポート］などを押した時だけ
   const winDir = (p) => (/^([A-Za-z]:\\|\\\\)/.test(p || '') ? String(p).replace(/[\\]+$/, '') : '');
   let picturesAsk = null;
+  const tellAppData = (p) => { if (winDir(p) && opts.onAppData) opts.onAppData(winDir(p)); };
+  // 前に起動した時の窓の有無。準備の間の表示に使うため、先に読んでおく
+  let launchWindow = '';
+  readGadgetSettings().then((v) => { launchWindow = launchWindow || v.launchWindow || ''; });
   function getPicturesDir() {
     if (picturesDir) return Promise.resolve(picturesDir);
     if (!picturesAsk) picturesAsk = findPicturesDir().finally(() => { picturesAsk = null; });
@@ -280,9 +287,11 @@ function createRecorder(opts) {
     const known = winDir((await readGadgetSettings()).picturesDir);
     if (known && await fs.exists(known).catch(() => false)) return (picturesDir = picturesDir || known);
     try {
-      const cmd = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath(\'MyPictures\')))"';
+      const cmd = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "[string]::Join(\'|\', @(\'MyPictures\', \'ApplicationData\' | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath($_))) }))"';
       const r = await desktop.childProcess.exec(cmd, { timeout: 20000 });
-      const p = winDir(decodeB64Utf8(String(r.stdout || '').trim()));
+      const [pictures, appData] = String(r.stdout || '').trim().split('|');
+      const p = winDir(decodeB64Utf8(pictures));
+      tellAppData(decodeB64Utf8(appData || ''));
       if (p) {
         picturesDir = p;
         updateGadgetSettings({ picturesDir: p });
@@ -479,7 +488,9 @@ function createRecorder(opts) {
     hostReady = true;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
     picturesDir = winDir(msg.pictures) || picturesDir;
-    // launchWindow は、PowerShell が窓を作って起動したか（'window'・'hidden'・'none'）。Claude のアプリでの動きを、後から確かめるために残す（仕様 11.5）
+    tellAppData(msg.appData);
+    // launchWindow は、PowerShell が窓を作って起動したか（'window'・'hidden'・'none'）。窓が表示された時は、次からの準備の間にも注意を表示する（仕様 11.5）
+    launchWindow = msg.window || '';
     updateGadgetSettings(Object.assign({}, winDir(msg.pictures) ? { picturesDir } : null, msg.window ? { launchWindow: msg.window } : null));
     keepAlive(host);
     send({ cmd: 'init', labels: LABELS, name: recordName, markerOn: clickMarkerOn, dragOn: dragRecordOn, onTop: gadgetOnTop, count: sessionShots });
@@ -487,6 +498,7 @@ function createRecorder(opts) {
     // 準備段階から本体を最小化して撮影対象から退ける（main.js の openGadget と同じ）
     if (inFront()) try { desktop.window.hide().catch(() => {}); } catch (_) { /* noop */ }
     notifyState();
+    if (launchWindow === 'window' && opts.onShownWindow) opts.onShownWindow();
   }
 
   function onButton(msg) {
@@ -528,7 +540,7 @@ function createRecorder(opts) {
   function notifyState() {
     if (preparing !== (gadgetOpen && !hostReady)) {
       preparing = !preparing;
-      if (opts.onPreparing) opts.onPreparing(preparing);
+      if (opts.onPreparing) opts.onPreparing(preparing, launchWindow === 'window');
     }
     const d = { recording, active: gadgetOpen, count: sessionShots };
     for (const cb of stateCbs) {
@@ -1367,6 +1379,8 @@ function createRecorder(opts) {
   };
   // 試験用: 保存の待ち行列が空になるまで待つ
   Object.defineProperty(api, '__idle', { value: () => persistChain.then(() => persistChain), enumerable: false });
+  // 録画ガジェットが開いているか（開いている間は、画面を読み込み直さない。artifact-boot.js）
+  Object.defineProperty(api, '__active', { value: () => gadgetOpen, enumerable: false });
   return api;
 }
 

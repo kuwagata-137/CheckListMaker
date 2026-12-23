@@ -50,7 +50,7 @@ function fakeWindows(bad = {}) {
   async function once(kind, hide) {
     if (kind !== 'pdf' || bad.edgeWindow) shownBy(hide);
     await sleep(900);
-    return kind === 'pdf' && bad.noPdf ? { exit: 1, error: 'Edge が見つからない' } : { exit: 0, error: '', detail: '' };
+    return kind === 'pdf' && bad.noPdf ? { exit: 1, error: 'Edge が見つからない' } : { exit: 0, error: '', detail: kind === 'places' ? 'C:\\A' : '' };
   }
   function launch(hide) {
     pid += 1;
@@ -64,7 +64,7 @@ function fakeWindows(bad = {}) {
       w.f9 = 1;
       if (bad.alwaysHooked) w.hooks = 1;
       if (bad.steal) steal(OTHER);
-      events.push({ ev: 'ready', pid: me, dpiAware: true, window: bad.noReport ? '' : hide ? 'none' : 'window' });
+      events.push({ ev: 'ready', pid: me, dpiAware: true, appData: bad.wrongPlace ? 'C:\\B' : 'C:\\A', window: bad.noReport ? '' : hide ? 'none' : 'window' });
     }
     const end = (leave) => { if (leave) return; w.alive.delete(me); w.hooks = 0; w.f9 = bad.f9Stays ? 1 : 0; rec.exited = { exit: 0 }; };
     rec.send = (o) => { if (o.cmd === 'record') w.hooks = o.on && !bad.neverHooked ? 1 : bad.keepsHook ? w.hooks : 0; if (o.cmd === 'exit') { end(false); if (bad.stealAtExit) steal(OTHER); } };
@@ -86,7 +86,7 @@ test('録画の Windows での試験: 判定は、起動・監視・入力先・
   assert.equal(usual.shown.lines.length, 3);
   assert.deepEqual(await states({ quiet: true }), Object.assign({}, good, { shown: 'ok' }), '防げた時は合格にする');
   for (const [bad, id] of [[{ alwaysHooked: true }, 'hooks'], [{ keepsHook: true }, 'hooks'], [{ neverHooked: true }, 'hooks'], [{ staysAfterStdin: true }, 'hooks'], [{ staysAfterParent: true }, 'hooks'],
-    [{ steal: true }, 'focus'], [{ stealAtExit: true }, 'focus'], [{ lose: true }, 'typing'], [{ swap: true }, 'typing'], [{ f9Stays: true }, 'f9'], [{ f9Leaks: true }, 'f9'], [{ noWindow: true }, 'start'], [{ noReport: true }, 'start'], [{ noReport: true }, 'shown'], [{ edgeWindow: true }, 'pdf'], [{ noPdf: true }, 'pdf']]) {
+    [{ steal: true }, 'focus'], [{ stealAtExit: true }, 'focus'], [{ lose: true }, 'typing'], [{ swap: true }, 'typing'], [{ f9Stays: true }, 'f9'], [{ f9Leaks: true }, 'f9'], [{ noWindow: true }, 'start'], [{ noReport: true }, 'start'], [{ wrongPlace: true }, 'start'], [{ noReport: true }, 'shown'], [{ edgeWindow: true }, 'pdf'], [{ noPdf: true }, 'pdf']]) {
     const r = await judge(bad);
     assert.equal(r[id].state, 'ng', `${JSON.stringify(bad)}: ${JSON.stringify(r[id])}`);
     assert.ok(r[id].lines[0].length > 5);

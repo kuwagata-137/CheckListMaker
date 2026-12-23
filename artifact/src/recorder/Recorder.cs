@@ -1424,6 +1424,7 @@ namespace ClmRecorder
                 reader.IsBackground = true;
                 reader.Start();
                 Out.Line("{\"ev\":\"ready\",\"pictures\":" + Json.Str(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)) +
+                    ",\"appData\":" + Json.Str(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)) +
                     ",\"window\":" + Json.Str(Native.LaunchWindow()) + ",\"dpiAware\":" + Json.Bool(dpiAware) + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
             };
             gadget.FormClosed += delegate { StopInput(); };

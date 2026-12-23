@@ -119,12 +119,13 @@ test('artifact-boot: 画像は images/ に分けて保存し、読み戻し・�
 // ---- パソコンのファイル（6.1・6.3） ---------------------------------------------------
 // 偽の desktop。fs は Node の fs に渡す。win32 の時は C:\Users\u\AppData\Roaming 以下を root の下に読み替える
 const WIN_APPDATA = 'C:\\Users\\u\\AppData\\Roaming';
-function fakeDesktop({ root, platform = 'linux', state = 'granted', answer = 'granted', installState = 'installed' }) {
+function fakeDesktop({ root, platform = 'linux', state = 'granted', answer = 'granted', installState = 'installed', other = null }) {
   const fsp = require('fs').promises;
   const calls = { request: 0, exec: [] };
   const map = (p) => {
     p = String(p);
     if (platform !== 'win32') return p;
+    if (other && p.startsWith(other.dir)) return path.join(other.root, p.slice(other.dir.length).split('\\').join('/')); // もう 1 つの場所
     if (!p.startsWith(WIN_APPDATA)) throw new Error('EPERM: 想定外の場所 ' + p);
     return path.join(root, p.slice(WIN_APPDATA.length).split('\\').join('/'));
   };
@@ -332,6 +333,145 @@ test('artifact-boot: 許可がまだない時は、何に使うかを示して�
   assert.ok([...n3.querySelectorAll('button')].some((b) => b.textContent === '許可を変更する'));
   app3.close();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+// 本物の %APPDATA%（D:\Prof\Roaming）が、決まった場所（ホームの下）と違う時（6.1）
+const REAL_APPDATA = 'D:\\Prof\\Roaming';
+function places({ usual, real, chosen, link }) {
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-usual-'));
+  const other = { dir: REAL_APPDATA, root: link ? root : fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-real-')) };
+  const file = (r) => path.join(r, 'CheckListMaker', 'data', 'checklists.json');
+  const put = (r, id) => { fs.mkdirSync(path.dirname(file(r)), { recursive: true }); fs.writeFileSync(file(r), JSON.stringify({ checklists: [{ id, title: id, type: 'template', createdAt: 1, updatedAt: 1, sections: [{ id: 's', title: '', items: [{ id: 'i', text: '元の文', done: false, note: '', time: '', images: [], body: '' }] }] }] })); };
+  if (usual) put(root, 'usual');
+  if (real) put(other.root, 'real');
+  const memo = path.join(root, 'CheckListMaker', 'claude-data-location.json');
+  if (chosen) { fs.mkdirSync(path.dirname(memo), { recursive: true }); fs.writeFileSync(memo, JSON.stringify({ dataDir: chosen, keep: 1 })); }
+  const desktop = fakeDesktop({ root, platform: 'win32', other });
+  desktop.childProcess.exec = async (cmd) => { desktop.calls.exec.push(cmd); return { stdout: REAL_APPDATA + '\r\n', stderr: '', code: 0 }; };
+  // 画面を開く。tell は、録画ガジェットなどの返事で %APPDATA% が分かった時
+  const open = async () => {
+    const at = { active: false };
+    const app = bootArtifact(withDesktop(fakeClaude(), desktop), (w) => { w.CLMRecorder = { create: (o) => { at.opts = o; return { __active: () => at.active, __idle: async () => {} }; } }; });
+    await app.api();
+    const w = app.window;
+    return { app, at, w, dir: w.storageAPI.dir, ids: w.__clmApp.store.state.checklists.map((c) => c.id).join(), bars: () => [...app.document.querySelectorAll('.artifact-place-notice')], tell: async (p = REAL_APPDATA) => { at.opts.onAppData(p); await pause(60); } };
+  };
+  return { root, other, file, memo, desktop, open, rm: () => { for (const r of [root, other.root]) fs.rmSync(r, { recursive: true, force: true }); } };
+}
+const USUAL_DATA = WIN_APPDATA + '\\CheckListMaker\\data';
+const REAL_DATA = REAL_APPDATA + '\\CheckListMaker\\data';
+
+test('データの場所: 決まった場所だけにデータがある時は、今までと同じ場所を開き、起動も通知もせず、ファイルも増やさない', async () => {
+  const p = places({ usual: true });
+  const s = await p.open();
+  assert.deepEqual([s.dir, s.ids], [USUAL_DATA, 'usual']);
+  await s.tell(WIN_APPDATA.toLowerCase() + '\\'); // 食い違いがない（大文字・小文字と、末尾の区切りの違いだけ）
+  await s.tell(); // 食い違いがあっても、本物の場所にデータがない
+  assert.deepEqual([s.bars().length, p.desktop.calls.exec], [0, []]);
+  assert.deepEqual(fs.readdirSync(path.join(p.root, 'CheckListMaker')), ['data']);
+  assert.deepEqual(fs.readdirSync(path.join(p.root, 'CheckListMaker', 'data')).sort(), ['checklists.json', 'images']);
+  s.app.close();
+  p.rm();
+});
+
+test('データの場所: 食い違いがない時（同じ場所・つながっている同じフォルダ）は、通知しない', async () => {
+  const p = places({ usual: true });
+  const s = await p.open();
+  await s.tell(WIN_APPDATA);
+  assert.equal(s.bars().length, 0);
+  s.app.close();
+  p.rm();
+  const q = places({ usual: true, link: true });
+  const t = await q.open();
+  await t.tell();
+  assert.equal(t.bars().length, 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(q.file(q.root))).sort(), ['checklists.json', 'images'], '調べるためのファイルは残さない');
+  t.app.close();
+  q.rm();
+});
+
+test('データの場所: 両方にデータがある時は通知だけを表示し、ボタンを押した時だけ切り替えて覚える。今開いているデータは消さない', async () => {
+  const p = places({ usual: true, real: true });
+  const s = await p.open();
+  assert.equal(s.ids, 'usual');
+  s.w.__clmApp.goEditor('usual');
+  const note = await waitFor(() => s.app.document.querySelector('.item textarea[data-action], .item input[data-action="item-text"]'), { label: '欄' });
+  note.focus();
+  await s.tell();
+  await s.tell();
+  assert.equal(s.bars().length, 1, '1 回だけ通知する');
+  assert.equal(s.app.document.activeElement, note, '入力先は移さない');
+  const [bar] = s.bars();
+  assert.equal(bar.querySelector('.app-notice-text').textContent, `デスクトップ版のデータは、別の場所にあります。\n今開いているデータ: ${USUAL_DATA}\nデスクトップ版のデータ: ${REAL_DATA}`);
+  assert.equal(fs.existsSync(p.memo), false, '自動では切り替えない');
+  const b = [...bar.querySelectorAll('button')].find((x) => x.textContent === 'デスクトップ版のデータを開く');
+  // 録画ガジェットが開いている間と、保存できていない変更がある間は、切り替えない
+  s.at.active = true;
+  click(b);
+  await pause(20);
+  assert.match(bar.textContent, /録画ガジェットを閉じてから、もう一度押してください。/);
+  s.at.active = false;
+  const { adapter } = s.w.__clmApp.store;
+  adapter.conflict = true;
+  click(b);
+  await waitFor(() => /切り替えられませんでした（今開いているデータに、保存できていない変更があります）/.test(bar.textContent), { label: '保存できていない時' });
+  assert.equal(fs.existsSync(p.memo), false);
+  adapter.conflict = false;
+  s.w.__clmApp.store.commit((st) => { st.checklists[0].title = '切り替える前の変更'; });
+  click(b);
+  await waitFor(() => fs.existsSync(p.memo) && fs.readFileSync(p.memo, 'utf8').endsWith('}'), { label: '覚える' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(p.memo, 'utf8')), { dataDir: REAL_DATA });
+  assert.match(fs.readFileSync(p.file(p.root), 'utf8'), /切り替える前の変更/, '今開いているデータに、先に保存する');
+  assert.doesNotMatch(fs.readFileSync(p.file(p.other.root), 'utf8'), /切り替える前の変更/);
+  s.app.close();
+  // 次に開いた時
+  const t = await p.open();
+  assert.deepEqual([t.dir, t.ids], [REAL_DATA, 'real']);
+  await t.tell();
+  assert.deepEqual([t.bars().length, p.desktop.calls.exec], [0, []]);
+  assert.ok(fs.existsSync(p.file(p.root)), '前のデータは残る');
+  t.app.close();
+  p.rm();
+});
+
+test('データの場所: 覚えた場所のデータがなくなった時は、今までどおり調べ、どちらを開いたかを知らせる。覚えるファイルのほかの設定は消さない', async () => {
+  const p = places({ usual: true, chosen: 'D:\\Prof\\Roaming\\CheckListMaker\\data' });
+  const s = await p.open();
+  assert.deepEqual([s.dir, s.ids], [USUAL_DATA, 'usual']);
+  assert.equal((await waitFor(() => s.bars()[0], { label: '通知' })).querySelector('.app-notice-text').textContent, `前に選んだデスクトップ版のデータが見つかりません。\n今開いているデータ: ${USUAL_DATA}\n見つからないデータ: ${REAL_DATA}`);
+  // 後からデータが戻った時は、録画ガジェットなどの返事で気付き、押すと覚え直す
+  fs.mkdirSync(path.dirname(p.file(p.other.root)), { recursive: true });
+  fs.writeFileSync(p.file(p.other.root), '{"checklists":[]}');
+  await s.tell();
+  click([...s.bars()[0].querySelectorAll('button')].find((x) => x.textContent === 'デスクトップ版のデータを開く'));
+  await pause(100);
+  assert.deepEqual(JSON.parse(fs.readFileSync(p.memo, 'utf8')), { dataDir: REAL_DATA, keep: 1 });
+  s.app.close();
+  p.rm();
+  // 本物の場所だけにデータがある時は、cmd.exe で調べて、そこを開く
+  const q = places({ real: true });
+  const t = await q.open();
+  assert.deepEqual([t.dir, t.ids, q.desktop.calls.exec.length], [REAL_DATA, 'real', 1]);
+  await t.tell();
+  assert.equal(t.bars().length, 0);
+  t.app.close();
+  q.rm();
+});
+
+test('録画ガジェットの準備: 前に別の窓が表示された時だけ、文字を打たないように知らせる', async () => {
+  const p = places({ usual: true });
+  const s = await p.open();
+  const WARN = '録画ガジェットの準備中に、別の窓が一瞬手前に出ることがあります。表示されるまで、文字を打たないでください。';
+  const texts = () => [...s.app.document.querySelectorAll('.artifact-recorder-preparing, .artifact-recorder-window')].map((x) => x.querySelector('.app-notice-text').textContent);
+  s.at.opts.onPreparing(true, false);
+  assert.deepEqual(texts(), ['録画ガジェットを準備しています。表示されるまで、数秒かかります。']);
+  s.at.opts.onPreparing(false, true);
+  s.at.opts.onShownWindow();
+  assert.deepEqual(texts(), [WARN]);
+  s.at.opts.onPreparing(true, true);
+  assert.deepEqual(texts(), [`録画ガジェットを準備しています。${WARN}`], '同じ文を 2 つ並べない');
+  s.app.close();
+  p.rm();
 });
 
 test('artifact-boot: インストールしていない画面では、データベースに保存し、インストールのボタンを表示する', async () => {

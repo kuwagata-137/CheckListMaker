@@ -3,8 +3,9 @@
 // 自動チェックの Windows だけで使う（test/recorder-windows.test.js）。このプログラムを終わらせると、「親のプログラムが終わった時」になる。
 //   node windows-host.js host <フォルダ> <hide|show>  … 録画のプログラム（recorder-page.js の spawnPowerShell）
 //       標準入力: { send: 指示 }・{ closeStdin: true }。標準出力: { msg }・{ stderr }・{ exit, error }。どれも 1 行 1 件の JSON
-//   node windows-host.js <ps|cmd|pdf> <フォルダ> <hide|show>  … 1 つだけ起動し、終わったら { exit, error, detail } を返す
-//       ps: 何もせずに終わる PowerShell、cmd: echo %APPDATA%、pdf: ［PDFに保存］の処理（artifact-pdf.js。本物の Edge を動かす）
+//   node windows-host.js <ps|cmd|pdf|places> <フォルダ> <hide|show>  … 1 つだけ起動し、終わったら { exit, error, detail } を返す
+//       ps: 何もせずに終わる PowerShell、cmd: echo %APPDATA%、pdf: ［PDFに保存］の処理（artifact-pdf.js。本物の Edge を動かす）、
+//       places: ピクチャと %APPDATA% の場所を調べる処理（recorder-page.js の getPicturesDir）
 // hide は、起動するプログラムの窓を隠す（windowsHide）。Claude のアプリがどちらかは分からないため、両方を試す（仕様 11.5）
 const fs = require('fs');
 const os = require('os');
@@ -22,6 +23,7 @@ const desktop = {
   fs: Object.assign({}, fs.promises, { exists: async (p) => fs.existsSync(p) }),
   os: { platform: async () => process.platform, homedir: async () => os.homedir(), tmpdir: async () => os.tmpdir() },
   childProcess: {
+    exec: (cmd, o) => new Promise((yes, no) => { childProcess.exec(cmd, Object.assign({ windowsHide }, o), (e, stdout) => (e ? no(e) : yes({ stdout }))); }),
     spawn(file, args) {
       child = childProcess.spawn(file, args, { windowsHide });
       child.stdin.on('error', () => {});
@@ -61,7 +63,18 @@ const once = {
     child.on('error', no);
     child.on('exit', (code) => { clearTimeout(timer); yes(`終了コード ${code}${slow}`); });
   }),
-  cmd: () => new Promise((yes, no) => { childProcess.exec('echo %APPDATA%', { windowsHide }, (e, out) => (e ? no(e) : yes(out.trim() ? '場所が分かった' : '返事がない'))); }),
+  cmd: async () => ((await desktop.childProcess.exec('echo %APPDATA%')).stdout.trim() ? '場所が分かった' : '返事がない'),
+  async places() {
+    let appData = '';
+    const { createRecorder } = require(path.join(SRC, 'recorder', 'recorder-page'));
+    const data = path.join(dir, 'places');
+    const settings = path.join(data, 'gadget-settings.json');
+    await createRecorder({ desktop, sep: path.sep, userDataDir: data, homeDir: 'none', csSource: '', onAppData: (p) => { appData = p; } }).listSessions();
+    if (!appData || appData.toLowerCase() !== String(process.env.APPDATA).toLowerCase()) throw new Error(`%APPDATA% の場所が違う（返事「${appData}」、本物「${process.env.APPDATA}」）`);
+    for (let i = 0; i < 40 && !fs.existsSync(settings); i++) await new Promise((r) => setTimeout(r, 50));
+    if (!fs.existsSync(settings)) throw new Error('ピクチャの場所が分からない');
+    return appData;
+  },
   async pdf() {
     const page = { attributes: [], outerHTML: '<div id="print-root"><section>1</section></div>', innerHTML: '1' };
     let size = 0;

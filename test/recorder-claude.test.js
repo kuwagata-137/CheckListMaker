@@ -43,7 +43,7 @@ function fakeDesktop(root) {
     window: { async hide() { calls.hide++; }, async show() { calls.show++; } },
     shell: { async openPath(p) { calls.opened.push(p); } },
     childProcess: {
-      async exec(cmd) { calls.exec.push(cmd); if (!desktop.pictures) throw new Error('ENOSYS: not in this test'); return { stdout: Buffer.from(desktop.pictures).toString('base64') + '\r\n', stderr: '', code: 0 }; },
+      async exec(cmd) { calls.exec.push(cmd); if (!desktop.pictures) throw new Error('ENOSYS: not in this test'); return { stdout: [desktop.pictures, WIN_HOME + '\\AppData\\Roaming'].map((x) => Buffer.from(x).toString('base64')).join('|') + '\r\n', stderr: '', code: 0 }; },
     },
   };
   return desktop;
@@ -87,7 +87,7 @@ function fakeHost(desktop) {
     };
   };
   h.emit = (msg) => h.ctx.onMessage(msg);
-  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1, window: 'none' });
+  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1, appData: WIN_HOME + '\\AppData\\Roaming\\', window: h.window || 'none' });
   h.uia = (req, o) => h.emit({ ev: 'uia', req, ok: true, controlType: 50000, localizedType: '', className: '', frameworkId: 'Win32', windowTitle: 'メモ帳', appName: 'notepad.exe', elapsedMs: 3, error: '', ...o });
   // クリック（押す → UIA の返事 → 離す）
   h.click = (x, y, o = {}) => {
@@ -117,16 +117,18 @@ function setup() {
   const clock = { now: () => t, advance: (ms) => { t += ms; } };
   const notices = [];
   const preparing = [];
+  const shown = []; // 準備を始めた時に渡した「前に窓が表示されたか」と、窓が表示された知らせ
+  const appData = [];
   const open = () => createRecorder({
     desktop, sep: '\\', userDataDir: WIN_HOME + '\\AppData\\Roaming\\CheckListMaker', homeDir: WIN_HOME,
-    csSource: '// cs', notify: (s) => notices.push(s), onPreparing: (on) => preparing.push(on), spawnHost: host.spawn, now: clock.now,
+    csSource: '// cs', notify: (s) => notices.push(s), onPreparing: (on, w) => { preparing.push(on); if (on) shown.push(w); }, onShownWindow: () => shown.push('今回'), onAppData: (p) => appData.push(p), spawnHost: host.spawn, now: clock.now,
   });
   const api = open();
   const states = [];
   const done = [];
   api.onState((d) => states.push(d));
   api.onDone((d) => done.push(d));
-  return { root, desktop, host, clock, api, open, states, done, notices, preparing };
+  return { root, desktop, host, clock, api, open, states, done, notices, preparing, shown, appData };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 15));
@@ -402,6 +404,7 @@ test('保存先: PowerShell を別に起動して調べるのは、覚えてい�
   assert.equal(a.desktop.calls.exec.length, 1);
   assert.match(a.desktop.calls.exec[0], / -WindowStyle Hidden /);
   assert.equal(saved(a.desktop).picturesDir, a.desktop.pictures);
+  assert.deepEqual(a.appData, [WIN_HOME + '\\AppData\\Roaming'], '本物の %APPDATA% も知らせる');
   await fs.promises.mkdir(a.desktop.real(a.desktop.pictures), { recursive: true });
   await a.open().listSessions(); // 画面を開き直した時
   assert.equal(a.desktop.calls.exec.length, 1, '覚えた場所を使う');
@@ -424,6 +427,31 @@ test('保存先: PowerShell を別に起動して調べるのは、覚えてい�
   b.host.ready();
   await settle(b.api);
   assert.equal(fs.readFileSync(b.desktop.real(file), 'utf8'), '{"alwaysOnTop": fal');
+});
+
+test('窓の知らせ: PowerShell の窓が表示された時だけ知らせ、画面を開き直した後も、次の準備の間に知らせる', async () => {
+  const { host, api, open, shown, appData } = setup();
+  const once = async (a) => {
+    await a.startRecording('手順');
+    await settle(a);
+    host.ready();
+    host.emit({ ev: 'button', id: 'close' });
+    await settle(a);
+  };
+  for (const w of ['none', 'hidden']) { host.window = w; await once(api); }
+  assert.deepEqual(shown, [false, false]);
+  assert.deepEqual(appData, [WIN_HOME + '\\AppData\\Roaming', WIN_HOME + '\\AppData\\Roaming']);
+  host.window = 'window';
+  await once(api);
+  assert.deepEqual(shown.splice(0), [false, false, false, '今回']);
+  const again = open();
+  await tick();
+  await once(again);
+  assert.deepEqual(shown.splice(0), [true, '今回']);
+  host.window = 'none'; // アプリの更新などで、窓を隠すようになった時
+  await once(again);
+  await once(again);
+  assert.deepEqual(shown, [true, false]);
 });
 
 test('準備の間の通知: 起動した時に始め、録画ガジェットを表示した時と、失敗した時に終える', async () => {

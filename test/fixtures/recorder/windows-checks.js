@@ -14,7 +14,7 @@
 // 確かめる所（need）が 1 つでも残っていれば、合格にしない。
 
 const ITEMS = [
-  { id: 'start', title: '起動: Windows PowerShell でコンパイルでき、録画ガジェットを表示して、終了できる', need: { ready: '起動', window: '録画ガジェットの表示', report: '窓を作らずに起動したことの知らせ', exit: '終了の指示での終了' } },
+  { id: 'start', title: '起動: Windows PowerShell でコンパイルでき、録画ガジェットを表示して、終了できる', need: { ready: '起動', window: '録画ガジェットの表示', report: '窓を作らずに起動したことの知らせ', places: 'ピクチャと %APPDATA% の場所', exit: '終了の指示での終了' } },
   { id: 'hooks', title: '監視: キーとマウスの監視は、録画している間だけある', need: { idle: '録画を始める前', recording: '録画中', stopped: '録画を止めた後', exit: '終了した後', stdin: '標準入力が閉じた時', parent: '親のプログラムが終わった時' } },
   { id: 'focus', title: '入力先: 録画のプログラムが動いても、前に入力していた窓が、手前の窓・入力先のままである', need: { start: '起動と表示の間', recording: '録画の開始と停止の間', exit: '終了の間' } },
   { id: 'typing', title: '文字: 送った字が 1 字も失われず、順番も変わらない', need: { start: '起動の間', idle: '録画していない時', recording: '録画中', toggle: '録画の開始と停止を繰り返す間', exit: '標準入力が閉じて終わる間' } },
@@ -143,6 +143,7 @@ async function runChecks({ win, launch, once, log, sleep, now }) {
     }
     rec.pid = find('ready').pid;
     rec.window = find('ready').window;
+    rec.appData = find('ready').appData;
     log(`起動した（${((now() - t) / 1000).toFixed(1)} 秒。番号 ${rec.pid}。DPI の設定 ${find('ready').dpiAware}、起動の時の窓 ${rec.window}）`);
     if (key) note('start', 'ready', true, `${((now() - t) / 1000).toFixed(1)} 秒`);
     rec.send({ cmd: 'init', labels: { title: 'CheckListMaker' }, name: '試験', markerOn: true, dragOn: false, onTop: true, count: 0 });
@@ -229,6 +230,8 @@ async function runChecks({ win, launch, once, log, sleep, now }) {
     await until(() => rec.exited, 3000);
     note('start', 'exit', ms >= 0 && !!rec.exited && rec.exited.exit === 0, ms < 0 ? `${LIMIT.exit / 1000} 秒以内に終わらない` : `${Math.round(ms)} ミリ秒。終了コード ${rec.exited && rec.exited.exit}`);
     note('hooks', 'exit', ms >= 0, ms < 0 ? 'プログラムが残っている' : 'プログラムが終わり、監視も残らない');
+    const places = await once('places', true);
+    note('start', 'places', places.exit === 0 && !!places.detail && places.detail === rec.appData, places.error || `別に調べた場所「${places.detail}」、録画のプログラムの返事「${rec.appData}」`);
     await f9('exit', true);
     await checkFocus('exit');
     if (errorsOf(rec).length) log(`録画のプログラムの記録: ${errorsOf(rec).join(' ')}`);
