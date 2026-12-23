@@ -34,7 +34,7 @@ const DXTM = [
 const PANEL = [
   'claude-memory.js', 'claude-dictionary.js', 'claude-learning.js', 'claude-knowledge.js',
   'claude-job.js', 'claude-changes.js', 'claude-change-rows.js', 'claude-review.js', 'claude-step-edit.js',
-  'claude-images.js', 'claude-sandbox.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel.js',
+  'claude-images.js', 'claude-sandbox.js', 'claude-figure.js', 'claude-compose.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel.js',
 ];
 
 function replaceOnce(text, find, repl, label) {

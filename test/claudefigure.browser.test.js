@@ -1,0 +1,169 @@
+'use strict';
+// 図の画像への変換（claude-figure.js）と、画像の合成（claude-compose.js）を Chromium で動かす試験（docs/design-ai-editing.md 9 章）
+//   CLM_SHOT=フォルダ を付けて実行すると、作った画像をそのフォルダに保存する（目で確かめる時に使う）
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { browserPage } = require('./browser-harness');
+
+const browserTest = browserPage(test, ['claude-figure.js', 'claude-compose.js']);
+const shot = (name, r) => { if (process.env.CLM_SHOT) fs.writeFileSync(path.join(process.env.CLM_SHOT, name), Buffer.from(r.dataUrl.split(',')[1], 'base64')); };
+const make = async (page, svg, name) => { const r = await page.evaluate((s) => window.CLMFigure.make(s), svg); if (r.ok && name) shot(name, r); return r; };
+// 画像の点の色 [r, g, b, a] の一覧
+const colors = (page, dataUrl, points) => page.evaluate(async ([url, list]) => {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight }).getContext('2d');
+  c.drawImage(img, 0, 0);
+  return list.map(([x, y]) => [...c.getImageData(Math.round(x), Math.round(y), 1, 1).data]);
+}, [dataUrl, points]);
+const close = (a, b, label) => assert.ok(a.every((v, i) => Math.abs(v - b[i]) <= 12), `${label || ''} ${a} と ${b}`);
+const [RED, GREEN, BLUE, WHITE] = [[255, 0, 0, 255], [0, 128, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]];
+
+const FLOW = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" width="900" height="420">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker></defs>
+  <rect width="100%" height="100%" fill="#ffffff"/><text x="30" y="44" font-size="24" font-weight="bold">交通費の精算の流れ</text>
+  <g font-size="18" text-anchor="middle"><g fill="#e0ecff" stroke="#1d4ed8" stroke-width="2"><rect x="30" y="120" width="180" height="70" rx="8"/><polygon points="430,90 560,155 430,220 300,155"/><rect x="660" y="120" width="200" height="70" rx="8"/><rect x="330" y="310" width="200" height="70" rx="8"/></g>
+  <text x="120" y="161">申請書を作成する</text><text x="430" y="161">1万円以上か</text><text x="760" y="150">課長が承認する<tspan x="760" dy="24">（2営業日）</tspan></text><text x="430" y="351">総務が確認する</text></g>
+  <g stroke="#334155" stroke-width="2" fill="none"><line x1="210" y1="155" x2="298" y2="155" marker-end="url(#a)"/><line x1="560" y1="155" x2="658" y2="155" marker-end="url(#a)"/><line x1="430" y1="220" x2="430" y2="308" marker-end="url(#a)"/><path d="M760 190V345H532" marker-end="url(#a)"/></g>
+  <text x="590" y="145" font-size="16">はい</text><text x="440" y="270" font-size="16">いいえ</text></svg>`;
+
+browserTest('図: 流れ図を PNG にする。色・矢印の先・塗りのない所の白', async ({ page }) => {
+  assert.equal(await page.evaluate(() => window.CLMFigure.available()), true);
+  const r = await make(page, FLOW, 'figure-flow.png');
+  assert.equal(r.ok, true);
+  assert.deepEqual([r.width, r.height, r.imageWidth, r.imageHeight, r.dropped, r.problems], [900, 420, 1800, 840, [], []]);
+  assert.match(r.dataUrl, /^data:image\/png;base64,/);
+  const [box, arrow, back] = await colors(page, r.dataUrl, [[80, 260], [589, 310], [10, 800]]);
+  close(box, [224, 236, 255, 255], '四角');
+  close(arrow, [51, 65, 85, 255], '矢印の先');
+  close(back, WHITE, '背景');
+  const plain = await make(page, '<svg width="300" height="2400"><circle cx="150" cy="150" r="20" fill="red"/></svg>');
+  assert.deepEqual([plain.imageWidth, plain.imageHeight], [320, 2560]); // 長辺は 2,560 まで
+  const [center, none] = await colors(page, plain.dataUrl, [[160, 160], [10, 2000]]);
+  close(center, RED);
+  close(none, WHITE);
+});
+
+browserTest('図: 日本語の文字が欠けない（どの字にも線があり、字のない時の記号や、ほかの字と違う）', async ({ page }, t) => {
+  const chars = [...'申請書承認課長確認済あアー漢髙﨑①㈱～'];
+  const cell = (c, i) => `<text x="${20 + (i % 10) * 40}" y="${40 + Math.floor(i / 10) * 40}" font-size="30">${c}</text>`;
+  const r = await make(page, `<svg width="440" height="200">${chars.concat('\u{E123}', '\u{10FFFD}').map(cell).join('')}</svg>`, 'figure-japanese.png');
+  assert.equal(r.ok, true);
+  const prints = await page.evaluate(async ([url, n]) => {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight }).getContext('2d');
+    c.drawImage(img, 0, 0);
+    return Array.from({ length: n }, (_, i) => { const d = c.getImageData((18 + (i % 10) * 40) * 2, (12 + Math.floor(i / 10) * 40) * 2, 72, 72).data; let s = ''; for (let k = 0; k < d.length; k += 4) s += d[k] < 128 ? 1 : 0; return s; });
+  }, [r.dataUrl, chars.length + 2]);
+  const [none1, none2] = prints.slice(-2);
+  const same = chars.filter((c, i) => prints[i] === none1 || prints[i] === none2 || !prints[i].includes('1'));
+  if (same.length === chars.length) { t.skip('このパソコンに日本語の字体がない'); return; }
+  assert.deepEqual(same, []);
+  const seen = new Map(chars.map((c, i) => [prints[i], c]));
+  assert.equal(seen.size, new Set(chars).size);
+});
+
+browserTest('図: はみ出しの検査は、実際に描いた文字の幅と合う', async ({ page }) => {
+  const text = (x) => `<svg width="600" height="200"><text x="${x}" y="100" font-size="24">申請書を ABC で作成する</text></svg>`;
+  const right = (await make(page, text(10))).dataUrl;
+  // 描いた文字の右の端
+  const edge = await page.evaluate(async (url) => {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight }).getContext('2d');
+    c.drawImage(img, 0, 0);
+    const d = c.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data;
+    let max = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 128) max = Math.max(max, i / 4 % img.naturalWidth);
+    return max / 2;
+  }, right);
+  const width = edge - 10;
+  assert.deepEqual((await make(page, text(600 - width - 6))).problems, []);
+  assert.match((await make(page, text(600 - width + 10))).problems[0], /図の外に出ています（右に/);
+});
+
+browserTest('図: 危ない SVG を渡しても、プログラムも通信も動かず、画面の要素も増えない', async ({ page, url, hits }) => {
+  const L = `${url}/leak/`;
+  const before = await page.evaluate(() => document.querySelectorAll('*').length);
+  const inner = `<script>parent.hacked=1;window.hacked=1</script><script href="${L}script"/><style>@import url(${L}css);@font-face{font-family:x;src:url(${L}font)}text{font-family:x}rect{fill:url(${L}fill)}</style>
+    <image href="${L}image" width="9" height="9"/><image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="${L}xlink" width="9" height="9"/><use href="${L}use#a"/><foreignObject width="9" height="9"><iframe xmlns="http://www.w3.org/1999/xhtml" src="${L}frame"/><img xmlns="http://www.w3.org/1999/xhtml" src="${L}img" onerror="parent.hacked=1"/></foreignObject>
+    <filter id="f"><feImage href="${L}filter"/></filter><rect width="99" height="99" fill="red" filter="url(${L}f#a)" mask="url(${L}mask#a)" onload="window.hacked=1" style="background:url(${L}style)"/><animate attributeName="href" values="${L}anim"/><a href="javascript:window.hacked=1"><text>x</text></a><line x2="9" y2="9" stroke="red" marker-end="url(${L}marker#a)"/>`;
+  const r = await make(page, `<?xml-stylesheet href="${L}pi"?><svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" onload="window.hacked=1">${inner}</svg>`);
+  assert.equal(r.ok, true);
+  assert.ok(!r.svg.includes('leak') && !r.svg.includes('hacked'), r.svg);
+  close((await colors(page, r.dataUrl, [[50, 50]]))[0], RED);
+  for (const bad of [`<!DOCTYPE svg SYSTEM "${L}dtd"><svg width="300" height="300"><rect width="9" height="9"/></svg>`, `<!DOCTYPE svg [<!ENTITY x SYSTEM "${L}entity">]><svg width="300" height="300"><text>&x;</text></svg>`]) assert.equal((await make(page, bad)).ok, false);
+  await new Promise((done) => setTimeout(done, 300));
+  assert.deepEqual(hits, []);
+  assert.equal(await page.evaluate(() => window.hacked), undefined);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('*').length), before);
+});
+
+browserTest('図: 上限いっぱいの図でも、10 秒以内に終わる', async ({ page }) => {
+  const at = Date.now();
+  const marker = `<defs><marker id="m" markerWidth="9" markerHeight="9">${'<rect width="9" height="9"/>'.repeat(490)}</marker></defs>`;
+  assert.equal((await make(page, `<svg width="2400" height="2400">${marker}${'<path d="M0 0L2400 2400" stroke="red" marker-start="url(#m)" marker-end="url(#m)"/>'.repeat(480)}</svg>`)).ok, true);
+  assert.equal((await make(page, `<svg width="2400" height="2400"><path stroke="red" stroke-width="5" stroke-dasharray="0.5" d="M0 0${'L2400 2400L0 0'.repeat(6000)}"/></svg>`)).ok, true);
+  assert.ok(Date.now() - at < 10000, `${Date.now() - at} ms`);
+});
+
+// 試験用の画像: 単色の画像（alpha が 0 の所を作る時は clear）
+const picture = (page, w, h, color, type = 'image/png', clear = false) => page.evaluate(([W, H, c, t, k]) => {
+  const cv = Object.assign(document.createElement('canvas'), { width: W, height: H });
+  const g = cv.getContext('2d');
+  g.fillStyle = c;
+  g.fillRect(0, 0, k ? W / 2 : W, H);
+  return cv.toDataURL(t);
+}, [w, h, color, type, clear]);
+const compose = async (page, spec, images, name) => {
+  const r = await page.evaluate(([s, m]) => window.CLMCompose.make(s, async (id) => { if (!m[id]) throw new Error('なし'); return m[id]; }), [spec, images]);
+  if (r.ok && name) shot(name, r);
+  return r;
+};
+
+browserTest('合成: 大きさの違う 3 枚を並べる。透明の所は背景の色になる', async ({ page }) => {
+  const images = { a: await picture(page, 400, 200, 'red'), b: await picture(page, 100, 300, 'blue'), c: await picture(page, 200, 200, 'green', 'image/png', true) };
+  const r = await compose(page, { kind: 'join', images: ['a', 'b', 'c'], direction: 'row', gap: 10, background: '#ffffff' }, images, 'compose-join.png');
+  assert.deepEqual([r.ok, r.imageWidth, r.imageHeight], [true, 600 + 30 + 100 + 30 + 300, 300]);
+  assert.match(r.dataUrl, /^data:image\/png/);
+  const got = await colors(page, r.dataUrl, [[300, 150], [615, 150], [680, 5], [800, 150], [1040, 150]]);
+  [RED, WHITE, BLUE, GREEN, WHITE].forEach((want, i) => close(got[i], want, String(i)));
+});
+
+browserTest('合成: 拡大図は、範囲の中身を大きくして貼り、両方を線で囲む', async ({ page }) => {
+  const base = await page.evaluate(() => {
+    const cv = Object.assign(document.createElement('canvas'), { width: 1000, height: 600 });
+    const g = cv.getContext('2d');
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, 1000, 600);
+    g.fillStyle = '#0000ff'; g.fillRect(100, 60, 100, 60);
+    g.fillStyle = '#ffffff'; g.font = '22px sans-serif'; g.fillText('申請する', 105, 98);
+    return cv.toDataURL('image/png');
+  });
+  const r = await compose(page, { kind: 'inset', image: 'a', from: { x: 9, y: 9, w: 12, h: 12 }, to: { x: 50, y: 40, w: 40 } }, { a: base }, 'compose-inset.png');
+  assert.deepEqual([r.ok, r.imageWidth, r.imageHeight, r.notes], [true, 1000, 600, []]);
+  // 拡大図は (500,240) から 400×240。元の (100,60) は、拡大図の (533,260) になる
+  const got = await colors(page, r.dataUrl, [[545, 275], [510, 300], [500, 300], [90, 80], [820, 440], [150, 65]]);
+  [BLUE, WHITE, [255, 59, 48, 255], [255, 59, 48, 255], BLUE, BLUE].forEach((want, i) => close(got[i], want, String(i)));
+});
+
+browserTest('合成: 余白を広げる。JPEG は JPEG のまま。大きい画像は長辺 2,560px に収める', async ({ page }) => {
+  const a = await picture(page, 6000, 1000, 'red', 'image/jpeg');
+  const r = await compose(page, { kind: 'pad', image: 'a', bottom: 100, background: '#0000ff' }, { a }, 'compose-pad.jpg');
+  assert.deepEqual([r.ok, r.imageWidth, r.imageHeight], [true, 2560, 853]);
+  assert.match(r.dataUrl, /^data:image\/jpeg/);
+  const [top, bottom] = await colors(page, r.dataUrl, [[1280, 200], [1280, 650]]);
+  close(top, RED);
+  close(bottom, BLUE);
+});
+
+browserTest('合成: 読み込めない画像と、正しくない指定は、理由を返す', async ({ page }) => {
+  assert.match((await compose(page, { kind: 'pad', image: 'x', top: 5 }, {})).error.message, /画像「x」を読み込めません/);
+  assert.match((await compose(page, { kind: 'pad', image: 'x', top: 5 }, { x: 'data:image/png;base64,AAAA' })).error.message, /読み込めません/);
+  assert.equal((await compose(page, { kind: 'none' }, {})).error.kind, 'format');
+});
