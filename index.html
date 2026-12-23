@@ -17721,6 +17721,7 @@
       for (const o of drawn) boxes.push(R.objAabb(o), ...(o.tip ? [{ x: o.tip.x, y: o.tip.y, w: 0, h: 0 }] : []));
       const quality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
       const composite = out.cv.toDataURL('image/jpeg', quality);
+      if (!/^data:image\//.test(composite)) throw new Error('画像を描けませんでした'); // 大きすぎる画像では、誤りにならず、空の結果が返る
       const strokesBlank = canvasBlank(strokes.cv);
       objects.forEach((o) => delete o.hidden);
       const rec = { v: 1, base: '', strokes: '', objects: clone(objects) };
@@ -17744,7 +17745,12 @@
     // 戻り値は、編集した画像 [{ from, ref, stepId, area, redo, change }]（from・ref は、編集の前と後の縮小した画像の参照）
     async function drawImages(ctx, r, attachments) {
       const drawn = [];
-      const drop = (kind, imageId) => { const at = r.changes.findIndex((x) => x.kind === kind && x.imageId === imageId); if (at >= 0) r.changes.splice(at, 1); };
+      r.undrawn = []; // 作れなかった画像の操作 [{ op, imageId, why }]
+      const drop = (kind, imageId, err) => {
+        const at = r.changes.findIndex((x) => x.kind === kind && x.imageId === imageId);
+        if (at >= 0) r.changes.splice(at, 1);
+        r.undrawn.push({ op: kind, imageId, why: reasonText(err) });
+      };
       for (const e of r.imageEdits || []) {
         const c = M.findChecklist(r.state, e.checklistId);
         const sec = c && c.sections.find((x) => x.id === e.sectionId);
@@ -17760,7 +17766,7 @@
         } catch (err) {
           if (err && err.stop) throw err;
           r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${reasonText(err)}`);
-          drop('editImage', e.imageId);
+          drop('editImage', e.imageId, err);
         }
       }
       // 画像の追加。画面で貼った時と同じく、縮小した画像と原寸の画像を保存して、仮の画像と入れ替える。
@@ -17783,7 +17789,7 @@
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
           failedAdds.push(a);
           r.rejected.push(`画像を追加できませんでした: ${reasonText(err)}`);
-          drop('addImage', a.imageId);
+          drop('addImage', a.imageId, err);
         }
       }
       // 変更の一覧の imageId は、仮の ID（new#1 …）から追加した後の ID（手順の ID#位置）に直す。次の呼び出しで、読み直さずに指せるように
@@ -18133,7 +18139,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, log: within ? guard.denied(kept.log, kept.operations, r.rejected) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
         } finally {
           making.clear();
@@ -18166,8 +18172,9 @@
         sweepDraftImages();
         return { dropped: r.unapplied };
       }
-      // 下書きの変更のうち、unitIds の物を今の手順書に入れる。手順書を変えるのは store.commit の 1 回だけで、それより前の失敗と中止では何も変えない
-      async function commit({ request, unitIds = [], ready = null, signal = null } = {}) {
+      // 下書きの変更のうち、unitIds の物を今の手順書に入れる。手順書を変えるのは store.commit の 1 回だけで、それより前の失敗と中止では何も変えない。
+      // whole: 入れられない変更が 1 件でもある時は、何も変えずに { ok: false, code: 'dropped' } を返す（残りだけを入れてよいかを、確かめるため）
+      async function commit({ request, unitIds = [], ready = null, signal = null, whole = false } = {}) {
         const urls = new Map(draftImages);
         const stored = new Map(); // 下書きの参照 → 保存した画像の参照
         const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -18184,6 +18191,7 @@
             const keep = limit ? window.CLMRange.keepUnits(request, unitIds, limit, store.state.checklists, (currentChecklist() || { id: '' }).id) : { unitIds, lost: [], lostIds: [], dropped: [] };
             const { lost, lostIds } = keep; // 元の内容が変わった範囲の表示文と ID
             const r = Changes.carry(JSON.parse(beforeJson), request, keep.unitIds);
+            if (whole && r.unapplied.concat(keep.dropped).length) return { ok: false, code: 'dropped', message: '' };
             if (!r.done.length || JSON.stringify(r.checklists) === beforeJson) {
               return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied.concat(keep.dropped), lost, lostIds };
             }

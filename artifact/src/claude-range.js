@@ -18,7 +18,7 @@
 //   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly }), texts, denied, copy() }。下書き 1 つにつき 1 つ作る。
 //                                    範囲ごとの置き換えを記録し、範囲の今の位置と文字は、その記録から決める（結果の HTML から推し量らない）。空にした範囲へ後から文を入れる時は、空にした操作を除いて、記録からやり直す。
 //                                    texts(ranges, checklists) は、範囲ごとの今の文字 [{ range, now }]（元の内容が変わっていて決められない時の now は null）。
-//                                    denied(log, operations, lines) は、cut を通った操作のうち、手順書の側で受け付けなかった物（lines）を log に書き入れる。
+//                                    denied(log, operations, lines, undrawn) は、cut を通った操作のうち、手順書の側で受け付けなかった物（lines）と、画像を作れなかった物（undrawn: [{ op, imageId, why }]）を log に書き入れる。
 //                                    cut の戻り値は { operations, rejected: [理由], refused: [すべて断った操作], held, outside: [範囲の外の変更 { op, stepId, fields（updateStep の項目）, reason }], log: [操作ごとの結果 { op, ok, why, out（範囲の外か）, same（元と同じか）, fields（その理由の項目） }] }。
 //                                    held: 何も入れずに返した理由。'outside'（範囲の外の変更がある）・'loss'（断った操作があり、範囲の文が消えるだけになる）・''（入れてよい）
 //   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文], lostIds: [範囲の ID], dropped: [外した変更] }
@@ -35,6 +35,7 @@
     sameField: '同じ欄が変更されました。もう一度選んでください。', // 選んだ文は残っていて、同じ欄の別の場所が変わった時
     blank: '選んだ段落に、記入欄（下線などの付いた空白）があり、この文では記入欄が消えます。記入欄も消す時は、同じ操作に "dropBlank":true を加えてください',
     outside: '選んだ範囲の外の変更のため、反映しませんでした',
+    media: '画像や図は、本文に入れられません。文だけを書いてください',
     many: '同じ本文に範囲が 2 つ以上ある時は、replaceRange で範囲ごとに書き換えてください',
     gone: 'この範囲の文字は、先に削除したため、変更しませんでした',
     noRange: '範囲が見つかりません',
@@ -47,6 +48,7 @@
   const NEAR = 20; // 依頼文に書く、範囲の前後の文字数
   const QUOTE = 34; // 表示名に書く文字数
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const MEDIA = /<(?:img|svg|picture|canvas|video|audio|iframe|object|embed)\b/i; // 本文に入れる時に、知らせずに捨てられるタグ
   const flat = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
   const clip = (v, max) => { const s = [...flat(v)]; return s.length > max ? `${s.slice(0, max).join('')}…` : s.join(''); };
   const editKey = (v) => JSON.stringify(v == null ? null : v);
@@ -298,6 +300,7 @@
       if (x.bad) return TEXT.changed;
       const isHtml = typeof op.html === 'string' && !(op.html.trim() === '' && typeof op.text === 'string' && op.text.trim()); // html が空で、text に文がある時は text を使う
       if (!isHtml && typeof op.text !== 'string') return 'text（新しい文）がありません';
+      if (isHtml && MEDIA.test(op.html)) return TEXT.media;
       if (isHtml && range.field !== 'body') return 'html は、本文の範囲だけで使えます。text に書いてください';
       const span = x.spans.find((s) => s.id === range.id);
       if (span.end <= span.start) return isHtml || op.text.trim() ? refill(x, range, op, isHtml) : TEXT.same;
@@ -366,6 +369,7 @@
         };
         if (gone && equal(k, x.value, op[k])) { x.changed = true; ok(); continue; } // 元の文に戻した時
         if (live.length > 1) { note(k === 'body' ? TEXT.many : TEXT.many.replace('本文', '欄'), k); continue; } // どこまでが、どの範囲の文かを決められない
+        if (k === 'body' && MEDIA.test(op.body)) { note(TEXT.media, k); back(); continue; }
         if (k === 'body') {
           const was = x.value;
           if (op.dropBlank !== true && tools.sameOutside(was, live[0].start, live[0].end, op[k]) && tools.fillIns(op[k]) < tools.fillIns(was)) { note(TEXT.blank, k); back(); continue; }
@@ -468,14 +472,15 @@
     }
     // 範囲ごとの、今の文字 [{ range, now }]。結果の HTML から推し量らず、範囲ごとの置き換えの記録から決める。元の内容が変わっていて決められない時の now は null
     const texts = (ranges, checklists) => ranges.filter((x) => x.kind === 'text').map((range) => { const p = place(range, checklists); return { range, now: p && read(range.field, p.w.value).slice(p.w.start, p.w.end) }; });
-    function denied(log, operations, lines) {
+    function denied(log, operations, lines, undrawn = []) {
+      const mark = (test, why) => { for (const x of log) if (x.ok && test(x.op)) Object.assign(x, { ok: false, why }); };
       for (const line of lines) {
         const [, no, why] = /^(\d+) 件目（[^）]*）: ([^]*)$/.exec(line) || [];
         const op = operations[no - 1];
         if (!op) continue;
-        const hit = log.filter((x) => x.ok && (op.op === 'editImage' ? x.op.op === 'editImage' && x.op.imageId === op.imageId : x.op.op !== 'editImage' && (x.stepId || x.op.stepId) === op.stepId));
-        for (const x of hit) Object.assign(x, { ok: false, why });
+        if (op.op === 'updateStep') { for (const x of log) if (x.ok && ['updateStep', 'replaceRange'].includes(x.op.op) && (x.stepId || x.op.stepId) === op.stepId) Object.assign(x, { ok: false, why }); } else mark((y) => y === op || (op.op === 'editImage' && y.op === 'editImage' && y.imageId === op.imageId), why);
       }
+      for (const d of undrawn) mark((y) => y.op === d.op && y.imageId === d.imageId, d.why);
       return log;
     }
     return { cut, texts, denied, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)]), logs) };

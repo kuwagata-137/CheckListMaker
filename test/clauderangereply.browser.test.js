@@ -521,3 +521,38 @@ browserTest('範囲の外の変更で断った時は、1024×650 でも、対象
   assert.ok(await t.run(() => [...document.querySelectorAll('.cp-outside + .cp-acts .btn')].pop().getBoundingClientRect().bottom <= document.querySelector('.cp-log').getBoundingClientRect().bottom), 'ボタンの下の端まで見える');
   await shot(t, 'outside-650');
 });
+
+browserTest('画像に書けなかった時・書いた図形を取り消した時・本文に画像を書いた時は、選んだ文が消える前に確かめる。描けた時は、確かめない', async (s) => {
+  const draw = { op: 'editImage', imageId: 'a#0', add: [{ type: 'text', x: 50, y: 50, text: '合計' }] };
+  const back = { op: 'editImage', imageId: 'a#0', redo: true };
+  const media = '<p>往復の時はチェックを付ける。</p><p><img src="x.png"></p>';
+  const cases = {
+    '描く処理が誤りになる': { fail: 'throw', replies: [row(put('', 'r1'), draw, DONE), row(DONE)], why: '画像の編集（' },
+    '描いた結果が空になる': { fail: 'empty', replies: [row(put('', 'r1'), draw, DONE), row(DONE)], why: '画像の編集（画像を描けませんでした）' },
+    '後の返事で、描く前の画像に戻す': { replies: [row(put('', 'r1'), draw), row(back, DONE), row(DONE)], why: '画像の編集（描く前の画像に戻したため）' },
+    '本文の全体に画像を書く': { replies: [row({ op: 'updateStep', stepId: 'a', body: media }, DONE), row(put('', 'r1'), DONE)], why: '本文（画像や図は、本文に入れられません' },
+    '選んだ文を画像に置き換える': { replies: [row({ op: 'replaceRange', range: 'r1', html: '<svg><text>合計</text></svg>' }, DONE), row(put('', 'r1'), DONE)], why: '選んだ範囲の書き換え|本文（画像や図は、本文に入れられません' },
+    '描ける': { replies: [row(put('', 'r1'), draw, DONE), row(DONE)], why: '' },
+  };
+  for (const [name, { fail = '', replies, why }] of Object.entries(cases)) {
+    const t = await start(s);
+    await sentence(t);
+    await t.circle('a', 0, { x: 5, y: 5, w: 90, h: 90 });
+    const before = (await t.state()).json;
+    if (fail) await t.run((how) => { HTMLCanvasElement.prototype.toDataURL = () => { if (how === 'throw') throw new Error('描画の失敗'); return 'data:,'; }; }, fail);
+    await t.order('この文を画像に書いて、ここから消して', ...replies);
+    if (why) {
+      await t.card('.cc-approval');
+      const texts = await cardText(t);
+      assert.equal(texts[0], `選んだ文「${SENTENCE}」が消えます。`, name);
+      assert.ok(texts[1].startsWith('反映しない変更: ') && why.split('|').some((x) => texts[1].includes(x)), `${name}: ${texts[1]}`);
+      assert.equal((await t.state()).json, before, name);
+      await shot(t, `undrawn-${Object.keys(cases).indexOf(name)}`);
+      await t.press('反映しない', '.cc-approval');
+    }
+    await wait(t, 1);
+    if (why) assert.equal((await t.state()).json, before, name); else { assert.match(await t.last(), /本文を変更、画像を編集（テキスト 1 つを追加）/); assert.equal((await t.step('a')).body, REST); }
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});

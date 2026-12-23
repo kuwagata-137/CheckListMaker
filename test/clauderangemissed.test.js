@@ -248,3 +248,19 @@ test('無作為な返事の並び: 反映していない操作があるのに、
   assert.ok(RUNS < 400 || (seen.lost > RUNS / 10 && seen.calm > RUNS / 6 && seen.erased > seen.lost), JSON.stringify(seen));
   t.diagnostic(JSON.stringify(seen));
 });
+
+test('反映の途中（下書きを今の手順書に入れる直前）で利用者が直して、変更の一部だけが外れる時も、選んだ文が消える前に確かめる', async (t) => {
+  const { order } = await boot(t);
+  for (const [at, answer] of [[1, 'none'], [2, 'none'], [2, 'all']]) {
+    let calls = 0;
+    const edit = (s) => s.commit((x) => { stepOf(x.checklists, 'b').note = '利用者が直した文'; });
+    let live = null;
+    const r = await order(['甲', 'メ上'], [row(put('r1', ''), put('r2', `${TEXTS.甲[2]}起動に一分かかる。`), DONE)], { answer, during: (_, s) => { live = s; }, ready: async () => { calls += 1; if (calls === at) edit(live); } });
+    assert.ok(calls >= at, `${calls}`);
+    assert.equal(r.asks, 1, `${at} 回目に直す`);
+    assert.deepEqual(r.loss, [['r1', '']]);
+    assert.match(r.missed, /手順 2/);
+    assert.equal(r.body().includes(TEXTS.甲[2]), answer !== 'all');
+    assert.equal(r.of('b').note, '利用者が直した文');
+  }
+});
