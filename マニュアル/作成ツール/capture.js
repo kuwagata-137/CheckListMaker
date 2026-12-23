@@ -717,11 +717,10 @@ CH.m03 = async () => {
   await shot('m03_thumbs_images', { clip: { c: [0, 0, 345, 800] }, pad: 0,
     anno: [{ box: '#thumbs .tsb-view', n: 1, pad: 1, at: 'b' }] });
   await click('[data-action="toggle-thumb-images"]');
-  // サムネイルの複数選択（Ctrl＋クリック）
+  // 手順の複数選択（［複数選択］を押して、行を押す）
+  await click('[data-action="toggle-pick"]');
+  await click({ sel: '#thumbs .tsb-card', i: 0 });
   await click({ sel: '#thumbs .tsb-card', i: 1 });
-  await page.keyboard.down('Control');
-  await click({ sel: '#thumbs .tsb-card', i: 2 });
-  await page.keyboard.up('Control');
   await sleep(300);
   await shot('m03_thumbs_multi', { clip: { c: [0, 0, 345, 560] }, pad: 0,
     anno: [{ box: '#thumbs .tsb-selbar', n: 1, pad: -1, at: 'r', bdx: -14 }] });
