@@ -16,7 +16,7 @@
 //   create({ get(name), save(name, record), now(), timeoutMs }) の戻り値
 //     load()・list()・subscribe(fn)
 //     add(value)・update(id, value)・remove(id)・move(id, by)  登録する・直す・消す・並べ替える（by は -1 か 1）
-//     open({ initial, onClose })  登録と編集の窓。initial があれば、登録する欄から始める
+//     open({ initial, onSaved, onClose })  登録と編集の窓。initial があれば、登録する欄から始め、登録すると窓を閉じて onSaved を呼ぶ
 //     bar({ context(), onRun(shortcut) })  指示欄の「登録した指示」の行 { node, sync() }。context は { checklistId, stepId, busy }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-records.js'), require('./claude-job.js'), require('./claude-flow.js'));
@@ -70,7 +70,7 @@
   function initialOf({ texts = [], target = 'current', selected = 0, only = null } = {}) {
     const all = texts.map((x) => str(x).trim()).filter(Boolean);
     const steps = all.length > LIMIT.steps ? all.slice(0, LIMIT.steps - 1).concat(all.slice(LIMIT.steps - 1).join('\n')) : all;
-    const was = target === 'all' ? '「すべての手順書」' : target === 'new' ? '「新しい手順書を作る」' : selected > 0 && !only ? '選択中の手順だけ' : '';
+    const was = target === 'all' ? '「すべての手順書」' : target === 'range' ? '「選んだ範囲」' : target === 'new' ? '「新しい手順書を作る」' : selected > 0 && !only ? '選択中の手順だけ' : '';
     return { name: '', target: only ? 'step' : 'checklist', steps: steps.length ? steps : [''], note: was ? `この指示の対象は、${was}でした。登録した指示は、押した時に開いている手順書を編集します。` : '' };
   }
 
@@ -167,7 +167,9 @@
       if (!flow.onProgress) return;
       if (!many || !at) { flow.onProgress(p); return; }
       const detail = p.label || [p.rounds > 1 ? `${p.round}/${p.rounds} 回目` : '', changesOf(steps) ? `ここまでに ${changesOf(steps)} 件を編集` : ''].filter(Boolean).join('。');
-      flow.onProgress(Object.assign({}, p, { step: { n: at, total }, label: `${at} / ${total} 番目を処理中${detail ? `（${detail}）` : ''}` }));
+      const n = at;
+      const label = (text) => `${n} / ${total} 番目を処理中${text ? `（${text}）` : ''}`;
+      flow.onProgress(Object.assign({}, p, { step: { n, total }, label: label(detail) }, p.write ? { write: () => label(p.write()) } : null)); // write は、待つ間に手順の番号が変わった時に、文を書き直す処理
     };
     const ask = async (prompt, blobs, opts) => {
       const n = at;
@@ -196,7 +198,8 @@
     }
     if (many) {
       const tail = { done: '', part: '（途中まで）', none: '（行っていません）' };
-      result.summaries = steps.map((s) => `${s.n}. ${s.summary || (s.state === 'none' ? oneLine(s.text) : s.changes ? `${s.changes} 件を編集しました。` : '変更はありません。')}${tail[s.state]}`);
+      const idle = (s) => s.state === 'none' || (s.state === 'part' && !s.changes && !s.summary); // 始めた後に、1 件も編集できずに終わった指示も、行っていないと書く
+      result.summaries = steps.map((s) => `${s.n}. ${s.summary || (idle(s) ? oneLine(s.text) : s.changes ? `${s.changes} 件を編集しました。` : '変更はありません。')}${tail[idle(s) ? 'none' : s.state]}`);
       if (at && result.ended === 'cancelled') result.notices.unshift(`${at} 番目の指示の途中で止めました。`);
       if (at && result.ended === 'failed') result.notices.unshift(where(true));
     }
@@ -343,7 +346,7 @@
   }
 
   // ---- 登録と編集の窓 ---------------------------------------------------------------------
-  function openDialog(api, { initial = null, onClose = () => {} } = {}) {
+  function openDialog(api, { initial = null, onSaved = () => {}, onClose = () => {} } = {}) {
     injectCss();
     const back = document.activeElement;
     const title = el('h3', { id: 'cs-title' });
@@ -360,10 +363,13 @@
     async function change(work, done) {
       if (busy) return false;
       busy = true;
+      const fields = [...overlay.querySelectorAll('input, textarea')];
+      fields.forEach((x) => { x.readOnly = true; }); // 保存した後に窓を閉じるため、待つ間に打った字が消えないようにする
       fail('');
       said.textContent = '保存しています…';
       let ok = false;
       try { await work(); ok = true; said.textContent = done; } catch (e) { said.textContent = ''; fail((e && e.text) || FAILED); mark(e && e.field); }
+      fields.forEach((x) => { x.readOnly = false; });
       busy = false;
       return ok;
     }
@@ -450,7 +456,7 @@
       const ok = await change(() => (id ? api.update(id, value) : api.add(value)), `「${r.value.name}」を${id ? '保存' : '登録'}しました。`);
       if (!ok || !overlay.isConnected) return;
       const saved = id || api.list()[api.list().length - 1].id;
-      if (initial) close(); else showList(saved, '直す');
+      if (initial) { close(); onSaved(); } else showList(saved, '直す');
     }
     // 登録せずに戻る。一覧から開いた時は一覧へ、［この指示を登録］から開いた時と、登録がまだない時は、窓を閉じる
     function leave() { fail(''); said.textContent = ''; if (initial || !api.list().length) close(); else showList(form.id, '直す'); }
@@ -478,24 +484,13 @@
       if (back && back.isConnected) back.focus();
       onClose();
     }
-    // Tab で窓の外へ移動しないようにする
-    function keepFocus(e) {
-      const all = [...overlay.querySelectorAll('button, input, select, textarea')].filter((x) => !x.disabled);
-      const edge = e.shiftKey ? all[0] : all[all.length - 1];
-      if (document.activeElement !== edge) return;
-      e.preventDefault();
-      (e.shiftKey ? all[all.length - 1] : all[0]).focus();
-    }
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cs-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cs-title' }, title, lead, body, said, msg, acts));
-    overlay.addEventListener('keydown', (e) => {
-      e.stopPropagation(); // 編集画面のキー操作を働かせない
-      if (e.isComposing) return; // 変換を確定する Enter
-      if (e.key === 'Tab') keepFocus(e);
+    window.CLMPanelView.keepInside(overlay, { home: () => acts.querySelector('.primary'), onKey: (e) => {
       if (e.key !== 'Escape' || busy) return;
       if (form && snapshot() !== form.first) fail(`入力した内容を保存していません。［${form.id ? '保存する' : '登録する'}］か［キャンセル］を押してください。`);
       else if (form) leave();
       else if (asking) { const id = asking; asking = null; showList(id, '削除'); } else close();
-    });
+    } });
     document.body.appendChild(overlay);
     return load();
   }

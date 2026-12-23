@@ -2,6 +2,7 @@
 // 手本の手順書（CLMExamples）の試験。docs/design-ai-editing.md 10 章・10.1・11 章、docs/spec-v1.3.0.md の基準 9-1・9-2・9-5
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 const { ROOT, waitFor } = require('./harness');
@@ -138,7 +139,7 @@ test('写しの検査: 手本と同じ 30 字は 1 回直させ、残ってい�
   assert.match(lines[lines.findIndex((l) => l.includes('通報者の氏名')) - 1], /ここから（区切り記号 M）/, '手本の文は、区切りの中にだけ入れる');
   const second = k.run([bad]);
   assert.deepEqual([second.operations, second.feedback], [[], '']);
-  assert.match(second.rejected[0], /^手順 2: 手本の文と同じ所が残っていたため、反映しませんでした（「通報者/);
+  assert.match(second.rejected[0], /^手順 2「申請する」: 手本の文と同じ所が残っていたため、反映しませんでした（「通報者/);
   assert.ok(k.run([bad], { part: 'b' }).feedback, '分けて送る時は、部分ごとに 1 回直させる');
 });
 
@@ -183,12 +184,8 @@ function screen(t, s) {
   const dom = new JSDOM('<!DOCTYPE html><body><button id="from">元</button></body>', { pretendToBeVisual: true });
   const saved = { window: global.window, document: global.document };
   global.window = dom.window; global.document = dom.window.document;
-  dom.window.CLMPanelView = { el(tag, attrs, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) { if (v == null || v === false) continue; if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v === true ? '' : v); }
-    for (const kid of kids) if (kid != null) e.append(kid);
-    return e;
-  } };
+  // 窓の部品は、実物（claude-panel-view.js）を使う
+  new Function('window', 'document', fs.readFileSync(path.join(__dirname, '../artifact/src/claude-panel-view.js'), 'utf8'))(dom.window, dom.window.document); // eslint-disable-line no-new-func
   t.after(() => { Object.assign(global, saved); dom.window.close(); });
   const d = dom.window.document;
   const fire = (node, type, init) => node.dispatchEvent(Object.assign(new dom.window.Event(type, { bubbles: true, cancelable: true }), init));

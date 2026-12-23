@@ -8,7 +8,8 @@
 //                       run の戻り値 { feedback, again }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
 //                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
 //   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
-//   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
+//   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F, { part }) → { operations, rejected: [文] }。省略できる戻り値: feedback（Claude に直させる文）、
+//                       held（直さなかった時に、結果に書く理由の文）、from（書き替えた操作 → 元の操作の Map）、reasons（理由の文 → CLMOps.reasonText の材料の Map）
 //   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }
 //   rules(caps, { canAsk, answer })   使える命令の説明（依頼文に加える節）
 //   readAsk(cmd)        質問を読む { question, options } か { error }

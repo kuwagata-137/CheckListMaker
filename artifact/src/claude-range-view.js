@@ -21,6 +21,7 @@
     added: (n) => `指示の対象に加えました（${n} か所）。続けて選べます。指示は、［Claudeに指示する］を押して書きます。`,
     addImage: '範囲を指示に加える',
     target: '選んだ範囲',
+    head: (n, hidden) => `選んだ範囲: ${n} か所${hidden ? '（下へ送ると、残りを表示します）' : ''}`,
     remove: '✕ 外す',
     unread: '選んだ文字の位置を確かめられませんでした。もう一度選んでください。',
     noImage: '画像を読み込めませんでした。',
@@ -31,8 +32,9 @@
   };
   const MIN = 1; // 囲む範囲の最小（画像の幅・高さの %）
   const STYLE = `
-  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; grid-column: 1 / -1; max-height: max(132px, calc(100vh - 860px)); overflow-y: auto; } /* 3 件までは、すべて見える。多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
-  .crv-list[hidden] { display: none; }
+  .crv-box { grid-column: 1 / -1; display: grid; gap: 4px; min-width: 0; }
+  .crv-box[hidden] { display: none; }
+  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; max-height: max(96px, calc(100vh - 860px)); overflow-y: auto; } /* 2 件分の高さにし、多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
   .crv-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
   .crv-list > li.is-bad { border-color: var(--danger); }
   .crv-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -61,11 +63,19 @@
     let shown = ''; // 表示中の一覧の控え（変わっていない時は作り直さない）
     let enabled = true;
     const pics = new Map(); // 画像の範囲の ID → 一覧に出す小さい画像
-    const box = el('ul', { class: 'crv-list', 'aria-label': '指示の対象に加えた範囲', hidden: true });
+    const rowsBox = el('ul', { class: 'crv-list', 'aria-labelledby': 'crv-head' });
+    const head = el('p', { class: 'cp-note', id: 'crv-head' });
+    const box = el('div', { class: 'crv-box', hidden: true }, head, rowsBox);
+    // 一覧の見出し。隠れている範囲がある時は、そのことも書く
+    function writeHead() {
+      const text = TEXT.head(ranges.length, rowsBox.scrollHeight > rowsBox.clientHeight + 1);
+      if (head.textContent !== text) head.textContent = text;
+    }
+    window.addEventListener('resize', writeHead);
     // 一覧の中で、範囲 id の行を見せる
     function reveal(id) {
-      const row = [...box.children][ranges.findIndex((x) => x.id === id)];
-      if (row && row.getBoundingClientRect) box.scrollTop += row.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+      const row = [...rowsBox.children][ranges.findIndex((x) => x.id === id)];
+      if (row && row.getBoundingClientRect) rowsBox.scrollTop += row.getBoundingClientRect().bottom - rowsBox.getBoundingClientRect().bottom;
     }
 
     // ---- 加えた範囲の一覧 -------------------------------------------------------------
@@ -76,10 +86,11 @@
       if (key !== shown) {
         shown = key;
         const at = [...box.querySelectorAll('button')].indexOf(document.activeElement);
-        box.replaceChildren(...rows.map((x) => el('li', { class: x.ok ? null : 'is-bad' }, pics.get(x.range.id) || null,
+        rowsBox.replaceChildren(...rows.map((x) => el('li', { class: x.ok ? null : 'is-bad' }, pics.get(x.range.id) || null,
           el('span', { class: 'crv-text' }, x.label, x.ok ? null : el('span', { class: 'crv-bad', text: x.reason })),
           el('button', { class: 'cp-x', type: 'button', text: TEXT.remove, 'aria-label': `${x.label}を外す`, onclick: () => remove(x.range.id) }))));
         box.hidden = !rows.length;
+        writeHead();
         const left = box.querySelectorAll('button');
         if (at >= 0 && left.length) left[Math.min(at, left.length - 1)].focus({ preventScroll: true });
         onChange();
@@ -278,6 +289,7 @@
 
     // 描き直さずに切り替える（入力中の欄を作り直さないため）
     function setEnabled(on) {
+      writeHead(); // 指示欄を開いた時・処理が終わった時は、一覧の高さが決まる
       if (enabled === !!on) return;
       enabled = !!on;
       document.querySelectorAll('[data-range-image]').forEach((b) => { b.hidden = !enabled; });

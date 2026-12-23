@@ -254,16 +254,24 @@
       if (edits.some(blind)) F.wanted.add('look'); // 理由は、結果の notices に表示する
       return edits.filter((x) => !blind(x));
     }
-    // 下書きに入れる前に、操作を調べる
-    F.screen = (operations) => {
+    // 下書きに入れる前に、操作を調べる。part は、書き直させるのを 1 回までにする単位（指定しない時は、今の区切り）。
+    // 戻り値: rejected（断った理由。結果に書く）、feedback（Claude に直させる文）、held（直させる操作を、直さなかった時に、結果に書く理由）、originalOf(操作)（検査が書き替えた操作の、元の操作）
+    F.screen = (operations, { part = F.region } = {}) => {
       let edits = withoutBlindEdits(operations);
       const rejected = [];
+      const held = [];
+      const feedback = [];
+      const from = new Map();
       for (const filter of Protocol.filters) {
-        const r = filter(edits, F);
+        const r = filter(edits, F, { part });
         edits = r.operations;
         rejected.push(...(r.rejected || []));
+        held.push(...(r.held || []));
+        if (r.feedback) feedback.push(r.feedback);
+        (r.from || new Map()).forEach((was, now) => from.set(now, from.get(was) || was));
+        (r.reasons || new Map()).forEach((say, text) => F.result.reasons.set(text, say));
       }
-      return { operations: edits, rejected };
+      return { operations: edits, rejected, held, feedback: feedback.join('\n'), originalOf: (x) => from.get(x) || x };
     };
 
     async function askUser(q, ctx, seen) {
@@ -305,8 +313,10 @@
 
       // 編集の操作
       let applied = null;
-      const { operations: edits, rejected } = F.screen(all);
+      if (all.length) current.held = []; // 前の返事で直させた操作を、この返事で書き直した
+      const { operations: edits, rejected, held, feedback: wrong } = F.screen(all);
       F.dropped.push(...rejected);
+      if (wrong) { feedback.push(wrong); again = true; stuck = true; current.held = held; }
       if (edits.length) {
         applied = await ctx.apply(edits);
         if (!applied) return { next: 'stop' };
@@ -383,7 +393,8 @@
     return {
       begin({ rounds }) {
         F.regions = Math.max(F.regions, rounds);
-        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false };
+        noteHeld(F);
+        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, held: [] };
         F.region = current;
         queue = [];
         shown = [];
@@ -404,6 +415,7 @@
     const { o } = F;
     const bridge = Object.assign({}, F.draft, { apply: (operations, opts) => F.applyTo(F.draft, operations, opts), rebase: () => { const r = F.draft.rebase(); noteDropped(F, r); return r; } });
     const images = F.imagesOf(F.draft); // 画像は、下書きから読む
+    noteHeld(F);
     F.region = null;
     F.stepsText = (ids) => stepsText(F, job, ids);
     const attached = (job.attachmentBlobs || []).length;
@@ -451,6 +463,10 @@
     return x;
   }
   const nounOf = (list) => Verify.noun(list.flatMap((x) => x.edits).map((e) => Object.assign({ op: 'editImage' }, e)));
+  // 直させた操作を、書き直さずに終えた時は、理由を結果に残す（黙って捨てない）
+  function noteHeld(F) {
+    if (F.region && F.region.held) F.dropped.push(...F.region.held.splice(0));
+  }
   function noteDropped(F, r) {
     F.dropped.push(...((r && r.dropped) || []));
   }
@@ -579,7 +595,10 @@
     const { job } = F;
     let changed = 0;
     for (const draft of new Set(wrong.map((x) => x.draft))) {
-      const r = await F.applyTo(draft, wrong.filter((x) => x.draft === draft).map((x) => x.operation), { checklistId: (job.scope || {}).checklistId || null, attachments: [], only: job.only || null });
+      const { operations, rejected, held } = F.screen(wrong.filter((x) => x.draft === draft).map((x) => x.operation));
+      F.dropped.push(...rejected, ...held);
+      if (!operations.length) continue;
+      const r = await F.applyTo(draft, operations, { checklistId: (job.scope || {}).checklistId || null, attachments: [], only: job.only || null });
       for (const d of r.drawn || []) noteDrawn(F, d, true);
       for (const p of F.parts) if (p.redrawn) p.redrawn(draft, r.drawn || []);
       changed += r.changes.length;
@@ -665,6 +684,7 @@
       for (const p of F.parts) if (p.dispose) p.dispose();
     }
     for (const p of F.parts) if (p.finish) p.finish(result);
+    noteHeld(F);
     result.verify = verified(F);
     result.dedupe = dedupeOf(F);
     result.rejected.push(...new Set(F.dropped.map((u) => unappliedText(F, u))));

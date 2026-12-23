@@ -15,6 +15,7 @@
   };
 
   Flow.parts.push((F) => {
+    if (!Array.isArray(F.o.jobs)) return null; // 登録した指示（1 つずつ作る並び。claude-shortcuts.js）は、範囲を使わない。先に取り出すと、順番の記録が狂う
     const ranges = F.o.jobs.flatMap((j) => j.ranges || []);
     if (!ranges.length) return null;
     const { o, result } = F;

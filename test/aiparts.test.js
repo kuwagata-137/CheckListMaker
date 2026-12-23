@@ -29,7 +29,7 @@ test('AI 編集の部品: 決めた位置で読み込む（14.0）', () => {
   assert.deepEqual(run('claude-changes.js', 6), ['claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js', 'claude-result-text.js']);
   assert.deepEqual(run('claude-panel-view.js', 4), ['claude-panel-view.js', 'claude-compare.js', 'claude-cards.js', 'claude-requests.js']);
   assert.deepEqual(run('claude-change-rows.js', 4), ['claude-change-rows.js', 'claude-plans.js', 'claude-flow-plans.js', 'claude-flow-range.js']);
-  assert.deepEqual(PANEL.slice(-3), ['claude-panel-plans.js', 'claude-panel-range.js', 'claude-panel.js']);
+  assert.deepEqual(PANEL.slice(-5), ['claude-panel-plans.js', 'claude-panel-range.js', 'claude-panel-examples.js', 'claude-panel-shortcuts.js', 'claude-panel.js']);
   assert.equal(new Set(PANEL).size, PANEL.length, '同じ部品を 2 回読み込まない');
 });
 

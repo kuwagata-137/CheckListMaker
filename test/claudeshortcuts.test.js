@@ -3,6 +3,7 @@
 //   順番の実行は、偽の Claude と、本物の下書き（aiBridge.openDraft）・進行（CLMFlow）で通す
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const path = require('path');
 const { ROOT, waitFor, PX_PNG } = require('./harness');
 const { fakeClaude, bootArtifact, click, setValue, outlineOf } = require('./artifact-harness');
@@ -154,7 +155,7 @@ test('順番の実行: 2 番目で失敗した時は、どこまで済んだか�
   const r = await apply.run();
   assert.deepEqual(seen, [['2 番目の指示で失敗しました。1 番目までは編集できています。\n失敗: 通信できない\n選ぶまで、手順書は変わりません。', true]]);
   assert.deepEqual([r.ended, r.partial, apply.step('a').text], ['applied', true, '集めます']);
-  assert.deepEqual(r.summaries, ['1. そろえました。', '2. 変更はありません。（途中まで）', '3. は（行っていません）']);
+  assert.deepEqual(r.summaries, ['1. そろえました。', '2. ろ（行っていません）', '3. は（行っていません）']);
   const discard = await boot(t, { answers: answers(), ui: { limit: 'discard' } });
   assert.equal((await discard.run()).ended, 'discarded');
   assert.equal(discard.json(), discard.before);

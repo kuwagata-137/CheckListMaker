@@ -46,9 +46,10 @@
       here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
-        const { operations: edits, rejected } = sender.screen(operations);
+        const { operations: edits, rejected, held, originalOf } = sender.screen(operations, { part: {} });
+        if (held.length) return { rejected: [], refused: operations, unusable: held.join('、') }; // 直させる操作がある案は、その分を抜いて見せずに、案を作り直させる
         const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
-        return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
+        return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.some((y) => originalOf(y) === x)).concat((r.refused || []).map(originalOf)) });
       },
     });
     const made = () => (chosen ? 0 : plans.places().length);

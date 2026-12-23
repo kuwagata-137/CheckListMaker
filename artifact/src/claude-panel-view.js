@@ -113,8 +113,8 @@
   .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
-  .cp-panel.is-range:not(.is-empty) .crv-list { max-height: max(96px, calc(100vh - 860px)); }
-  .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
+  .cp-panel.is-empty .cp-foot { max-height: none; }
+  .cp-send { flex: none; } /* 入りきらない時は、入力の部分（.cp-form）の中で送り、送るボタンと［添付資料追加］は、いつも見せる */
   .cp-panel.is-empty .cp-log { min-height: 0; }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
   .cc-card > * { min-width: 0; }
@@ -310,6 +310,7 @@
     if (entry.rejected.length) kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }), el('ul', { class: 'cp-rejected' }, ...entry.rejected.map((x) => el('li', { text: x }))));
     if (entry.report) kids.push(reportNode(entry.report));
     const acts = el('div', { class: 'cp-acts cp-result-actions' });
+    if (act.canRegister(entry)) acts.append(button('この指示を登録', () => act.register(entry), { title: 'この指示を、指示欄の「登録した指示」のボタンにします' }));
     const rest = entry.request ? entry.request.units.filter((x) => x.keys.length && !entry.undone.has(x.id)) : [];
     if (rest.length) acts.append(button(rest.length > 1 ? 'すべて元に戻す' : '元に戻す', () => act.undo(entry, rest.map((x) => x.id))));
     for (const c of act.lists(entry.created)) acts.append(button(`「${c.title}」を開く`, () => act.open(c.id)));
@@ -321,10 +322,11 @@
   // 対応できなかった要望のカード（結果の下に置く）
   const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) })))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
-  // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
+  // entry: { title, target, files, example（手本 { id, title, unused（使わなかった理由） }）, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
   //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
+      entry.example ? el('p', { class: 'cp-note cp-example-line', text: `手本: ${entry.example.title}${entry.example.unused || ''}` }) : null,
       entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
     if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
