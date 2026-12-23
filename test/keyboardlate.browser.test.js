@@ -93,6 +93,19 @@ lateTest('画像の取り込み: 取り込みの画面の欄で打つ間は、�
   }
   assert.ok(ids.length);
 });
+lateTest('欄を押して、マウスのボタンを離す前に処理が終わっても、押した欄を使っている扱いにし、続けて打った字を残す', { edit: withTest() }, async ({ app, page }) => {
+  await wizard(app, 2, 400);
+  await app.waitForSelector('[data-iw-import]');
+  await app.click('[data-iw-import]');
+  const at = await app.evaluate(() => { const r = document.querySelector('.iw-text').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  await page.mouse.move(...at);
+  await page.mouse.down();
+  await wait(1500);
+  await page.mouse.up();
+  await page.keyboard.press('Control+End');
+  await type(page, 'abc');
+  assert.equal(await value(app, '.iw-text'), '画像0abc');
+});
 lateTest('画像の取り込み: 枠の外の会話欄で打っている間に終わった時は、画面を移さず、「○ 枚を取り込みました。」の［開く］だけを出す', { framed: true, edit: withTest() }, async ({ app, page }) => {
   for (const ms of DELAYS) {
     await page.evaluate(() => { document.getElementById('chat').value = ''; });
