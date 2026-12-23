@@ -10,9 +10,10 @@
 //                                              { state, changes, rejected, created, deleted, touched, imageEdits, imageAdds } を返す
 //                                              imageEdits は画像の編集（editImage。3.5）、imageAdds は画像の追加（addImage。3.6）の一覧。
 //                                              絵を描くのと画像を保存するのは画面の側
+//                                              opts.lists・opts.originOf は、Claude の下書きだけが渡す（docs/design-ai-editing.md 4.4・14.1）
 //   checkExpect(state, expect)                 更新の印（3.7）が今の手順書と違えば、断る理由を返す（同じなら null）
 //   stampOf(checklist)                         手順書の更新の印（updatedAt の ISO 8601）
-//   normalizeImageEdit(op)                     editImage の中身を確かめて { edit } か { error } を返す（3.5）
+//   normalizeImageEdit(op, shapes, { redo })   editImage の中身を確かめて { edit } か { error } を返す（3.5）
 //   summaryText(changes)                       「Claude が N 件を変更しました。」
 //   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
 //   hamming(a, b)                              2 つの dHash のハミング距離
@@ -314,7 +315,9 @@
   };
   // editImage の中身（imageId 以外）。shapes は今ある図形 [{ id, type, n（番号だけ）}]（変更・削除の確かめに使う。type は SHAPE_TYPES の名前）
   // edit.ignored（ある時だけ）は、反映しなかった項目 { 図形の種類: [項目の名前] }
-  function normalizeImageEdit(op, shapes) {
+  // redo: true は、下書きで先に描いた画像を、描く前の画像から描き直す時（docs/design-ai-editing.md 14.1）。shapes は、描く前の図形。
+  // その時だけ edit.redo を付ける。ほかの変更がない時は edit.restore も付け、描く前の画像に戻す
+  function normalizeImageEdit(op, shapes, { redo = false } = {}) {
     const list = Array.isArray(shapes) ? shapes : [];
     const ids = new Set(list.map((x) => x.id));
     const typeOf = (id) => (list.find((x) => x.id === id) || {}).type;
@@ -375,7 +378,8 @@
       if (r.error) return { error: r.error };
       if (!(r.rect.x === 0 && r.rect.y === 0 && r.rect.w === 100 && r.rect.h === 100)) { edit.crop = r.rect; n += 1; }
     }
-    if (!n) return { error: '画像に対する変更がありません（add・update・remove・clear・mosaic・crop のどれかを書いてください）' };
+    if (redo) { edit.redo = true; if (!n) edit.restore = true; }
+    if (!n && !redo) return { error: '画像に対する変更がありません（add・update・remove・clear・mosaic・crop のどれかを書いてください）' };
     return { edit };
   }
   // 画像の編集の変更の一覧の文（「矢印を 2 つ追加・モザイク 1 か所・トリミング」）
@@ -591,6 +595,19 @@
       });
     }
 
+    // opts.lists: 変更できる手順書の ID の配列（省略か null は全部）。この変更案の中で作った手順書は、いつも変更できる。
+    // 戻り値は、この操作が変更する、対象外の手順書（なければ null）。コピーと複製の元は、変更しないため含めない
+    const allowed = Array.isArray(opts.lists) ? new Set(opts.lists) : null;
+    function outsideList(op, im) {
+      if (!allowed) return null;
+      const stepList = (id) => { const f = findStep(id); return f && f.checklist; };
+      const hits = (STEP_REFS[op.op] || []).map((k) => stepList(op[k]));
+      if (im) hits.push(stepList(im.stepId));
+      if (op.sectionId !== undefined) { const f = findSection(op.sectionId); hits.push(f && f.checklist); }
+      if (op.op === 'addSection' || op.op === 'resetChecks' || LIST_OPS.includes(op.op) || META_OPS.includes(op.op)) hits.push(target(op));
+      return hits.find((c) => c && !allowed.has(c.id) && !created.includes(c.id)) || null;
+    }
+
     // 適用しない操作の理由（ない時は空）。opts.guard は、Claude に送った後に編集された所（editedSince の戻り値）。
     // opts.only は、変更できる手順と操作を限る時の { steps: [手順の ID]（省略時は限らない）, ops: [操作名] }（docs/spec-ai-panel.md 4・5 章）
     function blockedReason(op) {
@@ -601,6 +618,8 @@
         if (!opts.only.ops.includes(op.op)) return 'この依頼では使えない操作です';
         if (opts.only.steps && ids.some((id) => !opts.only.steps.includes(id))) return 'この依頼の対象ではない手順です';
       }
+      const outside = outsideList(op, im);
+      if (outside) return `手順書「${short(outside.title)}」は、この指示の対象ではないため、変更しませんでした`;
       const g = opts.guard;
       if (!g) return '';
       const edited = ids.find((id) => g.steps.has(id));
@@ -741,13 +760,16 @@
           const rec = f.list[f.index];
           if (rec.aiAdd) { reject(i, op, '追加した画像の編集は、追加した後の次の変更で行ってください'); return; }
           if (rec.aiEdit) { reject(i, op, '同じ画像の editImage は、1 つの操作にまとめてください'); return; }
-          const objs = rec.edit && rec.edit.v === 1 && Array.isArray(rec.edit.objects) ? rec.edit.objects : [];
-          const r = normalizeImageEdit(op, objs.filter(isObj).map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type, n: o.n })));
+          // 描き直し（redo）: opts.originOf は、下書きで描いた画像 → 描く前の { src, full, edit }（描いていなければ null）
+          const first = op.redo === true && typeof opts.originOf === 'function' ? opts.originOf(rec.src) : null;
+          const shown = first ? first.edit : rec.edit;
+          const objs = shown && shown.v === 1 && Array.isArray(shown.objects) ? shown.objects : [];
+          const r = normalizeImageEdit(op, objs.filter(isObj).map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type, n: o.n })), { redo: !!first });
           if (r.error) { reject(i, op, r.error); return; }
           rec.aiEdit = r.edit;
           const st = findStep(f.stepId);
           add(st && st.checklist, { kind: 'editImage', stepId: f.stepId, imageId: rec.id,
-            label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を編集（${imageEditLabel(r.edit)}）` });
+            label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を編集（${imageEditLabel(r.edit) || 'この指示の前の画像に戻す'}）` });
           return;
         }
         case 'addImage': {
