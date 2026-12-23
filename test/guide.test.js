@@ -102,6 +102,33 @@ test('guide — プレイヤーの小窓モード（guideAPI スタブ）', asyn
     assert.equal(doc.querySelector('.player-overlay'), null);
   });
 
+  await t.test('本体で完了を元に戻すと、小窓の進み具合もすぐに変わる。最後の未実施が済むと、途中の手順でも結果を表示する', async () => {
+    const d = M.createChecklist('template', '元に戻す');
+    ['a', 'b', 'c'].forEach((x) => M.addItem(d, d.sections[0].id, x));
+    store.commit((s) => M.addChecklist(s, d));
+    const { stub, calls } = stubGuideAPI();
+    win.guideAPI = stub;
+    const overlay = T.openPlayer(d.id, null, { gadget: true });
+    await waitFor(() => calls.open.length === 1, { label: 'guide open' });
+    stub.actionCb('complete');
+    await waitFor(() => calls.update.length === 1, { label: 'guide update' });
+    store.undo();
+    await waitFor(() => calls.update.length === 2, { label: '元に戻した後の update' });
+    assert.deepEqual(calls.update.map((p) => [p.index, p.done]), [[2, 1], [2, 0]], '手順は移らず、件数だけが変わる');
+    store.commit((s) => { M.findChecklist(s, d.id).title = '別の変更'; });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.update.length, 2, '完了の件数が変わらない変更では、送り直さない');
+    store.commit((s) => { M.findChecklist(s, d.id).sections[0].items.forEach((x, i) => { x.done = i !== 1; }); });
+    await waitFor(() => calls.update.length === 3, { label: '本体で完了にした後の update' });
+    stub.actionCb('complete'); // 手順 2 / 3
+    await waitFor(() => calls.close.length === 1 && /実行完了/.test(overlay.textContent), { label: '結果の表示' });
+    assert.equal(calls.update.length, 3);
+    overlay.querySelector('[data-pl="exit"]').click();
+    store.undo();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.update.length, 3, '作業を終えた後は送らない');
+  });
+
   await t.test('小窓の ✕（closed 通知）: 全画面の実行モードへ戻る', async () => {
     const cur = M.findChecklist(store.state, c.id);
     cur.sections[0].items.forEach((it) => (it.done = false));

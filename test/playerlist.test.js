@@ -194,6 +194,47 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     key('Escape');
   });
 
+  await t.test('最後の未実施の手順が済むと、途中の手順でも作業の結果を表示する。済んだ手順の見直しでは、次へ進む', () => {
+    const id = make('template', [['', 'a', 'b', 'c', 'd']]);
+    const ended = () => !!$('.pl-summary');
+    T.openPlayer(id);
+    key('ArrowRight'); // 1 をスキップ
+    $$('.pl-step')[2].click();
+    key(' ');
+    key(' '); // 3・4 を完了。2 が残る
+    assert.equal($('.pl-summary h3').textContent, '未実施の手順が 1 件あります');
+    $('[data-pl="remain"]').click();
+    key(' ');
+    assert.ok(ended(), '手順 2 / 4 の完了で終わる');
+    // 済んだ手順の見直し（スキップした手順の完了と、完了した手順）
+    $$('.pl-row')[0].click();
+    key(' ');
+    assert.match(counter(), /手順 2 \/ 4/);
+    key('ArrowRight');
+    key(' ');
+    assert.match(counter(), /手順 4 \/ 4/);
+    key(' ');
+    assert.ok(ended());
+    // スキップで済んだ時も、すぐに終わる
+    store.commit(() => { items(id)[1].done = false; items(id)[2].done = false; });
+    $$('.pl-row')[1].click();
+    key('ArrowRight');
+    assert.match(counter(), /手順 3 \/ 4/);
+    key('ArrowRight');
+    assert.ok(ended(), '手順 3 / 4 のスキップで終わる');
+    // ［もう一度実行］の後は、前にスキップした手順も未実施に戻る
+    $('[data-pl="again"]').click();
+    assert.match(counter(), /手順 2 \/ 4/);
+    key(' ');
+    assert.match(counter(), /手順 3 \/ 4/, '手順 3 は、未実施に戻っている');
+    key(' ');
+    assert.ok(ended());
+    $('[data-pl="again"]').click(); // すべて完了している時は、初めから見直す
+    for (const n of [1, 2, 3, 4]) { assert.match(counter(), new RegExp(`手順 ${n} / 4`)); key(' '); }
+    assert.ok(ended());
+    key('Escape');
+  });
+
   await t.test('結果の表は、Tab では 1 行だけに止まり、↑・↓ で選んで Enter で移る', () => {
     const id = make('template', [['', ...Array.from({ length: 60 }, (_, i) => `手順の内容${i + 1}`)]]);
     T.openPlayer(id);

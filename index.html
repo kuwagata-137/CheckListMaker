@@ -7903,8 +7903,16 @@
       const canGuide = !!(window.guideAPI && window.guideAPI.available);
       let guideOn = false;
       let guideSeq = 0; // 小窓へ送る順番。画像の読み込みが遅れた古い内容で、新しい手順の表示を上書きしない
+      let guideDone = 0; // 小窓へ最後に送った、完了した件数
+      // 小窓で作業している間に、本体で完了を変えた時（元に戻すなど）は、小窓の進み具合の線もすぐに変える
+      const offStore = store.subscribe(() => {
+        if (!guideOn) return;
+        refreshSteps();
+        if (playerSummary(steps, results).done !== guideDone) renderPlayer();
+      });
       async function guidePayloadWithImage() {
         const p = guideStepPayload(checklist, steps, idx, results, imgIndex);
+        guideDone = p.done;
         const imgs = stepImages();
         seen = imgs.slice();
         if (p && imgs.length) {
@@ -7944,6 +7952,7 @@
 
       function close({ keepGuide = false } = {}) {
         clearInterval(timer);
+        offStore();
         window.removeEventListener('keydown', onKey, true);
         window.removeEventListener('resize', onResize);
         if (zoom) zoom.close();
@@ -7955,9 +7964,11 @@
         activePlayer = null;
       }
       // 完了して次へ: 本体のチェック状態へ同期（決定1）。Undo できる通常 commit。
+      const isPending = (i) => playerStatus(steps[i], results[i]) === 'pending';
       function complete() {
         refreshSteps();
         const st = steps[idx];
+        const wasPending = isPending(idx);
         results[idx].skipped = false;
         if (!st.item.done) {
           store.commit((s) => {
@@ -7970,16 +7981,18 @@
           });
           st.item.done = true; // 作業中に消された手順も、一覧では完了にする
         }
-        advance();
+        advance(wasPending);
       }
       // スキップ: チェックは付けず次へ（決定4）。チェック済みの項目は「完了」のまま。
       function skip() {
         refreshSteps();
+        const wasPending = isPending(idx);
         if (!steps[idx].item.done) results[idx].skipped = true;
-        advance();
+        advance(wasPending);
       }
-      function advance() {
-        if (idx + 1 >= steps.length) {
+      // 最後の未実施の手順が済んだ時は、途中の手順でも、作業の結果を表示する。済んだ手順を見直している時は、次の手順へ進む
+      function advance(wasPending) {
+        if (idx + 1 >= steps.length || (wasPending && !steps.some((_, i) => isPending(i)))) {
           view = 'summary';
         } else {
           goStep(idx + 1);
@@ -8289,7 +8302,7 @@
         }
         else if (op === 'remain') { // 最初の未実施の手順へ
           refreshSteps();
-          const i = steps.findIndex((st, n) => playerStatus(st, results[n]) === 'pending');
+          const i = steps.findIndex((_, n) => isPending(n));
           if (i >= 0) goStep(i);
           renderPlayer();
         }
