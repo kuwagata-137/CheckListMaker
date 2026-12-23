@@ -119,7 +119,7 @@ test('thumbsidebar — 画面への出方', async (t) => {
       // 区切りの呼び名はテンプレート型の「フェーズ」ではなく「セクション」
       assert.equal(sidebar.querySelector('.tsb-phase-head .nm').textContent, 'セクション 1');
       assert.match(sidebar.querySelector('.tsb-card').getAttribute('title'),
-        /\nドラッグで並べ替え（セクション間も可）$/, '並べ替えの説明はカードの title の2行目');
+        /\nドラッグで並べ替え（セクション間も可）\nCtrl＋クリックで 1 件ずつ、Shift＋クリックで範囲を選択$/, '並べ替えの説明はカードの title の2行目');
       assert.equal(sidebar.querySelector('.tsb-card button').getAttribute('title'), 'この項目を削除');
     } finally {
       app.close();

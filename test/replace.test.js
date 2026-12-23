@@ -99,8 +99,11 @@ test('置換の窓 — 入力すると一覧がすぐ変わり、選んだ箇所
 
   b.input('.rp-find', 'サーバー');
   assert.deepEqual(b.rows().map((r) => r.querySelector('.rp-where').textContent), ['題名', 'フェーズ名', '手順 1 内容', '手順 1 内容', '手順 1 本文', '手順 1 メモ']);
-  assert.match(b.$('.rp-note').textContent, /空のため、選択した箇所の文字を削除します/);
-  assert.equal(run.textContent, '6箇所を削除');
+  assert.equal(b.$('.rp-note').textContent, '置換後の文字列を入力してください。');
+  assert.equal(run.disabled, true);
+  assert.equal(run.textContent, '置換');
+  assert.equal(b.rows()[0].querySelector('.rp-after').textContent, '（未入力）');
+  assert.equal(b.$('.rp-scope').textContent, '画像の中の文字は、置換の対象外です。');
 
   b.input('.rp-to', 'PC<b>');
   assert.equal(b.$('.rp-note').hidden, true);
@@ -170,4 +173,72 @@ test('置換の窓 — 開いた後に手順書が変わった時は、置き換
   assert.match(b.toast().textContent, /手順書が変更されたため/);
   b.$('[data-rp="run"]').click();
   assert.equal(b.c().sections[0].items[0].text, 'PC');
+});
+
+test('置換の窓 — 文字を消す時は［検索した文字列を削除する］を選ぶ', async (t) => {
+  const b = await boot(t);
+  b.$('[data-action="replace"]').click();
+  b.input('.rp-find', 'サーバー');
+  b.input('.rp-to', 'サーバー');
+  b.check(b.$('.rp-del'), true);
+  const run = b.$('[data-rp="run"]');
+  assert.equal(b.$('.rp-to').disabled, true);
+  assert.equal(run.textContent, '6箇所を削除');
+  assert.equal(b.$('.rp-note').textContent, '選択した箇所の文字列を削除します。');
+  assert.equal(b.rows()[0].querySelector('.rp-after').textContent, '点検');
+  b.check(b.$('.rp-del'), false);
+  assert.equal(run.disabled, true, '同じ文字列');
+  b.check(b.$('.rp-del'), true);
+  run.click();
+  assert.equal(b.c().title, '点検');
+  assert.match(b.toast().textContent, /6箇所を削除しました/);
+});
+
+test('置換 — 表紙の文字の欄を対象にする。改訂履歴と、無効にした表紙は対象にしない', async (t) => {
+  const lists = seed();
+  const cover = { enabled: true, preset: 'centered', accent: '#3b6ea5', title: '<b>総務</b>部の手順', subtitle: '総務部', author: '<span style="font-size: 20px;">総務部</span>',
+    version: '総務部 第1版', docNumber: '総務部-01', date: '2026-01-01', logo: '', revisions: [{ version: '1', date: '', author: '総務部', note: '総務部で作成' }] };
+  lists[0].coverPage = cover;
+  const b = await boot(t, { lists });
+  b.$('[data-action="replace"]').click();
+  assert.equal(b.$('.rp-scope').textContent, '表紙の改訂履歴と、画像の中の文字は、置換の対象外です。');
+  b.input('.rp-find', '総務部');
+  b.input('.rp-to', '管理部');
+  assert.deepEqual(b.rows().map((r) => r.querySelector('.rp-where').textContent),
+    ['表紙 タイトル', '表紙 サブタイトル・説明', '表紙 作成者・組織名', '表紙 バージョン / 版数', '表紙 文書番号']);
+  const before = plain(b.c());
+  b.$('[data-rp="run"]').click();
+  const c = b.c().coverPage;
+  assert.deepEqual([c.title, c.subtitle, c.author, c.version, c.docNumber],
+    ['<b>管理部</b>の手順', '管理部', '<span style="font-size: 20px;">管理部</span>', '管理部 第1版', '管理部-01']);
+  assert.deepEqual(plain(c.revisions), before.coverPage.revisions);
+  assert.match(b.$('.cover-card .cover').textContent, /管理部の手順/, '表紙の表示も変わる');
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(plain(b.c()), before);
+  // 場所の名前が、表紙の編集画面の欄名と同じ
+  b.$('[data-action="cover"]').click();
+  assert.deepEqual(b.$$('.cover-editor [data-rb-cover]').map((x) => x.dataset.placeholder), ['タイトル（大見出し）', 'サブタイトル・説明', '作成者・組織名', 'バージョン / 版数', '文書番号（任意）']);
+
+  const off = { ...plain(b.c()), coverPage: { ...cover, enabled: false } };
+  assert.ok(!b.T.replaceTargets(off).some((x) => x.field === 'cover'));
+});
+
+test('置換の窓 — 全角・半角だけが違う文字列の数を、該当があっても知らせる', async (t) => {
+  const lists = seed();
+  Object.assign(lists[0].sections[0].items[1], { text: 'PC と ＰＣ と pc', note: 'ﾃﾞｰﾀとデータ', body: '<p>Ｐ<b>Ｃ</b>①</p>' });
+  const b = await boot(t, { lists });
+  b.$('[data-action="replace"]').click();
+  const width = () => (b.$('.rp-width').hidden ? '' : b.$('.rp-width').textContent);
+  b.input('.rp-find', 'PC');
+  assert.equal(b.rows().length, 1);
+  assert.equal(width(), '全角・半角が違う文字列が、ほかに 2箇所あります。');
+  b.input('.rp-find', 'データ');
+  assert.equal(width(), '全角・半角が違う文字列が、ほかに 1箇所あります。', '濁点の付いた半角カナ');
+  b.input('.rp-find', 'ﾃﾞｰﾀ');
+  assert.equal(b.rows().length, 1);
+  assert.match(width(), /1箇所/);
+  b.input('.rp-find', '1');
+  assert.equal(width(), '', '「①」は、全角・半角の違いとして数えない（メモの 1行目 は i1 の該当箇所）');
+  b.input('.rp-find', '');
+  assert.equal(width(), '');
 });

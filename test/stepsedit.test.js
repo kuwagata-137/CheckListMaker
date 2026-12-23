@@ -58,7 +58,7 @@ function drag(b, src, target, clientY = 0) {
 
 test('折りたたみ — ボタンで行を隠し、件数を表示する。状態は手順書ごとに保存し、元に戻すの対象にしない', async (t) => {
   const b = await boot(t);
-  assert.equal(b.fold('s1').textContent, '閉じる');
+  assert.equal(b.fold('s1').textContent, 'たたむ');
   b.$('#app .item[data-item="i3"] .item-text').value = '区間を確認';
   b.$('#app .item[data-item="i3"] .item-text').dispatchEvent(new b.win.Event('change', { bubbles: true }));
   b.click(b.fold('s1'));
@@ -90,7 +90,7 @@ test('折りたたみ — フェーズ名を押すと、今までどおりフェ
   assert.deepEqual(b.folded(), ['s1'], '開かない');
 });
 
-test('折りたたみ — すべて折りたたむ・すべて開く。フェーズが 1 つの時は置かない', async (t) => {
+test('折りたたみ — すべてたたむ・すべて開く。フェーズが 1 つの時は置かない', async (t) => {
   const b = await boot(t);
   assert.equal(b.$('[data-action="unfold-all"]').disabled, true);
   b.$('[data-action="fold-all"]').click();
@@ -263,6 +263,7 @@ test('複製 — すぐ下に同じ内容の手順を作って表示し、完了
   assert.deepEqual(b.open(), [made().id]);
   assert.deepEqual(b.selected(), [made().id]);
   assert.ok(b.doc.activeElement.matches('.item.is-open .item-text'), 'すぐ書き換えられる');
+  assert.equal(b.doc.activeElement.selectionStart, '領収書'.length, '末尾に続けて書ける');
   assert.match(b.toast().textContent, /手順 1「領収書」を複製しました/);
 
   // 片方の画像の編集・削除が、もう片方に影響しない
@@ -312,4 +313,161 @@ test('複製 — 入力中の文字も含める。画像ファイルは、片方
   await storage.ipc('storage:load'); // 起動時に、参照のない画像を削除する
   assert.equal(c.sections[0].items[0].id, id);
   assert.equal((await storage.ipc('image:get', ref)).ok, true);
+});
+
+test('複数選択 — 押している間は、行のクリックと Space で選択・解除する。もう一度押すか Esc で終わる', async (t) => {
+  const b = await boot(t);
+  const pick = () => b.$('[data-action="toggle-pick"]');
+  const bar = () => b.$('.tsb-selbar');
+  const pressed = () => pick().getAttribute('aria-pressed') === 'true';
+  assert.equal(pick().textContent, '複数選択');
+  assert.equal(pressed(), false);
+  b.click(b.row('i1'));
+  pick().click();
+  assert.ok(pressed());
+  assert.deepEqual(b.selected(), [], '表示中の手順を、意図せず対象に含めない');
+  assert.equal(bar().hidden, false);
+  assert.equal(bar().querySelector('.cnt').textContent, '手順を押して選択');
+  assert.ok([...bar().querySelectorAll('button')].every((x) => x.disabled));
+
+  b.click(b.row('i2'));
+  b.click(b.row('i4'));
+  b.click(b.row('i5'));
+  b.click(b.row('i4'));
+  assert.deepEqual(b.selected(), ['i2', 'i5']);
+  assert.deepEqual(b.open(), ['i1'], '表示中の手順は変わらない');
+  b.key('ArrowDown'); b.key('ArrowDown');
+  assert.deepEqual(b.open(), ['i3']);
+  assert.deepEqual(b.selected(), ['i2', 'i5'], '↑・↓ で選択は変わらない');
+  b.key(' ');
+  assert.deepEqual(b.selected(), ['i2', 'i3', 'i5']);
+  assert.equal(b.T.store.state.checklists[0].sections[1].items[0].done, false, '完了にしない');
+  b.key(' ');
+  assert.deepEqual(b.selected(), ['i2', 'i5']);
+  b.click(b.phase('s1').querySelector('.tsb-phase-head'));
+  assert.deepEqual(b.selected(), ['i2', 'i5'], 'フェーズを表示しても選択は残る');
+  assert.ok(pressed());
+
+  bar().querySelector('[data-action="menu-move-to"]').click();
+  b.key('Escape', {}, b.$('#tb-menu .tb-menu-item'));
+  assert.equal(b.$('#tb-menu'), null);
+  assert.ok(pressed(), 'メニューを閉じる Esc では終わらない');
+  bar().querySelector('[data-action="menu-move-to"]').click();
+  b.$('#tb-menu [data-section="s3"]').click();
+  assert.deepEqual(b.ids(), [['i1'], ['i3', 'i4'], ['i2', 'i5']]);
+  assert.deepEqual(b.selected(), ['i2', 'i5']);
+  assert.ok(pressed(), '続けて選べる');
+
+  b.key('Escape');
+  assert.equal(pressed(), false);
+  assert.equal(bar().hidden, true);
+  assert.deepEqual(b.selected(), b.open(), '表示中の 1 件に戻る');
+  pick().click(); b.click(b.row('i1')); pick().click();
+  assert.equal(pressed(), false, 'もう一度押すと終わる');
+  b.click(b.row('i1'));
+  assert.deepEqual(b.open(), ['i1'], '終わった後のクリックは、手順を表示する');
+});
+
+test('複数選択 — 先に選んだ手順は残す。手順詳細の入力を始めた時と、検索結果へ移った時は終わる。ToDo 型も同じ', async (t) => {
+  const b = await boot(t, { id: 'c2' });
+  const pressed = () => b.$('[data-action="toggle-pick"]').getAttribute('aria-pressed') === 'true';
+  b.click(b.row('j1'));
+  b.click(b.row('j3'), { ctrlKey: true });
+  b.$('[data-action="toggle-pick"]').click();
+  assert.deepEqual(b.selected(), ['j1', 'j3']);
+  b.click(b.row('j2'));
+  assert.deepEqual(b.selected(), ['j1', 'j2', 'j3']);
+  b.$('#app .item.is-open .item-text').focus();
+  assert.equal(pressed(), false);
+  assert.equal(b.selected().length, 1);
+  b.$('[data-action="toggle-pick"]').click();
+  assert.equal(b.$('.tsb-selbar .cnt').textContent, '項目を押して選択');
+  b.win.__clmApp.showStep('c2', 'j3');
+  assert.equal(pressed(), false);
+  b.$('[data-action="toggle-pick"]').click();
+  await b.show('c1');
+  assert.equal(pressed(), false, 'ほかの手順書には引き継がない');
+});
+
+test('行の説明 — Ctrl・Shift の選び方と、チェック欄の働きを表示する', async (t) => {
+  const b = await boot(t);
+  assert.match(b.row('i2').title, /Ctrl＋クリックで 1 件ずつ、Shift＋クリックで範囲を選択/);
+  assert.equal(b.row('i1').querySelector('.tsb-check').title, '完了を取り消す');
+  assert.equal(b.row('i2').querySelector('.tsb-check').title, '完了にする');
+  b.row('i2').querySelector('.tsb-check').click();
+  assert.equal(b.row('i2').querySelector('.tsb-check').title, '完了を取り消す');
+});
+
+test('手順詳細 — 表示中の手順を含む 2 件以上を選択中は、［フェーズへ移動］［複製］が全件に働く', async (t) => {
+  const b = await boot(t);
+  const op = (a) => b.$(`#app .item.is-open [data-action="${a}"]`);
+  b.click(b.row('i4'));
+  assert.equal(op('menu-move-to').textContent, 'フェーズへ移動 ▾');
+  b.click(b.row('i1'), { ctrlKey: true });
+  b.click(b.row('i2'), { ctrlKey: true });
+  assert.equal(op('menu-move-to').textContent, 'フェーズへ移動（3件）▾');
+  assert.equal(op('duplicate-item').textContent, '複製（3件）');
+  op('menu-move-to').focus(); // マウスで押すと、先にフォーカスが移る
+  assert.deepEqual(b.selected(), ['i1', 'i2', 'i4'], 'ボタンを押しても選択は変わらない');
+  op('menu-move-to').click();
+  b.$('#tb-menu [data-section="s3"]').click();
+  assert.deepEqual(b.ids(), [[], ['i3', 'i5'], ['i1', 'i2', 'i4']]);
+  op('duplicate-item').click();
+  assert.equal(b.ids()[2].length, 6);
+  b.$('[data-action="undo"]').click();
+  b.click(b.row('i3'));
+  b.click(b.row('i1'), { ctrlKey: true });
+  b.click(b.row('i2'), { ctrlKey: true });
+  b.click(b.row('i3'), { ctrlKey: true });
+  assert.deepEqual(b.selected(), ['i1', 'i2']);
+  assert.equal(op('duplicate-item').textContent, '複製', '表示中の手順が選択に含まれない時は、その 1 件だけ');
+  op('duplicate-item').click();
+  assert.equal(b.ids()[1].length, 3);
+});
+
+test('Shift+↑・↓ — 起点からの範囲を広げる・狭める。たたんだフェーズの手順は含めない', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i2'));
+  b.key('ArrowDown', { shiftKey: true }); b.key('ArrowDown', { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i2', 'i3', 'i4']);
+  assert.deepEqual(b.open(), ['i2']);
+  b.key('ArrowUp', { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i2', 'i3']);
+  b.key('ArrowUp', { shiftKey: true }); b.key('ArrowUp', { shiftKey: true }); b.key('ArrowUp', { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i1', 'i2'], '起点を越えて反対側へ、先頭で止まる');
+  b.key('ArrowDown');
+  assert.deepEqual(b.selected(), ['i3'], 'Shift を離すと 1 件に戻る');
+
+  b.$('[data-action="toggle-pick"]').click();
+  b.click(b.row('i1'));
+  b.click(b.row('i4'));
+  b.key('ArrowDown', { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i1', 'i4', 'i5'], '［複数選択］の間は、先に選んだ手順を残す');
+  b.key('ArrowUp', { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i1', 'i4']);
+  b.key('Escape');
+  b.click(b.fold('s1'));
+  b.click(b.row('i3'));
+  b.key('ArrowUp', { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i3']);
+});
+
+test('長いフェーズ名 — 一覧・手順詳細・移動先の一覧で全文を表示でき、件数は名前と分けて残す', async (t) => {
+  const lists = seed();
+  const long = '申請の受付と申請内容の事前確認および総務部への引き継ぎ';
+  lists[0].sections[1].title = long;
+  const b = await boot(t, { lists });
+  assert.ok(b.phase('s2').querySelector('.tsb-phase-head').title.startsWith(long + '\n'));
+  b.click(b.row('i3'));
+  assert.equal(b.$('#app .item.is-open .detail-phase').title, long);
+  b.$('#app .item.is-open [data-action="menu-move-to"]').click();
+  const m = b.$('#tb-menu [data-section="s2"]');
+  assert.equal(m.title, `${long}（現在のフェーズ）`);
+  assert.deepEqual([...m.children].map((x) => x.textContent), [long, '（現在のフェーズ）']);
+  b.$('#tb-menu').remove();
+  const ti = b.$('#app .section[data-section="s2"] .section-title');
+  ti.value = '入力';
+  ti.dispatchEvent(new b.win.Event('change', { bubbles: true }));
+  assert.ok(b.phase('s2').querySelector('.tsb-phase-head').title.startsWith('入力\n'));
+  assert.equal(b.$('#app .item[data-item="i3"] .detail-phase').title, '入力');
 });
