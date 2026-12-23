@@ -294,7 +294,7 @@
   .card-hits { padding: 0 0 4px 4px; }
   /* 幅が狭い時は、進み具合の列を狭くして、題名と日付の幅を確保する（v1.3.0） */
   @media (max-width: 1100px) {
-    .card-open { grid-template-columns: minmax(0, 1fr) 112px; column-gap: 10px; }
+    .card-open { grid-template-columns: minmax(0, 1fr) 126px; column-gap: 10px; }
     .card-tools { padding-left: 0; }
   }
   @media (max-width: 760px) {
@@ -491,7 +491,8 @@
   }
   .step-time-input:focus { border-color: var(--primary); outline: none; }
   .step-time .unit { font-size: 0.85rem; }
-  .step-caution-input, .step-note-input {
+  .step-caution-input,
+  .step-note-input {
     display: block;
     width: 100%;
     field-sizing: content;
@@ -933,6 +934,11 @@
   /* 項目の文字・メモの改行は、その位置で行を変える（v1.0.11） */
   .pl-text { font-size: 1.3rem; font-weight: 600; line-height: 1.5; margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
   .pl-text.empty { color: var(--muted); font-weight: 400; }
+  .pl-caution {
+    background: var(--caution-bg); border: 1.5px solid var(--caution-line); border-left-width: 6px; border-radius: 8px;
+    padding: 9px 12px; color: var(--caution-text); font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line;
+  }
+  .pl-caution b { display: block; color: var(--caution-mark); font-size: 0.85rem; }
   .pl-note {
     background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
     padding: 10px 12px; color: var(--muted); font-size: 0.92rem; overflow-wrap: anywhere; white-space: pre-line;
@@ -7588,6 +7594,7 @@
         index: idx + 1,
         total: steps.length,
         text: st.item.text || '',
+        caution: cautionOf(checklist, st.item),
         body: playerBodyHtml(checklist, st.item),
         note: st.item.note || '',
         stdMin: parseInt(st.item.time, 10) || 0,
@@ -8064,6 +8071,7 @@
         const item = st.item;
         const shot = shotHtml();
         const body = playerBodyHtml(checklist, item);
+        const caution = cautionOf(checklist, item);
         const stdMin = parseInt(item.time, 10) || 0;
         return `
           <div class="pl-top">
@@ -8080,6 +8088,7 @@
             ${shot}
             <div class="pl-pane">
               <p class="pl-text${item.text ? '' : ' empty'}">${item.text ? escapeHtml(item.text) : `（無題の${word}）`}</p>
+              ${caution ? `<div class="pl-caution"><b>${CAUTION_MARK}</b>${escapeHtml(caution)}</div>` : ''}
               ${body ? `<div class="pl-bodyview">${body}</div>` : ''}
               ${item.note ? `<div class="pl-note">💬 ${escapeHtml(item.note)}</div>` : ''}
               <div class="pl-times">
@@ -14058,7 +14067,7 @@
         );
       } else if (el.matches('[data-action="edit-note"], [data-action="edit-caution"]')) {
         commitInPlace((s) =>
-          M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value)
+          M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value.trim() ? el.value : '')
         );
       } else if (el.matches('[data-action="edit-time"]')) {
         commitInPlace((s) =>
