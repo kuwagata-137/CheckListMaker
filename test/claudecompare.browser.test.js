@@ -52,7 +52,6 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
     const ranges = [{ id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'b', field: 'body', quote: '金額は片道ではなく、実際に払った合計を入れる' }, { id: 'r2', kind: 'image', checklistId: 'c1', stepId: 'b', index: 0, rect: RECT }];
     // 範囲の置き換えは、開発役 A の部品がつながるまで、文字の置き換えで代える
     const apply = (d, ops) => d.apply(ops.map((o) => (o.op === 'replaceRange' ? { op: 'updateStep', stepId: 'b', body: BODY.replace(ranges[0].quote, o.text) } : o)), { checklistId: 'c1' });
-    window.CLMCompare.LIMITS.hold = 0; // 続けて押した操作を受け付けない時間は、専用の試験で確かめる
     window.K = {
       ranges,
       json: () => JSON.stringify(A.store.state.checklists),
@@ -231,27 +230,23 @@ browserTest('別の案を作る: 成功で入れ替え、失敗で前の案を�
   await page.close();
 });
 
-browserTest('窓を開いた直後から続けて押しても、0.5 秒を過ぎたら進む。すべて反映しない は、場所が 2 か所以上の時だけ表示し、Esc の案内にも書く', async ({ url, browser }) => {
+browserTest('開いた直後も、場所を切り替えた直後も、待たずに押せる。ダブルクリックの 2 回目では進まない。すべて反映しない は、場所が 2 か所以上の時だけ表示し、Esc の案内にも書く', async ({ url, browser }) => {
   const ui = await open(url, browser);
   const { page } = ui;
-  // ボタンを受け付けない時間は、画面の時計を試験が進めて確かめる（遅い計算機でも、同じ結果にするため）
-  await page.evaluate(() => { window.time = 1e6; performance.now = () => window.time; });
-  const wait = (ms) => page.evaluate((n) => { window.time += n; }, ms);
   const quit = () => page.evaluate(() => [...document.querySelectorAll('.cmp-dialog .btn')].map((b) => b.textContent)[0]);
-  await page.evaluate((c) => { window.CLMCompare.LIMITS.hold = 500; return window.K.start(c); }, TEXTS.concat(PICS));
+  await page.evaluate((c) => window.K.start(c), TEXTS.concat(PICS));
   await page.waitForSelector('.cmp-dialog');
-  await ui.press('案 1 を選んで次へ', 1);
-  assert.match((await ui.text()).go, /次へ/, '開いた直後は、進まない');
-  await wait(520);
   await ui.press('案 1 を選んで次へ', 2);
+  assert.match((await ui.text()).go, /次へ/, '窓を開いたダブルクリックの 2 回目では、進まない');
+  await ui.press('案 1 を選んで次へ', 1);
   assert.equal((await ui.text()).go, '案 1 を反映する');
-  await ui.press('案 1 を反映する', 3);
+  await ui.press('案 1 を反映する', 2);
   assert.ok(await ui.text(), 'ダブルクリックの 2 回目では、反映しない');
   await page.keyboard.press('Escape');
   assert.equal((await ui.text()).msg, '案を選んで進むか、やめる時は［すべて反映しない］を押してください。');
-  await wait(520);
   assert.equal(await quit(), 'すべて反映しない');
-  await ui.press('すべて反映しない', 4);
+  await page.keyboard.press('Shift+Tab');
+  await ui.press('すべて反映しない', 1);
   assert.deepEqual([await ui.result(), await page.evaluate(() => [!!document.querySelector('.modal-overlay'), window.K.json() === window.K.before])], [{ choice: {}, committed: null }, [false, true]]);
   await page.evaluate((c) => window.K.start(c), TEXTS);
   await page.waitForSelector('.cmp-dialog');

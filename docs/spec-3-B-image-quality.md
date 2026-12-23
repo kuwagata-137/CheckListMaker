@@ -70,7 +70,7 @@
 
 - `mapChecklistImages` の走査対象に `imagesFull[]` を追加する（`storeImage`/`resolveImage`/
   インポート吸収がまとめて対応）。
-- 起動時の孤児画像 GC（`storage.js`）は state JSON 内の全 `img:` 参照を走査するため、
+- 使っていない画像の削除（v1.3.0 から `data-files.js`。前は `storage.js`）は state JSON 内の全 `img:` 参照を走査するため、
   `imagesFull` 参照も state に載れば自動的に保護される。**`storage.js` は無改修**
   （原寸は全て png/jpeg に正規化されるため既存の `image:save` 制約に収まる）。
 

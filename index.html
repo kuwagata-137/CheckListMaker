@@ -1112,6 +1112,7 @@
     max-width: 460px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
   }
+  .modal:focus { outline: none; } /* 窓を開いた時の入力先（enterWindow） */
   .modal h3 { margin: 0 0 8px; }
   .modal p { color: var(--muted); margin: 0 0 14px; }
   /* 分類の入力（v1.3.0） */
@@ -1253,6 +1254,10 @@
   }
   .iw-mode button.active { background: var(--primary); color: #fff; font-weight: 600; }
   .iw-hint { color: var(--muted); font-size: 0.78rem; }
+  .modal p.iw-ready { margin: 12px 0 0; font-weight: 600; color: var(--text); }
+  .modal-overlay.is-loading { animation: loading-in 0.15s ease-in; } /* すぐ終わる時に、ちらつかせない。入力は、開いた時から止める */
+  @keyframes loading-in { from { opacity: 0; } }
+  .loading-text { margin: 0; padding: 18px 4px; text-align: center; }
 
   .ip { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 9px 10px; }
   .ip[hidden] { display: none; }
@@ -1976,10 +1981,19 @@
 
   /* トースト通知（エラー可視化 1-3）。クリックで閉じる */
   #toast-host {
-    position: fixed; right: 16px; bottom: 16px; z-index: 9999;
+    position: fixed; right: 16px; bottom: calc(16px + var(--notice-low, 0px)); z-index: 9999;
     display: flex; flex-direction: column; gap: 8px;
-    max-width: min(420px, calc(100vw - 32px));
+    max-width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 96px); overflow-y: auto;
   }
+  /* 消えない通知を、打っている欄に重ねない（placeToasts） */
+  html #toast-host.is-top { top: var(--toast-top, 16px); bottom: auto; }
+  html #toast-host.is-left { left: 16px; right: auto; }
+  #toast-host > [hidden] { display: none; }
+  .toast-more {
+    align-self: flex-end; font: inherit; font-size: 0.85rem; font-weight: 700; cursor: pointer; padding: 6px 14px;
+    border: 1px solid var(--band-line); border-radius: 999px; background: var(--band-bg); color: var(--band-text); box-shadow: var(--shadow);
+  }
+  .is-left > .toast-more { align-self: flex-start; }
   /* 画像編集を開いている間は、下端の［保存］や前後の画像のボタンに重ならない高さに表示する */
   html.ie-open #toast-host { bottom: 72px; }
   html.is-toast-top #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない（watchCovers） */
@@ -2001,6 +2015,7 @@
   .toast-action:hover:not(:disabled) { background: #f0a04b; color: #1d1206; }
   .toast-action:disabled { opacity: 0.45; cursor: default; }
   @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
+  .toast.is-kept.is-aside { display: none; } /* 窓を開いている間だけ隠す（asideToasts） */
   @media print { #toast-host { display: none !important; } }
 
   /* 画面の上に表示する通知（保存を止めた時・Claude 版の保存先。v1.1.0） */
@@ -2014,6 +2029,12 @@
   #notice-float { position: fixed; z-index: 40; top: 0; left: 0; right: 0; box-shadow: var(--shadow-hover); }
   #notice-float.is-low { top: auto; bottom: 0; }
   #notice-float:empty { display: none; }
+  #notice-float { display: flex; flex-wrap: wrap; background: var(--surface); }
+  #notice-float:not(.is-low) { min-height: 46px; } /* 下のタイトルの段と同じ高さにし、字の下半分だけが見えないようにする */
+  #notice-float .app-notice-bar { flex: 1 1 auto; padding: 3px 14px; }
+  #notice-float .app-notice-rest { display: none; }
+  #notice-float .btn { padding: 5px 10px; font-size: 0.82rem; }
+  @media (max-width: 1250px) { body > .save-conflict-bar .app-notice-text { flex-basis: 100%; } } /* 狭い窓では、文の下にボタンを並べる */
   .app-notice-bar.warn, .save-conflict-bar { border-left-color: var(--danger); }
   .app-notice-bar .app-notice-text { flex: 1 1 320px; white-space: pre-line; overflow-wrap: anywhere; }
   .app-notice-bar .btn { flex: 0 0 auto; }
@@ -2108,11 +2129,12 @@
     //      手を止めた時間（quiet）は、窓を開いてよい理由にしない（続けて打った文字が、窓に入るため）。
     //   4. 時間のかかる処理の後に欄を描き直す時は、quiet を待つ。日本語の変換中は描き直さず、確定した後にする（afterComposing）。
     //   利用者の操作は、イベントの isTrusted で見分ける。プログラムの click() などは、利用者の操作と数えない。
+    //   使っている欄かどうかは、キーの種類（Ctrl+C・Alt・F7 など）では決めない。入力先がその欄にある間は、使っている欄として扱う。
     // =========================================================================
     const CLMInput = window.CLMInput = (() => {
       let framed;
       try { framed = window.top !== window; } catch (_) { framed = true; }
-      const st = { field: null, at: 0, tab: false, composing: null, later: new Set() };
+      const st = { field: null, at: 0, tab: false, press: null, composing: null, resume: null, later: new Set() };
       const NOT_TEXT = 'input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="range"], [type="color"], [type="image"])';
       const fieldOf = (t) => {
         const el = t && t.closest ? t.closest('input, textarea, [contenteditable="true"]') : null;
@@ -2123,18 +2145,40 @@
       const USER_EVENT = /^(?:key|mouse|pointer|touch|click|dblclick|auxclick|contextmenu|drag|drop|paste|cut|copy|wheel)/;
       const byUser = () => { const e = window.event; return !!e && e.isTrusted && USER_EVENT.test(e.type); };
       const blocked = (el) => away() || (owned() && el !== st.field && !byUser());
+      const resumeAt = (el) => { el.focus({ preventScroll: true }); el.blur(); st.resume = el; };
       const typed = (e) => { const f = fieldOf(e.target); if (f) { st.field = f; st.at = Date.now(); } };
       const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
       listen('keydown', (e) => {
-        if (e.isComposing || e.keyCode === 229) { typed(e); return; }
-        const leaves = e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || e.key === 'Escape' || /^F\d+$/.test(e.key) || (e.key === 'Enter' && e.target.tagName === 'INPUT');
-        if (leaves) st.field = null; else typed(e);
-        if (e.key === 'Tab') { st.tab = true; setTimeout(() => { st.tab = false; }); }
+        st.tab = false;
+        st.press = null;
+        typed(e);
+        if (e.isComposing || e.keyCode === 229 || e.key !== 'Tab') return;
+        // 窓を閉じた後に画面を送ると（scrollIntoView）、Chromium は続きの位置をそこへ移すため、付け直す
+        if (st.resume && st.resume.isConnected && document.activeElement === document.body) resumeAt(st.resume);
+        // Tab で移った、次の 1 回だけを数える。時間で消すのは、画面が混んでいると遅れるため、ほかのキー・キーを離した時・次に移った時にも消す。
+        // 上の付け直しでも focusin が届くので、その後に付ける
+        st.tab = true;
+        setTimeout(() => { st.tab = false; });
       });
-      listen('focusin', (e) => { if (st.tab && fieldOf(e.target)) st.field = fieldOf(e.target); }); // Tab で移った欄は、まだ打っていなくても、使っている欄に数える
+      // 押した欄と、Tab で移った欄は、まだ打っていなくても、使っている欄に数える。click を待つと、ボタンを離すまでの間に窓が閉じる
+      listen('pointerdown', (e) => { st.resume = null; st.press = fieldOf(e.target); if (st.press && st.press === document.activeElement) st.field = st.press; });
+      window.addEventListener('focusin', () => { st.resume = null; }, true);
+      listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; st.tab = false; if (f === st.press) st.press = null; });
+      listen('keyup', () => { st.tab = false; });
+      // click が届かない押し方（右クリック・ドラッグ・画面を送る指の動き）でも、押した印を残さない
+      for (const type of ['pointercancel', 'auxclick', 'contextmenu', 'dragend']) listen(type, () => { st.press = null; });
+      // Enter と Space は、押し続けても、押した所での 1 回だけにする。ボタンは繰り返して押されず、入力先が途中で移っても、移った先では働かない。
+      // 文を書く欄での改行と空白・矢印のキーなどは、今までどおり続く（docs/spec-v1.3.0.md の「押し続けた時」）
+      let downOn = null;
+      listen('keydown', (e) => {
+        if (!e.repeat) { downOn = document.activeElement; return; }
+        if (e.isComposing || (e.key !== 'Enter' && e.key !== ' ')) return;
+        if (document.activeElement === downOn && !(e.target.closest && e.target.closest(`button, a[href], summary, select, [role="button"], ${NOT_TEXT}`))) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      });
       listen('input', typed);
-      listen('pointerdown', () => { st.field = null; });
-      listen('click', (e) => { const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
+      listen('click', (e) => { st.press = null; const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
       listen('compositionstart', (e) => { typed(e); st.composing = e.target; });
       const settle = () => {
         if (!st.composing) return;
@@ -2148,7 +2192,11 @@
 
       for (const proto of [window.HTMLElement, window.SVGElement].filter(Boolean).map((x) => x.prototype)) {
         const focus = proto.focus;
-        if (typeof focus === 'function') proto.focus = function (...a) { if (!blocked(this)) focus.apply(this, a); };
+        if (typeof focus === 'function') proto.focus = function (...a) {
+          if (blocked(this)) return;
+          focus.apply(this, a);
+          if (byUser() && fieldOf(this) === document.activeElement && fieldOf(this)) st.field = document.activeElement; // 利用者の操作で移した欄（追加した手順など）は、まだ打っていなくても守る
+        };
       }
       for (const proto of [window.HTMLInputElement.prototype, window.HTMLTextAreaElement.prototype]) {
         const select = proto.select;
@@ -2167,6 +2215,17 @@
       }
       return {
         away, owned, byUser,
+        // 窓を閉じた時に、開く前の所へ戻す。文字の欄には、そのまま入力先を戻す。ボタンには、Tab の続きの位置だけを戻し、入力先は残さない。
+        // 残すと、続けて押した Enter・Space で、窓がもう一度開くか、［元に戻す］などが働くため（at: 文字の欄でも、位置だけを戻す）
+        backTo(el, { at = false } = {}) {
+          if (!el || !el.isConnected || el === document.body || typeof el.focus !== 'function') return;
+          el.focus({ preventScroll: true });
+          if (document.activeElement !== el || (!at && fieldOf(el))) return;
+          resumeAt(el);
+        },
+        // 窓を閉じた後に戻る所。続けて開いた窓（読み込みの窓の後の取り込みの窓など）は、前の窓の続きの位置を引き継ぐ
+        place: () => (document.activeElement === document.body && st.resume && st.resume.isConnected ? st.resume : document.activeElement),
+        resumeIn: (box) => !!st.resume && st.resume.isConnected && box.contains(st.resume),
         own(el) { if (!away() && fieldOf(el) === document.activeElement) st.field = el; },
         // 時間のかかる処理の間に、利用者が、枠の外か、画面の中の入力欄へ移ったか
         left: () => away() || owned(),
@@ -2189,11 +2248,17 @@
     // =========================================================================
     // 画面の一番上の案内（.app-notice-bar）を出す・消す（v1.3.0。docs/spec-v1.3.0.md の「すべての PR に共通の基準」）
     //   案内は画面を下へ送るため、入力先が欄にある間に出すか消すと、打っている欄が動く。
-    //   show(bar, { urgent })  入力先が欄にある時は、欄を離れてから出す。urgent（保存の停止など、すぐに読む物）は、その間、画面に重ねて表示する
+    //   show(bar, { rank })    入力先が欄にある時は、欄を離れてから出す。rank が 'save'・'urgent' の時は、その間、画面に重ねて表示する
     //   drop(bar)              消す。入力先が欄にある時は、見えなくして場所だけを残し、欄を離れてから消す
     //   when(key, fn)          案内の高さが変わる処理を、入力先が欄にない時に行う。同じ key の処理は、後の物だけを行う
+    //   text(msg, 文)          案内の文を入れる。重ねて表示する間は、1 行目だけを見せる（ツールバーを隠さないため）
+    // 並べ方: 'save'（保存の問題）を一番上、次に 'urgent'（すぐに読む物）、その次にほかの物。同じ種類は、新しい物を上にする。
+    //   'place'（データの場所の知らせ）は、保存の問題が終わるまで出さない。同時に出すのは 2 つまで。残りは、前の物が消えてから出す
     // =========================================================================
     const CLMNotice = window.CLMNotice = (() => {
+      const MAX = 2;
+      const RANKS = ['save', 'urgent', 'normal', 'place'];
+      const live = new Map(); // 出している物と、順番を待つ物 → 種類
       const later = new Map();
       let timer = 0;
       let pressing = false; // 押している途中で画面を動かすと、押したボタンが指の下から外れる
@@ -2207,31 +2272,62 @@
       }
       function wait(key, fn) { later.set(key, fn); if (!timer) timer = setInterval(check, 200); }
       const when = (key, fn) => { if (busy()) wait(key, fn); else { later.delete(key); fn(); } };
-      const dock = (bar) => document.body.insertBefore(bar, document.body.firstChild);
+      // 今、出す物。上から順
+      function chosen() {
+        const list = [...live].reverse().sort((a, b) => RANKS.indexOf(a[1]) - RANKS.indexOf(b[1]));
+        const saving = list.some(([, rank]) => rank === 'save');
+        return list.filter(([, rank]) => !(saving && rank === 'place')).slice(0, MAX).map(([bar]) => bar);
+      }
+      // body の先頭に、出す物だけを順に置く。同じ場所の物は動かさない（中のボタンの入力先が外れるため）
+      function arrange() {
+        const list = chosen();
+        for (const bar of live.keys()) if (!list.includes(bar)) bar.remove();
+        let at = document.body.firstChild;
+        for (const bar of list) {
+          if (bar === at) at = bar.nextSibling; else document.body.insertBefore(bar, at);
+        }
+        side();
+      }
+      function float() {
+        const list = chosen().filter((bar) => bar.parentNode !== document.body && ['save', 'urgent'].includes(live.get(bar)));
+        if (!list.length) { side(); return; }
+        if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
+        const box = host();
+        for (const bar of [...box.children]) if (!list.includes(bar)) bar.remove();
+        list.forEach((bar, i) => { if (box.children[i] !== bar) box.insertBefore(bar, box.children[i] || null); });
+        side();
+      }
+      const layout = () => { if (busy()) { wait(arrange, arrange); float(); } else { later.delete(arrange); arrange(); } };
       // 重ねる案内が、入力先の欄を隠す時は、画面の下に表示する
       function side() {
         const box = host();
-        if (!box || !box.firstChild) return;
-        const { top, bottom } = document.activeElement.getBoundingClientRect();
-        box.classList.toggle('is-low', CLMInput.inField() && top < box.offsetHeight && bottom < window.innerHeight - box.offsetHeight);
+        const shown = !!box && !!box.firstChild;
+        if (shown) {
+          const { top, bottom } = document.activeElement.getBoundingClientRect();
+          box.classList.toggle('is-low', CLMInput.inField() && top < box.offsetHeight && bottom < window.innerHeight - box.offsetHeight);
+        }
+        // 右下の通知を、画面の下に重ねた案内の上に出す。画面の上へ移した通知は、上の案内の下に出す（placeToasts）
+        document.documentElement.style.setProperty('--notice-low', `${shown && box.classList.contains('is-low') ? box.offsetHeight : 0}px`);
+        window.dispatchEvent(new Event('clm-notice'));
       }
       window.addEventListener('focusin', side);
       return {
         when,
-        show(bar, { urgent = false } = {}) {
-          if (!busy()) { dock(bar); return; }
-          wait(bar, () => dock(bar));
-          if (!urgent) return;
-          if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
-          host().append(bar);
-          side();
+        text(msg, text) {
+          const [first, ...rest] = String(text).split('\n');
+          msg.replaceChildren(first);
+          if (rest.length) msg.append(Object.assign(document.createElement('span'), { className: 'app-notice-rest', textContent: `\n${rest.join('\n')}` }));
         },
+        show(bar, { rank = 'normal' } = {}) { live.set(bar, rank); layout(); },
         drop(bar) {
           const docked = bar.parentNode === document.body;
+          live.delete(bar);
           later.delete(bar);
-          if (!docked || !busy()) { bar.remove(); return; }
-          bar.style.visibility = 'hidden';
-          wait(bar, () => bar.remove());
+          if (docked && busy()) {
+            bar.style.visibility = 'hidden';
+            wait(bar, () => { bar.remove(); layout(); });
+          } else bar.remove();
+          layout();
         },
       };
     })();
@@ -2242,18 +2338,22 @@
     //   保存失敗 → 右下トースト（30秒に1回まで。force は必ず表示）＋ローカルログ
     // =========================================================================
     // action（{ label, run }）を渡すと、通知の右にボタンを付ける（v1.2.0。削除後の［元に戻す］）
-    function showToast(message, { type = 'info', duration = 10000, action = null } = {}) {
+    // keep: 利用者が打っている間に終わった処理の入口。ボタンか［閉じる］を押すまで消えない（v1.3.0）。onClose は、押さずに閉じた時に呼ぶ
+    function showToast(message, { type = 'info', duration = 10000, action = null, keep = false, onClose = null } = {}) {
       let host = document.getElementById('toast-host');
       if (!host) {
         host = document.createElement('div');
         host.id = 'toast-host';
         document.body.appendChild(host);
+        new MutationObserver(() => placeToasts()).observe(host, { childList: true });
       }
       const el = document.createElement('div');
       el.className = 'toast' + (type === 'error' ? ' error' : '');
       el.textContent = message;
-      el.title = 'クリックで閉じる';
-      el.addEventListener('click', () => el.remove());
+      if (!keep) {
+        el.title = 'クリックで閉じる';
+        el.addEventListener('click', () => el.remove());
+      }
       if (action) {
         el.textContent = '';
         const text = document.createElement('span');
@@ -2266,11 +2366,106 @@
         btn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); action.run(); });
         el.append(text, btn);
       }
+      if (keep) {
+        el.classList.add('is-kept');
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'toast-action';
+        close.textContent = '閉じる';
+        close.addEventListener('click', () => { el.remove(); if (onClose) onClose(); });
+        el.append(close);
+      }
       host.appendChild(el);
-      while (host.children.length > 3) host.firstChild.remove(); // 溜めても読めないため最大3件
-      setTimeout(() => el.remove(), duration);
+      const passing = [...host.children].filter((x) => x.classList.contains('toast') && !x.classList.contains('is-kept'));
+      while (passing.length > 3) passing.shift().remove(); // 溜めても読めないため最大3件
+      if (!keep) setTimeout(() => el.remove(), duration);
       return el;
     }
+
+    // 窓を開く時に、前からある通知を片付ける。押すまで消えない通知（keep）は、処理の入口なので消さず、窓を閉じるまで隠す（戻すのは watchCovers）
+    function asideToasts(which = '*') {
+      for (const x of document.querySelectorAll('#toast-host > .toast')) {
+        if (x.classList.contains('is-kept')) x.classList.add('is-aside');
+        else if (x.matches(which)) x.remove();
+      }
+      placeToasts();
+    }
+    // 消えない通知は、新しい 2 件だけを表示し、残りは［ほか N 件を表示］にまとめる（v1.3.0）。打っている欄に重なる時は、［通知 N 件を表示］だけにし、
+    // 画面の下の端の、ボタンにも欄にも重ならない所に置く。窓を開いている間は、窓のボタンと欄に重ならない隅へ移す。
+    // 押している途中で動かさないよう、マウスが通知の上にある間は、そのままにする
+    const KEPT_MAX = 2;
+    const CORNERS = ['', 'is-top', 'is-left', 'is-top is-left'];
+    const PRESSABLE = 'button, a[href], input, select, textarea, label, [contenteditable="true"], [role="button"]';
+    let keptOpen = false; // まとめた通知を、すべて表示している
+    let toastFrame = 0;
+    // 通知を除いて一番手前にある物を、16px ごとに調べ、押せる物か欄があるかを返す
+    function pressableAt(host, { left, top, right, bottom }) {
+      if (!document.elementsFromPoint) return false;
+      for (let y = top + 1; ; y = Math.min(y + 16, bottom - 1)) {
+        for (let x = left + 1; ; x = Math.min(x + 16, right - 1)) {
+          const el = document.elementsFromPoint(x, y).find((n) => !host.contains(n));
+          if (el && el.closest(PRESSABLE)) return true;
+          if (x >= right - 1) break;
+        }
+        if (y >= bottom - 1) return false;
+      }
+    }
+    function placeToasts() {
+      const host = document.getElementById('toast-host');
+      if (!host) return;
+      const kept = [...host.children].filter((x) => x.classList.contains('is-kept') && !x.classList.contains('is-aside'));
+      let more = host.querySelector('.toast-more');
+      if (!kept.length) { if (more) more.remove(); keptOpen = false; }
+      if (kept.length && !more) {
+        more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'toast-more';
+        more.addEventListener('click', () => { keptOpen = !keptOpen; placeToasts(); });
+        host.prepend(more);
+      }
+      const show = (small) => {
+        if (!kept.length) return;
+        const shown = keptOpen ? kept.length : small ? 0 : KEPT_MAX;
+        const rest = Math.max(0, kept.length - shown);
+        kept.forEach((x, i) => { x.hidden = i < rest; });
+        more.hidden = keptOpen ? kept.length <= KEPT_MAX : rest <= 0;
+        more.textContent = more.hidden ? '' : keptOpen ? 'まとめて表示' : shown ? `ほか ${rest} 件を表示` : `通知 ${kept.length} 件を表示`;
+      };
+      const modal = !!document.querySelector('.modal-overlay');
+      if (!modal && host.matches(':hover')) { show(!keptOpen && kept.length > 0 && kept.every((x) => x.hidden)); return; }
+      const low = parseFloat(document.documentElement.style.getPropertyValue('--notice-low')) || 0; // 画面の下に重ねた案内の高さ
+      const was = host.style.left ? host.getBoundingClientRect().left : null; // 小さくして置いた所
+      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${8 + low}px`; };
+      const bottom = (el) => (el && !modal ? el.getBoundingClientRect().bottom + 8 : 16);
+      host.style.setProperty('--toast-top', `${Math.max(16, bottom(document.getElementById('topbar')), bottom(document.querySelector('#notice-float:not(.is-low)')))}px`);
+      if (modal) {
+        for (const small of kept.length && !keptOpen ? [false, true] : [false]) {
+          show(small);
+          for (const c of CORNERS) { put(c); if (!pressableAt(host, host.getBoundingClientRect())) return; }
+        }
+        put('is-top');
+        return;
+      }
+      put('');
+      show(false);
+      const field = kept.length && !keptOpen && CLMInput.inField() ? document.activeElement.getBoundingClientRect() : null;
+      const over = (a) => !!field && a.width > 0 && a.left < field.right + 4 && a.right > field.left - 4 && a.top < field.bottom + 4 && a.bottom > field.top - 4;
+      if (!over(host.getBoundingClientRect())) return;
+      show(true);
+      const { width, height, right } = host.getBoundingClientRect();
+      const top = window.innerHeight - 8 - low - height;
+      const spots = [was, right - width].filter((x) => x !== null && x <= right - width);
+      for (let x = right - width; x > 8; x -= 24) spots.push(x);
+      const rect = (left) => ({ left, top, right: left + width, bottom: top + height, width });
+      const free = spots.find((x) => !over(rect(x)) && !pressableAt(host, rect(x)));
+      const left = free === undefined ? spots.find((x) => !over(rect(x))) : free;
+      if (left !== undefined) put('', `${left}px`);
+    }
+    for (const type of ['focusin', 'input', 'scroll', 'resize', 'clm-notice']) window.addEventListener(type, (e) => {
+      if (toastFrame || !document.querySelector('#toast-host > *')) return;
+      if (type === 'focusin' && CLMInput.inField()) keptOpen = false; // 欄へ戻った時は、またまとめる
+      toastFrame = requestAnimationFrame(() => { toastFrame = 0; placeToasts(); });
+    }, true);
 
     // ローカルログへの記録（Electron のみ。エラーループ対策で1セッション最大50件）
     let errorLogCount = 0;
@@ -2854,9 +3049,12 @@
       save(state) {
         try {
           localStorage.setItem(this.key, JSON.stringify(state));
+          this.savedAt = new Date();
+          this.lastError = null;
           return true;
         } catch (e) {
           console.warn('状態の保存に失敗しました:', e);
+          this.lastError = e;
           return false;
         }
       }
@@ -2879,50 +3077,132 @@
 
     // Electron 版のファイル保存アダプタ（ロードマップ 1-1）。
     // load() は起動時に await 済みの初期 state を返す（Store の同期IFを変えない）。
-    // save() は JSON を直列キューで storage:save へ流し、楽観的に true を返す。
-    // 失敗は console＋トースト＋ローカルログ（1-3）。
+    // save() は最新の内容を覚えて true を返し、書き込みは flush() が 1 つずつ行う。書き終えた時に、書いている間に変わっていれば、
+    // 続けて書く（最新の内容が保存されるまで、保存できたとはしない）。
+    // 失敗した時は、間を空けて自動で保存し直し、できるまで画面の上に表示する（v1.3.0。docs/spec-file-storage-migration.md「保存の失敗と、保存し直し」）。
     // 読み込んだ後に、ほかのアプリ（デスクトップ版と Claude 版は同じファイルを使う）が保存していた時は、
     // storageAPI.save が { conflict: true } を返す。その時は保存を止め、使う人が［読み込み直す］か
     //［この画面の内容で上書きする］を選ぶまで書かない（v1.1.0・計画外。docs/spec-claude-edition-mcp.md 6.3）。
+    const BROKEN_KEPT_TEXT = '壊れたファイルは、名前を変えて残しています。消すまでは、その中の手順書の画像も残します。不要になったら消してください: ';
+    const SAVE_RETRY_MS = [1000, 2000, 5000, 10000, 20000, 30000];
     class FileAdapter {
       constructor(initialState) {
         this.initialState = initialState || null;
-        this.queue = Promise.resolve();
+        this.queue = Promise.resolve(); // 今の書き込み
         this.lastError = null;
         this.conflict = false; // 保存を止めている
-        this.latestJson = null; // 止めている間の最新の内容（上書きする時に使う）
+        this.latestJson = null; // 最新の内容
+        this.asked = 0; // 保存を頼まれた回数
+        this.saved = 0; // このうち、書き終えた回
+        this.running = 0; // 書いている間は、書き始めた時刻
+        this.failures = 0;
+        this.timer = null;
+        this.savedAt = null; // 最後に保存できた時刻。右上の表示（saveStatus）は、ここの値から決める
+        this.onChange = null; // 上の値が変わるたびに呼ぶ。どの道筋で保存しても、ここを通る
+      }
+      set(values) {
+        Object.assign(this, values);
+        if (this.onChange) this.onChange();
       }
       load() {
         return this.initialState;
       }
       save(state) {
-        const json = JSON.stringify(state);
-        this.latestJson = json;
-        this.queue = this.queue
-          .then(() => (this.conflict ? { ok: false, conflict: true } : window.storageAPI.save(json)))
-          .then((res) => {
+        this.latestJson = JSON.stringify(state);
+        this.asked += 1;
+        this.flush();
+        return true;
+      }
+      unsaved() { return this.saved !== this.asked; }
+      // 最新の内容を書く。書いている途中の時は、それが終わるのを待つ（続けて最新の内容も書く）
+      flush(force = false) {
+        if (!this.running) {
+          clearTimeout(this.timer);
+          this.set({ running: Date.now() });
+          this.queue = this.write(force).catch((e) => { console.error('保存の後の処理に失敗しました:', e); });
+        }
+        return this.queue;
+      }
+      async write(force) {
+        await null; // 続けて頼まれた保存は、1 回にまとめる
+        try {
+          while (force || (!this.conflict && this.unsaved())) {
+            const at = this.asked;
+            const json = this.latestJson;
+            const res = await Promise.resolve().then(() => (force ? window.storageAPI.save(json, { force: true }) : window.storageAPI.save(json))).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
+            if (res && res.ok) {
+              if (this.failures) hideSaveRetry();
+              this.set({ saved: at, lastError: null, conflict: false, failures: 0, savedAt: new Date(), running: Date.now() });
+              force = false;
+              if (res.kept) showDataNotice(`手順書のデータのファイルが壊れていたため、この画面の内容で保存しました。\n${BROKEN_KEPT_TEXT}${res.kept}`);
+              continue;
+            }
             if (res && res.conflict) {
-              this.lastError = new Error(SAVE_CONFLICT_TEXT);
-              if (!this.conflict) {
-                this.conflict = true;
-                showSaveConflict(this);
-              }
+              if (this.failures) hideSaveRetry();
+              const first = !this.conflict;
+              this.set({ lastError: new Error(SAVE_CONFLICT_TEXT), conflict: true, failures: 0 });
+              if (first) showSaveConflict(this);
               return;
             }
-            if (!res || !res.ok) throw new Error((res && res.error) || '不明なエラー');
-            this.lastError = null;
-          })
-          .catch((e) => {
-            this.lastError = e;
-            console.error('ファイルへの保存に失敗しました:', e);
-            notifySaveError('データのファイル保存に失敗しました: ' + (e.message || e) +
-              '\nディスク容量・アクセス権を確認してください。アプリを閉じる前に JSON エクスポートでの退避を推奨します。');
-          });
-        return true;
+            this.set({ lastError: new Error((res && res.error) || '不明なエラー') });
+            this.lastError.code = res && res.code;
+            console.error('手順書を保存できませんでした:', this.lastError.message);
+            if (force) return; // 保存を止めたまま、もう一度選んでもらう
+            this.failures += 1;
+            if (this.failures === 1) logError('save-failure', this.lastError.message);
+            showSaveRetry(res || {});
+            // 鍵を取れなかった時は、取れるまで待った後のため、すぐに待ち直す
+            this.timer = setTimeout(() => this.flush(), res && res.code === 'locked' ? 200 : SAVE_RETRY_MS[Math.min(this.failures, SAVE_RETRY_MS.length) - 1]);
+            return;
+          }
+        } finally {
+          this.set({ running: 0 });
+          if (!this.conflict && !this.unsaved()) document.querySelectorAll('.save-conflict-bar').forEach(CLMNotice.drop); // 上書きの間に変えた内容も、書き終えた後
+        }
+      }
+      // この保存先を使うのをやめる（読み込みに失敗して、localStorage で続ける時）
+      stop() {
+        clearTimeout(this.timer);
+        this.set({ saved: this.asked, lastError: null });
+        hideSaveRetry();
       }
     }
 
-    const SAVE_CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリ（CheckListMaker のデスクトップ版または Claude 版）が手順書のデータを保存したため、保存を止めました。';
+    // 保存に失敗し、自動で保存し直している間の通知。できたら消す。入力の位置は変えない
+    function saveFailureHelp({ code, error }) {
+      const e = `${code || ''} ${error || ''}`;
+      if (code === 'locked') return 'ほかの窓で開いている CheckListMaker が、手順書を保存しています。その保存が終わると、この画面の変更も保存します。';
+      const why = `理由: ${error || '不明なエラー'}`;
+      if (/ENOSPC|EDQUOT/.test(e)) return `ディスクの空き容量が足りません。不要なファイルを消してください。\n${why}`;
+      if (/EACCES|EPERM|EROFS/.test(e)) return `データのフォルダに書き込めません。フォルダのアクセス権を確認してください。\n${why}`;
+      return why;
+    }
+    function showSaveRetry(res) {
+      const text = `保存できていません。もう一度保存しています。\n${saveFailureHelp(res)}\nこの通知が消えるまで、画面を閉じないでください。`;
+      let bar = document.querySelector('.save-retry-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'app-notice-bar warn save-retry-bar';
+        bar.setAttribute('role', 'status');
+        const msg = document.createElement('span');
+        msg.className = 'app-notice-text';
+        CLMNotice.text(msg, text);
+        bar.append(msg);
+        CLMNotice.show(bar, { rank: 'save' });
+        return;
+      }
+      const msg = bar.firstChild;
+      const say = () => { if (msg.textContent !== text) CLMNotice.text(msg, text); };
+      if (bar.parentNode === document.body) CLMNotice.when(msg, say); else say(); // 行数が変わっても、打っている欄を動かさない
+    }
+    function hideSaveRetry() {
+      const bar = document.querySelector('.save-retry-bar');
+      if (!bar) return;
+      bar.classList.remove('save-retry-bar'); // 打っている間は、見えなくして場所だけが残る。次に失敗した時は、新しく出す
+      CLMNotice.drop(bar);
+    }
+
+    const SAVE_CONFLICT_TEXT = 'ほかのアプリが先に保存したため、保存を止めました。';
     // 保存を止めたことを画面の上に表示し、［読み込み直す］か［この画面の内容で上書きする］を選んでもらう
     function showSaveConflict(adapter) {
       logError('save-conflict', SAVE_CONFLICT_TEXT);
@@ -2932,33 +3212,38 @@
       bar.setAttribute('role', 'alert');
       const msg = document.createElement('span');
       msg.className = 'app-notice-text';
-      msg.textContent = SAVE_CONFLICT_TEXT +
-        '［読み込み直す］を押すと、ほかのアプリが保存した内容を表示し、この画面で保存していない変更は消えます。' +
-        '［この画面の内容で上書きする］を押すと、ほかのアプリで保存した変更が消えます。';
+      CLMNotice.text(msg, `${SAVE_CONFLICT_TEXT}
+［読み込み直す］: ほかのアプリの内容を表示します。この画面の、保存していない変更は消えます。
+［この画面の内容で上書きする］: ほかのアプリで保存した変更が消えます。`);
       const reload = document.createElement('button');
       reload.className = 'btn';
       reload.textContent = '読み込み直す';
-      reload.addEventListener('click', () => location.reload());
+      reload.addEventListener('click', () => { CLMDrafts.forgetSteps(); window.clmReload(); }); // 消える変更を、控えから戻さない
       const over = document.createElement('button');
       over.className = 'btn';
       over.textContent = 'この画面の内容で上書きする';
       over.addEventListener('click', async () => {
         setBusy(over, true);
         reload.disabled = true;
-        const res = await window.storageAPI.save(adapter.latestJson, { force: true }).catch((e) => ({ ok: false, error: e.message || String(e) }));
-        if (res && res.ok) {
-          adapter.conflict = false;
-          adapter.lastError = null;
-          CLMNotice.drop(bar);
-          showToast('この画面の内容で保存しました。');
-        } else {
+        await adapter.flush(true); // 上書きの間に変えた内容も、続けて保存する
+        if (!adapter.conflict) {
+          if (!adapter.lastError) showToast('この画面の内容で保存しました。');
+        } else if (bar.isConnected) {
           setBusy(over, false);
           reload.disabled = false;
-          notifySaveError('データのファイル保存に失敗しました: ' + ((res && res.error) || '不明なエラー'), { force: true });
+          notifySaveError('保存できませんでした。もう一度、［この画面の内容で上書きする］を押してください。\n' + saveFailureHelp({ error: adapter.lastError && adapter.lastError.message }), { force: true });
         }
       });
-      bar.append(msg, reload, over);
-      CLMNotice.show(bar, { urgent: true });
+      const out = document.createElement('button'); // 押しても、通知は残す
+      out.className = 'btn';
+      out.textContent = 'この画面の内容を JSON で出力する';
+      out.addEventListener('click', async () => {
+        setBusy(out, true);
+        await exportAllToJson();
+        setBusy(out, false);
+      });
+      bar.append(msg, reload, over, out);
+      CLMNotice.show(bar, { rank: 'save' });
     }
 
     // 押した処理が終わるまで、そのボタンを押せなくする。使えないボタンと区別し、薄くしない（.btn[aria-busy]）
@@ -2985,6 +3270,41 @@
     // 読み込み中プレースホルダ（薄いグレーの矩形）
     const IMG_PLACEHOLDER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><rect width="100%" height="100%" fill="#e5e7eb"/></svg>');
+    // 保存先にない画像と、読み込めなかった画像の代わりに表示する絵（画面・印刷・Word・Excel・HTML の出力で使う。
+    // docs/spec-file-storage-migration.md「見つからない画像の表示」）。Word と Excel は SVG を扱えないため、PNG で作る
+    const IMG_MISSING_TEXT = '画像が見つかりません';
+    const IMG_UNREAD_TEXT = '画像を読み込めませんでした';
+    const insteadPictures = new Map();
+    function insteadPicture(text) {
+      if (insteadPictures.has(text)) return insteadPictures.get(text);
+      const [w, h] = [640, 360];
+      const c2 = canvas2d(w, h);
+      let url = '';
+      if (c2) {
+        const g = c2.ctx;
+        g.fillStyle = '#f3f4f6';
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#6b7280';
+        g.lineWidth = 6;
+        g.strokeRect(3, 3, w - 6, h - 6);
+        g.fillStyle = '#374151';
+        g.font = '600 44px "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(text, w / 2, h / 2, w - 40);
+        try { url = c2.cv.toDataURL('image/png'); } catch (_) { /* 下の SVG を使う */ }
+      }
+      if (!/^data:image\/png/.test(url || '')) {
+        url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect x="3" y="3" width="${w - 6}" height="${h - 6}" fill="#f3f4f6" stroke="#6b7280" stroke-width="6"/><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" font-size="44" font-family="sans-serif" fill="#374151">${text}</text></svg>`);
+      }
+      insteadPictures.set(text, url);
+      return url;
+    }
+    // HTML の出力では、代わりの絵の後ろに、元の参照を付ける（data: の「#」より後は、表示に使われない）。取り込む時に、元の参照へ戻す。
+    // 付けないと、代わりの絵が、手順書の画像として取り込まれる
+    const markInstead = (url, ref) => `${url}#${ref}`;
+    const refOfInstead = (src) => { const m = typeof src === 'string' && /^data:image\/[^#]*#(img:[0-9a-fA-F-]{36}\.(?:jpg|png))$/.exec(src); return m ? m[1] : null; };
+    const missingImages = new Set(); // 保存先にないと分かった画像の参照
     const imageCache = new Map(); // ref -> dataURL（セッション中キャッシュ）
     const imageFetching = new Set();
     // Claude の下書き（aiBridge.openDraft）で作った画像。'draft:<番号>' → dataURL。保存先には置かず、開いている下書きが使う間だけ持つ
@@ -2996,43 +3316,47 @@
     // 非同期取得を発火する。取得後は再描画せず該当 <img> の src を直接差し替える
     // （全再描画すると編集中のフォーカスが壊れるため）。
     function resolveImageSync(src) {
-      if (isDraftRef(src)) return draftImages.get(src) || IMG_PLACEHOLDER;
+      if (isDraftRef(src)) return draftImages.get(src) || insteadPicture(IMG_MISSING_TEXT);
       if (!isImgRef(src)) return src;
       if (imageCache.has(src)) return imageCache.get(src);
+      if (missingImages.has(src)) return insteadPicture(IMG_MISSING_TEXT);
       fetchImageRef(src);
       return IMG_PLACEHOLDER;
+    }
+    // 保存先から読む。ない時は missingImages に入れる（読み込み直すまで、ない物として扱う）。
+    // 通信などで失敗した時は、少し待って 2 回まで読み直す。それでも読めない時は、次に表示する時に、また読む
+    async function readImageRef(ref) {
+      for (let i = 0; ; i++) {
+        const res = await window.storageAPI.imageGet(ref).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
+        if (res && res.ok && res.dataUrl) { imageCache.set(ref, res.dataUrl); return res.dataUrl; }
+        if ((res && res.missing) || i >= 2) {
+          if (res && res.missing) missingImages.add(ref);
+          console.warn('画像を読み込めませんでした:', ref, res && res.error);
+          return '';
+        }
+        await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+      }
     }
     function fetchImageRef(ref) {
       if (imageFetching.has(ref) || imageCache.has(ref)) return;
       imageFetching.add(ref);
-      window.storageAPI.imageGet(ref)
-        .then((res) => {
-          const url = res && res.ok ? res.dataUrl : '';
-          if (url) {
-            imageCache.set(ref, url);
-            document.querySelectorAll(`img[data-img-ref="${CSS.escape(ref)}"]`)
-              .forEach((el) => { el.src = url; });
-          } else {
-            // 破損参照はプレースホルダのまま固定（無限リトライしない）
-            imageCache.set(ref, IMG_PLACEHOLDER);
-            console.warn('画像を読み込めませんでした:', ref, res && res.error);
-          }
+      readImageRef(ref)
+        .then((url) => {
+          const shown = url || insteadPicture(missingImages.has(ref) ? IMG_MISSING_TEXT : IMG_UNREAD_TEXT);
+          document.querySelectorAll(`img[data-img-ref="${CSS.escape(ref)}"]`)
+            .forEach((el) => { el.src = shown; });
         })
-        .catch((e) => console.warn('画像の取得に失敗しました:', ref, e))
         .finally(() => imageFetching.delete(ref));
     }
+    // 読めない時は '' を返す（ないのか、読めなかったのかは missingImages で分かる）
     async function resolveImageAsync(src) {
-      if (isDraftRef(src)) return draftImages.get(src) || ''; // 捨てた下書きの画像は、破損した参照と同じ扱い
+      if (isDraftRef(src)) return draftImages.get(src) || ''; // 捨てた下書きの画像は、ない物と同じ扱い
       if (!isImgRef(src)) return src;
       if (imageCache.has(src)) return imageCache.get(src);
-      const res = await window.storageAPI.imageGet(src);
-      if (res && res.ok && res.dataUrl) {
-        imageCache.set(src, res.dataUrl);
-        return res.dataUrl;
-      }
-      console.warn('画像を読み込めませんでした:', src, res && res.error);
-      return ''; // 破損参照は空（<img src=""> は表示されないだけ）
+      return missingImages.has(src) ? '' : readImageRef(src);
     }
+    // 出力に入れる画像。読めない時は、代わりの絵にする
+    const resolveForOutput = async (src) => (await resolveImageAsync(src)) || (isImgRef(src) ? insteadPicture(missingImages.has(src) ? IMG_MISSING_TEXT : IMG_UNREAD_TEXT) : '');
     // dataURL を個別ファイルへ保存して参照を返す（ブラウザモードは素通し）
     async function storeImage(dataUrl) {
       if (!fileImages() || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
@@ -3044,6 +3368,19 @@
         return res.ref;
       }
       throw new Error((res && res.error) || '画像の保存に失敗しました');
+    }
+
+    // 保存したが、手順書で使わなかった画像を消す（取り込みのキャンセル・反映しなかった下書き）。refs は、この画面が新しく保存した物だけを渡す。
+    // 手順書と、元に戻す・やり直すで戻る内容が使っている画像は消さない。消せなかった物は、後の掃除（data-files.js の sweepImages）が消す
+    async function dropImageRefs(refs) {
+      const list = refs.filter(isImgRef);
+      if (!list.length) return;
+      const live = JSON.stringify([store.state, store.undoStack, store.redoStack]);
+      for (const ref of list) {
+        if (live.includes(`"${ref}"`)) continue;
+        imageCache.delete(ref);
+        try { await window.storageAPI.imageDelete(ref); } catch (e) { console.warn('使わなかった画像を削除できませんでした:', ref, e); }
+      }
     }
 
     // checklist 内の全画像（images[] / imagesFull[] / imageEdits[].base / .strokes）へ
@@ -3087,21 +3424,32 @@
     }
     // 参照 → dataURL（視覚出力用の deep clone。印刷/PDF/Word/Excel/単体HTMLの前段）。
     // 原寸(imagesFull)があればそれを使い、無ければサムネ(images)にフォールバックする。
-    async function materializeChecklist(checklist) {
-      const copy = swapToFullRes(clone(checklist));
-      if (!HAS_FILE_IMAGES) return copy;
-      return mapChecklistImages(copy, resolveImageAsync);
+    // 読めない画像は、代わりの絵にする。原寸だけがない時は、サムネを使う。forHtml は、HTML の出力の時（代わりの絵に、元の参照を付ける）
+    async function materializeChecklist(checklist, { forHtml = false } = {}) {
+      const copy = clone(checklist);
+      if (!HAS_FILE_IMAGES) return swapToFullRes(copy);
+      for (const it of (copy.sections || []).flatMap((s) => s.items || [])) {
+        for (let i = 0; Array.isArray(it.imagesFull) && i < it.imagesFull.length; i++) {
+          if (it.imagesFull[i] && !(await resolveImageAsync(it.imagesFull[i])) && await resolveImageAsync((it.images || [])[i])) it.imagesFull[i] = null;
+        }
+        for (const ed of Array.isArray(it.imageEdits) ? it.imageEdits : []) {
+          for (const k of ['base', 'strokes']) if (ed && typeof ed === 'object' && ed[k]) ed[k] = await resolveImageAsync(ed[k]);
+        }
+      }
+      return mapChecklistImages(swapToFullRes(copy), !forHtml ? resolveForOutput : async (src) => (await resolveImageAsync(src)) || (isImgRef(src) ? markInstead(await resolveForOutput(src), src) : ''));
     }
+    // JSON の出力用。読めない画像は、参照のまま残す（代わりの絵を、手順書の画像として取り込まないように）
+    const resolveForJson = async (src) => (await resolveImageAsync(src)) || src;
     async function materializeState(state) {
       const copy = clone(state);
       if (!HAS_FILE_IMAGES) return copy;
-      for (const c of copy.checklists || []) await mapChecklistImages(c, resolveImageAsync);
+      for (const c of copy.checklists || []) await mapChecklistImages(c, resolveForJson);
       return copy;
     }
     // dataURL → 参照（インポート/マイグレーション時。渡されたオブジェクトを直接書き換える）
-    async function absorbChecklistImages(checklist) {
+    async function absorbChecklistImages(checklist, save = storeImage) {
       if (!HAS_FILE_IMAGES) return checklist;
-      return mapChecklistImages(checklist, storeImage);
+      return mapChecklistImages(checklist, (src) => refOfInstead(src) || save(src));
     }
 
     // 折りたたんだフェーズの id（settings.foldedSections。v1.3.0）から、なくなったフェーズの id を除く。
@@ -3132,7 +3480,6 @@
         this.redoStack = [];
         this.listeners = new Set();
         this.version = 0; // 内容が変わるたびに増える（通知の［元に戻す］が、後の変更を戻さないための印。v1.2.0）
-        this.onSaved = null; // 保存に成功した時に呼ぶ（保存時刻の表示。v1.2.0）
       }
       subscribe(fn) {
         this.listeners.add(fn);
@@ -3192,36 +3539,75 @@
         this.lastSaveOk = this.adapter.save(this.state);
         if (this.lastSaveOk === false) {
           notifySaveError('データの保存に失敗しました（容量上限の可能性）。\nJSON エクスポートでの退避を推奨します。');
-        } else if (this.onSaved) {
-          // FileAdapter の書き込みは非同期なので、この保存が終わってから成否を見る
-          this.flushPending().then(() => { if (this.onSaved && !this.adapter.lastError) this.onSaved(); });
         }
+        if (this.adapter.onChange) this.adapter.onChange();
         return this.lastSaveOk;
       }
-      // 書き込みの途中の保存（FileAdapter の非同期の保存）が終わるのを待つ。同期で保存する adapter はすぐ終わる。
+      // 書き込みの途中の保存（FileAdapter の非同期の保存）が終わるのを待つ。失敗して保存し直すのを待っている時は、すぐに保存し直す。同期で保存する adapter はすぐ終わる。
       //（窓を閉じる前・再読み込みの前の確定で使う。v1.0.14・計画外）
       flushPending() {
-        return (this.adapter && this.adapter.queue) || Promise.resolve();
+        return this.adapter && this.adapter.flush ? this.adapter.flush() : Promise.resolve();
       }
     }
 
     // =========================================================================
     // io — JSON のエクスポート/インポートと、URLリンク共有のエンコード/デコード
     // =========================================================================
-    function exportStateToFile(state) {
-      const stamp0 = new Date().toISOString().slice(0, 10);
+    // ファイルの出力の流れ（v1.3.0。docs/spec-v1.3.0.md の「時間がたってから動く処理」）。
+    //   デスクトップ版: 押したらすぐに保存先を選んでもらい（saveAPI.choose）、その後で make が中身を作って書く。終わりは通知だけにする。
+    //     中身を作れなかった時は、選んだファイルに触れない
+    //   Claude 版・素のブラウザ: 保存の確認は、中身を作った後にしか出せない。作っている間に利用者が打ち始めた時は、通知の［保存する］を押した時に出す
+    // make(ticket) は { saved, name, ticket } か { canceled } か { error } を返す
+    async function exportFile(kind, label, title, make) {
+      saveActiveField();
+      let ticket = null;
+      let note = null;
+      try {
+        if (window.saveAPI) {
+          const t = await window.saveAPI.choose({ kind, title });
+          if (t && t.error) throw new Error(t.error);
+          if (!t || !t.ticket) return { canceled: true };
+          ticket = t.ticket;
+        }
+        note = showToast(`${label} を作成しています…`, { duration: 600000 });
+        const res = await make(ticket);
+        note.remove();
+        if (res && res.error) throw new Error(res.error);
+        if (res && res.saved && res.ticket) {
+          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', run: async () => {
+            const r = await window.saveAPI.open(res.ticket);
+            if (r && r.error) showToast(`ファイルを開けませんでした: ${r.error}`, { type: 'error' });
+          } } });
+        }
+        return res;
+      } catch (e) {
+        if (note) note.remove();
+        if (ticket) window.saveAPI.drop(ticket).catch(() => {});
+        showToast(`${label} の出力に失敗しました: ${e.message}`, { type: 'error', duration: 60000 });
+        return { error: e.message };
+      }
+    }
+    // 素のブラウザで、ダウンロードする。ブラウザの設定で保存の窓が開くことがあるため、打っている間は始めない
+    async function downloadText(filename, text, type, label) {
       // Artifact 版は <a download> が動かないため、downloads で保存する（v1.1.0。仕様 7 章）
-      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(`checklists-${stamp0}.json`, JSON.stringify(state, null, 2));
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
+      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(filename, text);
+      if (!(await whenAsked(`${label} のファイルができました。`, '保存する'))) return { canceled: true };
+      const url = URL.createObjectURL(new Blob([text], { type }));
       const a = document.createElement('a');
-      const stamp = new Date().toISOString().slice(0, 10);
       a.href = url;
-      a.download = `checklists-${stamp}.json`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      return { saved: true };
+    }
+    function exportAllToJson() {
+      const name = `checklists-${new Date().toISOString().slice(0, 10)}`;
+      return exportFile('json', 'JSON', name, async (ticket) => {
+        const text = JSON.stringify(await materializeState(store.state), null, 2);
+        return ticket ? window.saveAPI.text({ ticket, text }) : downloadText(`${name}.json`, text, 'application/json', 'JSON');
+      });
     }
 
     // ---- HTML 出力（自己完結・フル編集可能）／HTML 取り込み ----
@@ -3276,37 +3662,20 @@
         .replace(/[\\/:*?"<>|]/g, '_')
         .slice(0, 120);
     }
-    function downloadHtml(filename, html) {
-      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(/\.html?$/i.test(filename) ? filename : filename + '.html', html);
-      const blob = new Blob([html], { type: 'text/html' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = /\.html?$/i.test(filename) ? filename : filename + '.html';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    }
     async function saveAsHtml(checklist) {
-      const def = sanitizeFilename(checklist.title || 'checklist');
-      // 画像参照を dataURL に戻してから埋め込む（単体HTMLは自己完結が仕様）
-      const html = buildStandaloneHtml(await materializeChecklist(checklist));
-      // Electron 版: window.prompt() が使えない（例外になる）ため、
-      // ファイル名の入力ごとネイティブの保存ダイアログに任せる。
-      if (window.fileAPI && window.fileAPI.saveHtml) {
-        try {
-          const res = await window.fileAPI.saveHtml({ title: def, html });
-          if (res && res.error) appAlert('HTML の保存に失敗しました: ' + res.error);
-        } catch (e) {
-          appAlert('HTML の保存に失敗しました: ' + e.message);
-        }
-        return;
+      let name = sanitizeFilename(checklist.title || 'checklist');
+      const own = window.fileAPI && window.fileAPI.saveHtml;
+      if (!own) { // 素のブラウザ: 先にファイル名を入力してもらう
+        name = await appPrompt('ファイル名（.html）', name);
+        if (name == null) return; // キャンセル
+        name = sanitizeFilename(name);
       }
-      // 素のブラウザ: prompt でファイル名を確認してダウンロード。
-      const input = await appPrompt('ファイル名（.html）', def);
-      if (input == null) return; // キャンセル
-      downloadHtml(sanitizeFilename(input), html);
+      return exportFile('html', 'HTML', name, async (ticket) => {
+        // 画像参照を dataURL に戻してから埋め込む（単体HTMLは自己完結が仕様）
+        const html = buildStandaloneHtml(await materializeChecklist(checklist, { forHtml: true }));
+        return own ? window.fileAPI.saveHtml({ ticket, title: name, html })
+          : downloadText(/\.html?$/i.test(name) ? name : `${name}.html`, html, 'text/html', 'HTML');
+      });
     }
     // 本アプリが出力した HTML から、埋め込みチェックリストを取り出す。
     function parseChecklistFromHtml(text) {
@@ -3447,7 +3816,8 @@
         appAlert('.docx 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      return exportFile('docx', 'Word', title, async (ticket) => {
         // 画像参照を dataURL に戻す（html-to-docx は実データが必要）
         checklist = await materializeChecklist(checklist);
         // 表紙有効なテンプレートは、アプリの表紙を画像化して 1 ページ目に埋め込む。
@@ -3458,15 +3828,8 @@
           opts.coverImage = await rasterizeCoverToPng(cover, checklist.title);
         }
         const { html, meta } = buildStaticHtmlForDocx(checklist, opts);
-        const res = await window.docxAPI.save({
-          title: sanitizeFilename(checklist.title || 'checklist'),
-          html,
-          meta,
-        });
-        if (res && res.error) appAlert('.docx の出力に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('.docx の出力に失敗しました: ' + e.message);
-      }
+        return window.docxAPI.save({ ticket, title, html, meta });
+      });
     }
 
     // ---- Excel(.xlsx) / CSV 出力（Electron 版のみ）----
@@ -3688,34 +4051,21 @@
         appAlert('Excel 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      return exportFile('xlsx', 'Excel', title, async (ticket) => {
         // 画像参照を dataURL に戻してから出力仕様を組む
-        const c = await materializeChecklist(checklist);
-        const data = buildXlsxSheetData(c);
+        const data = buildXlsxSheetData(await materializeChecklist(checklist));
         await measureXlsxImages(data.rows);
-        const res = await window.xlsxAPI.save({
-          title: sanitizeFilename(c.title || 'checklist'),
-          data,
-        });
-        if (res && res.error) appAlert('Excel の出力に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('Excel の出力に失敗しました: ' + e.message);
-      }
+        return window.xlsxAPI.save({ ticket, title, data });
+      });
     }
     async function saveCsvViaElectron(checklist) {
       if (!window.csvAPI || !window.csvAPI.save) {
         appAlert('CSV 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
-        const res = await window.csvAPI.save({
-          title: sanitizeFilename(checklist.title || 'checklist'),
-          text: buildCsvText(checklist),
-        });
-        if (res && res.error) appAlert('CSV の出力に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('CSV の出力に失敗しました: ' + e.message);
-      }
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      return exportFile('csv', 'CSV', title, async (ticket) => window.csvAPI.save({ ticket, title, text: buildCsvText(checklist) }));
     }
 
     function utf8ToBase64(str) {
@@ -5021,12 +5371,12 @@
       return checklist;
     }
     function openReplaceDialog() {
-      blurActiveField(); // 入力中の欄を確定してから、対象の文字を集める
+      if (CLMInput.inField()) blurActiveField(); // 入力中の欄を確定してから、対象の文字を集める
       const c0 = currentChecklist();
       if (!c0) return;
       const ask = searchQuery.trim(); // 検索欄に入力した文字列を引き継ぐ
       closeSearch();
-      document.getElementById('toast-host')?.replaceChildren(); // 右下の通知が、窓の［置換］に重ならないようにする
+      asideToasts(); // 右下の通知が、窓の［置換］に重ならないようにする
       const word = stepWordOf(c0);
       const overlay = buildModal(`
         <h3>置換</h3>
@@ -5505,6 +5855,7 @@
     function setDetail(want) {
       const c = currentChecklist();
       if (!c) return;
+      leaveView();
       const before = detailTarget(c);
       if (want && want.item) revealStep(want.item);
       detailTargets.set(c.id, want);
@@ -7159,9 +7510,7 @@
         window.removeEventListener('keydown', onKey, true);
         window.removeEventListener('keyup', stopKey, true);
         ocdActive = null;
-        if (prevFocus && prevFocus !== document.body && prevFocus.isConnected) {
-          try { prevFocus.focus({ preventScroll: true }); } catch (_) { /* noop */ }
-        }
+        CLMInput.backTo(prevFocus);
       };
       // ［OK］（Enter・六角形のダブルクリックも同じ）で決めた色は、「最近使用した色」に記録する
       ctx.ok = () => { const c = ocdHexOf(st); dispose(); opPushRecentColor(c); if (o.onOK) o.onOK(c); };
@@ -7456,7 +7805,7 @@
       if (!editor) return;
       // 表紙のテキスト欄はチェックリスト項目ではないので専用の保存経路へ。
       if (editor.dataset.rbCover) { if (coverRichCommit) coverRichCommit(editor); return; }
-      const c = currentChecklist();
+      const c = drawnChecklist();
       if (!c) return;
       const sectionId = editor.dataset.section, itemId = editor.dataset.item;
       const clean = sanitizeBodyHtml(editor.innerHTML);
@@ -8412,10 +8761,14 @@
       if (m) return { name: 'editor', id: m[1] };
       return { name: 'home' };
     }
-    function goHome() { location.hash = '#/'; }
-    function goEditor(id) { location.hash = '#/c/' + id; }
+    // 画面を移すのは、この 2 つと、ブラウザーの［戻る］［進む］・アドレスの変更（startRouter が受ける）だけ。どれも、移る前に、
+    // 入力中の欄を保存する（v1.3.0。docs/spec-v1.3.0.md の「時間がたってから動く処理」）。欄を離れずに画面が移ると、change が届かないため
+    function goHome() { leaveView(); location.hash = '#/'; }
+    function goEditor(id) { leaveView(); location.hash = '#/c/' + id; }
+    // 入力中の欄を、その欄を描いた手順書へ保存する。画面・手順の表示が替わる時は、必ずここを通す
+    function leaveView() { saveActiveField(); }
     function startRouter(onChange) {
-      const handler = () => onChange(parseHash());
+      const handler = () => { leaveView(); onChange(parseHash()); };
       window.addEventListener('hashchange', handler);
       handler();
       return () => window.removeEventListener('hashchange', handler);
@@ -8449,6 +8802,11 @@
       try {
         const res = await window.storageAPI.load();
         if (!res || !res.ok) throw new Error((res && res.error) || 'storage:load に失敗しました');
+        if (res.broken) {
+          const { count, kept } = res.broken;
+          dataNotices.push(`手順書のデータのファイルが壊れていたため、${count ? `読めた手順書 ${count} 件を戻しました。最後に保存した変更が、戻っていないことがあります。` : '1 つ前に保存した内容を開いたか、新しいデータで始めました。'}` +
+            `\n${BROKEN_KEPT_TEXT}${kept.join('、')}`);
+        }
         if (res.json != null) return new Store(new FileAdapter(JSON.parse(res.json)));
         // ファイル未作成（初回）。localStorage に旧データがあれば一括移行する。
         let legacy = null;
@@ -8460,8 +8818,8 @@
           for (const c of state.checklists || []) await absorbChecklistImages(c);
           const adapter = new FileAdapter(state);
           adapter.save(state);
-          await adapter.queue; // 書き込み完了を待って成否を確認
-          if (adapter.lastError) throw adapter.lastError;
+          await adapter.flush(); // 書き込み完了を待って成否を確認
+          if (adapter.lastError) { const e = adapter.lastError; adapter.stop(); throw e; }
           // 完了マーカーを書く。元の localStorage データは切り戻し用に消さない。
           try { localStorage.setItem(MIGRATED_KEY, new Date().toISOString()); } catch (_) { /* noop */ }
           return new Store(adapter);
@@ -8472,8 +8830,27 @@
         //（移行マーカーは書いていないので、次回起動時に再試行される）。
         console.error('ファイル保存を初期化できないため localStorage で続行します:', e);
         storageFallback = true;
+        // Claude 版は artifact-boot.js が知らせる
+        if (!window.__CLM_ARTIFACT__) dataNotices.push(`手順書のデータを読み込めませんでした（${(e && e.message) || e}）。いつものデータは、消さずに残しています。\nこの画面で編集した内容は、いつものデータには入りません。アプリを閉じて、もう一度開いてください。`);
         return new Store(new LocalStorageAdapter());
       }
+    }
+    // 保存先のデータの知らせ（壊れていた・読めなかった）。画面ができてから、上に表示する
+    const dataNotices = [];
+    function showDataNotices() { dataNotices.splice(0).forEach(showDataNotice); }
+    function showDataNotice(text) {
+      const bar = document.createElement('div');
+      bar.className = 'app-notice-bar warn data-notice-bar';
+      bar.setAttribute('role', 'alert');
+      const msg = document.createElement('span');
+      msg.className = 'app-notice-text';
+      CLMNotice.text(msg, text);
+      const x = document.createElement('button');
+      x.className = 'btn';
+      x.textContent = '閉じる';
+      x.addEventListener('click', () => CLMNotice.drop(bar));
+      bar.append(msg, x);
+      CLMNotice.show(bar, { rank: 'urgent' }); // 開いた直後に欄を押していても、欄を動かさない
     }
     const store = await createAppStore();
     store.onPush = rememberView;
@@ -8486,11 +8863,42 @@
     }
     window.clmFlushBeforeUnload = async () => {
       blurActiveField();
+      const { adapter } = store;
+      const left = () => !!(adapter.unsaved && adapter.unsaved());
       await store.flushPending();
-      return true;
+      if (left() && !adapter.conflict) await store.flushPending(); // 待っていた保存が失敗した時は、もう一度書く
+      return !left();
     };
+    // 保存できていない時に、その理由 { conflict, why } を返す。保存できている時は null（save-before-close.js が、閉じる前の確認の窓に書く）
+    window.clmUnsaved = () => {
+      const { adapter } = store;
+      if (!adapter.unsaved || !adapter.unsaved()) return null;
+      const e = adapter.lastError;
+      return { conflict: !!adapter.conflict, why: e && !adapter.conflict ? saveFailureHelp({ code: e.code, error: e.message }) : '' };
+    };
+    // 閉じる前の確認の窓の［JSON で出力する］。戻り値は、出力できた時に true
+    window.clmExportAll = async () => { const r = await exportAllToJson(); return !!(r && r.saved); };
+    // 保存の途中か、保存し直している時に true（save-before-close.js が、閉じるのを待つ長さを決める）
+    window.clmSaving = () => !!(store.adapter.unsaved && store.adapter.unsaved() && !store.adapter.conflict);
     // ブラウザ版・単体 HTML は localStorage へ同期で保存するので、閉じる直前にフォーカスを外すだけで保存できる
-    window.addEventListener('beforeunload', blurActiveField);
+    // ブラウザで開いた Claude 版では、保存できていない変更がある時だけ、ブラウザの標準の確認を出す（v1.3.0。文は選べない）。
+    // デスクトップ版は、save-before-close.js が確かめる。アプリが自分で読み込み直す時（clmReload）は、選んだ後か保存した後なので、出さない
+    let reloading = false;
+    let recordsSaving = () => false; // 登録（名寄せ辞書など）の保存の途中か
+    window.clmReload = () => { reloading = true; location.reload(); };
+    window.addEventListener('beforeunload', (e) => {
+      const kept = CLMDrafts.waiting(); // 欄を離れる前に調べる
+      CLMDrafts.hurry();
+      blurActiveField();
+      const api = window.storageAPI;
+      if (reloading || !api || !api.confirmClose || !api.confirmClose()) return;
+      if (!window.clmUnsaved() && !store.adapter.lastError && !recordsSaving() && !kept) return;
+      e.preventDefault();
+      e.returnValue = true; // 古いブラウザのため
+    });
+    // 枠（iframe）ごと閉じられた時は beforeunload が届かない。ほかのタブに移った時にも保存し、非同期で保存する版（Claude 版）が、閉じる前に書き終えられるようにする
+    window.addEventListener('pagehide', () => { CLMDrafts.hurry(); blurActiveField(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveActiveField(); });
     const app = document.getElementById('app');
     const fileInput = document.getElementById('file-input');
 
@@ -8693,7 +9101,7 @@
               `<span>${fmtSessionDate(data.info.startedAt)}</span>${badges}`,
           };
         },
-        loadErrorMessage: '録画セッションを読み込めませんでした。',
+        loadErrorMessage: '録画を読み込めませんでした。',
         read: (file) => window.recorderAPI.readImage(dir, file),
         canOpenDir: true,
         openDir: () => window.recorderAPI.openShotsDir(dir),
@@ -8743,18 +9151,22 @@
       if (files) openImportWizard(makeFilesSource(files));
     }
 
-    // 📥「画像インポート」の入口。「フォルダから選択」と「キャプチャを取込む
-    // （録画セッション一覧）」の2択（仕様は docs/spec-image-batch-import.md 1章）。
+    // 📥「画像インポート」の入口。「フォルダから選択」と「録画から画像を取り込む
+    // （録画の一覧）」の2択（仕様は docs/spec-image-batch-import.md 1章）。
     async function openImportPicker() {
       const canPickFiles = canPickImages();
       const canSessions = canRecord();
       if (!canPickFiles && !canSessions) return;
       let sessions = [];
       if (canSessions) {
-        try { sessions = (await window.recorderAPI.listSessions()) || []; } catch (_) { /* 0件扱い */ }
+        const got = await whileLoading('録画の一覧を読み込んでいます…', async () => {
+          try { return (await window.recorderAPI.listSessions()) || []; } catch (_) { return []; /* 0件扱い */ }
+        });
+        if (!got) return;
+        sessions = got.value;
       }
       if (!canPickFiles && !sessions.length) {
-        showToast('取り込める録画セッションがありません。まず録画してください。');
+        showToast('取り込める録画がありません。まず録画してください。');
         return;
       }
       const rows = sessions
@@ -8776,14 +9188,14 @@
            </button>`
         : '';
       const sessionsBlock = canSessions
-        ? `<div class="iw-divider">キャプチャを取込む（録画セッション・新しい順）</div>` +
+        ? `<div class="iw-divider">録画から画像を取り込む（新しい順）</div>` +
           (sessions.length
             ? `<div class="iw-sessions">${rows}</div>`
-            : `<p class="iw-empty">取り込める録画セッションがありません。まず録画してください。</p>`)
+            : `<p class="iw-empty">取り込める録画がありません。まず録画してください。</p>`)
         : '';
       const overlay = buildModal(`
         <h3>画像を取り込む</h3>
-        <p>${canPickFiles ? '取り込み方法を選んでください。' : '取り込むセッションを選んでください（新しい順）。'}</p>
+        <p>${canPickFiles ? '取り込み方法を選んでください。' : '取り込む録画を選んでください（新しい順）。'}</p>
         ${pickCard}
         ${sessionsBlock}
         <div class="modal-actions"><button class="btn" data-close>閉じる</button></div>
@@ -8810,7 +9222,9 @@
     // 入力ソース（画像の読み方だけが異なり、編集・取込パイプラインは共通）。
     async function openImportWizard(source) {
       if (!source) return;
-      const loaded = await source.load();
+      const got = await whileLoading('画像の一覧を読み込んでいます…', () => source.load());
+      if (!got) return;
+      const loaded = got.value;
       if (!loaded) {
         showToast(source.loadErrorMessage, { type: 'error' });
         return;
@@ -8827,8 +9241,9 @@
         store.state.checklists
           .map((c) => `<option value="${escapeHtml(c.id)}"${c.id === destDefault ? ' selected' : ''}>${escapeHtml(c.title)}</option>`)
           .join('') +
-        `<option value="__new__"${destDefault === '__new__' ? ' selected' : ''}>（新しいリストを作成）</option>`;
+        `<option value="__new__"${destDefault === '__new__' ? ' selected' : ''}>（新しい手順書を作成）</option>`;
 
+      asideToasts(':not(.error)'); // 前の取り込みの通知などが、窓の［取り込む］に重ならないようにする
       const overlay = buildModal(`
         <h3>${source.kind === 'files' ? '画像の取り込み' : '録画の取り込み'}</h3>
         <p class="iw-meta">
@@ -8867,6 +9282,7 @@
             <div class="ip-strip"></div>
           </div>
         </div>
+        <p class="iw-ready" role="status" hidden></p>
         <div class="modal-actions">
           <button class="btn" data-close type="button">キャンセル</button>
           <button class="btn primary" data-iw-import type="button">取り込む</button>
@@ -8900,7 +9316,7 @@
           el.textContent = el.dataset.iwWord.replace('{step}', iwStep()).replace('{phase}', iwPhase());
         });
       }
-      // 「（新しいリストを作成）」や、フェーズが1つも無いリストには挿入できない
+      // 「（新しい手順書を作成）」や、フェーズが1つも無い手順書には挿入できない
       const canInsert = () => {
         const c = destChecklist();
         return !!(c && c.sections.length);
@@ -9096,29 +9512,57 @@
         if (n) renderList();
       });
 
+      // 取り込みの途中で閉じた時（［キャンセル］・背景）は、処理を止め、手順書に何も加えず、途中まで保存した画像も消す（v1.3.0）。
+      // 画像は、先にすべて保存してから、手順書へ 1 回で加える
       const importBtn = overlay.querySelector('[data-iw-import]');
+      const readyEl = overlay.querySelector('.iw-ready');
+      const pairs = new Map(); // 画像のファイル → 保存した画像 { thumb, full }（読めなかった時は null）
+      const made = new Set(); // 保存した画像の参照
+      let importing = false;
+      const say = (text) => { readyEl.textContent = text; readyEl.hidden = !text; };
+      const keep = async (dataUrl) => { const ref = await storeImage(dataUrl); made.add(ref); return ref; };
+      const dropUnused = (used = new Set()) => { const list = [...made].filter((ref) => !used.has(ref)); made.clear(); return dropImageRefs(list); };
+      const gone = new MutationObserver(() => {
+        if (overlay.isConnected) return;
+        gone.disconnect();
+        if (!importing) dropUnused(); // 取り込みの途中の時は、今の 1 枚を保存し終えてから消す
+      });
+      gone.observe(document.body, { childList: true });
+      const filesOf = (st) => st.shots.flatMap(wizardShotFiles);
       importBtn.addEventListener('click', async () => {
         if (!steps.length) { showToast(`取り込む${iwStep()}がありません。`, { type: 'error' }); return; }
         setBusy(importBtn, true);
+        importing = true;
+        say('');
+        const progress = () => { importBtn.textContent = `取り込み中… ${steps.filter((st) => filesOf(st).every((f) => pairs.has(f))).length}/${steps.length}`; };
+        progress(); // 1 枚目を用意する間も、進み具合を表示する
         try {
           // 画像を原寸で読み直し → 既存パイプラインで圧縮 → （Electronでは）参照化。
           // 1枚の失敗はそのステップの画像だけ諦めて続行する（文は取り込む）。
-          const imagesByStep = [];
-          for (const st of steps) {
-            const imgs = [];
-            for (const shot of st.shots) {
-              for (const f of wizardShotFiles(shot)) {
-                try {
-                  const raw = await source.read(f);
-                  if (raw) imgs.push(await storeImagePair(raw)); // 原寸＋サムネの2段構成
-                } catch (err) {
-                  console.error('画像の取り込みに失敗しました（文のみ取り込みます）:', f, err);
-                }
-              }
+          // 待つ間も一覧は直せるため、毎回、今の一覧にある、まだ用意していない画像を探す
+          for (let file; (file = steps.flatMap(filesOf).find((f) => !pairs.has(f))) !== undefined;) {
+            let pair = null;
+            try {
+              const raw = await source.read(file);
+              if (raw && overlay.isConnected) pair = await storeImagePair(raw, keep); // 原寸＋サムネの2段構成
+            } catch (err) {
+              console.error('画像の取り込みに失敗しました（文のみ取り込みます）:', file, err);
             }
-            imagesByStep.push(imgs);
-            importBtn.textContent = `取り込み中… ${imagesByStep.length}/${steps.length}`;
+            if (!overlay.isConnected) {
+              await dropUnused();
+              showToast('取り込みを中止しました。手順書は変更していません。');
+              return;
+            }
+            pairs.set(file, pair);
+            progress();
           }
+          // この画面の欄で打っている時は、窓を閉じない。打ち終えて［取り込む］を押した時に、入力した内容で取り込む
+          if (CLMInput.owned() && overlay.contains(document.activeElement)) {
+            say('画像の用意ができました。［取り込む］を押すと、入力した内容で取り込みます。');
+            return;
+          }
+          if (!steps.length) { showToast(`取り込む${iwStep()}がありません。`, { type: 'error' }); return; }
+          const imagesByStep = steps.map((st) => filesOf(st).map((f) => pairs.get(f)).filter(Boolean));
           const title = overlay.querySelector('.iw-title').value.trim() || defaultTitle;
           const destSel = destSelect.value;
           const insertMode = destMode === 'insert' && canInsert();
@@ -9159,17 +9603,24 @@
           }
           // 取り込み済みマークは結果に影響させない（session ソースのみ・files は no-op）
           source.markImported();
+          dropUnused(new Set(imagesByStep.flat().flatMap((x) => [x.thumb, x.full])));
           closeModal(overlay);
-          if (firstNew) detailTargets.set(destId, { item: firstNew });
-          goEditor(destId);
-          const shown = currentChecklist();
-          if (firstNew && shown && shown.id === destId) setDetail({ item: firstNew }); // すでに開いている手順書は描き直さないため
-          showToast(
-            fellBack
-              ? `挿入先の${phaseWord}が見つからなかったため、末尾に新しい${phaseWord}として${steps.length}件を取り込みました（Ctrl+Z で取り消せます）。`
-              : `${steps.length}件の${stepWord}を取り込みました（Ctrl+Z で取り消せます）。`
-          );
+          const show = () => {
+            if (firstNew) detailTargets.set(destId, { item: firstNew });
+            goEditor(destId);
+            const shown = currentChecklist();
+            if (firstNew && shown && shown.id === destId) setDetail({ item: firstNew }); // すでに開いている手順書は描き直さないため
+          };
+          const fell = fellBack ? `挿入先の${phaseWord}が見つからなかったため、末尾に新しい${phaseWord}として` : '';
+          // 利用者がほかの欄で打っている時は、画面を移さない
+          if (CLMInput.left()) {
+            showToast(`${fell}${imagesByStep.flat().length} 枚を取り込みました。`, { keep: true, action: { label: '開く', run: show } });
+            return;
+          }
+          show();
+          showToast(`${fell}${steps.length}件${fell ? '' : `の${stepWord}`}を取り込みました（Ctrl+Z で取り消せます）。`);
         } finally {
+          importing = false;
           setBusy(importBtn, false);
           importBtn.textContent = importLabel();
         }
@@ -9542,7 +9993,7 @@
         const imgs = stepImages();
         seen = imgs.slice();
         if (p && imgs.length) {
-          try { p.image = await resolveImageAsync(imgs[imgIndex]); } catch (_) { /* 画像なしで続行 */ }
+          try { p.image = await resolveForOutput(imgs[imgIndex]); } catch (_) { /* 画像なしで続行 */ }
         }
         return p;
       }
@@ -9566,8 +10017,11 @@
           listAt = -1; // 隠している間に、一覧のスクロールの位置が失われるため、表示中の手順まで送り直す
           renderPlayer();
         });
-        const p = await guidePayloadWithImage();
-        if (guideOn) await window.guideAPI.open(p);
+        // 小窓は、押した時にすぐ開く。画像は、読み込んだ後に加える（後から開くと、ほかの窓で打っている字を受け取るため。v1.3.0）
+        const seq = ++guideSeq;
+        const opened = window.guideAPI.open(guideStepPayload(checklist, steps, idx, results, imgIndex));
+        const [p] = await Promise.all([guidePayloadWithImage(), opened]);
+        if (guideOn && p && p.image && seq === guideSeq) window.guideAPI.update(p);
       }
       function exitGuide({ focusMain = false } = {}) {
         if (!guideOn) return Promise.resolve();
@@ -9677,7 +10131,7 @@
         if (e.key === 'Escape') {
           e.preventDefault();
           close();
-          if (opener) opener.focus({ preventScroll: true });
+          CLMInput.backTo(opener);
           return;
         }
         const at = tabFocus && el && el.closest('.pl-steps, .pl-table'); // Tab で手順一覧か結果の表へ移った時は、↑・↓ などでその中を移る
@@ -9973,6 +10427,7 @@
       if (route.name === 'editor') {
         const checklist = M.findChecklist(store.state, route.id);
         if (!checklist) { goHome(); return; }
+        drawnId = checklist.id;
         // 描き直しの間は表示する 1 件がなくなり、ページが先頭へ戻る。同じ物を表示し続ける時は、元の位置に戻す
         const y = window.scrollY;
         const listTop = thumbsTop();
@@ -9985,6 +10440,7 @@
         reopenTools();
         if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
       } else {
+        drawnId = null;
         const list = app.querySelector('.home-filter-list'); // 分類の欄の中のスクロールの位置を保つ
         const top = list ? list.scrollTop : 0;
         app.innerHTML = renderHome(store.state);
@@ -10021,7 +10477,11 @@
         const parts = c ? renderTopbarEditor(c) : { main: '', add: '', title: '' };
         main.innerHTML = parts.main;
         add.innerHTML = parts.add;
-        if (title) swapHtml(title, parts.title);
+        if (title) {
+          // 別の手順書へ移る時は、打っている［タイトル］の欄を残さない（続けて打った文字が、移った先のタイトルに入るため）
+          if (title.contains(document.activeElement)) document.activeElement.blur();
+          swapHtml(title, parts.title);
+        }
       }
       const swap = document.querySelector('#topbar .tb-replace');
       if (swap) swap.hidden = !c;
@@ -10041,6 +10501,9 @@
       const route = parseHash();
       return route.name === 'editor' ? M.findChecklist(store.state, route.id) : null;
     }
+    // 画面に描いてある手順書。［戻る］などでは、アドレスが先に替わり、描き直すまでは前の手順書の欄が残っているため、欄の保存にはこれを使う
+    let drawnId = null;
+    const drawnChecklist = () => (drawnId && M.findChecklist(store.state, drawnId)) || null;
 
     // 手順を動かす。toIndex は動かす前の並びでの挿入位置（M.moveItems の約束）。
     // 並びが変わらない時はコミットせず（元に戻す履歴を汚さない）、false を返す。
@@ -10145,13 +10608,13 @@
           <button type="button" class="btn primary" data-ok>変更</button>
         </div>`);
       const input = bindCategoryField(overlay);
-      // 変更した行の［分類］へフォーカスを戻す。絞り込みで行が消えた時は次の行、なければ前の行、それもなければ一覧の先頭の操作できる物
+      // 変更した行の［分類］の位置へ戻す（続けて押した Enter で、もう一度開かない）。絞り込みで行が消えた時は次の行、なければ前の行、それもなければ一覧の先頭の操作できる物
       const order = [...app.querySelectorAll('.card')].map((x) => x.dataset.id);
       const back = () => {
         const at = Math.max(order.indexOf(id), 0);
         const row = [...order.slice(at), ...order.slice(0, at).reverse()].map((x) => app.querySelector(`.card[data-id="${CSS.escape(x)}"]`)).find(Boolean);
-        (row ? row.querySelector('[data-action="category"]') : app.querySelector('.cards button') || app.querySelector('.home-type'))?.focus({ preventScroll: true });
-        if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
+        if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' }); // 先に送る（Chromium は、送った所へ Tab の続きの位置も移すため）
+        CLMInput.backTo(row ? row.querySelector('[data-action="category"]') : app.querySelector('.cards button') || app.querySelector('.home-type'));
       };
       const run = async () => {
         const all = !!overlay.querySelector('.cat-all input')?.checked;
@@ -10171,7 +10634,7 @@
       overlay.querySelector('[data-ok]').addEventListener('click', run);
       overlay.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); closeModal(overlay); back(); }
-        else if (e.key === 'Enter' && e.target === input && !e.isComposing) { e.preventDefault(); run(); }
+        else if (e.key === 'Enter' && e.target === input && !e.isComposing) { e.preventDefault(); if (!e.repeat) run(); }
       });
       input.focus();
       input.select();
@@ -10903,32 +11366,34 @@
     // 直下からも、印刷プレビュー内からも同じこの関数で呼べる。
     // pageRanges: '2-5' のような 1 始まりの範囲文字列（省略＝全ページ。印刷プレビューの
     // 「ページ N 〜 M」から渡る。ツールバー直下の 📕 PDF は常に全ページ）。
+    let printRootJob = Promise.resolve(); // #print-root は 1 つなので、続けて押した時は 1 つずつ作る
     async function savePdfViaElectron(checklist, pageRanges) {
       if (!window.printAPI || !window.printAPI.savePdf) {
         appAlert('PDF 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      const make = async (ticket) => {
         // 画像参照を dataURL に戻してから印刷ビューを組む（ツールバー直下から呼ばれた
         // ときは未 materialize の checklist が渡るため。dataURL は素通しなので二重適用も安全）。
-        checklist = await materializeChecklist(checklist);
-        // 用紙・向きの @page 上書きと倍率（#print-root の zoom）。印刷と同じ仕組みで掛ける。
-        applyPrintPageStyle();
-        const root = await fillPrintRoot(checklist);
-        await waitForPrintImages(root); // 画像のデコード完了を待ってから撮る（欠け防止）
-        const res = await window.printAPI.savePdf({
-          title: sanitizeFilename(checklist.title || 'checklist'),
+        const c = await materializeChecklist(checklist);
+        try {
+          // 用紙・向きの @page 上書きと倍率（#print-root の zoom）。印刷と同じ仕組みで掛ける。
+          applyPrintPageStyle();
+          const root = await fillPrintRoot(c);
+          await waitForPrintImages(root); // 画像のデコード完了を待ってから撮る（欠け防止）
           // 倍率は zoom で掛け済み。printToPDF の scale で二重に掛けない（zoom と scale は
           // 同じ組版になることを Electron 31 で実測済み。仕様 docs/spec-pdf-output-scale.md）
-          scale: 1,
-          pageRanges: pageRanges || undefined,
-        });
-        if (res && res.error) appAlert('PDF の保存に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('PDF の保存に失敗しました: ' + e.message);
-      } finally {
-        clearPrintRoot();
-      }
+          return await window.printAPI.savePdf({ ticket, title, scale: 1, pageRanges: pageRanges || undefined });
+        } finally {
+          clearPrintRoot();
+        }
+      };
+      return exportFile('pdf', 'PDF', title, (ticket) => {
+        const job = printRootJob.then(() => make(ticket));
+        printRootJob = job.catch(() => {});
+        return job;
+      });
     }
 
     // 印刷ビューを差し込んでブラウザの印刷ダイアログを開く。
@@ -10936,6 +11401,12 @@
     async function printChecklist(checklist) {
       applyPrintPageStyle(); // 用紙・向き・倍率は印刷にも効く（PDF・プレビューと同じ zoom）
       await fillPrintRoot(checklist);
+      // ページを組む間に、利用者がほかの欄で打ち始めた時は、印刷の窓を開かない。もう一度押すと、組み直して開く
+      if (CLMInput.left()) {
+        clearPrintRoot();
+        showToast('印刷の用意ができました。', { keep: true, action: { label: '印刷する', run: () => printChecklist(checklist) } });
+        return;
+      }
       const cleanup = () => {
         clearPrintRoot();
         window.removeEventListener('afterprint', cleanup);
@@ -10977,12 +11448,11 @@
     // Electron の window.print() は OS のダイアログだけでプレビューが無いため、
     // アプリ内でプレビューを出す（@media print で .modal-overlay は紙面から除外済み）。
     // ページは印刷・PDF と同じ composePrintPages で組み、1ページずつの紙にして縦に並べる（v1.0.9）。
-    let printPreviewOpening = false;
+    // 窓は、押した時にすぐ開き、画像の読み込みとページを組む処理は、開いた窓の中で行う（v1.3.0）
     async function openPrintPreview(checklist) {
-      if (printPreviewOpening) return; // 準備の間に続けて押した時に、2 枚開かないようにする
-      printPreviewOpening = true;
       // 画像参照を dataURL に戻した複製で印刷/PDF ビューを組む
-      try { checklist = await materializeChecklist(checklist); } finally { printPreviewOpening = false; }
+      const full = materializeChecklist(checklist);
+      full.catch(() => {}); // 誤りは、ページを組む所で表示する
       const word = stepWordOf(checklist);
       const overlay = buildModal(`
         <h3>印刷プレビュー</h3>
@@ -11051,7 +11521,7 @@
           </span>
           <span class="pp-hint pp-over-hint" hidden>赤い枠の${word}は、文が長くて${word}の箱に入りきっていません（はみ出した部分は印刷されません）。縦の段を減らすか、倍率を下げてください。</span>
         </div>
-        <div class="print-preview-body"><div class="print-preview-stage"><div class="pp-sheets"></div></div></div>
+        <div class="print-preview-body" tabindex="0" role="group" aria-label="印刷する紙"><div class="print-preview-stage"><div class="pp-sheets"><p class="loading-text" role="status">ページを組んでいます…</p></div></div></div>
       `);
       overlay.querySelector('.modal').classList.add('print-preview');
       const helpBtn = overlay.querySelector('[data-pp-help]');
@@ -11114,7 +11584,11 @@
         orientSelect.value = opts.orient;
         rowsSelect.value = String(opts.grid.rows);
         colsSelect.value = String(opts.grid.cols);
-        const layout = await composePrintPages(checklist, opts);
+        let layout;
+        try { layout = await composePrintPages(await full, opts); } catch (e) {
+          if (my === renderSeq && sheetsEl.isConnected) sheetsEl.innerHTML = `<p class="loading-text" role="alert">ページを組めませんでした: ${escapeHtml(e.message)}</p>`;
+          return;
+        }
         if (my !== renderSeq || !sheetsEl.isConnected) return;
         const sheets = previewSheetsHtml(layout, opts);
         sheetsEl.innerHTML = sheets.html;
@@ -11128,7 +11602,11 @@
       scaleInput.addEventListener('change', () => { setPdfOutSettings({ scale: scaleInput.value }); renderPreview(); });
       paperSelect.addEventListener('change', () => { setPdfOutSettings({ paper: paperSelect.value }); renderPreview(); });
       orientSelect.addEventListener('change', () => { setPdfOutSettings({ orient: orientSelect.value }); renderPreview(); });
-      overlay.querySelector('[data-pp-print]').addEventListener('click', () => printChecklist(checklist));
+      overlay.querySelector('[data-pp-print]').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        setBusy(btn, true);
+        try { await printChecklist(await full); } catch (err) { showToast(`印刷できませんでした: ${err.message}`, { type: 'error' }); } finally { setBusy(btn, false); }
+      });
       const pdfBtn = overlay.querySelector('[data-pp-pdf]');
       if (pdfBtn) {
         pdfBtn.addEventListener('click', async () => {
@@ -11147,9 +11625,66 @@
       overlay.addEventListener('click', (e) => {
         if (e.target === overlay || e.target.hasAttribute('data-close')) closeModal(overlay);
       });
+      enterWindow(overlay);
       return overlay;
     }
-    function closeModal(overlay) { overlay.remove(); }
+    // 開いた窓へ、入力先を移す（v1.3.0）。後ろのボタンに残すと、続けて押した Enter・Space で、同じ窓が重なる。
+    // Tab は窓の中で回す。窓の中の欄へ移す窓は、この後に移す
+    const entered = new WeakMap(); // 窓 → { box, back（開く前の入力先） }
+    const STOPS = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [contenteditable="true"], [tabindex="0"]';
+    function enterWindow(overlay) {
+      const box = overlay.querySelector('[role="dialog"]');
+      entered.set(overlay, { box, back: CLMInput.place() });
+      box.tabIndex = -1; // 窓の字や余白を押した時も、入力先を窓の中に残す
+      overlay.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab' || e.defaultPrevented || e.isComposing) return;
+        const at = document.activeElement;
+        const stops = [...box.querySelectorAll(STOPS)].filter((x) => x.tabIndex >= 0 && !x.closest('[hidden]')
+          && (!x.checkVisibility || x.checkVisibility({ visibilityProperty: true })) && (x.type !== 'radio' || x.checked || x === at));
+        if (!stops.length) { e.preventDefault(); return; }
+        const last = stops[stops.length - 1];
+        const to = e.shiftKey ? (at === box || at === stops[0] ? last : null) : (at === last ? stops[0] : null);
+        if (to) { e.preventDefault(); to.focus(); } // 端だけを回す。途中は、ブラウザーの動きに任せる
+      });
+      box.focus({ preventScroll: true });
+    }
+    // 窓の中の、入力先のある部品がなくなった時など、入力先が窓の後ろへ出ていたら、次のキーで窓へ戻す
+    window.addEventListener('keydown', (e) => {
+      const top = [...document.querySelectorAll('.modal-overlay')].pop();
+      const at = document.activeElement;
+      if (!entered.has(top) || top.contains(at) || CLMInput.owned()) return;
+      if (['Tab', 'Shift'].includes(e.key) && CLMInput.resumeIn(top)) return; // 上の窓を閉じた後の Tab は、開いたボタンの続きから移る
+      // 色の一覧など、窓より後に加えた物は、窓の一部として扱う
+      if (at && at !== document.body && (at.closest('#toast-host') || !(top.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_PRECEDING))) return;
+      entered.get(top).box.focus({ preventScroll: true });
+      if (['Enter', ' ', 'Tab'].includes(e.key)) e.preventDefault();
+    }, true);
+    // 窓の中に入力先があった時は、開いたボタンの位置へ戻す。文字の欄へは戻さない（窓で内容を変えた後に、描き直す前の欄を残さない）
+    function closeModal(overlay) {
+      const { back } = entered.get(overlay) || {};
+      // 処理の間にボタンが押せなくなると、入力先は body へ移る。その時も、窓の中にあったとみなす
+      const inside = document.activeElement === document.body || overlay.contains(document.activeElement);
+      overlay.remove();
+      if (inside && back && back.isConnected && back.matches('button, a[href], [role="button"]')) CLMInput.backTo(back);
+    }
+    // 押してから開くまでに読み込みを待つ画面（画像編集・取り込み）のための窓。押した時にすぐ開いて、読み込みの間に、利用者がほかの欄で
+    // 打ち始めないようにする（v1.3.0）。戻り値は、読み込んだ値 { value }。利用者が閉じた時は null
+    async function whileLoading(text, load) {
+      const back = CLMInput.place();
+      const overlay = buildModal(`<p class="loading-text" role="status">${escapeHtml(text)}</p>
+        <div class="modal-actions"><button class="btn" data-close type="button">キャンセル</button></div>`);
+      overlay.classList.add('is-loading');
+      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(overlay); });
+      let got = null;
+      try {
+        const value = await load();
+        if (overlay.isConnected) got = { value };
+        return got;
+      } finally {
+        closeModal(overlay);
+        if (!got && document.activeElement === document.body) CLMInput.backTo(back); // 開かなかった時だけ、押した所へ戻す
+      }
+    }
     // 画面全体を覆う表示（作業中の画面・画像の拡大・画像編集画面・表紙の編集画面）の間は、裏のスクロールバーを隠す（v1.3.0。
     // docs/spec-split-view.md 2.5）。後ろが見える普通の窓では、裏の幅が動かないように、そのままにする
     const coversPage = (el) => el.matches('.player-overlay, .img-zoom, .ie-overlay') || (el.matches('.modal-overlay') && !!el.querySelector('.cover-editor'));
@@ -11160,8 +11695,12 @@
         // 1 字打つたびに画面の全体のスタイルを計算し直し、指示欄に 1,000 件の変更がある時に、1 字ごとに 0.3 秒止まるため
         const top = [...document.body.children].some((x) => x.matches('.modal-overlay') && !!x.querySelector('[data-toast-top]'));
         // 窓を開く前の通知は、画面の上へ移すと窓の見出しに重なるため、消す。誤りの通知は、読む前に消さない（v1.3.0）
-        if (top && !root.classList.contains('is-toast-top')) document.querySelectorAll('#toast-host .toast:not(.error)').forEach((x) => x.remove());
+        if (top && !root.classList.contains('is-toast-top')) asideToasts(':not(.error)');
         root.classList.toggle('is-toast-top', top);
+        const aside = document.querySelector('body > .modal-overlay') ? [] : document.querySelectorAll('#toast-host > .is-aside');
+        aside.forEach((x) => x.classList.remove('is-aside'));
+        CLMDrafts.check(); // 閉じた窓の欄の控えを消す
+        placeToasts(); // 窓が開いた時と閉じた時に、置く所を決め直す
         const on = [...document.body.children].some(coversPage);
         if (on === root.classList.contains('is-covered')) return;
         if (on) root.style.setProperty('--bar-w', `${window.innerWidth - root.getBoundingClientRect().width}px`); // 隠す前のスクロールバーの幅
@@ -11203,7 +11742,7 @@
         }
         overlay.addEventListener('keydown', (e) => {
           if (e.key === 'Escape') { e.preventDefault(); finish(dismissed); }
-          else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); finish(field.value); }
+          else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); if (!e.repeat) finish(field.value); }
         });
         // 背景のクリックで閉じた時（buildModal が閉じる）
         const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(dismissed); });
@@ -11218,10 +11757,11 @@
       if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
       return appDialog({ message: String(message) });
     }
-    // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ
+    // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ。
+    // 戻り値は、開いてよければ true、利用者が［閉じる］を押した時は false
     function whenAsked(message, label) {
-      if (!CLMInput.left()) return Promise.resolve();
-      return new Promise((run) => { showToast(message, { duration: 600000, action: { label, run } }); });
+      if (!CLMInput.left()) return Promise.resolve(true);
+      return new Promise((done) => { showToast(message, { keep: true, action: { label, run: () => done(true) }, onClose: () => done(false) }); });
     }
     function appConfirm(message) {
       if (!IS_ARTIFACT) return Promise.resolve(confirm(message));
@@ -11360,6 +11900,7 @@
           <div class="modal-actions"><button class="btn primary" data-close>完了</button></div>
         </div>`;
       document.body.appendChild(overlay);
+      enterWindow(overlay);
 
       const $ = (sel) => overlay.querySelector(sel);
       const presetGrid = $('[data-ce="presets"]');
@@ -11817,7 +12358,7 @@
       if (!fieldSaved.has(el)) noteSaved(el, fieldText(el));
       if (!CLMInput.composing()) fieldFirst.set(el, fieldText(el));
     }, true);
-    function noteSaved(el, stored) { fieldSaved.set(el, { shown: fieldText(el), stored }); }
+    function noteSaved(el, stored) { fieldSaved.set(el, { shown: fieldText(el), stored }); CLMDrafts.saved(el); }
     // 描き直しても同じ欄を探すための場所。文字を打つ欄でない時は null
     function fieldPath(a) {
       if (!a || !a.matches || !a.matches(TEXT_FIELDS)) return null;
@@ -11885,6 +12426,315 @@
     // 要素から root までの、要素の種類の並び
     function chain(el, root) { const out = []; for (let x = el; x !== root; x = x.parentNode) out.push(x.tagName); return out; }
     let savingField = false;
+
+    // ---- 文字の控え（v1.3.0。docs/spec-file-storage-migration.md の「入力中の文字の控え」）----
+    // 欄の内容は、欄を離れた時に手順書へ保存する。その前と、その保存が終わる前に画面が消えても字を失わないよう、1 字ごとに
+    // 控えを書き、次に開いた時に戻す。欄・入力先・元に戻すの履歴・手順書の保存には触れない。
+    // 書く場所は localStorage（同じ瞬間に書き終わる）。使えない時（枠の設定など）だけ、手順書の保存先に書く（storageAPI.draftPut）
+    const CLMDrafts = (() => {
+      const KEY = 'clm.draft.';
+      const LOCK = 'clm-draft-';
+      const { adapter } = store;
+      const api = window.storageAPI;
+      const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      const probe = () => { try { localStorage.setItem(`${KEY}probe`, '1'); localStorage.removeItem(`${KEY}probe`); return localStorage; } catch (_) { return null; } };
+      const on = adapter instanceof FileAdapter;
+      let local = on ? probe() : null;
+      const remote = on && api && api.draftPut ? api : null;
+      const nothing = () => {};
+      if (!local && !remote) return { typed: nothing, saved: nothing, check: nothing, hurry: nothing, waiting: () => false, recover: nothing, recoverLater: nothing, instr: nothing, forgetSteps: nothing };
+
+      // ---- 書く ----
+      const entries = new Map(); // 欄 → { kind, …, text, base（打つ前の内容）, seq（確定した内容の保存の番号。確定する前は null）, el }
+      let release = null; // この画面が開いている印（鍵）を外す関数
+      const put = { dirty: false, busy: 0, timer: 0, at: 0 }; // 手順書の保存先に書く時の状態
+      const FIELDS = { text: '手順の内容', note: 'メモ', caution: '注意', time: '所要時間', body: '本文', section: 'フェーズ名', title: 'タイトル' };
+      const WINDOWS = '.modal-overlay, .ie-overlay, .player-overlay, #cp-panel';
+      const TYPED = 'textarea:not([readonly]), input[type="text"], input:not([type]), [contenteditable="true"]';
+      const NOT_KEPT = '.rp-find, .rp-to, .iw-find, .iw-repl, .rb-size-in, .ocd-hx'; // 検索・置換と、大きさ・色の番号
+      const ids = new WeakMap();
+      let count = 0;
+      const plain = (e) => (e.field === 'body' ? htmlToPlainText(sanitizeBodyHtml(e.text)) : e.text);
+      const same = (e, a, b) => (e.field === 'body' ? sanitizeBodyHtml(a) === sanitizeBodyHtml(b) : a === b || (!a.trim() && !b.trim()));
+      const sectionOf = (c, e) => c.sections.find((s) => (e.item ? s.items.some((i) => i.id === e.item) : s.id === e.section));
+      // 控えの欄の、今の内容。欄がない時は undefined
+      function valueOf(e) {
+        const c = M.findChecklist(store.state, e.checklist);
+        if (!c) return undefined;
+        if (e.field === 'title') return c.title || '';
+        const sec = sectionOf(c, e);
+        if (!sec) return undefined;
+        return (e.item ? sec.items.find((i) => i.id === e.item)[e.field] : sec.title) || '';
+      }
+      function putValue(state, e) {
+        const c = M.findChecklist(state, e.checklist);
+        if (e.field === 'title') return M.renameChecklist(c, e.text);
+        const sec = sectionOf(c, e);
+        if (!e.item) return M.renameSection(c, sec.id, e.text);
+        return M.setItemField(c, sec.id, e.item, e.field, e.field === 'body' ? sanitizeBodyHtml(e.text) : e.text);
+      }
+      const short = (t, n) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
+      function placeOf(e) {
+        const c = M.findChecklist(store.state, e.checklist);
+        const list = `「${short(c && c.title, 30) || '無題'}」`;
+        if (e.field === 'title') return `${list}のタイトル`;
+        const sec = c && sectionOf(c, e);
+        const item = sec && e.item && sec.items.find((i) => i.id === e.item);
+        if (item) return e.field === 'text' ? `${list}の手順の内容「${short(item.text, 20)}」` : `${list}の手順「${short(item.text, 20) || '内容なし'}」の${FIELDS[e.field]}`;
+        return e.field === 'section' && sec ? `${list}のフェーズ名「${short(sec.title, 20)}」` : `${list}の${FIELDS[e.field]}`;
+      }
+      function describe(el) {
+        if (!el || !el.matches) return null;
+        if (fieldPath(el)) {
+          const c = drawnChecklist();
+          if (!c) return null;
+          const { item, section, action } = el.dataset;
+          const field = el.matches('.title-input') ? 'title' : el.matches('.rb-body') ? 'body' : action === 'edit-section' ? 'section' : action === 'edit-item' ? 'text' : action.slice(5);
+          return { key: [c.id, item || section || '', field].join('|'), kind: 'step', checklist: c.id, item: item || null, section: section || null, field, text: fieldText(el) };
+        }
+        if (el.id === 'cp-instr') return { key: 'instr', kind: 'instr', text: el.value };
+        const box = el.matches(TYPED) && !el.matches(NOT_KEPT) && el.closest(WINDOWS);
+        if (!box) return null;
+        if (!ids.has(el)) ids.set(el, `w${count += 1}`);
+        const head = box.id === 'cp-panel' ? null : box.querySelector('h3, h2');
+        const name = el.getAttribute('aria-label') || el.dataset.placeholder || el.placeholder || '';
+        return { key: ids.get(el), kind: 'window', where: [short(head && head.textContent, 30), short(name, 30)].filter(Boolean).join(' の '), text: el.value === undefined ? htmlToPlainText(el.innerHTML) : el.value };
+      }
+      function typed(el) {
+        const { key, ...now } = describe(el) || {};
+        if (!key) return;
+        if (now.kind !== 'step' && !now.text.trim()) { if (entries.delete(key)) write(); return; }
+        const was = entries.get(key); // まだ保存できていない間は、保存してある内容（base）を変えない
+        entries.set(key, Object.assign(now, { el, seq: null, base: now.kind !== 'step' ? '' : was ? was.base : valueOf(now) }));
+        write();
+      }
+      const record = () => (entries.size ? JSON.stringify({ at: Date.now(), entries: Object.fromEntries([...entries].map(([k, { el, seq, ...e }]) => [k, Object.assign(e, { place: e.kind === 'step' ? placeOf(e) : e.where })])) }) : null);
+      function write() {
+        const text = record();
+        hold(!!text);
+        if (local) {
+          try { if (text) local.setItem(KEY + id, text); else local.removeItem(KEY + id); return; } catch (e) {
+            console.error('文字の控えを書けませんでした:', e);
+            if (!remote) return;
+            try { local.removeItem(KEY + id); } catch (_) { /* 使えないまま、保存先に書く */ }
+            local = null;
+          }
+        }
+        put.dirty = true;
+        send();
+      }
+      // 手順書の保存先に書く。書いている間に打った分は、書き終わった後に 1 回で書く。画面が消える時（now）は、待たずに書く
+      function send(now) {
+        if (!put.dirty || (put.busy && !now)) return;
+        clearTimeout(put.timer);
+        const rest = put.at + 200 - Date.now();
+        if (rest > 0 && !now) { put.timer = setTimeout(send, rest); return; }
+        Object.assign(put, { busy: put.busy + 1, dirty: false, at: Date.now() });
+        let work;
+        try { work = Promise.resolve(remote.draftPut(id, record())); } catch (e) { work = Promise.reject(e); }
+        work.catch((e) => console.error('文字の控えを書けませんでした:', e)).then(() => { put.busy -= 1; send(); });
+      }
+      const locks = (() => { try { return navigator.locks && navigator.locks.request ? navigator.locks : null; } catch (_) { return null; } })();
+      // 控えがある間だけ、この画面が開いている印を持つ。ほかの窓が、打っている途中の控えを「閉じた画面の物」と間違えないため
+      function hold(need) {
+        if (!locks || !local || need === !!release) return;
+        if (!need) { release(); release = null; return; }
+        let off = false;
+        let end = () => { off = true; };
+        release = () => end();
+        locks.request(LOCK + id, () => (off ? null : new Promise((done) => { end = done; }))).catch(nothing);
+      }
+
+      // ---- 消す ----
+      const olds = []; // 戻した控え → 戻した内容の保存が終わったら消す { seq, done }
+      let checking = false;
+      function check() {
+        if (checking) return;
+        checking = true;
+        let changed = false;
+        for (const [k, e] of entries) {
+          if (e.kind === 'window' && e.seq === null && !e.el.isConnected) e.seq = adapter.asked; // 窓を閉じた時は、窓が保存した後か、利用者がやめた後
+          if (e.seq !== null && adapter.saved >= e.seq) { entries.delete(k); changed = true; }
+        }
+        for (const x of olds.filter((o) => adapter.saved >= o.seq)) { olds.splice(olds.indexOf(x), 1); x.done(); }
+        if (changed) write();
+        checking = false;
+      }
+      // 欄の内容を確定した後。確定は、この後すぐに終わる（noteSaved の呼び出し元）
+      function saved(el) {
+        const d = describe(el);
+        if (!d || !entries.has(d.key)) return;
+        queueMicrotask(() => {
+          const e = entries.get(d.key);
+          const v = e && valueOf(e);
+          if (!e || (v !== undefined && !same(e, v, e.text))) return; // 確定の後に、続けて打った
+          e.seq = adapter.asked;
+          check();
+        });
+      }
+      window.addEventListener('input', (e) => typed(e.target), true);
+      window.addEventListener('focusout', (e) => { // 欄を離れた後は、保存してある内容が、最後の内容
+        const d = describe(e.target);
+        if (!d || d.kind !== 'step' || !entries.has(d.key)) return;
+        setTimeout(() => {
+          const x = entries.get(d.key);
+          if (!x || document.activeElement === x.el) return;
+          x.seq = adapter.asked;
+          check();
+        });
+      }, true);
+
+      // ---- 戻す ----
+      const asks = [];
+      const instrs = [];
+      let instrField = null;
+      let bar = null;
+      const oldIds = () => { const out = []; for (let i = 0; i < local.length; i += 1) { const k = local.key(i); if (k.startsWith(KEY) && k !== KEY + id) out.push(k.slice(KEY.length)); } return out; };
+      const parse = (text) => { try { const v = JSON.parse(text); return v && v.entries && typeof v.entries === 'object' ? v : null; } catch (_) { return null; } };
+      // 閉じた画面の控えを受け取る。wait の間に受け取れない時（まだ開いている時）は null。窓が 1 つのデスクトップ版は、必ず受け取れる
+      function claim(old, wait) {
+        if (!locks) return Promise.resolve(api && api.confirmClose && !api.confirmClose() ? nothing : null);
+        return new Promise((done) => {
+          const stop = new AbortController();
+          if (wait) setTimeout(() => stop.abort(), wait);
+          locks.request(LOCK + old, wait ? { signal: stop.signal } : { ifAvailable: true }, (lock) => (lock ? new Promise((end) => { done(end); }) : done(null))).catch(() => done(null));
+        });
+      }
+      // sure: 画面を閉じた後の控えだと確かめられた
+      function take(old, text, { sure, drop, early }) {
+        const rec = parse(text);
+        if (!rec) { if (sure) drop(null); return; } // 確かめられない時は、ほかの窓が書いている途中のことがある
+        const left = Object.assign({}, rec.entries);
+        const done = (k) => { delete left[k]; drop(Object.keys(left).length ? JSON.stringify(Object.assign({}, rec, { entries: left })) : null); };
+        const back = [];
+        for (const [k, e] of Object.entries(rec.entries)) {
+          if (!e || typeof e.text !== 'string') { done(k); continue; }
+          const item = { e, sure, done: () => done(k) };
+          if (e.kind === 'instr') { instrs.push(item); continue; }
+          const v = e.kind === 'step' ? valueOf(e) : undefined;
+          if (v !== undefined && same(e, v, e.text)) done(k);
+          else if (v !== undefined && sure && typeof e.base === 'string' && same(e, v, e.base)) back.push(item);
+          else asks.push(item);
+        }
+        if (!back.length) return;
+        (early ? commitInPlace : (fn) => store.commit(fn))((s) => { back.forEach(({ e }) => putValue(s, e)); });
+        olds.push({ seq: adapter.asked, done: () => back.forEach((x) => x.done()) });
+        const where = back.length === 1 ? `${placeOf(back[0].e)}に` : `${back.length} か所の欄に`;
+        later(() => showToast(`前に開いていた画面で保存できていなかった文字を、${where}戻しました（Ctrl+Z で取り消せます）。`, { duration: 30000 }));
+      }
+      let ready = false;
+      const waits = [];
+      const later = (fn) => { if (ready) fn(); else waits.push(fn); };
+      // 最初に画面を描く前に呼ぶ。控えがない時は、待たない
+      function recover() {
+        if (!local) return null;
+        const list = oldIds();
+        if (!list.length) return null;
+        return Promise.all(list.map(async (old) => { if (!(await takeLocal(old, 0, true))) slow.push(old); }));
+      }
+      const slow = [];
+      async function takeLocal(old, wait, early) {
+        const end = await claim(old, wait);
+        const text = local && local.getItem(KEY + old);
+        if (end === null && (locks || !text)) return false;
+        if (text) {
+          take(old, text, { sure: !!end, early, drop: (rest) => { if (rest) local.setItem(KEY + old, rest); else { local.removeItem(KEY + old); if (end) end(); } } });
+        } else end();
+        return true;
+      }
+      // 画面ができてから呼ぶ
+      async function recoverLater() {
+        ready = true;
+        waits.splice(0).forEach((fn) => fn());
+        nextAsk();
+        // 読み込み直した時に、前の画面の印が外れるのが遅れることがある。3 秒を過ぎた物は、ほかの窓が開いている
+        slow.splice(0).forEach((old) => takeLocal(old, 3000).then(nextAsk));
+        if (!remote) return;
+        const list = await Promise.resolve().then(() => remote.draftList()).catch((e) => { console.error('文字の控えを読めませんでした:', e); return []; });
+        for (const x of list) if (x.id !== id) take(x.id, x.text, { sure: false, drop: (rest) => { remote.draftPut(x.id, rest).catch(nothing); } });
+        nextAsk();
+      }
+      // 指示欄ができた時に呼ぶ（claude-panel.js）。空の時だけ戻す
+      function instr(el) {
+        if (el) instrField = el;
+        if (!instrField) return;
+        for (const x of instrs.splice(0)) {
+          if (instrField.value.trim() || CLMInput.composing()) { asks.push(x); continue; }
+          instrField.value = x.e.text;
+          instrField.dispatchEvent(new Event('input', { bubbles: true })); // この画面の控えにもなる
+          x.done();
+          showToast('前に開いていた画面の指示内容を、指示欄に戻しました。', { duration: 30000 });
+        }
+        if (el) nextAsk();
+      }
+      function nextAsk() {
+        instr();
+        const x = !bar && asks.shift();
+        if (!x) return;
+        const { e } = x;
+        const text = plain(e);
+        const v = e.kind === 'step' ? valueOf(e) : undefined;
+        const place = e.kind === 'instr' ? '指示内容' : e.kind === 'step' && v !== undefined ? placeOf(e) : e.place || '窓の欄';
+        const why = e.kind !== 'step' ? '' : v === undefined ? 'この欄は、今の手順書にありません。' : x.sure ? '欄の内容が変わっているため、戻していません。' : 'ほかの窓で入力している途中のことがあるため、戻していません。';
+        const button = (label, run) => { const b = document.createElement('button'); b.className = 'btn'; b.type = 'button'; b.textContent = label; b.addEventListener('click', () => run(b)); return b; };
+        const close = () => { CLMNotice.drop(bar); bar = null; nextAsk(); };
+        const msg = document.createElement('span');
+        msg.className = 'app-notice-text';
+        const say = (shown, note) => CLMNotice.text(msg, [`前に開いていた画面で、保存できていなかった文字があります（${place}）。${why}`, `文字: ${shown || '（空）'}`].concat(note || []).join('\n'));
+        say(short(text, 80));
+        bar = document.createElement('div');
+        bar.className = 'app-notice-bar warn draft-bar';
+        bar.setAttribute('role', 'alert');
+        bar.append(msg);
+        if (v !== undefined) {
+          bar.append(button('この文字に替える', () => {
+            if (valueOf(e) !== undefined) {
+              store.commit((s) => putValue(s, e));
+              olds.push({ seq: adapter.asked, done: x.done });
+              showToast(`${placeOf(e)}を替えました（Ctrl+Z で取り消せます）。`);
+            }
+            close();
+          }));
+        }
+        if (text.trim()) {
+          bar.append(button('文字をコピーする', async (b) => {
+            if (await copyText(text)) b.textContent = 'コピーしました'; else say(text, 'コピーできませんでした。上の文字を選んで、Ctrl+C を押してください。');
+          }));
+        }
+        bar.append(button('消す', () => { x.done(); close(); }));
+        CLMNotice.show(bar, { rank: 'urgent' });
+      }
+      async function copyText(text) {
+        try { await navigator.clipboard.writeText(text); return true; } catch (_) { /* 枠の設定で使えない時は、下の方法 */ }
+        const t = document.createElement('textarea');
+        t.value = text;
+        t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+        document.body.append(t);
+        t.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (_) { /* 下で false を返す */ }
+        t.remove();
+        return ok;
+      }
+      return {
+        typed, saved, check, recover, recoverLater, instr,
+        hurry() { if (!local) send(true); },
+        waiting: () => !local && (put.dirty || put.busy > 0) && entries.size > 0,
+        forgetSteps() { for (const [k, e] of entries) if (e.kind === 'step') entries.delete(k); write(); },
+      };
+    })();
+    // Alt+←・Alt+→（ブラウザの「戻る」「進む」）を、文字の欄では働かせない。日本語の入力中に触れても、打っている画面を移さない。
+    // Mac の Option+←・→ は、語の単位の移動なので、そのまま
+    const IS_MAC = /Mac/.test(navigator.platform || '');
+    window.addEventListener('keydown', (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || IS_MAC || (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+      if (CLMInput.inField()) e.preventDefault();
+    }, true);
+    // デスクトップ版には「戻る」「進む」のボタンがないため、マウスの戻る・進むのボタンでも、画面を移さない
+    if (window.storageAPI && !window.__CLM_ARTIFACT__) {
+      for (const type of ['mousedown', 'mouseup']) window.addEventListener(type, (e) => { if (e.button === 3 || e.button === 4) e.preventDefault(); }, true);
+    }
+
     async function pickAndAddImage(c, sectionId, itemId) {
       // Electron: ネイティブダイアログで既定フォルダ（ピクチャ\CheckListMaker）を初期表示する。
       // 素のブラウザ・単体HTMLでは従来の <input type=file>（初期フォルダはブラウザ任せ）。
@@ -12926,9 +13776,15 @@
     // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close, run }。
     // run は、画像編集を開いてから閉じるまで引き継ぐ: { histories: 画像ごとの履歴, saved: 自動で保存した画像 }（キーは「手順の id:何枚目」）。
     // 開けた時は true を返す。
-    async function openImageEditor(c, sectionId, itemId, index, from = null) {
+    async function openImageEditor(c, sectionId, itemId, index, from = null, read = false) {
       const item = findItemLive(c.id, sectionId, itemId);
       if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return false;
+      if (!from && !read) {
+        // 画像の読み込みを待つ間も、押した時に開いた窓を表示しておく（後から開いて、打っている字を受け取らないように。v1.3.0）
+        const edit = (item.imageEdits || [])[index] || {};
+        const got = await whileLoading('画像を読み込んでいます…', () => Promise.all([item.images[index], (item.imagesFull || [])[index], edit.base, edit.strokes].filter(Boolean).map(resolveImageAsync)));
+        return got ? openImageEditor(c, sectionId, itemId, index, null, true) : false;
+      }
       let openedSig = ieImageSig(item, index);
       // 参照化されている場合は実データ（dataURL）に解決してから編集を開く
       const srcUrl = await resolveImageAsync(item.images[index]);
@@ -12944,6 +13800,12 @@
         ? await resolveImageAsync(savedEdit.base)
         : (fullUrl || srcUrl);
       const strokesSrc = (isV1 && savedEdit.strokes) ? await resolveImageAsync(savedEdit.strokes) : '';
+      // 元になる画像を読めない時は開かない（空の画像や、描いた物が欠けた画像で上書きしないため）
+      if (!baseSrc || (isV1 && savedEdit.strokes && !strokesSrc)) {
+        const gone = [item.images[index], fullRef, isV1 && savedEdit.base, isV1 && savedEdit.strokes].some((ref) => missingImages.has(ref));
+        showToast(gone ? '画像が見つからないため、編集できません。この画像を削除して、もう一度追加してください。' : '画像を読み込めなかったため、編集できません。少し待ってから、もう一度押してください。', { type: 'error' });
+        return false;
+      }
 
       // 手順書の中での位置（仕様 27.4）。画像を読み込む間に手順書が変わり、画像がなくなった時は開かない
       const liveImages = () => checklistImages(M.findChecklist(store.state, c.id));
@@ -13092,7 +13954,8 @@
         </div>`;
       if (!from && CLMInput.left()) { // 読み込みの間に、利用者が別の欄で打ち始めた時は、通知のボタンを押した時に開く
         const ref = item.images[index];
-        whenAsked('画像の編集を開けます。', '開く').then(() => {
+        whenAsked('画像の編集を開けます。', '開く').then((ok) => {
+          if (!ok) return;
           const now = findItemLive(c.id, sectionId, itemId);
           const i = now && Array.isArray(now.images) ? now.images.indexOf(ref) : -1;
           if (i < 0) showToast('画像が変わったため、開けませんでした。もう一度選んでください。', { type: 'error' });
@@ -13109,6 +13972,7 @@
           && document.activeElement !== document.body) {
         document.activeElement.blur();
       }
+      enterWindow(overlay);
 
       const canvas = overlay.querySelector('.ie-canvas');
       const canvasWrap = overlay.querySelector('.ie-canvas-wrap');
@@ -15645,7 +16509,7 @@
         else if (e.key === 'ArrowDown') { const h = hitsNow()[0]; if (h) { e.preventDefault(); h.focus(); } }
         else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           const h = hitsNow()[0] || (searchQuery.trim() && document.querySelector('.home .card-open')); // 題名か分類だけが該当した時は、その手順書を開く
-          if (h) { e.preventDefault(); h.click(); }
+          if (h) { e.preventDefault(); h.click(); } // 押し続けると、次の結果へ続けて移る
         }
       });
       document.addEventListener('keydown', (e) => {
@@ -15720,20 +16584,55 @@
     });
 
     // ---- 保存時刻（v1.2.0。docs/spec-split-view.md 5 章）----
+    // 保存に時間がかかっている事を、右上に表示するまでの長さ（鍵を待つ時など）
+    const SAVING_SLOW_MS = 3000;
+    const SAVING_LONG_MS = 10000;
+    let showSaving = (work) => work; // 手順書以外の保存（Claude 版の登録）も、右上に表示する
     // 書き出した HTML を開いた画面は、ファイルに保存されないので表示しない
     if (!IS_STANDALONE) {
       const el = document.querySelector('#topbar .tb-saved');
-      let savedText = '';
-      store.onSaved = () => {
-        const now = new Date();
-        savedText = `保存済み ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
-        if (el) el.textContent = savedText;
+      const { adapter } = store;
+      let typing = false; // 欄に、まだ保存していない字がある
+      let timer = null;
+      // 右上の文字は、いつもここで、保存の状態から決める
+      let others = false; // ほかの窓の保存が終わるのを待っている
+      const status = () => {
+        if (adapter.lastError) return '保存できていません';
+        if (typing) return '入力中';
+        const waited = savingFor();
+        if (waited >= SAVING_LONG_MS) return others ? 'ほかの窓の保存が終わるのを待っています。' : '保存に時間がかかっています。';
+        if (waited >= SAVING_SLOW_MS) return '保存しています…';
+        const at = adapter.savedAt;
+        return at ? `保存済み ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}` : '';
       };
+      const savingFor = () => { const since = [adapter.unsaved && adapter.unsaved() ? adapter.running : 0, ...recordSaves.values()].filter(Boolean); return since.length ? Date.now() - Math.min(...since) : -1; }; // 保存していない時は -1
+      const put = () => { const text = status(); if (el.textContent !== text) el.textContent = text; };
+      // 文字の幅が変わると、同じ帯の検索欄とタイトルの欄が動くため、そこに入力先がある間は変えない
+      const show = () => {
+        if (!el) return;
+        if (el.parentElement.contains(el.ownerDocument.activeElement)) CLMNotice.when(el, put); else put();
+        clearTimeout(timer);
+        const waited = savingFor();
+        const next = [SAVING_SLOW_MS, SAVING_LONG_MS].find((ms) => ms > waited);
+        if (waited >= 0 && next) timer = setTimeout(show, next - waited + 20);
+      };
+      const recordSaves = new Map(); // 登録（名寄せ辞書など）の保存 → 始めた時刻
+      showSaving = (work) => {
+        const done = () => { recordSaves.delete(work); show(); };
+        recordSaves.set(work, Date.now());
+        show();
+        work.then(done, done);
+        return work;
+      };
+      adapter.onChange = () => { show(); CLMDrafts.check(); };
+      recordsSaving = () => recordSaves.size > 0;
+      if (window.storageAPI && window.storageAPI.onWaiting) window.storageAPI.onWaiting((on) => { others = on; show(); });
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
       app.addEventListener('input', (e) => {
-        if (el && e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) el.textContent = '入力中';
+        if (e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) { typing = true; show(); }
       });
-      app.addEventListener('focusout', () => { if (el) el.textContent = savedText; }); // 変更がなければ保存も通知もないので、元の表示に戻す
+      app.addEventListener('change', () => { typing = false; show(); });
+      app.addEventListener('focusout', () => { typing = false; show(); }); // 変更がなければ保存も通知もないので、元の表示に戻す
     }
 
     // ---- ツールバーのドロップダウン（実行／出力） ----
@@ -15912,7 +16811,7 @@
         case 'import': return fileInput.click();
         case 'export':
           // 画像参照を dataURL に戻してから書き出す（バックアップの自己完結性を守る）
-          return materializeState(store.state).then(exportStateToFile);
+          return exportAllToJson();
         case 'duplicate':
           return store.commit((s) => M.duplicateChecklist(s, id));
         case 'rename': {
@@ -16102,7 +17001,7 @@
 
     document.addEventListener('change', (e) => {
       const el = e.target;
-      const c = currentChecklist();
+      const c = drawnChecklist();
       if (!c) return;
       // 入力欄の DOM は既に編集後の値なので、保存は commitInPlace（再描画なし）で行う。
       // ここで全再描画すると、次にクリックした入力欄が消えてフォーカスが失われる。
@@ -16185,17 +17084,33 @@
       const file = fileInput.files[0];
       fileInput.value = '';
       if (!file) return;
+      // 読み込みと画像の保存の間は、ファイルを選んだ時にすぐ開いた窓を表示しておく。［キャンセル］を押した時は、手順書を変えず、
+      // 保存した画像も消す（v1.3.0）
+      const made = [];
+      const absorb = async (list) => {
+        const open = document.querySelector('.modal-overlay.is-loading');
+        for (const cl of list) {
+          if (!open.isConnected) return;
+          await absorbChecklistImages(cl, async (d) => { if (!open.isConnected) return d; const ref = await storeImage(d); if (ref !== d) made.push(ref); return ref; }); // 読み込んだファイルに、前からある画像の参照が書いてあることがある。それは消さない
+        }
+      };
+      const giveUp = () => { dropImageRefs(made); showToast('取り込みを中止しました。手順書は変更していません。'); };
       try {
-        const text = await readFileText(file);
-        const isHtml = /\.html?$/i.test(file.name) || /id=["']clm-data["']/.test(text);
-        if (isHtml) {
-          // 本アプリ出力の HTML を取り込む。同一IDなら更新、無ければ新規追加。
+        const got = await whileLoading('ファイルを読み込んでいます…', async () => {
+          const text = await readFileText(file);
+          if (!/\.html?$/i.test(file.name) && !/id=["']clm-data["']/.test(text)) return { text };
           const checklist = parseChecklistFromHtml(text);
-          await absorbChecklistImages(checklist); // dataURL → 個別ファイル参照（Electronのみ）
+          await absorb([checklist]); // dataURL → 個別ファイル参照（Electronのみ）
+          return { checklist };
+        });
+        if (!got) { giveUp(); return; }
+        const { text, checklist } = got.value;
+        if (checklist) {
+          // 本アプリ出力の HTML を取り込む。同一IDなら更新、無ければ新規追加。
           const existing = M.findChecklist(store.state, checklist.id);
           store.commit((s) => { M.mergeChecklistsInto(s, { checklists: [checklist] }); revealInHome([checklist]); });
           const done = existing ? `「${checklist.title}」を更新しました。` : `「${checklist.title}」を追加しました。`;
-          if (CLMInput.left()) { showToast(done, { duration: 60000, action: { label: '開く', run: () => goEditor(checklist.id) } }); return; }
+          if (CLMInput.left()) { showToast(done, { keep: true, action: { label: '開く', run: () => goEditor(checklist.id) } }); return; }
           appAlert(done);
           goEditor(checklist.id);
           return;
@@ -16208,11 +17123,12 @@
         }
         data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
         data.checklists.forEach(tidyChecklist);
-        await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ');
+        if (!(await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ'))) return;
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
-        for (const cl of data.checklists) await absorbChecklistImages(cl);
+        if (!(await whileLoading('画像を取り込んでいます…', () => absorb(data.checklists)))) { giveUp(); return; }
+        saveActiveField();
         if (mode === 'replace') {
           homeType = '';
           homeCategory = null;
@@ -16225,6 +17141,7 @@
         }
         if (!CLMInput.left()) goHome();
       } catch (err) {
+        dropImageRefs(made); // 途中で失敗した時も、使わない画像を残さない
         appAlert(err.message);
       }
     });
@@ -16251,7 +17168,11 @@
       new ResizeObserver(syncTopbarHeight).observe(document.getElementById('topbar'));
     }
     // 帯の上に通知（保存の停止など）が付いた時・外れた時は、帯の大きさは変わらず位置だけが変わる
-    if (window.MutationObserver) new MutationObserver(syncTopbarHeight).observe(document.body, { childList: true });
+    // 通知の文章が変わって高さが変わった時も、位置を合わせる
+    const barSize = window.ResizeObserver ? new ResizeObserver(syncTopbarHeight) : null;
+    const watchBars = () => { if (barSize) document.querySelectorAll('body > .app-notice-bar').forEach((b) => barSize.observe(b)); };
+    watchBars();
+    if (window.MutationObserver) new MutationObserver(() => { watchBars(); syncTopbarHeight(); }).observe(document.body, { childList: true });
     // サイドバーの幅ドラッグ。窓を縮めたときは保存幅を上限で丸め直す（保存値は変えない）。
     initThumbsResize();
     window.addEventListener('resize', applyThumbsChrome);
@@ -16277,10 +17198,11 @@
           return;
         }
         if (d.import === false) {
-          showToast(`撮った画像（${d.shots}枚）を保存しました。「画像インポート」から取り込めます。`);
+          showToast(`撮った画像（${d.shots}枚）を保存しました。［画像インポート］から取り込めます。`);
           return;
         }
-        openImportWizard(makeSessionSource(d.dir));
+        // 打っている時は開かず、押すまで消えない通知を入口にする。画像は録画のフォルダにあり、［画像インポート］からも取り込める（v1.3.0）
+        whenAsked(`録画が終わりました。撮った画像は ${d.shots} 枚です。閉じても、［画像インポート］から取り込めます。`, '取り込む').then((ok) => { if (ok) openImportWizard(makeSessionSource(d.dir)); });
       });
     }
     updateRecordButton();
@@ -16291,6 +17213,8 @@
       const only = store.state.checklists[0];
       if (only) location.hash = '#/c/' + only.id;
     }
+    const drafts = CLMDrafts.recover(); // 前の画面で保存できていなかった文字を、描く前に戻す
+    if (drafts) await drafts;
     startRouter(() => {
       if (maybeImportShare()) return;
       render();
@@ -16711,7 +17635,12 @@
     async function drawImages(ctx, r, attachments) {
       const drawn = [];
       const changeOf = (kind, imageId) => r.changes.find((x) => x.kind === kind && x.imageId === imageId) || null;
-      const drop = (kind, imageId) => { const at = r.changes.indexOf(changeOf(kind, imageId)); if (at >= 0) r.changes.splice(at, 1); };
+      r.undrawn = []; // 作れなかった画像の操作 [{ op, imageId, made（図・合成の内容。画像の追加の時）, why }]
+      const drop = (kind, imageId, err, made = null) => {
+        const at = r.changes.indexOf(changeOf(kind, imageId));
+        if (at >= 0) r.changes.splice(at, 1);
+        r.undrawn.push({ op: kind, imageId, made, why: String(err.message || err) });
+      };
       for (const m of r.imageRemakes || []) {
         const c = M.findChecklist(r.state, m.checklistId);
         const sec = c && c.sections.find((x) => x.id === m.sectionId);
@@ -16725,7 +17654,7 @@
         } catch (err) {
           if (err && err.stop) throw err;
           r.rejected.push(requireOps().plain(`画像「${m.imageId}」を作り直せませんでした: ${err.message || err}`, 400));
-          drop('remakeImage', m.imageId);
+          drop('remakeImage', m.imageId, err);
         }
       }
       for (const e of r.imageEdits || []) {
@@ -16744,7 +17673,7 @@
         } catch (err) {
           if (err && err.stop) throw err;
           r.rejected.push(requireOps().plain(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`, 400));
-          drop('editImage', e.imageId);
+          drop('editImage', e.imageId, err);
         }
       }
       // 画像の追加。画面で貼った時と同じく、縮小した画像と原寸の画像を保存して、仮の画像と入れ替える。
@@ -16769,7 +17698,7 @@
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
           failedAdds.push(a);
           r.rejected.push(requireOps().plain(`画像を追加できませんでした: ${err.message || err}`, 400));
-          drop('addImage', a.imageId);
+          drop('addImage', a.imageId, err, a.made);
         }
       }
       // 変更の一覧の imageId は、仮の ID（new#1 …）から追加した後の ID（手順の ID#位置）に直す。次の呼び出しで、読み直さずに指せるように
@@ -17094,12 +18023,13 @@
       openDrafts.add(refsInUse);
       // 範囲の外の変更を断った時に、それより前の返事の変更も取り消すための控え。rebase の後は使えない
       let marked = null;
-      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.map((c) => [c, c.parts && c.parts.slice()]), maps: [origins, trails, makes, parents].map((map) => [map, new Map(map)]), allowed: allowed && allowed.slice() }; };
+      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.map((c) => [c, c.parts && c.parts.slice()]), maps: [origins, trails, makes, parents].map((map) => [map, new Map(map)]), allowed: allowed && allowed.slice(), guard: guard && guard.copy() }; };
       // 控えた時の内容に戻す
       function back() {
         if (!marked) return;
         ctx.state = { checklists: marked.lists };
         changes = marked.changes.map(([c, parts]) => { if (parts) c.parts.splice(0, c.parts.length, ...parts); return c; }); // 作り直しで、前の変更の文が書き換わることがある
+        guard = marked.guard;
         for (const [map, was] of marked.maps) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
         if (allowed) allowed.splice(0, allowed.length, ...marked.allowed);
         marked = null;
@@ -17119,7 +18049,7 @@
       // 選んだ範囲（docs/design-ai-editing.md 6 章）。範囲の外の変更を外す。redo の時は、描く前の画像で図形の位置を調べる
       let guard = null;
       const theGuard = () => {
-        guard = guard || window.CLMRange.guard(Object.assign({}, rangeTools, { made: (op) => (op[ops.MADE] ? op[ops.MADE].kind : ''), boxes: (item, index, op) => aiEditBoxes(item, index, op, op.redo === true ? originOf(item.images[index]) : null) }));
+        guard = guard || window.CLMRange.guard(Object.assign({}, rangeTools, { made: (op) => (op[ops.MADE] ? op[ops.MADE].kind : ''), madeOf: (op) => op[ops.MADE], boxes: (item, index, op) => aiEditBoxes(item, index, op, op.redo === true ? originOf(item.images[index]) : null) }));
         return guard;
       };
       const inRanges = (operations, ranges, more) => theGuard().cut(operations, ranges, ctx.state.checklists, more);
@@ -17130,15 +18060,16 @@
         if (closed) throw stopError();
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
-        const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
+        const was = whole && within ? theGuard().copy() : null; // 何も適用しない時は、範囲の置き換えの記録も戻す
+        const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], log: r.log || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
           const kept = within ? await inRanges(operations, within, { partly, whole, denied }) : { operations, rejected: [], refused: [], held: '', outside: [] };
-          if (whole && kept.rejected.length) return refused(kept);
+          if (whole && kept.rejected.length) { guard = was || guard; return refused(kept); }
           const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, steps: [...mine], originOf, fullTitles: true });
-          if (whole && r.rejected.length) return refused(r);
+          if (whole && r.rejected.length) { guard = was || guard; return refused(r); }
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
-          if (whole && r.rejected.length) return refused(r);
+          if (whole && r.rejected.length) { guard = was || guard; return refused(r); }
           dropEmptyImageKeys(r.state.checklists, base);
           // ここから下は、最後まで一度に行う（途中で誤りが出た時は、下書きを呼ぶ前のまま残す）
           const left = new Set(r.state.checklists.flatMap((c) => c.sections.flatMap((s) => s.items.flatMap((it) => it.images || []))));
@@ -17189,7 +18120,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made, figureGone }) => Object.assign({ ref, from, stepId, area, edit }, made && { made }, figureGone && { figureGone })) };
         } finally {
           making.clear();
@@ -17244,13 +18175,7 @@
         const fail = (code, message) => Object.assign(new Error(message), { code });
         const checkStop = () => { if (signal && signal.aborted) throw stopError(); };
         // 保存した画像のうち、手順書で使わなかった物を消す
-        async function discard(used = new Set()) {
-          for (const ref of stored.values()) {
-            if (!isImgRef(ref) || used.has(ref)) continue;
-            imageCache.delete(ref);
-            try { await window.storageAPI.imageDelete(ref); } catch (e) { console.warn('使わなかった画像を削除できませんでした:', ref, e); }
-          }
-        }
+        const discard = (used = new Set()) => dropImageRefs([...stored.values()].filter((ref) => !used.has(ref)));
         // 1 回分。画像を保存する間に手順書が変わった時は、null を返す
         async function attempt() {
           if (ready) await ready();
@@ -17338,6 +18263,7 @@
           queue = run.catch(() => {});
           return run;
         },
+        texts: (ranges) => (guard ? guard.texts(ranges, ctx.state.checklists) : ranges.map((range) => ({ range, now: range.quote }))), // 範囲ごとの今の文字（置き換えの記録から決める）
         imageIdOf, rangeImages, preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;
@@ -17400,7 +18326,7 @@
       async exportPayload(checklistId, format) {
         const src = checklistOrThrow(checklistId);
         const title = sanitizeFilename(src.title || 'checklist');
-        const c = await materializeChecklist(src);
+        const c = format === 'json' ? await mapChecklistImages(swapToFullRes(clone(src)), HAS_FILE_IMAGES ? resolveForJson : (x) => x) : await materializeChecklist(src, { forHtml: format === 'html' });
         switch (format) {
           case 'json':
             return { title, text: JSON.stringify({ checklists: [c], settings: clone(store.state.settings || { theme: 'auto' }) }, null, 2) };
@@ -17560,8 +18486,8 @@
     }
     // Artifact 版の［Claudeに指示する］（artifact/src/claude-panel.js）が使う窓口
     window.__clmApp = {
-      aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
-      currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
+      aiBridge, store, M, CLMOps, showSaving: (work) => showSaving(work), goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
+      currentChecklist, resolveImageAsync, imageForView: resolveForOutput, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
       overlayOpen, settleFocus, openImageZoom, whenAsked, inField: () => CLMInput.inField(),
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
       shownStepId: () => detailTarget(currentChecklist()).item || null,
@@ -17575,9 +18501,12 @@
       // 選んだ範囲（docs/design-ai-editing.md 6 章）。画面は claude-range-view.js
       setImageTools(fn) { imageToolsHtml = fn; render(); },
       rangeTools, readSelection, takeSelection, takeImage,
+      drafts: CLMDrafts, // 指示内容の控え
       saveSetting: saveDisplaySetting,
     };
     document.dispatchEvent(new CustomEvent('clm:ready'));
+    showDataNotices();
+    CLMDrafts.recoverLater();
 
     // ---- テスト専用フック ----
     // test/harness.js が起動前に window.__test__ = {} を用意したときだけ、
@@ -17599,7 +18528,7 @@
         // 録画取り込みウィザードの純関数（2-R4）
         wizardDefaultChoice, wizardStepsFrom, wizardMergeUp, wizardBulkReplace,
         wizardShotFiles, buildImportSection, buildImportItems, clampInsertIndex, insertItemsAt,
-        openImportWizard,
+        openImportWizard, openImportPicker, openImageEditor, setDetail, imageCache,
         // 画像一括インポート（フォルダから選択）
         naturalCompareFilenames, wizardStepsFromFiles, makeFilesSource, makeSessionSource,
         // 画像編集の図形ジオメトリ（8ハンドル・フリーフォーム・線分距離）

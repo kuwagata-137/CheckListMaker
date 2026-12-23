@@ -36,6 +36,8 @@ function fakeDesktop(root) {
         return ents.map((e) => ({ name: e.name, isFile: e.isFile(), isDirectory: e.isDirectory(), isSymbolicLink: false }));
       },
       async exists(p) { return fs.existsSync(real(p)); },
+      async stat(p) { const s = await fs.promises.stat(real(p)); return { size: s.size, mtimeMs: s.mtimeMs, isFile: s.isFile(), isDirectory: s.isDirectory() }; },
+      async rename(a, b) { return fs.promises.rename(real(a), real(b)); },
       async mkdir(p, o) { return fs.promises.mkdir(real(p), o); },
       async rm(p, o) { return fs.promises.rm(real(p), o); },
       async rmdir(p) { return fs.promises.rmdir(real(p)); },

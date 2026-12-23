@@ -53,7 +53,7 @@ async function check(t, second, { loss = false, before, n = 1, place = PLACE, an
     await t.card('.cc-approval');
     const texts = await cardText(t);
     assert.equal(texts[0], second.text);
-    assert.equal(texts[1], loss ? '受け付けられない変更があったため、残りの変更だけを反映します。' : '範囲の外の変更（手順 1「申請する」の注意）は反映しません。');
+    assert.ok(texts[1].startsWith('反映しない変更: ') && texts[1].includes(loss ? '選んだ範囲の書き換え（対象の範囲が見つかりませんでした）' : '手順 1「申請する」の注意（選んだ範囲の外）'), texts[1]);
     const buttons = (await labels(t, '.cc-approval')).filter((x) => !/変更を表示/.test(x));
     assert.deepEqual(buttons, loss ? [ONLY, '反映しない'] : [WIDER, ONLY, '反映しない']);
     assert.equal((await t.state()).json, before, '答えるまで、手順書を変えない');
@@ -75,6 +75,9 @@ async function check(t, second, { loss = false, before, n = 1, place = PLACE, an
   } else if (second.end === 'ask' && answer === '反映しない') {
     assert.match(text, /反映しませんでした。手順書は、指示を送る前のままです。/);
     assert.equal(after, before);
+    // 断った場所と、対象を変えて依頼するボタンを残す。できない理由がある時は、その下に 1 つだけ出す
+    if (!loss) assert.equal(buttons.filter((x) => x === WIDER).length, 1, `${buttons}`);
+    if (loss || /対応できなかった要望/.test(text)) assert.ok(!text.includes(NEEDS)); else assert.ok(text.includes(place) && /範囲の外の変更(が必要な指示です|は、反映していません)。/.test(text), text);
   } else {
     assert.match(text, /Claude が 1 件を変更しました。/);
     if (loss) assert.doesNotMatch(text, /範囲の外の変更/); else { assert.ok(text.includes(LEFT) && text.includes(place), text); assert.ok(buttons.includes(WIDER)); }
@@ -221,15 +224,19 @@ browserTest('書き直しの返事: ［この変更だけを反映する］の�
   await t.page.close();
 });
 
-browserTest('書き直しの返事: 範囲の外を変えない指示では、消す時も短くする時も確かめない。1 回の返事で消して、ほかはできないと答えた時は確かめる', async (s) => {
-  for (const [ops, card] of [[[put('')], false], [[put('払った合計を入れる。')], false], [[put(''), cannot({ outside: true })], true]]) {
+browserTest('書き直しの返事: 範囲の外を変えない指示では、消す時も短くする時も確かめない。1 回の返事で消して、ほかはできないと答えた時は、理由を問わず確かめる', async (s) => {
+  for (const [ops, card, buttons] of [[[put('')], false], [[put('払った合計を入れる。')], false], [[put(''), cannot({ outside: true })], ['反映しない変更: 選んだ範囲の外の変更', '対応できなかった事: 注意の欄に移す（注意の欄には書けないため）'], [WIDER, ONLY, '反映しない']],
+    [[put(''), cannot({ request: '画像に書き写す', reason: '画像がありません。' })], ['対応できなかった事: 画像に書き写す（画像がありません）'], [ONLY, '反映しない']],
+    [[put('払った合計を入れる。'), cannot({ request: '画像に書き写す', reason: '画像がありません。' })], false]]) {
     const t = await start(s);
     const before = (await t.state()).json;
     await sentence(t);
     await t.order('直して', row(...ops, DONE));
     if (card) {
       await t.card('.cc-approval');
-      assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '範囲の外の変更は反映しません。']);
+      assert.deepEqual((await cardText(t)).slice(0, card.length + 1), [`選んだ文「${SENTENCE}」が消えます。`, ...card]);
+      assert.deepEqual((await labels(t, '.cc-approval')).filter((x) => !/変更を表示/.test(x)), buttons);
+      await shot(t, `cannot-${buttons.length}`);
       await t.press('反映しない', '.cc-approval');
     }
     await wait(t, 1);
@@ -288,7 +295,7 @@ const PATHS = {
   '消す操作だけで切れた後に断り、変更なし': { replies: [CUT, row(caution(SENTENCE), DONE), NONE], end: 'none' },
   '消す操作だけで切れた後に断り、できない理由': { replies: [CUT, row(caution(SENTENCE), DONE), row(OUT, { done: true })], end: 'cannot' },
   '言い換えだけで切れた後に断り、変更なし': { replies: [row(put('合計の金額を書く。')), row(caution(SENTENCE), DONE), NONE], end: 'none' },
-  '消す操作だけで切れた後に、できない理由': { replies: [CUT, row(OUT, DONE)], end: 'ask', note: '範囲の外の変更は反映しません。', text: SECOND['消すだけ'].text, body: REST },
+  '消す操作だけで切れた後に、できない理由': { replies: [CUT, row(OUT, DONE)], end: 'ask', note: '反映しない変更: 選んだ範囲の外の変更', text: SECOND['消すだけ'].text, body: REST },
   '断った後の書き直しが、消す操作だけで切れる': { replies: [MOVE, CUT, NONE], end: 'ask', text: SECOND['消すだけ'].text, body: REST },
 };
 browserTest('書き直しの返事: 返事が途中で切れても、知らせずに選んだ文を消さない。断った時は、前の返事の変更も下書きから取り消す', async (s) => {
@@ -325,13 +332,29 @@ browserTest('案の比較: 範囲の外の変更が必要な指示では、選�
   await openWindow(t);
   assert.deepEqual(await warns(t), ['選んだ文が消えます。範囲の外の変更は含みません。', '選んだ文が短くなります。範囲の外の変更は含みません。', '']);
   await shot(t, 'compare-warn');
+  const pick = (x) => x.run(() => [(document.querySelector('.cmp-card input:checked') || { value: null }).value, document.querySelector('.cmp-acts .primary').disabled, document.querySelector('.cmp-acts .primary').textContent]);
+  assert.deepEqual(await pick(t), ['3', false, '案 3 を反映する'], '注意のある案は、初めに選ばない');
   await choose(t, 1);
   await t.card('.cc-approval');
-  assert.deepEqual((await cardText(t)).slice(0, 2), [SECOND['消すだけ'].text, '範囲の外の変更は反映しません。']);
+  assert.deepEqual((await cardText(t)).slice(0, 2), [SECOND['消すだけ'].text, '反映しない変更: 選んだ範囲の外の変更']);
   await t.press('反映しない', '.cc-approval');
   await wait(t, 1);
   assert.equal((await t.state()).json, before);
   await t.page.close();
+  // 注意のない案がない時は、何も選ばない。選ぶまで反映できない
+  const z = await compare(s, row(plan(1, '消す', put('')), plan(2, '短くする', put('払った合計を入れる。')), OUT, DONE));
+  await openWindow(z.t);
+  assert.deepEqual(await pick(z.t), [null, true, '案を選んで反映する']);
+  await shot(z.t, 'compare-warn-all');
+  await z.t.page.keyboard.press('Enter');
+  assert.deepEqual(await pick(z.t), [null, true, '案を選んで反映する'], 'Enter でも進まない');
+  const at = () => z.t.run(() => document.activeElement.value || document.activeElement.textContent);
+  const went = [];
+  for (const key of ['Tab', 'Tab', 'Shift+Tab', 'ArrowDown', 'ArrowUp']) { await z.t.page.keyboard.press(key); went.push(await at()); }
+  assert.deepEqual(went, ['1', '反映しない', '1', '2', '1'], '選んでいない時も、Tab で案に止まり、矢印で選べる');
+  await z.t.page.keyboard.press('Space');
+  assert.deepEqual(await pick(z.t), ['1', false, '案 1 を反映する']);
+  await z.t.page.close();
   // 印がない時は、消す指示と区別できないため、書かない
   const x = await compare(s, row(plan(1, '消す', put('')), plan(2, '言い換える', put('電車とバスに払った合計を入れる。')), DONE));
   await openWindow(x.t);
@@ -391,6 +414,24 @@ browserTest('対象を変えて依頼: 選んだ文が変わった後は、手�
   assert.ok(prompt.includes(`- 手順 1 の本文（選んだ時の文:「${SENTENCE}」）`));
   assert.doesNotMatch(prompt, /変更できるのは、選んだ範囲の中だけ/);
   await shot(t, 'wider-place');
+  await t.page.close();
+  assert.deepEqual(s.errors, []);
+});
+
+browserTest('対象を変えて依頼: 確認のカードで［反映しない］を押した後も、残したボタンから同じ指示を送れる', async (s) => {
+  const t = await start(s);
+  await sentence(t);
+  await t.order('この文を、注意の欄に移して', MOVE, row(put(''), DONE));
+  await t.card('.cc-approval');
+  await t.press('反映しない', '.cc-approval');
+  await wait(t, 1);
+  await shot(t, 'after-discard');
+  await t.run((x) => { window.answers.push(x); }, row(put(''), caution(SENTENCE), DONE));
+  await t.press(WIDER, '.cp-entry');
+  await wait(t, 2);
+  assert.equal((await t.step('a')).caution, SENTENCE);
+  assert.equal(await t.run(() => document.getElementById('cp-instr').value), '');
+  assert.equal((await t.sent()).at(-1).prompt.match(/この文を、注意の欄に移して/g).length, 1);
   await t.page.close();
   assert.deepEqual(s.errors, []);
 });

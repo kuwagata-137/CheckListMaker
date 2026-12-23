@@ -11,7 +11,7 @@
 //   incomplete(r)      Claude の書いた内容の一部を、反映していないか
 //   summary(r)         要約（重複の整理・まとめて編集した件数・Claude の要約・画像の確認）
 //   rejection(text)    受け付けなかった理由の文を、画面の言葉に直す（英語の操作名・ID・項目名を書かない）。Claude と MCP連携へ返す文は、checklist-ops.js の文のまま
-//   outsideText(r, to（変えた後の対象の名前。送れない時は ''）)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文
+//   outsideText(r, to（変えた後の対象の名前。送れない時は ''）)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文。missedText は、反映の前の確認に書く、反映しない変更と理由。cannotText は、対応できなかった事と理由
 //   notes(r, placeOf)  補足の文の並び。placeOf(stepId) は、今の手順書での { no（番号）, text（名前）, where（「○○」の。表示中の手順書だけの時は空） }。手順がない時は null
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -98,8 +98,8 @@
   const SHAPE = '(矢印|直線|四角|丸|×印|多角形|テキスト|吹き出し|番号)';
   // 画像を描く時・保存する時の誤り（index.html）。ブラウザの英語の文は書かない
   const JAPANESE = /[ぁ-んァ-ヶ一-龠]/;
-  const IMAGE = /^画像(?:「[^」]*」)?を(編集|追加)できませんでした: ([^]*)$/;
-  const imageWhy = (text) => { const [, act, why] = IMAGE.exec(text); return JAPANESE.test(why) ? why : `画像を${act}できませんでした`; };
+  const IMAGE = /^画像(?:「[^」]*」)?を(編集|追加|作り直)(?:でき|せ)ませんでした: ([^]*)$/;
+  const imageWhy = (text) => { const [, act, why] = IMAGE.exec(text); return JAPANESE.test(why) ? why : `画像を${act === '作り直' ? '作り直せ' : `${act}でき`}ませんでした`; };
   // 理由の文 → 画面の文。上から順に、初めに合った物を使う。ここにない文は、そのまま表示する
   // （checklist-ops.js のすべての理由を、test/claudereject.test.js で確かめる。理由を増やした時は、ここにも加える）
   const WHY = [
@@ -127,7 +127,7 @@
     [/^画像の範囲は、editImage で/, '画像の範囲は、文章の操作では変更できません'],
     [/^text（新しい文）がありません$/, '新しい文が書かれていません'],
     [/^html は、本文の範囲だけで/, '書式の付いた文は、本文の範囲だけに入れられます'],
-    [/^同じ本文に範囲が 2 つ以上ある時は、/, '同じ本文に範囲が 2 つ以上あり、どの範囲の変更かを分けられませんでした'],
+    [/^同じ(本文|欄)に範囲が 2 つ以上ある時は、/, '同じ$1に範囲が 2 つ以上あり、どの範囲の変更かを分けられませんでした'],
     [/^(図形とペン・マーカーの線をすべて削除する操作)（clear）は、範囲の外も変わるため、行いませんでした$/, '$1は、範囲の外も変わるため、行いませんでした'],
     [/^html に、本文で使える文字がありません/, '書き換える文に、本文で使える文字がありません'],
     [/^範囲が段落・箇条書きの項目・表の全体ではないため、/, '範囲が段落・箇条書きの項目・表の全体ではないため、段落・箇条書き・表を入れられません'],
@@ -136,6 +136,7 @@
     [/^記入欄（下線などの付いた空白）のある行は、/, '記入欄（下線などの付いた空白）のある行を、ほかの行へ移せないため、反映しませんでした'],
     // 図・合成（claude-flow-make.js）の、アプリの中だけの操作
     [/^「remakeImage」/, 'アプリにない操作です'],
+    [/^code に、/, '内容を読み取れませんでした'],
     // 編集案（claude-plans.js の check）
     [/^(?:place|plan|title|operations)（(場所の名前|案の番号|案の特徴|変更の一覧)）(?:がありません|は、).*$/, '編集案の$1が正しくありません'],
     [/^案の中では run（[^）]*）を使えません$/, 'まとめて編集は、案を比べる指示では使えません'],
@@ -175,11 +176,11 @@
   function rejection(text) {
     const op = /^\d+ 件目（([^]*?)）: ([^]*)$/.exec(text);
     if (op) return `${Object.prototype.hasOwnProperty.call(OP_NAME, op[1]) ? OP_NAME[op[1]] : '編集'}: ${reasonOf(op[2])}`;
-    if (IMAGE.test(text)) return `画像の${IMAGE.exec(text)[1]}: ${imageWhy(text)}`;
+    if (IMAGE.test(text)) return `画像の${IMAGE.exec(text)[1].replace(/直$/, '直し')}: ${imageWhy(text)}`;
     // 編集案の理由。「案「○○」は使えません: 」の後に、その案で受け付けなかった操作の理由が、「、」でつながる
     const plan = /^((?:編集案の一部を作れませんでした: )?)(?:(案「[^]*?」は使えません: )|plan: |(?=場所が \d+ か所を超えています))([^]*)$/.exec(text);
     if (plan) {
-      const whys = plan[3].split(/、(?=\d+ 件目（|画像(?:「[^」]*」)?を(?:編集|追加)できませんでした)/).map((x) => (/^\d+ 件目（/.test(x) || IMAGE.test(x) ? rejection(x) : reasonOf(x)));
+      const whys = plan[3].split(/、(?=\d+ 件目（|画像(?:「[^」]*」)?を(?:編集でき|追加でき|作り直せ)ませんでした)/).map((x) => (/^\d+ 件目（/.test(x) || IMAGE.test(x) ? rejection(x) : reasonOf(x)));
       return `${plan[1]}${plan[2] || ''}${whys.length > 1 ? whys.map((x) => `\n・${x}`).join('') : whys[0]}`; // 理由が 2 つ以上の時は、1 つずつ行を分ける
     }
     return text; // 反映しなかった変更の文。手順の名前など、利用者の文字を含むため、書き換えない
@@ -197,13 +198,30 @@
   }
   // 断った変更の場所「手順 3「申請する」の注意」。長くならないよう、5 件まで書く
   function outsidePlaces(changes, placeOf) {
-    const list = [...new Set(changes.map(({ op, stepId, fields, areas }) => {
+    const list = [...new Set(changes.map(({ op, stepId, fields, areas, title }) => {
       const p = stepId && placeOf(stepId);
       const names = (areas || []).map((x) => x.name).filter(Boolean).join('・');
-      const what = names ? `${names} の編集` : fields && fields.length ? fields.map((k) => FIELD[k]).join('・') : OP_NAME[op] || '編集';
+      const what = names ? `${names} の編集` : fields && fields.length ? fields.map((k) => FIELD[k]).join('・') : `${OP_NAME[op] || '編集'}${title ? `「${title}」` : ''}`;
       return p ? `${p.where}手順 ${p.no}「${ops().short(p.text) || '（未入力）'}」の${what}`.replace(/」の手順の/, '」の') : what;
     }))];
     return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;
+  }
+  // 反映の前の確認に書く、反映しない変更「手順 1「申請する」の注意（選んだ範囲の外）」。長くならないよう、5 件まで書く。missed は、claude-flow-range.js の missedOf。unitText は、外れた変更の文を作る処理
+  function missedText(missed, placeOf, unitText) {
+    const list = [...new Set(missed.map(({ out, change, why, text, unit }) => {
+      if (unit) return unitText(unit).replace(/^([^]*?): ([^]*)$/, '$1（$2）');
+      if (text) return text;
+      if (!change) return out ? '選んだ範囲の外の変更' : '対応できない要望';
+      const reason = out ? '選んだ範囲の外' : (why && reasonOf(why)).replace(/。$/, '');
+      return `${outsidePlaces([change], placeOf)}${reason && `（${reason}）`}`;
+    }))];
+    return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;
+  }
+  // 反映の前の確認に書く、対応できなかった事「画像に書き写す（理由）」。長くならないよう、3 件まで書く
+  function cannotText(list) {
+    const cut = (v) => { const s = String(v || '').replace(/。$/, ''); return s.length > 80 ? `${s.slice(0, 80)}…` : s; };
+    const texts = list.map(({ request, reason }) => `${cut(request) || '要望'}${reason ? `（${cut(reason)}）` : ''}`);
+    return `${texts.slice(0, 3).join('、')}${texts.length > 3 ? ` ほか ${texts.length - 3} 件` : ''}`;
   }
   function outsideChanges(r, placeOf) {
     const places = outsidePlaces(r.outside.changes, placeOf);
@@ -228,5 +246,5 @@
     return out;
   }
 
-  return { notice, missed, incomplete, summary, notes, rejection, outsideText, outsidePlaces, outsideChanges };
+  return { notice, missed, incomplete, summary, notes, rejection, outsideText, outsidePlaces, missedText, cannotText, outsideChanges };
 });

@@ -13,7 +13,7 @@ const REAL = 'D:\\Prof\\Roaming\\CheckListMaker\\data';
 const DESKTOP = `(() => {
   const files = new Map([['${`${USUAL}\\checklists.json`.replace(/\\/g, '\\\\')}', '{"checklists":[]}'], ['${`${REAL}\\checklists.json`.replace(/\\/g, '\\\\')}', '{"checklists":[]}']]);
   const none = () => { throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }); };
-  const fs = { exists: async (p) => files.has(p), readFile: async (p) => (files.has(p) ? files.get(p) : none()), writeFile: async (p, d) => { files.set(p, d); }, mkdir: async () => {}, readdir: async () => [], rm: async (p) => { files.delete(p); },
+  const fs = { exists: async (p) => files.has(p), readFile: async (p) => (files.has(p) ? files.get(p) : none()), writeFile: async (p, d) => { files.set(p, d); }, mkdir: async () => {}, readdir: async (dir) => [...files.keys()].filter((p) => p.startsWith(dir + '\\\\') && !p.slice(dir.length + 1).includes('\\\\')).map((p) => p.slice(dir.length + 1)), rm: async (p) => { files.delete(p); },
     rename: async (a, b) => { if (!files.has(a)) none(); files.set(b, files.get(a)); files.delete(a); }, stat: async (p) => (files.has(p) ? { mtimeMs: 1, size: files.get(p).length } : none()) };
   const desktop = { fs, permissions: { state: async () => 'granted', request: async () => ({}) }, os: { platform: async () => 'win32', homedir: async () => '${HOME.replace(/\\/g, '\\\\')}' }, childProcess: { exec: async () => ({ stdout: '', stderr: '', code: 0 }) } };
   const use = window.claude.use;
@@ -30,7 +30,7 @@ const withApp = (name, options, fn) => test(name, async (t) => {
   const { browser, reason } = await started;
   if (!browser) { t.skip(reason); return; }
   const s = await H.openApp(browser, options);
-  await s.app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach((x) => x.remove())); // 起動の時の案内は、ここでは使わない
+  await s.app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop)); // 起動の時の案内は、ここでは使わない
   try { await fn(s); assert.deepEqual(s.errors, []); } finally { await s.close(); }
 });
 const NOTE = (ids) => `#app .item[data-item="${ids[0]}"] [data-action="edit-note"]`;
@@ -113,13 +113,36 @@ withApp('上の案内: 保存を止めた時は、打っている間も画面に
   await shot(page, 'notice-conflict');
   await leave(page);
   await until(async () => (await bars(app))[0][0] === 'top', '一番上に入る');
-  await app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach((x) => x.remove()));
+  await app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop));
   await typeAround(s, '#tb-search', () => app.evaluate(() => window.__rec.notify('録画を続けられません。')));
   assert.equal(await app.evaluate(() => { const [f, b] = ['#tb-search', '#notice-float'].map((q) => document.querySelector(q).getBoundingClientRect()); return b.top > f.bottom && Math.round(b.bottom) === window.innerHeight; }), true, '検索欄を隠さない');
 });
 
+// 壊れたデータの知らせ（data-files.js）は起動の時に出るため、同じ処理を、打っている間に呼ぶ
+const damaged = (src, name) => installed(name === 'index.html' ? src.replace(/^    showDataNotices\(\);$/m, () => '    window.__data = (text) => { dataNotices.push(text); showDataNotices(); };')
+  : name === 'artifact-boot.js' ? src.replace('  function showDamaged(', () => '  window.__damaged = (x) => showDamaged(x);\n  function showDamaged(') : src, name);
+withApp('上の案内: 壊れたデータと読めないデータの知らせも、打っている欄を動かさずに出し、打っている間に閉じても動かさない', { edit: damaged }, async (s) => {
+  const { app, page, ids } = s;
+  for (const [name, fn] of Object.entries({
+    手順書のファイル: () => window.__data('手順書のデータのファイルが壊れていたため、読めた手順書 2 件を戻しました。\n壊れたファイルは、名前を変えて残しています: a'),
+    登録内容のファイル: () => window.__damaged({ records: true, count: 3, kept: ['b'] }),
+    データベースの手順書: () => window.__damaged({ lists: [{ id: 'x', title: '欠けた手順書', stamp: 's', rescued: { count: 0 } }], kept: {} }),
+  })) {
+    await typeAround(s, NOTE(ids), () => app.evaluate(fn));
+    const [[at, seen, text]] = await bars(app);
+    assert.deepEqual([at, seen], ['notice-float', 'visible'], name);
+    assert.match(text, /壊れて|欠けて/);
+    if (name === '手順書のファイル') await shot(page, 'notice-damaged');
+    await leave(page);
+    await until(async () => (await bars(app))[0][0] === 'top', '一番上に入る');
+    await typeAround(s, NOTE(ids), () => app.evaluate(() => document.querySelector('.app-notice-bar .btn').click()));
+    await leave(page);
+    await until(async () => !(await bars(app)).length, '閉じる');
+  }
+});
+
 // 壊した版: 守る仕組みを外すと、同じ確認が不合格になる
-withApp('壊した版: 案内をすぐに入れると、打っている欄が動く', { edit: (src, f) => (f === 'index.html' ? installed(src.replace('if (!busy()) { dock(bar); return; }', () => 'if (bar) { dock(bar); return; }'), f) : src) }, async (s) => {
+withApp('壊した版: 案内をすぐに入れると、打っている欄が動く', { edit: (src, f) => (f === 'index.html' ? installed(src.replace('const layout = () => { if (busy())', () => 'const layout = () => { if (false)'), f) : src) }, async (s) => {
   await assert.rejects(typeAround(s, NOTE(s.ids), () => s.app.evaluate(() => window.__rec.onPreparing(true, false))), /打っている欄を動かさない/);
 });
 
@@ -145,3 +168,80 @@ for (const desktop of [false, true]) {
     assert.equal(await app.evaluate(() => { const box = document.querySelector('.topbar-tools'); box.scrollLeft = 9999; const b = [...box.querySelectorAll('.tb-editor-main .icon')].pop(); return b.getBoundingClientRect().right <= document.querySelector('.tb-claude-box').getBoundingClientRect().left; }), true);
   });
 }
+
+// 打っている間に重ねる帯は、1 行目とボタンだけにし、ツールの段を隠さない。欄を離れたら、全文を上に出す
+withApp('保存の帯: 打っている間は 1 行目とボタンだけを重ね、ツールのボタンを隠さない。欄を離れたら全文を出す', { edit: installed }, async ({ app, page, ids }) => {
+  const size = (width, height) => (page.setViewport ? page.setViewport({ width, height }) : page.setViewportSize({ width, height }));
+  const real = { conflict: { ok: false, conflict: true }, retry: { ok: false, error: 'ENOSPC: no space left on device, write' } };
+  await app.evaluate(() => { window.storageAPI.save = async (j, o) => (o && o.force ? { ok: true } : window.__res); });
+  for (const [w, h] of [[1366, 768], [1000, 700]]) {
+    await size(w, h);
+    for (const kind of ['conflict', 'retry']) {
+      const cls = `.save-${kind}-bar`;
+      await app.click(NOTE(ids));
+      await page.keyboard.type('a');
+      await app.evaluate((r) => { window.__res = r; window.__clmApp.store.commit((st) => { st.checklists[0].title += '。'; }); }, real[kind]);
+      await until(() => app.evaluate((q) => !!document.querySelector(`#notice-float ${q}`), cls), '重ねた帯');
+      await app.evaluate(() => window.__rec.onPreparing(true, true)); // 録画の準備の知らせも重なった時
+      await page.keyboard.type('b');
+      await wait(150);
+      await shot(page, `float-${kind}-${w}-2`);
+      await app.evaluate(() => window.__rec.onPreparing(false));
+      await wait(150);
+      await shot(page, `float-${kind}-${w}`);
+      const hidden = await app.evaluate(() => [...document.querySelectorAll('#topbar button[data-action]')].filter((b) => b.offsetHeight && !b.closest('.topbar-brand-row')).filter((b) => { const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.left + r.width / 2, r.top + 3); return r.left > 0 && r.right < window.innerWidth && !b.disabled && !(t && b.contains(t)); }).map((b) => b.dataset.action));
+      assert.deepEqual(hidden, [], `${kind} ${w}: 隠れるツール`);
+      assert.equal(await app.evaluate(() => document.querySelector('#notice-float .app-notice-rest').offsetHeight), 0);
+      await leave(page);
+      await until(() => app.evaluate((q) => !!document.querySelector(`body > ${q}`), cls), '上の帯');
+      await wait(150);
+      await shot(page, `dock-${kind}-${w}`);
+      assert.ok(await app.evaluate((q) => document.querySelector(`body > ${q} .app-notice-rest`).offsetHeight, cls) > 0);
+      await app.evaluate(() => { window.__res = { ok: true }; const b = [...document.querySelectorAll('.save-conflict-bar button')].find((x) => x.textContent === 'この画面の内容で上書きする'); if (b) b.click(); return window.__clmApp.store.flushPending(); });
+      await until(() => app.evaluate(() => !document.querySelector('.save-conflict-bar, .save-retry-bar')), '終わり');
+      assert.match(await app.evaluate(() => document.querySelector('.tb-saved').textContent), /^保存済み/);
+    }
+  }
+});
+
+withApp('上の案内 2 つと、消えない通知 3 件が同時に出ても、互いにも、打っている欄にも重ならない', {}, async ({ app, page, ids }) => {
+  await app.evaluate(() => {
+    const bar = (text) => { const b = document.createElement('div'); b.className = 'app-notice-bar'; const m = document.createElement('span'); m.className = 'app-notice-text'; window.CLMNotice.text(m, text); b.append(m); return b; };
+    window.__bars = [bar('ほかのアプリが先に保存したため、保存を止めました。\n二行目\n三行目'), bar('録画ガジェットを準備しています。\n二行目')];
+    window.__put = () => window.__bars.forEach((b, i) => window.CLMNotice.show(b, { rank: i ? 'urgent' : 'save' }));
+    window.__toasts = () => { for (let i = 0; i < 3; i += 1) window.__clmApp.showToast(`知らせ ${i}。ファイルができました。`, { keep: true, action: { label: '保存する', run() {} } }); };
+  });
+  const look = () => app.evaluate(() => {
+    const of = (sel) => [...document.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.height);
+    const hit = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    const notices = of('.app-notice-bar');
+    const toasts = of('#toast-host > *');
+    const field = document.activeElement.getBoundingClientRect();
+    const typing = document.activeElement !== document.body;
+    return { notices: notices.length, toasts: toasts.length, low: !!document.querySelector('#notice-float.is-low'), across: notices.some((a) => toasts.some((b) => hit(a, b))), over: typing && [...notices, ...toasts].some((a) => hit(a, field)),
+      view: [...notices, ...toasts].every((r) => r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth) };
+  });
+  for (const width of [1366, 1000]) for (const first of ['案内', '通知']) for (const sel of [NOTE(ids), '#topbar input[type="search"], #topbar .tb-search input']) {
+    await page.setViewportSize({ width, height: 768 });
+    await app.click(sel);
+    const at = await top(app, sel);
+    await app.evaluate((x) => { if (x === '案内') { window.__put(); window.__toasts(); } else { window.__toasts(); window.__put(); } }, first);
+    await wait(150);
+    const got = await look();
+    const where = `${width} ${first} ${sel.slice(0, 12)} ${JSON.stringify(got)}`;
+    assert.deepEqual([got.notices, got.across, got.over, got.view], [2, false, false, true], where);
+    assert.ok(got.toasts >= 1 && got.toasts <= 3, where);
+    assert.equal(got.low, sel.startsWith('#topbar'), where);
+    assert.equal(await top(app, sel), at, where);
+    await shot(page, `both-${width}-${got.low ? 'low' : 'top'}-${first === '案内' ? 'a' : 'b'}`);
+    await app.evaluate(() => document.activeElement.blur());
+    await until(async () => (await app.evaluate(() => document.querySelectorAll('body > .app-notice-bar').length)) === 2, '一番上へ入る');
+    await wait(100);
+    const out = await look();
+    assert.deepEqual([out.across, out.view], [false, true], `離れた後 ${where}`);
+    assert.equal(await app.evaluate(() => Math.round(window.innerHeight - document.getElementById('toast-host').getBoundingClientRect().bottom)), 16, '右下の通知は、画面の下の端へ戻る');
+    await shot(page, `both-${width}-out`);
+    await app.evaluate(() => { window.__bars.forEach(window.CLMNotice.drop); document.querySelectorAll('#toast-host .toast').forEach((x) => x.remove()); });
+    await wait(50);
+  }
+});

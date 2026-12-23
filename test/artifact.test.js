@@ -361,7 +361,7 @@ function places({ usual, real, chosen, link }) {
 const USUAL_DATA = WIN_APPDATA + '\\CheckListMaker\\data';
 const REAL_DATA = REAL_APPDATA + '\\CheckListMaker\\data';
 
-test('データの場所: 決まった場所だけにデータがある時は、今までと同じ場所を開き、起動も通知もせず、ファイルも増やさない', async () => {
+test('データの場所: 決まった場所だけにデータがある時は、今までと同じ場所を開き、起動も通知もせず、ほかの場所にファイルを作らない', async () => {
   const p = places({ usual: true });
   const s = await p.open();
   assert.deepEqual([s.dir, s.ids], [USUAL_DATA, 'usual']);
@@ -369,7 +369,7 @@ test('データの場所: 決まった場所だけにデータがある時は、
   await s.tell(); // 食い違いがあっても、本物の場所にデータがない
   assert.deepEqual([s.bars().length, p.desktop.calls.exec], [0, []]);
   assert.deepEqual(fs.readdirSync(path.join(p.root, 'CheckListMaker')), ['data']);
-  assert.deepEqual(fs.readdirSync(path.join(p.root, 'CheckListMaker', 'data')).sort(), ['checklists.json', 'images']);
+  assert.deepEqual(fs.readdirSync(path.join(p.root, 'CheckListMaker', 'data')).sort(), ['checklists.json', 'images', 'open-windows'], '増えるのは、使っている画像の記録（6.4）だけ');
   s.app.close();
   p.rm();
 });
@@ -385,7 +385,7 @@ test('データの場所: 食い違いがない時（同じ場所・つながっ
   const t = await q.open();
   await t.tell();
   assert.equal(t.bars().length, 0);
-  assert.deepEqual(fs.readdirSync(path.dirname(q.file(q.root))).sort(), ['checklists.json', 'images'], '調べるためのファイルは残さない');
+  assert.deepEqual(fs.readdirSync(path.dirname(q.file(q.root))).sort(), ['checklists.json', 'images', 'open-windows'], '調べるためのファイルは残さない');
   t.app.close();
   q.rm();
 });
@@ -421,8 +421,14 @@ test('データの場所: 両方にデータがある時は通知だけを表示
   assert.equal(fs.existsSync(p.memo), false);
   adapter.conflict = false;
   s.w.__clmApp.store.commit((st) => { st.checklists[0].title = '切り替える前の変更'; });
+  const asked = [];
+  s.w.__clmApp.whenAsked = async (...x) => { asked.push(x[1]); return false; };
   click(b);
+  await waitFor(() => asked.length, { label: '読み込み直す前の確認' });
+  assert.deepEqual(asked, ['読み込み直す'], '打っている時は、通知のボタンを押すまで読み込み直さない');
   await waitFor(() => fs.existsSync(p.memo) && fs.readFileSync(p.memo, 'utf8').endsWith('}'), { label: '覚える' });
+  await waitFor(() => !fs.readdirSync(path.join(path.dirname(p.memo), 'locks')).length, { label: '書き終わり' });
+  await pause(30);
   assert.deepEqual(JSON.parse(fs.readFileSync(p.memo, 'utf8')), { dataDir: REAL_DATA });
   assert.match(fs.readFileSync(p.file(p.root), 'utf8'), /切り替える前の変更/, '今開いているデータに、先に保存する');
   assert.doesNotMatch(fs.readFileSync(p.file(p.other.root), 'utf8'), /切り替える前の変更/);
@@ -447,7 +453,8 @@ test('データの場所: 覚えた場所のデータがなくなった時は、
   fs.writeFileSync(p.file(p.other.root), '{"checklists":[]}');
   await s.tell();
   click([...s.bars()[0].querySelectorAll('button')].find((x) => x.textContent === 'デスクトップ版のデータを開く'));
-  await pause(100);
+  await waitFor(() => fs.readFileSync(p.memo, 'utf8').includes('\n') && !fs.readdirSync(path.join(path.dirname(p.memo), 'locks')).length, { label: '覚え直す' });
+  await pause(30);
   assert.deepEqual(JSON.parse(fs.readFileSync(p.memo, 'utf8')), { dataDir: REAL_DATA, keep: 1 });
   s.app.close();
   p.rm();
@@ -492,7 +499,7 @@ test('artifact-boot: インストールしていない画面では、データ�
   app.close();
 });
 
-test('artifact-boot: 名寄せ辞書と Claudeメモリは、手順書と同じフォルダの claude-knowledge.json に保存し、壊れている時は上書きしない（spec-ai-knowledge.md 2.1）', async () => {
+test('artifact-boot: 名寄せ辞書と Claudeメモリは、手順書と同じフォルダの claude-knowledge.json に保存し、使用中で読めない時は書かず、壊れている時は残して作り直す（spec-ai-knowledge.md 2.1）', async () => {
   const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'clm-know-'));
   const desktop = fakeDesktop({ root, platform: 'win32' });
   const app = bootArtifact(withDesktop(fakeClaude(), desktop));
@@ -513,8 +520,12 @@ test('artifact-boot: 名寄せ辞書と Claudeメモリは、手順書と同じ�
   assert.equal((await api.knowledgeGet('name_dictionary')).entries.length, 1);
   fs.rmSync(`${file}.bak`);
   fs.writeFileSync(file, '{ 壊れた内容');
-  await assert.rejects(api.knowledgeSave('claude_memory', { entries: [] }));
-  assert.equal(fs.readFileSync(file, 'utf8'), '{ 壊れた内容');
+  await api.knowledgeSave('claude_memory', { entries: [{ id: '2', text: 'B' }] });
+  assert.equal((await api.knowledgeGet('claude_memory')).entries[0].text, 'B', '新しい登録はできる');
+  const kept = fs.readdirSync(path.dirname(file)).filter((n) => n.startsWith('claude-knowledge.json.broken-'));
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(path.dirname(file), kept[0]), 'utf8'), '{ 壊れた内容');
+  assert.match(app.document.querySelector('.artifact-damaged-notice').textContent, /壊れていたため、読める登録がありませんでした.*壊れたファイルは、名前を変えて残しています。.*消してください: .*claude-knowledge\.json\.broken-/s);
   app.close();
   fs.rmSync(root, { recursive: true, force: true });
 });

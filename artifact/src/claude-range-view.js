@@ -229,7 +229,7 @@
       tell('');
       let range = null;
       const image = Promise.resolve(app().takeImage(c.id, stepId, index)).then((got) => { range = got && got.range; return got && got.url; });
-      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); if (b) b.focus({ preventScroll: true }); };
+      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); window.CLMInput.backTo(b); };
       dialog({ image, index }, (rect, pic) => {
         add(Object.assign(range, { rect }), pic, { type: true });
         if (narrow()) back();
@@ -255,6 +255,7 @@
       function keys(e) {
         if (!overlay.isConnected) { shut(); return; }
         if (e.isComposing) return;
+        if (!modal.contains(document.activeElement) && !['Escape', 'Tab'].includes(e.key)) modal.focus({ preventScroll: true }); // 中の部品がなくなった時など
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
         const button = document.activeElement && document.activeElement.closest('button');
         if (/^Arrow(Left|Right|Up|Down)$/.test(e.key) || (e.key === 'Enter' && !(button && modal.contains(button)))) {

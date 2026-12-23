@@ -56,7 +56,7 @@ browserTest('まとめて編集の断り: 書いた操作と同じに、1 回だ
     await t.order('この文を、注意の欄に移して', row(out, DONE), second);
     if (end === 'ask') {
       await t.card('.cc-approval');
-      assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '範囲の外の変更（手順 1「申請する」の注意）は反映しません。'], name);
+      assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '反映しない変更: 手順 1「申請する」の注意（選んだ範囲の外）'], name);
       assert.ok((await buttons(t, '.cc-approval')).includes('対象を「この手順書」に変えて依頼'));
       await shot(t, 'run-loss-card');
       await t.press('反映しない', '.cc-approval');
@@ -74,20 +74,48 @@ browserTest('まとめて編集の断り: 書いた操作と同じに、1 回だ
 });
 
 browserTest('作れなかった図・合成・まとめて編集があり、選んだ文が消えるだけの時は、反映の前に確かめる', async (s) => {
-  const bad = { 図: figure({ imageId: 'a#0' }), 合成: compose({ right: 0 }), まとめて編集: run('計算', 'return nai;') };
-  for (const [name, op] of Object.entries(bad)) {
+  const bad = [['図', figure({ imageId: 'a#0' }), '手順 1「申請する」の図の変更「流れ」（指定した画像は Claude が作った図ではないため、指示で直せません）'],
+    ['合成', compose({ right: 0 }), '手順 1「申請する」の画像の合成（並べ方か、拡大する範囲の指定に誤りがあるため、作れませんでした）'], ['まとめて編集', run('計算', 'return nai;'), 'まとめて編集「計算」（計算に誤りがありました）'],
+    ['変更のないまとめて編集', run('計算', 'return [];'), 'まとめて編集「計算」（変更する所が見つかりませんでした）']];
+  for (const [name, op, why] of bad) {
     const { t, before } = await begin(s);
     await t.order('この文を消して、画像に入れて', ...Array(3).fill(row(op, DONE)).map((x, i) => (i ? x : row(erase, op, DONE))));
     await t.card('.cc-approval');
-    assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '受け付けられない変更があったため、残りの変更だけを反映します。'], name);
+    assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, `反映しない変更: ${why}`], name);
     assert.deepEqual((await buttons(t, '.cc-approval')).filter((x) => !/変更を表示/.test(x)), [ONLY, '反映しない'], name);
     assert.equal((await t.state()).json, before);
     await t.press(ONLY, '.cc-approval');
     await wait(t, 1);
     assert.equal((await t.step('a')).body, REST);
-    assert.match(await t.last(), /直していません|追加していません|まとめて編集できませんでした/, name);
+    if (!name.includes('ない')) assert.match(await t.last(), /直していません|追加していません|まとめて編集できませんでした/, name);
     await t.page.close();
   }
+  assert.deepEqual(s.errors, []);
+});
+
+browserTest('作れなかった物を後の返事で作り直した時は、確かめずに反映する。画像を描けなかった時は、確かめる', async (s) => {
+  const good = run('計算', 'return [{ op: "replaceRange", range: "r1", text: "" }];');
+  const oks = row({ image: 'a#1', ok: true }, { done: true });
+  for (const [name, replies, body, images] of [
+    ['合成の誤りを直す', [row(erase, compose({ right: 0 })), row(compose(), DONE), oks], REST, 2],
+    ['合成の場所を直す', [row(compose({ stepId: 'b' }), DONE), row(erase, compose(), DONE), oks], REST, 2],
+    ['まとめて編集の誤りを直す', [row(run('計算', 'return nai;')), row(good), row(DONE)], REST, 1],
+  ]) {
+    const { t } = await begin(s);
+    await t.order('この文を消して、画像の右を広げて', ...replies);
+    await wait(t, 1);
+    assert.equal((await t.step('a')).body, body, name);
+    assert.equal((await t.step('a')).images.length, images, name);
+    await t.page.close();
+  }
+  const { t, before } = await begin(s);
+  await t.run(() => { HTMLCanvasElement.prototype.toDataURL = () => { throw new Error('描画の失敗'); }; HTMLCanvasElement.prototype.toBlob = (f) => f(null); });
+  await t.order('この文を、画像に書いて消して', row(erase, { op: 'editImage', imageId: 'a#0', add: [{ type: 'text', x: 50, y: 50, text: '合計' }] }, DONE), row(DONE));
+  await t.card('.cc-approval');
+  const text = (await cardText(t)).join('\n');
+  assert.ok(text.includes(`選んだ文「${SENTENCE}」が消えます。`) && text.includes('反映しない変更: 手順 1「申請する」の画像の編集'), text);
+  assert.equal((await t.state()).json, before);
+  await t.page.close();
   assert.deepEqual(s.errors, []);
 });
 
@@ -101,7 +129,7 @@ const PARTS = {
   画消: { op: 'removeImage', imageId: 'a#0' }, 作消: { op: 'removeImage', imageId: 'a#1' }, 完: DONE,
 };
 const KINDS = ['消 図外 完', '消 合外 完', '計外 完', '消 計誤', '消 図誤 完', '消 合誤 完', '消 合 完', '計消', '計直', '消', '消 完', '直 完', '図外 完', '図他 完', '合外', '計誤', '合', '合 作消 完', '画消 完', '計図', '消 画消 完', '消 外 計消', '不可 完', '消 不可 完', '合 計外 完', '図外 計消 完', '完', '読'].map((x) => x.split(' '));
-const SIGNS = ['外', '不可', '図外', '図誤', '図他', '合外', '計外', '計誤', '計図', '画消'];
+const SIGNS = ['外', '不可', '図外', '図誤', '図他', '計外', '計誤', '計図', '画消'];
 const RUNS = 240;
 const LOTS = 4;
 for (let part = 0; part < LOTS; part++) {
@@ -134,7 +162,7 @@ for (let part = 0; part < LOTS; part++) {
       assert.ok(await t.run(() => document.querySelector('.cp-status').hidden), `${name}: 終わらない`);
       const used = (await t.sent()).map((x, i) => (/# 選んだ範囲/.test(x.prompt) ? all[i] : [])).flat(); // 結果の確認への返事は、編集に使わない
       const a = await t.step('a');
-      const lacking = used.some((x) => SIGNS.includes(x)) || used.lastIndexOf('合誤') > used.lastIndexOf('合') || (!image && used.some((x) => /^[図合計]/.test(x)));
+      const lacking = used.some((x) => SIGNS.includes(x)) || ['合誤', '合外'].some((x) => used.lastIndexOf(x) > used.lastIndexOf('合')) || (!image && used.some((x) => /^[図合計]/.test(x)));
       if (a.body === REST) { erased += 1; assert.ok(!lacking, `${name}: 知らせずに文が消えた`); }
       if (asked) assert.equal((await t.state()).json, before, name);
       assert.ok(a.images.length >= was.images.length && a.images[0] === was.images[0], `${name}: 画像が消えたか変わった`);

@@ -10,7 +10,7 @@
 //
 // 関数一覧
 //   run(o)                 依頼を最後まで処理する。戻り値は下の「結果」
-//   parseLines(text)       返事を読む { operations, summary, reviseReport, done }
+//   parseLines(text)       返事を読む { operations, summary, reviseReport, done, broken: [途中で切れたなどで、読めなかった行] }
 //   splitSteps(list, maxBytes, maxImages)   手順を前から区切る（[[手順の ID]]）
 //   splitText(text, maxBytes)               文字を行の切れ目で区切る
 //   attachmentChunks(list, maxBytes)        添付資料を区切った組の並び
@@ -33,14 +33,14 @@
 
   // ---- 返事を読む（12.3） ----
   function parseLines(text) {
-    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null };
+    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null, broken: [] };
     const lines = str(text).split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.trim();
       if (!line || line.startsWith('```')) continue;
       if (line[0] !== '{') continue;
       let v;
-      try { v = JSON.parse(line); } catch (_) { continue; } // 途中で切れた最後の行など
+      try { v = JSON.parse(line); } catch (_) { out.broken.push(line); continue; } // 途中で切れた最後の行など
       if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
       if (typeof v.op === 'string') { out.operations.push(v); continue; }
       out.last = Object.assign({}, out.last, v); // 学習の項目を、最後の行と別の行に書いた時も受け取る
@@ -66,6 +66,7 @@
             if (Array.isArray(v.reviseReport)) out.reviseReport = v.reviseReport;
             out.last = v;
             out.done = true;
+            out.broken = [];
           }
         } catch (_) { /* 読めない返事 */ }
       }

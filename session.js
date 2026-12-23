@@ -40,6 +40,19 @@ function infoPath(dir) {
   return path.join(dir, 'session.json');
 }
 
+// 書いている途中で止まっても前の内容が残るよう、別の名前で書いてから置き換える。置き換えられない時（使用中など）は、そのまま書く
+function writeJson(file, value) {
+  const text = JSON.stringify(value, null, 2);
+  const tmp = `${file}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+  } catch (_) {
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(file, text);
+  }
+}
+
 // session.json を書く。撮影のたびに shots を更新し、停止時に endedAt を確定する。
 // endedAt が null のまま残っていれば異常終了の痕跡（R4 が未完了セッションを検出できる）。
 function writeInfo(s, endedAt = null) {
@@ -52,7 +65,7 @@ function writeInfo(s, endedAt = null) {
     shots: s.seq,
     importedAt: null, // 取り込みウィザードが markImported() で記録する（2-R4）
   };
-  fs.writeFileSync(infoPath(s.dir), JSON.stringify(info, null, 2));
+  writeJson(infoPath(s.dir), info);
 }
 
 // セッションを開始し、フォルダと session.json を作る。失敗は throw（呼び出し元が警告）。
@@ -86,7 +99,7 @@ function sessionDir() {
 // 撮影1枚を保存する。PNG の書き込み失敗は throw（従来の保存失敗警告の経路に乗せる）。
 // サイドカーと session.json の失敗は撮影を止めない（画像が主成果物のため）。
 function recordShot(pngBuffer, meta = {}) {
-  if (!current) throw new Error('録画セッションが開始されていません');
+  if (!current) throw new Error('録画が開始されていません');
   current.seq += 1;
   const base = pad(current.seq, 3);
   const fileName = `${base}.png`;
@@ -186,10 +199,7 @@ function amendLastShot(mutate) {
   if (!current || !current.last || typeof mutate !== 'function') return false;
   try {
     const next = mutate(current.last.sidecar) || current.last.sidecar;
-    fs.writeFileSync(
-      path.join(current.dir, `${current.last.base}.json`),
-      JSON.stringify(next, null, 2)
-    );
+    writeJson(path.join(current.dir, `${current.last.base}.json`), next);
     current.last.sidecar = next;
     return true;
   } catch (err) {
@@ -334,7 +344,7 @@ function markImported(dir, opts = {}) {
   info.importedAt = now.toISOString();
   if (!info.version || info.version < SESSION_VERSION) info.version = SESSION_VERSION;
   try {
-    fs.writeFileSync(infoPath(dir), JSON.stringify(info, null, 2));
+    writeJson(infoPath(dir), info);
     return true;
   } catch (_) {
     return false;

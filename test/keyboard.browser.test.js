@@ -96,7 +96,7 @@ const EVENTS = {
   async 点検({ app }) { await app.evaluate(() => { window.__reply = Array(6).fill('{"done":true}'); [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent === '手順書点検').click(); }); await idle(app); await app.evaluate(() => { window.__reply = []; }); },
   async 案の比較({ app, ids }) { await compareOn(app); await send(app, '比べたい', PLANS(ids[1])); await appear(app, '.cc-offer'); await wait(6000); assert.equal(await app.evaluate(() => !!document.querySelector('.cmp-dialog')), false, '手を止めても、窓を開かない'); await answer(app, '.cp-status', '止める'); await idle(app); await compareOn(app, false); },
   async 元に戻す({ app }) { await app.evaluate(() => { window.__clmApp.store.undo(); window.__clmApp.store.redo(); }); },
-  async 保存の失敗({ app }) { await app.evaluate(() => { const real = window.storageAPI.save; window.storageAPI.save = async () => ({ ok: false, error: '試験' }); window.__clmApp.store.commit((s) => { s.checklists.find((c) => c.title.startsWith('出張申請')).title += '。'; }); setTimeout(() => { window.storageAPI.save = real; }, 1500); }); await wait(1800); },
+  async 保存の失敗({ app }) { await app.evaluate(() => { const real = window.storageAPI.save; window.storageAPI.save = async () => ({ ok: false, error: '試験' }); window.__clmApp.store.commit((s) => { s.checklists.find((c) => c.title.startsWith('出張申請')).title += '。'; }); setTimeout(() => { window.storageAPI.save = real; }, 1500); }); await appear(app, '.save-retry-bar'); await until(() => app.evaluate(() => !document.querySelector('.save-retry-bar')), '保存し直して、表示が消える'); },
   async 描き直し({ app }) { await app.evaluate(() => { const A = window.__clmApp; A.setStepTools((item, t) => window.CLMStepEdit.html(item, t, '')); A.renderTopbar(); }); await wait(300); },
 };
 async function typeInside(s, name, events) {
@@ -234,19 +234,12 @@ withApp('質問のカードの答えを打っている間に、手順書が変�
   await page.keyboard.type('def');
   assert.equal(await app.evaluate(() => document.activeElement.value), 'abcdef');
 });
-withApp('名寄せ辞書: 読み込みの間に別の欄で打ち始めたら、窓を開かず通知で知らせる。保存の間に続けて打った文字があれば、窓を閉じない', {}, async (s) => {
+withApp('名寄せ辞書: 保存の間に続けて打った文字があれば、窓を閉じない', {}, async (s) => {
   const { page, app } = s;
   await app.evaluate(() => { window.__clmClaudePanel.setOpen(true); for (const k of ['knowledgeGet', 'knowledgeSave']) { const real = window.storageAPI[k]; window.storageAPI[k] = async (...a) => { await new Promise((r) => setTimeout(r, 900)); return real(...a); }; } });
   const dictionary = () => app.evaluate(() => { [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent.startsWith('名寄せ辞書')).click(); });
-  const f = await place(s, 'メモ');
   await dictionary();
-  await page.keyboard.type('abc');
-  await wait(1500);
-  assert.equal(await app.evaluate(() => !!document.querySelector('.modal-overlay')), false);
-  await page.keyboard.type('def');
-  assert.equal(await f.value(), 'あいabcdefうえお');
-  await app.click('#toast-host .toast-action');
-  await until(() => app.evaluate(() => !!document.querySelector('.ck-dialog')), '辞書');
+  await until(() => app.evaluate(() => !!document.querySelector('.ck-dialog tbody tr')), '辞書');
   const box = (label) => app.click(`.ck-dialog [aria-label="${label}"]`);
   await box('誤表記');
   await page.keyboard.type('foo');
@@ -254,9 +247,9 @@ withApp('名寄せ辞書: 読み込みの間に別の欄で打ち始めたら、
   await page.keyboard.type('ba');
   await app.evaluate(() => { [...document.querySelectorAll('.ck-dialog button')].find((b) => b.textContent === '保存').click(); });
   await page.keyboard.type('rr');
-  await wait(1800);
+  await until(() => app.evaluate(() => { const x = document.querySelector('.ck-dialog .cp-errors'); return !!x && !!x.textContent; }), '保存した後の文'); // 決めた時間で待つと、パソコンが混んでいる時に、保存が終わる前に確かめてしまう
   assert.deepEqual(await app.evaluate(() => [document.activeElement.value, document.querySelector('.ck-dialog .cp-errors').textContent]), ['barr', '保存しました。保存している間に入力した内容は、まだ保存していません。']);
-  await app.evaluate(() => { [...document.querySelectorAll('.ck-dialog button')].find((b) => b.textContent === '保存').click(); });
+  await app.click('.ck-dialog .btn.primary'); // 実際に押して、欄から入力先を外す。欄に入力先がある間は、保存しても閉じない（windows.browser.test.js）
   await until(() => app.evaluate(() => !document.querySelector('.ck-dialog')), '閉じる');
 });
 
@@ -285,4 +278,18 @@ withApp('デスクトップ版: 打っている間に、AI エージェントの
   assert.deepEqual([open.result.opened, dialogs], [false, 0]);
   assert.match(await app.evaluate(() => document.getElementById('toast-host').textContent), /Claude が「取り込み」を開こうとしています。開く/);
   assert.deepEqual(s.errors, []);
+});
+
+// ---- 通知の高さが変わった時の配置 ----
+withApp('保存できていない事の通知の行数が変わっても、手順一覧が上の帯に重ならない', {}, async ({ app }) => {
+  const gap = () => app.evaluate(() => Math.round(document.getElementById('thumbs').getBoundingClientRect().top - document.getElementById('topbar').getBoundingClientRect().bottom) || 0);
+  const fail = (r) => app.evaluate((x) => { window.storageAPI.save = async () => x; window.__clmApp.store.commit((s) => { s.checklists[0].title += '。'; }); }, r);
+  await wait(300);
+  const usual = await gap();
+  await fail({ ok: false, code: 'locked', error: '試験' });
+  await appear(app, '.save-retry-bar');
+  await fail({ ok: false, error: 'ENOSPC: 試験' });
+  await until(() => app.evaluate(() => /空き容量/.test(document.querySelector('.save-retry-bar').textContent)), '通知の文章');
+  await wait(300);
+  assert.equal(await gap(), usual);
 });

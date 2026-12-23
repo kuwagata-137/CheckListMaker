@@ -1,13 +1,17 @@
 // claude-knowledge-editor.js — 名寄せ辞書と Claudeメモリの管理画面（CLMKnowledgeEditor）
 //
 // 仕様: docs/spec-ai-knowledge.md 3.1。
-// open({ kind, knowledge, item })  一覧を編集する画面を表示する。item は、最初に選択する行。knowledge.load() の後に呼ぶ
+// open({ kind, knowledge, item })  一覧を編集する画面を、すぐに表示する。一覧（knowledge.load()）は、開いた画面の中で読み込む。
+//                                  item は、最初に見せる行。読み込んだ後に、入力先は移さない（docs/spec-v1.3.0.md の「時間がたってから動く処理」）
 (function () {
   'use strict';
   const el = (...a) => window.CLMPanelView.el(...a);
   const UNSAVED = '変更を保存していません。［保存］か［キャンセル］を押してください。';
+  const SAVED = '保存しました。';
   const MORE = '保存しました。保存している間に入力した内容は、まだ保存していません。';
   const FAILED = '保存できませんでした。もう一度［保存］を押してください。';
+  const LOADING = '一覧を読み込んでいます…';
+  const UNREAD = '名寄せ辞書と Claudeメモリを読み込めませんでした。';
   const cell = (...kids) => el('td', null, ...kids);
   const input = (value, label, max) => { const x = el('input', { type: 'text', 'aria-label': label, maxlength: max }); x.value = value; return x; };
 
@@ -55,16 +59,24 @@
   function open({ kind, knowledge, item }) {
     const form = FORM[kind];
     const { SOURCE, LIMIT, keyOf } = form.rules();
-    let base = knowledge.list(kind).slice();
+    let base = [];
+    let start = null; // 読み込んだ時の内容。読み込むまでは null
     const back = document.activeElement;
     const rows = [];
     const body = el('tbody');
     const msg = el('p', { class: 'cp-errors', role: 'alert', hidden: true });
-    const say = (text) => { msg.textContent = text; msg.hidden = !text; };
+    const say = (text) => { msg.className = text === SAVED ? 'cp-note ck-saved' : 'cp-errors'; msg.textContent = text; msg.hidden = !text; };
     const addBtn = el('button', { class: 'btn', type: 'button', text: '行を追加', onclick: () => { addRow(form.blank()).main.focus(); } });
     const saveBtn = el('button', { class: 'btn primary', type: 'button', text: '保存', onclick: save });
-    const cancelBtn = el('button', { class: 'btn', type: 'button', text: 'キャンセル', onclick: close });
-    const syncRows = () => { rows.forEach((r, i) => { r.noCell.textContent = String(i + 1); }); addBtn.disabled = rows.length >= LIMIT.entries; };
+    const cancelBtn = el('button', { class: 'btn', type: 'button', text: 'キャンセル', onclick: () => close() });
+    const syncRows = () => { rows.forEach((r, i) => { r.noCell.textContent = String(i + 1); }); addBtn.disabled = rows.length >= LIMIT.entries; syncEdited(); };
+    let kept = false; // 保存した後も、開いたままにした
+    // 保存した内容のままなら［閉じる］、その後に変えたら［キャンセル］
+    function syncEdited() {
+      const same = kept && snapshot() === start;
+      cancelBtn.textContent = same ? '閉じる' : 'キャンセル';
+      if (!same && msg.textContent === SAVED) say('');
+    }
 
     function addRow(entry) {
       const r = Object.assign(form.row(entry), { entry });
@@ -98,12 +110,16 @@
       try {
         const [sent, entries, saved] = [snapshot(), rows.map(toEntry), rows.slice()];
         await knowledge.saveEdited(kind, base, entries);
-        if (snapshot() === sent) close();
-        else { // 保存の間に続けて入力した時は、閉じない
+        // 保存の間に続けて入力した時と、窓の中の欄に入力先がある時は、閉じない（続けて打った文字が失われるため）
+        const using = window.CLMInput.owned() && overlay.contains(document.activeElement);
+        if (snapshot() === sent && !using) close();
+        else {
           saved.forEach((r, i) => { r.entry = entries[i]; });
           base = knowledge.list(kind).slice();
           start = sent;
-          say(MORE);
+          kept = true;
+          say(snapshot() === sent ? SAVED : MORE);
+          syncEdited();
         }
       } catch (e) { say((e && e.text) || FAILED); }
       saveBtn.disabled = false;
@@ -111,21 +127,38 @@
     }
     function close() {
       overlay.remove();
-      const to = back && back.isConnected ? back : document.getElementById('cp-instr'); // 結果の描き直しで、元のボタンがなくなることがある
-      if (to) to.focus();
+      // 結果の描き直しで、元のボタンがなくなることがある
+      window.CLMInput.backTo(back && back.isConnected ? back : document.getElementById('cp-instr'), { at: true });
     }
     const table = el('table', { class: 'ck-table' }, el('thead', null, el('tr', null, ...form.heads.map((h) => el('th', { scope: 'col', text: h })))), body);
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: `modal ck-dialog ck-${kind}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ck-title' },
       el('h3', { id: 'ck-title', text: form.title }), el('p', { text: form.lead }), el('div', { class: 'ck-scroll' }, table), msg,
       el('div', { class: 'modal-actions' }, addBtn, el('span', { class: 'ck-space' }), saveBtn, cancelBtn)));
-    base.forEach(addRow);
-    if (!rows.length) addRow(form.blank());
-    let start = snapshot();
+    const state = el('div', { class: 'ck-loading' });
+    const [scroll] = overlay.getElementsByClassName('ck-scroll');
+    async function load() {
+      state.replaceChildren(el('p', { role: 'status', text: LOADING }));
+      scroll.replaceChildren(state);
+      addBtn.disabled = saveBtn.disabled = true;
+      try { await knowledge.load(); } catch (_) {
+        state.replaceChildren(el('p', { class: 'cp-errors', role: 'alert', text: UNREAD }), el('button', { class: 'btn', type: 'button', text: 'もう一度読み込む', onclick: load }));
+        return;
+      }
+      if (!overlay.isConnected) return;
+      base = knowledge.list(kind).slice();
+      base.forEach(addRow);
+      if (!rows.length) addRow(form.blank());
+      start = snapshot();
+      saveBtn.disabled = false;
+      scroll.replaceChildren(table);
+      const first = item && rows.find((r) => keyOf(r.entry) === keyOf(item));
+      if (first && first.node.scrollIntoView) first.node.scrollIntoView({ block: 'center' });
+    }
+    for (const type of ['input', 'change']) overlay.addEventListener(type, syncEdited);
     document.body.appendChild(overlay);
-    window.CLMPanelView.keepInside(overlay, { home: () => cancelBtn, onKey: (e) => { if (e.key === 'Escape') { if (snapshot() === start) close(); else say(UNSAVED); } } });
-    const first = (item && rows.find((r) => keyOf(r.entry) === keyOf(item))) || rows[0];
-    first.main.focus();
-    if (item && first.node.scrollIntoView) first.node.scrollIntoView({ block: 'center' });
+    window.CLMPanelView.keepInside(overlay, { home: () => cancelBtn, onKey: (e) => { if (e.key === 'Escape') { if (start === null || snapshot() === start) close(); else say(UNSAVED); } } });
+    overlay.querySelector('[role="dialog"]').focus();
+    load();
   }
 
   window.CLMKnowledgeEditor = { open };

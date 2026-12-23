@@ -103,8 +103,13 @@
   .ck-names td:nth-child(2), .ck-names td:nth-child(3) { width: 50%; }
   .ck-rules > summary { cursor: pointer; margin-bottom: 8px; }
   .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
+  #cr-title:focus, .cr-dialog li:focus { outline: none; }
+  .cr-dialog li:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .modal .ck-saved { color: var(--text); font-weight: 600; margin: 8px 0 0; }
   .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }
   .ck-scroll { overflow: auto; min-height: 90px; border: 1px solid var(--border); border-radius: 8px; }
+  .ck-loading { padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }
+  .ck-loading > p { margin: 0; }
   .ck-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
   .ck-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; white-space: nowrap; padding: 7px 9px; }
   .ck-table td { padding: 6px 9px; border-top: 1px solid var(--border); vertical-align: middle; }
@@ -114,9 +119,24 @@
   .ck-table .btn { white-space: nowrap; }
   .ck-source { white-space: nowrap; color: var(--muted); }
   .ck-space { flex: 1; }
-  /* 処理中と回答を待つ間は、入力の部分を隠し、処理の状況と［止める］だけを残す（docs/design-ai-editing.md 15 章の 1） */
-  .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
-  .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
+  /* 処理中と回答を待つ間は、処理の状況・［止める］・［指示内容］の欄だけを残す。続けて打った文字を、次の指示の書きかけとして受け取るため、
+     欄は隠さず、作り直さない（docs/design-ai-editing.md 15 章の 1） */
+  /* 上から、処理の状況・送れない理由・［指示内容］の欄・［止める］と送るボタンの行。［止める］は、処理が終わった後の行で、［添付資料追加］と［Claudeに送る］の
+     間の何もない所にあたる位置に置く。終わる瞬間に押しても、代わりに現れたチェックやボタンを押さないようにするため（時間では止めない） */
+  .cp-panel.is-busy .cp-foot { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; column-gap: 10px; flex: none; overflow: visible; }
+  .cp-panel.is-busy .cp-status:not([hidden]) { display: contents; }
+  .cp-panel.is-busy .cp-status > :not(.btn) { margin-top: 6px; }
+  .cp-panel.is-busy .cp-spin { margin-left: 14px; }
+  .cp-panel.is-busy .cp-status-text { grid-column: 2 / 4; }
+  .cp-panel.is-busy .cp-status.is-waiting .cp-status-text { grid-column: 1 / -1; margin-left: 14px; }
+  .cp-panel.is-busy .cp-time { grid-column: 4; justify-self: end; margin-right: 14px; }
+  .cp-panel.is-busy .cp-foot > .cp-msg, .cp-panel.is-busy .cp-form { grid-column: 1 / -1; }
+  .cp-panel.is-busy .cp-form { padding: 5px 14px 0; overflow: visible; }
+  .cp-panel.is-busy .cp-status > .btn { grid-column: 3; grid-row: 4; margin: -6px 26px 0 0; } /* 26px: ［修正を指示する］は［Claudeに送る］より幅が広い */
+  .cp-panel.is-busy .cp-send { grid-column: 4; grid-row: 4; padding: 6px 14px 12px 0; }
+  .cp-panel.is-busy .cp-form > :not(#cp-instr-row), .cp-panel.is-busy #cp-instr-row > :not(.cp-label):not(#cp-instr), .cp-panel.is-busy .cp-send .btn:not(.primary) { display: none; }
+  .cp-panel.is-busy #cp-instr-row > .cp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cp-panel.is-busy.is-busy #cp-instr { display: block; height: auto !important; min-height: 36px; max-height: 82px; padding-block: 6px; resize: none; field-sizing: content; }
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
   .cp-rejected li { white-space: pre-line; }
@@ -145,7 +165,7 @@
   .cc-delete { color: var(--danger); font-weight: 700; }
   .cc-loss { font-weight: 700; }
   .cp-acts > .cp-errors { flex: 1 0 100%; margin: 0; }
-  .cc-option input[type=text] { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
+  .cc-option input[type=text], .cc-card > .cc-rest, .cc-card > div:not(.cp-acts, .cc-more) > .btn { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
   .cc-list { margin: 0; padding-left: 1.3em; font-size: 0.88rem; display: grid; gap: 3px; }
   .cc-rest { justify-self: start; }
   .cc-more { display: grid; gap: 10px; }
@@ -189,8 +209,10 @@
       e.stopPropagation(); // 編集画面のキー操作を働かせない
       if (e.isComposing) return;
       if (e.key !== 'Tab') { onKey(e); return; }
-      // ラジオボタンは、選んでいる 1 つだけに止まる
-      const stops = [...dialog.querySelectorAll('button, select, textarea, input:not([type="radio"]), input[type="radio"]:checked, a[href], [tabindex="0"]')].filter((x) => !x.disabled && !x.closest('[hidden]'));
+      // ラジオボタンは、選んでいる 1 つだけに止まる。1 つも選んでいない時は、最初の 1 つに止まる
+      const radios = [...dialog.querySelectorAll('input[type="radio"]')];
+      const stopsAt = (x) => x.type !== 'radio' || x.checked || !radios.some((y) => y.name === x.name && y.checked) && x === (document.activeElement.name === x.name ? document.activeElement : radios.find((y) => y.name === x.name));
+      const stops = [...dialog.querySelectorAll('button, select, textarea, input, a[href], [tabindex="0"]')].filter((x) => stopsAt(x) && !x.disabled && !x.closest('[hidden]'));
       const at = stops.indexOf(document.activeElement);
       e.preventDefault();
       if (stops.length) stops[at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();

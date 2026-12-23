@@ -51,7 +51,6 @@ async function start(s) {
   const t = await open(s);
   await t.page.setViewportSize({ width: 1366, height: 768 });
   await t.run((BODY) => {
-    if (window.CLMCompare) window.CLMCompare.LIMITS.hold = 0;
     window.__test__.store.commit((x) => {
       const [a, , c, d] = x.checklists[0].sections[0].items;
       Object.assign(a, { body: BODY, caution: '税込みで入力する' });
@@ -67,7 +66,8 @@ async function start(s) {
     async pick(selector, from, to) { await drag(t.page, selector, from, to); await realClick(t.page, () => document.querySelector('.crv-add')); },
     // 1 行の欄（手順の内容・注意・メモ）の文字を選ぶ
     async pickField(action, text) {
-      await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); x.focus(); x.scrollIntoView({ block: 'nearest' }); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
+      await realClick(t.page, (a) => document.querySelector(`#app .item.is-open [data-action="${a}"]`), action); // 欄へは、利用者の操作で移る（打っている欄から、プログラムでは移せないため）
+      await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
       await t.page.waitForSelector('.crv-add');
       await realClick(t.page, () => document.querySelector('.crv-add'));
     },
