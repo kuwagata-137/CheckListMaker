@@ -61,7 +61,7 @@ test('手順詳細 — 選んだ 1 件だけを表示し、行を押しても描
 test('手順詳細 — すべてのボタンに名称がある', async (t) => {
   const b = await boot(t);
   const names = [...b.doc.querySelectorAll('#app .item[data-item="i2"] .detail-ops button')].map((x) => x.textContent);
-  assert.deepEqual(names, ['↑ 上へ移動', '↓ 下へ移動', '上の手順と統合', '削除']);
+  assert.deepEqual(names, ['↑ 上へ移動', '↓ 下へ移動', 'フェーズへ移動 ▾', '複製', '上の手順と統合', '削除']);
   for (const btn of b.doc.querySelectorAll('#topbar button.icon')) assert.ok(btn.querySelector('.tb-lb').textContent.trim(), btn.dataset.action);
   for (const btn of b.doc.querySelectorAll('#app .item[data-item="i2"] .rb-btn')) assert.ok(btn.querySelector('.rb-lb').textContent.trim());
 });

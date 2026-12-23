@@ -1,0 +1,315 @@
+'use strict';
+// フェーズの折りたたみ・フェーズへ移動・手順の複製（v1.3.0）。仕様は docs/spec-split-view.md 2.1・2.4。
+// 見た目（折りたたみのボタンの配置・狭い一覧）は jsdom では確かめられないため、Chromium で撮影して確かめる。
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { bootApp, waitFor, createMainStorage, PX_JPEG, PX_PNG } = require('./harness');
+
+const STORAGE_KEY = 'checklistmaker.v1';
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const item = (id, text, more = {}) => Object.assign({ id, text, done: false, note: '', time: '', body: '', images: [] }, more);
+const seed = () => [
+  { id: 'c1', title: '交通費', type: 'template', createdAt: 1, updatedAt: 1, sections: [
+    { id: 's1', title: '準備', items: [item('i1', '領収書', { done: true, time: '3', images: [PX_JPEG] }), item('i2', '利用日', { time: '1' })] },
+    { id: 's2', title: '入力', items: [item('i3', '区間', { time: '5' }), item('i4', '金額', { images: [PX_JPEG] }), item('i5', '備考', { images: [PX_JPEG], time: '1' })] },
+    { id: 's3', title: '', items: [] },
+  ] },
+  { id: 'c2', title: '買い物', type: 'todo', createdAt: 1, updatedAt: 1, sections: [{ id: 't1', title: '食品', items: [item('j1', '米'), item('j2', '卵')] }, { id: 't2', title: '日用品', items: [item('j3', '電池')] }] },
+];
+
+async function boot(t, { lists = seed(), settings = { theme: 'auto' }, id = 'c1', ...opts } = {}) {
+  const app = bootApp({ localStorage: { [STORAGE_KEY]: JSON.stringify({ checklists: lists, settings }) }, ...opts });
+  t.after(() => app.close());
+  const T = await app.api();
+  const doc = app.document, win = app.window;
+  const show = async (cid) => { win.location.hash = '#/c/' + cid; await waitFor(() => doc.querySelector(`.editor[data-id="${cid}"]`), { label: '編集画面' }); };
+  await show(id);
+  win.confirm = () => true;
+  const $ = (s) => doc.querySelector(s), $$ = (s) => [...doc.querySelectorAll(s)];
+  const b = {
+    app, T, doc, win, $, $$, show,
+    row: (i) => $(`#thumbs .tsb-card[data-item="${i}"]`),
+    phase: (s) => $(`#thumbs .tsb-phase[data-section="${s}"]`),
+    fold: (s) => $(`#thumbs .tsb-phase[data-section="${s}"] .tsb-phase-fold`),
+    folded: () => $$('#thumbs .tsb-phase.is-folded').map((e) => e.dataset.section),
+    saved: () => plain(T.store.state.settings.foldedSections || []),
+    open: () => $$('#app .item.is-open').map((e) => e.dataset.item),
+    selected: () => $$('#thumbs .tsb-card.is-selected').map((e) => e.dataset.item),
+    ids: (c = 'c1') => plain(T.store.state.checklists.find((x) => x.id === c).sections.map((s) => s.items.map((x) => x.id))),
+    click: (el, mods = {}) => el.dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true, ...mods })),
+    key: (key, mods = {}, el = $('#thumbs')) => el.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods })),
+    toast: () => $$('#toast-host .toast').pop(),
+  };
+  return b;
+}
+function drag(b, src, target, clientY = 0) {
+  const ev = (type) => {
+    const e = new b.win.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'dataTransfer', { value: { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; }, setDragImage() {}, types: [] } });
+    Object.defineProperty(e, 'clientY', { value: clientY });
+    return e;
+  };
+  src.dispatchEvent(new b.win.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  src.dispatchEvent(ev('dragstart'));
+  target.dispatchEvent(ev('dragover'));
+  target.dispatchEvent(ev('drop'));
+}
+
+test('折りたたみ — ボタンで行を隠し、件数を表示する。状態は手順書ごとに保存し、元に戻すの対象にしない', async (t) => {
+  const b = await boot(t);
+  assert.equal(b.fold('s1').textContent, '閉じる');
+  b.$('#app .item[data-item="i3"] .item-text').value = '区間を確認';
+  b.$('#app .item[data-item="i3"] .item-text').dispatchEvent(new b.win.Event('change', { bubbles: true }));
+  b.click(b.fold('s1'));
+  assert.deepEqual(b.folded(), ['s1']);
+  assert.equal(b.fold('s1').textContent, '開く');
+  assert.equal(b.fold('s1').getAttribute('aria-expanded'), 'false');
+  assert.equal(b.doc.activeElement, b.fold('s1'), 'キー操作を続けられる');
+  assert.equal(b.phase('s1').querySelector('.ct').textContent, '1 / 2 完了');
+  assert.deepEqual(b.open(), ['i1'], '表示中の手順は変わらない');
+  assert.deepEqual(b.saved(), ['s1']);
+
+  b.$('[data-action="undo"]').click();
+  assert.equal(b.T.store.state.checklists[0].sections[1].items[0].text, '区間');
+  assert.deepEqual(b.saved(), ['s1'], '元に戻しても折りたたみは残る');
+
+  await b.show('c2');
+  assert.deepEqual(b.folded(), []);
+  b.click(b.fold('t2'));
+  await b.show('c1');
+  assert.deepEqual(b.saved(), ['s1', 't2']);
+  assert.equal(b.$('.toast'), null);
+});
+
+test('折りたたみ — フェーズ名を押すと、今までどおりフェーズの詳細を表示する', async (t) => {
+  const b = await boot(t, { settings: { theme: 'auto', foldedSections: ['s1'] } });
+  assert.deepEqual(b.folded(), ['s1'], '保存した状態で開く');
+  b.click(b.phase('s1').querySelector('.tsb-phase-head'));
+  assert.ok(b.$('#app .section[data-section="s1"]').classList.contains('show-head'));
+  assert.deepEqual(b.folded(), ['s1'], '開かない');
+});
+
+test('折りたたみ — すべて折りたたむ・すべて開く。フェーズが 1 つの時は置かない', async (t) => {
+  const b = await boot(t);
+  assert.equal(b.$('[data-action="unfold-all"]').disabled, true);
+  b.$('[data-action="fold-all"]').click();
+  assert.deepEqual(b.folded(), ['s1', 's2', 's3']);
+  assert.equal(b.$('[data-action="fold-all"]').disabled, true);
+  b.key('ArrowDown');
+  assert.deepEqual(b.open(), ['i1'], '見えている行がない時は移らない');
+  b.$('[data-action="unfold-all"]').click();
+  assert.deepEqual(b.folded(), []);
+  assert.deepEqual(b.saved(), []);
+
+  const one = await boot(t, { lists: [Object.assign(seed()[0], { sections: seed()[0].sections.slice(0, 1) })] });
+  assert.equal(one.$('.tsb-foldall'), null);
+  assert.ok(one.fold('s1'));
+});
+
+test('折りたたみ — ↑↓・全選択・範囲選択・まとめて削除は、見えている手順だけを対象にする', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i2'));
+  b.click(b.row('i3'), { shiftKey: true });
+  assert.deepEqual(b.selected(), ['i2', 'i3']);
+  b.click(b.fold('s2'));
+  assert.deepEqual(b.selected(), ['i2'], '隠した手順は選択から外す');
+  b.key('a', { ctrlKey: true });
+  assert.deepEqual(b.selected(), ['i1', 'i2']);
+  b.key('Delete');
+  assert.deepEqual(b.ids(), [[], ['i3', 'i4', 'i5'], []], '見えない手順は削除しない');
+  b.toast().querySelector('.toast-action').click();
+
+  b.click(b.fold('s2'));
+  b.click(b.row('i4'));
+  b.click(b.fold('s2')); // 表示中の i4 を隠す
+  b.key('ArrowUp');
+  assert.deepEqual(b.open(), ['i2'], '隠れた手順の前にある、見えている手順へ移る');
+  assert.deepEqual(b.folded(), ['s2']);
+  b.key('ArrowDown');
+  assert.deepEqual(b.open(), ['i2'], '後ろに見えている手順はない');
+});
+
+test('折りたたみ — 検索結果・未入力件数・［次の手順］・Claude の変更箇所から移ると、そのフェーズを開く', async (t) => {
+  const b = await boot(t);
+  const foldAll = () => b.$('[data-action="fold-all"]').click();
+  const check = (id, sec, label) => {
+    assert.deepEqual(b.open(), [id], label);
+    assert.deepEqual(b.selected(), [id], label);
+    assert.ok(!b.folded().includes(sec), label);
+    assert.equal(b.folded().length, 2, `${label}: ほかのフェーズは開かない`);
+  };
+  foldAll();
+  b.$('#tb-search').value = '金額';
+  b.$('#tb-search').dispatchEvent(new b.win.Event('input', { bubbles: true }));
+  b.click(b.$('#search-pop .hit'));
+  check('i4', 's2', '検索結果');
+  foldAll();
+  b.$('[data-kind="image"]').click(); // i4 の後ろに画像のない手順はないので、最初の i2 へ
+  check('i2', 's1', '未入力件数');
+  foldAll();
+  b.$('[data-action="goto-near"][data-step="1"]').click();
+  check('i3', 's2', '次の手順');
+  foldAll();
+  b.win.__clmApp.showStep('c1', 'i1');
+  check('i1', 's1', 'Claude の変更箇所');
+  await b.show('c2');
+  b.$('[data-action="fold-all"]').click();
+  await b.show('c1');
+  b.win.__clmApp.showStep('c2', 'j3');
+  await waitFor(() => b.$('.editor[data-id="c2"]'));
+  assert.deepEqual(b.open(), ['j3']);
+  assert.deepEqual(b.folded(), ['t1'], '別の手順書から開いた時');
+});
+
+test('折りたたみ — ドロップした手順は末尾に入り、移した先を通知する。↓ で入った時は開く', async (t) => {
+  const b = await boot(t, { settings: { theme: 'auto', foldedSections: ['s2'] } });
+  drag(b, b.row('i1'), b.phase('s2').querySelector('.tsb-phase-head'));
+  assert.deepEqual(b.ids(), [['i2'], ['i3', 'i4', 'i5', 'i1'], []]);
+  assert.deepEqual(b.folded(), ['s2'], '続けてドロップできるように、開かない');
+  assert.match(b.toast().textContent, /手順 1「領収書」を「入力」の末尾へ移動しました/);
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4', 'i5'], []]);
+
+  b.click(b.row('i2'));
+  b.$('#app .item[data-item="i2"] [data-action="move-item-down"]').dispatchEvent(new b.win.Event('pointerdown', { bubbles: true, cancelable: true }));
+  assert.deepEqual(b.ids(), [['i1'], ['i2', 'i3', 'i4', 'i5'], []]);
+  assert.deepEqual(b.folded(), []);
+});
+
+test('折りたたみ — 削除したフェーズの id は残さない。削除を元に戻すと、折りたたみも戻る', async (t) => {
+  const b = await boot(t);
+  b.$('[data-action="fold-all"]').click();
+  b.click(b.phase('s2').querySelector('.tsb-phase-head'));
+  b.$('#app .section[data-section="s2"] [data-action="delete-section"]').click();
+  assert.deepEqual(b.saved(), ['s1', 's3']);
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(b.saved(), ['s1', 's2', 's3']);
+  b.T.store.commit((s) => b.T.M.removeChecklist(s, 'c1'));
+  assert.deepEqual(b.saved(), []);
+  const tidy = (s) => plain(b.T.tidyFolded(s));
+  assert.deepEqual(tidy({ checklists: [], settings: { foldedSections: 'x' } }), { checklists: [], settings: {} }, '壊れた値');
+  assert.deepEqual(tidy({ checklists: [], settings: { theme: 'dark' } }), { checklists: [], settings: { theme: 'dark' } }, 'v1.2.0 の設定');
+});
+
+test('フェーズの並べ替え — 下へドラッグした時も、破線の位置に入る（計画外の修正）', async (t) => {
+  const b = await boot(t);
+  const secs = () => plain(b.T.store.state.checklists[0].sections.map((s) => s.id));
+  const head = (s) => b.phase(s).querySelector('.tsb-phase-head');
+  drag(b, head('s1'), head('s2'), 1); // s2 の下半分
+  assert.deepEqual(secs(), ['s2', 's1', 's3']);
+  const undo = b.T.store.undoStack.length;
+  drag(b, head('s2'), head('s1'), 0); // s1 の上半分＝今の位置
+  assert.deepEqual(secs(), ['s2', 's1', 's3']);
+  assert.equal(b.T.store.undoStack.length, undo, '変わらない時は履歴に積まない');
+  drag(b, head('s3'), head('s2'), 0);
+  assert.deepEqual(secs(), ['s3', 's2', 's1']);
+});
+
+test('フェーズへ移動 — 選択した手順を元の順序のまま末尾へ移し、選択を保って移動先を表示する', async (t) => {
+  const b = await boot(t, { settings: { theme: 'auto', foldedSections: ['s3'] } });
+  b.click(b.row('i4'));
+  b.click(b.row('i1'), { ctrlKey: true });
+  b.$('.tsb-selbar [data-action="menu-move-to"]').click();
+  const items = b.$$('#tb-menu .tb-menu-item');
+  assert.equal(b.$('.tb-menu-head').textContent, '移動先のフェーズ');
+  assert.deepEqual(items.map((x) => x.textContent), ['準備（2件）', '入力（3件）', 'フェーズ 3（0件）']);
+  assert.ok(items.every((x) => !x.disabled), '2 つのフェーズから選んだ時は、どちらへも移せる');
+  items[2].click();
+  assert.deepEqual(b.ids(), [['i2'], ['i3', 'i5'], ['i1', 'i4']]);
+  assert.deepEqual(b.selected(), ['i1', 'i4']);
+  assert.deepEqual(b.open(), ['i4'], '表示中の手順が対象の時は、そのまま表示する');
+  assert.deepEqual(b.folded(), [], '移動先を開く');
+  assert.match(b.toast().textContent, /2件の手順を「フェーズ 3」の末尾へ移動しました/);
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4', 'i5'], []], '1 回で戻る');
+});
+
+test('フェーズへ移動 — 1 件は手順詳細のボタンから移せる。フェーズが 1 つの時は押せない', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i2'));
+  b.$('#app .item.is-open [data-action="menu-move-to"]').click();
+  const here = b.$('#tb-menu [data-section="s1"]');
+  assert.equal(here.disabled, true);
+  assert.equal(here.textContent, '準備（現在のフェーズ）');
+  b.key('ArrowDown', {}, b.$('#tb-menu [data-section="s2"]'));
+  assert.equal(b.doc.activeElement.dataset.section, 's3', '↑・↓ で項目を移る');
+  b.$('#tb-menu [data-section="s2"]').click();
+  assert.deepEqual(b.ids(), [['i1'], ['i3', 'i4', 'i5', 'i2'], []]);
+  assert.deepEqual(b.open(), ['i2']);
+  assert.match(b.toast().textContent, /手順 2「利用日」を「入力」の末尾へ移動しました/);
+
+  await b.show('c2');
+  b.click(b.row('j3'));
+  assert.equal(b.$('#app .item.is-open [data-action="menu-move-to"]').textContent, 'セクションへ移動 ▾');
+  b.T.store.commit((s) => { s.checklists[1].sections.pop(); });
+  const btn = b.$('#app .item.is-open [data-action="menu-move-to"]');
+  assert.equal(btn.disabled, true);
+  assert.match(btn.title, /ほかのセクションがない/);
+});
+
+test('複製 — すぐ下に同じ内容の手順を作って表示し、完了は外す。画像の配列は元の手順と分かれている', async (t) => {
+  const lists = seed();
+  const edit = { v: 1, base: PX_PNG, strokes: '', objects: [{ id: 'o1', type: 'rect', x: 1, y: 1, w: 5, h: 5 }] };
+  Object.assign(lists[0].sections[0].items[0], { body: '<p><b>太字</b></p>', note: 'メモ', imageEdits: [edit], imagesFull: [PX_PNG], extra: { a: [1] } });
+  const b = await boot(t, { lists });
+  const src = () => b.T.store.state.checklists[0].sections[0].items[0];
+  const before = plain(src());
+  b.$('#app .item.is-open [data-action="duplicate-item"]').click();
+  const made = () => b.T.store.state.checklists[0].sections[0].items[1];
+  assert.equal(b.ids()[0].length, 3);
+  assert.notEqual(made().id, 'i1');
+  assert.deepEqual(plain(made()), { ...before, id: made().id, done: false }, 'ほかの項目も含めて同じ');
+  assert.deepEqual(b.open(), [made().id]);
+  assert.deepEqual(b.selected(), [made().id]);
+  assert.ok(b.doc.activeElement.matches('.item.is-open .item-text'), 'すぐ書き換えられる');
+  assert.match(b.toast().textContent, /手順 1「領収書」を複製しました/);
+
+  // 片方の画像の編集・削除が、もう片方に影響しない
+  const { M, store } = b.T;
+  store.commit((s) => M.replaceItemImage(s.checklists[0], 's1', made().id, 0, PX_PNG, { v: 1, base: '', strokes: '', objects: [] }, null));
+  assert.deepEqual(plain(src()), before);
+  store.commit((s) => M.removeItemImage(s.checklists[0], 's1', 'i1', 0));
+  assert.equal(made().images.length, 1);
+  store.undo(); store.undo(); store.undo();
+  assert.deepEqual(b.ids()[0], ['i1', 'i2'], '1 回で戻る');
+});
+
+test('複製 — 複数の時は、フェーズごとに、選んだ最後の手順の下に元の順序で入れる', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i1'));
+  b.click(b.row('i3'), { ctrlKey: true });
+  b.click(b.row('i4'), { ctrlKey: true });
+  b.$('[data-action="thumbs-duplicate-selected"]').click();
+  const text = plain(b.T.store.state.checklists[0].sections.map((s) => s.items.map((x) => x.text)));
+  assert.deepEqual(text, [['領収書', '領収書', '利用日'], ['区間', '金額', '区間', '金額', '備考'], []]);
+  assert.equal(b.selected().length, 3);
+  assert.ok(!b.selected().includes('i1'), '作った手順を選択する');
+  assert.match(b.toast().textContent, /3件の手順を複製しました/);
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4', 'i5'], []]);
+});
+
+test('複製 — 入力中の文字も含める。画像ファイルは、片方の手順を削除して開き直しても残る', async (t) => {
+  const b = await boot(t);
+  const ta = b.$('#app .item[data-item="i1"] .item-text');
+  ta.focus();
+  ta.value = '入力した直後';
+  ta.addEventListener('blur', () => ta.dispatchEvent(new b.win.Event('change', { bubbles: true })), { once: true }); // jsdom は blur で change を起こさない
+  b.$('#app .item.is-open [data-action="duplicate-item"]').click();
+  assert.deepEqual(plain(b.T.store.state.checklists[0].sections[0].items.slice(0, 2).map((x) => x.text)), ['入力した直後', '入力した直後']);
+
+  const storage = createMainStorage();
+  t.after(() => storage.cleanup());
+  const { ref } = await storage.ipc('image:save', PX_JPEG);
+  const { M } = b.T;
+  const c = seed()[0];
+  c.sections[0].items[0].images = [ref];
+  const [id] = M.duplicateItems(c, ['i1']);
+  M.removeItem(c, 's1', 'i1');
+  await storage.ipc('storage:load');
+  await storage.ipc('storage:save', JSON.stringify({ checklists: [c], settings: {} }));
+  await storage.ipc('storage:load'); // 起動時に、参照のない画像を削除する
+  assert.equal(c.sections[0].items[0].id, id);
+  assert.equal((await storage.ipc('image:get', ref)).ok, true);
+});
