@@ -250,16 +250,30 @@ Artifact の画面 → iframe（sandbox="allow-scripts"、srcdoc、CSP default-s
 
 | 逃げ道 | 塞ぎ方 |
 |---|---|
-| 通信 | iframe の CSP（Worker にも引き継がれる）。加えて Worker の `fetch`・`WebSocket`・`EventSource`・`importScripts`・`Worker` などを、実行の前に消す |
+| 通信 | iframe の CSP（Worker にも引き継がれる）。加えて Worker の機能のうち、JavaScript の標準の計算・文字・日付・正規表現のほかを、実行の前にすべて消す。消せない時は、プログラムを動かさない |
 | 親の画面・保存データ | `allow-same-origin` を付けない。Worker には画面がない |
 | 無限ループ | 3 秒で Worker と iframe を捨てる |
 | 大量のメモリ | 時間切れで捨てる。`WebAssembly`・`SharedArrayBuffer` を消す。使う量そのものは制限できない（13 章） |
-| 大きい結果 | Worker の中で JSON にし、2MB・5,000 件を超えたら誤りにする。親でも長さを確かめる |
+| 大きい結果 | Worker の中で JSON にし、200 万字・5,000 件を超えたら誤りにする。iframe と親でも長さを確かめる |
+| 偽の結果 | iframe は、最初の 1 件の文字だけを親へ渡し、Worker を止める。親は、時間切れ・中止の後に届いた物を捨てる。結果の中身は信用せず、下の `checkOperations` で確かめる |
+| 関数の本体から抜け出す書き方 | 抜け出した文も、同じ Worker の中で、機能を消した後に動く。Worker の外へは何もできない |
 | 結果に混ぜた HTML | 本文は `sanitizeBodyHtml`、ほかの欄は文字として保存・表示する。エラーメッセージも `textContent` で表示する |
 
 - 失敗した時は、誤りの種類・文・行（合わせて 2,000 字まで）を Claude に渡して直させる（2 回まで）。1 件でも操作の形が正しくない時は、その実行を適用しない。
 - 成功した時は、変更の件数と、変更前と変更後の見本（先頭・中央・末尾から 20 件まで）を 1 回だけ見せ、指示どおりかを確かめさせる。
-- 自己診断: 初めて使う時に、小さい計算が返ることと、通信が失敗することを 2 秒以内に確かめる。結果は、画面を閉じるまで覚える。
+- 自己診断: 初めて使う時に、小さい計算が返ること、CSP で通信が止まること、画面とは別の場所であることを確かめる。結果は、画面を閉じるまで覚える。用意と計算にそれぞれ 5 秒待ち、時間切れの時だけは覚えず、次に使う時に確かめ直す（2 秒では、混んでいるパソコンで、使えるのに使えないと判断するため）。CSP の確認は `data:` の読み込みで行い、外へは何も送らない。
+
+実装した関数（`CLMSandbox`）
+
+| 関数 | 引数 | 戻り値 |
+|---|---|---|
+| `available()` | なし | `{ ok, reason }`。`reason` は、使えない理由の文 |
+| `run(o)` | `{ code, data, timeout, signal }`。`code` は関数の本体、`data` は JSON にできる値（複製して渡す）、`timeout` は 3,000 ミリ秒まで | `{ ok:true, operations, ms }` か `{ ok:false, error }`。中で `available()` も確かめる |
+| `checkOperations(value)` | 結果の値 | `{ ok:true, operations }` か `{ ok:false, message }` |
+| `errorText(error)` | `run` の `error` | Claude に渡す文（2,000 字まで） |
+
+- `error` は `{ kind, message, name, line, fixable }`。`kind` は `code`（大きさ・空）・`syntax`・`runtime`・`timeout`・`size`・`format`・`start`（この画面では使えない）・`aborted`（中止）。`fixable` が true の時だけ、Claude に直させる。`line` は、プログラムの中の行（分からない時は 0）。
+- `checkOperations` は、操作の名前・必要な項目・項目の型を確かめる。知らない項目も誤りにする。書き間違えた項目が黙って捨てられ、変更されないままになるのを防ぐためである。ID があるか、値が正しいかは、呼び出す側が下書きの `applyOperations` で確かめ、`rejected` が 1 件でもあれば適用しない。
 
 claude.ai の CSP で動かない場合
 
