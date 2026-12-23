@@ -4,7 +4,7 @@
 //
 // 関数一覧
 //   describe(request, id)   変更箇所 [{ title, field, before, after } | { title, field, images: { before, after }, full: { before, after } } | { title, field, note }]
-//                           手順の番号は、変更の一覧の文と同じにする。request は CLMChanges.build の戻り値、id は unit の ID
+//                           list（手順書の ID。手順書の全体の時はない）と stepId・removed（消えた手順か）も付ける。手順の番号は、変更の一覧の文と同じにする。request は CLMChanges.build の戻り値、id は unit の ID
 //   diffText(a, b)          違う語に印を付けた文字 { before: [{ text, hit }], after: [...] }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -29,7 +29,7 @@
     const a = e.before && e.before.value;
     const b = e.after && e.after.value;
     const no = numbers && numbers[b ? 'after' : 'before'].concat(numbers[b ? 'before' : 'after']).find((m) => m.has((b || a).id));
-    const title = `手順${no ? ` ${no.get((b || a).id)}` : ''}「${String((b || a).text || '').trim() || '（未入力）'}」`;
+    const title = `手順${no ? ` ${no.get((b || a).id)}` : ''}「${[b, a].map((it) => String((it && it.text) || '').trim()).find(Boolean) || '（未入力）'}」`;
     const value = (it, k) => (!it ? '' : k === 'body' ? ops().htmlToText(it.body) : show(it[k]));
     const state = !a ? '（追加）' : !b ? '（削除）' : '';
     const rows = STEP_FIELDS.map(([k, field]) => ({ title: title + state, field, before: value(a, k), after: value(b, k) })).filter((r) => r.before !== r.after);
@@ -58,9 +58,10 @@
   function rowsOf(e, numbers) {
     if (e.type === 'step') return stepRows(e, numbers);
     if (e.type === 'meta') return metaRows(e);
-    if (e.type === 'list') return [{ title: '手順書', field: '手順の一覧', before: listText(e.before), after: listText(e.after) }];
-    const rows = [{ title: 'フェーズ', field: 'フェーズ名', before: e.before ? show(e.before.value.title) : '', after: e.after ? show(e.after.value.title) : '' }];
-    if (e.moved) rows.push({ title: 'フェーズ', field: '位置', note: 'フェーズの位置を変更しました。' });
+    if (e.type === 'list') return [{ title: `手順書「${show((e.before || e.after).value.title) || '無題'}」`, field: '手順の一覧', before: listText(e.before), after: listText(e.after) }];
+    const title = `フェーズ「${show((e.after || e.before).value.title) || '無題'}」${!e.before ? '（追加）' : !e.after ? '（削除）' : ''}`;
+    const rows = [{ title, field: 'フェーズ名', before: e.before ? show(e.before.value.title) : '', after: e.after ? show(e.after.value.title) : '' }];
+    if (e.moved) rows.push({ title, field: '位置', note: 'フェーズの位置を変更しました。' });
     return rows.filter((r) => r.note || r.before !== r.after || !e.before || !e.after);
   }
   function describe(request, id) {
@@ -69,7 +70,9 @@
     return u.keys.flatMap((key) => {
       const hits = request.layers.filter((l) => l.touch.has(key)).map((l) => l.touch.get(key));
       const e = { type: hits[0].type, before: hits[0].before, after: hits[hits.length - 1].after, moved: hits.some((h) => h.moved) };
-      return e.before || e.after ? rowsOf(e, u.numbers) : []; // 同じ回の中で追加して削除した物は表示しない
+      if (!e.before && !e.after) return []; // 同じ回の中で追加して削除した物は表示しない
+      const more = { list: e.type === 'list' ? null : (e.after || e.before).cid, stepId: e.type === 'step' ? hits[0].id : null, removed: !e.after };
+      return rowsOf(e, u.numbers).map((r) => Object.assign(r, more));
     });
   }
 

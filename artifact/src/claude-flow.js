@@ -192,8 +192,8 @@
       if (!room) { const ids = queue.map((x) => x.id); queue = []; return { feedback: `求められた画像は、添付できませんでした（添付資料の画像で、1 回に送れる枚数に達しています）: ${ids.join(', ')}` }; }
       const now = queue.slice(0, room);
       queue = queue.slice(room);
-      const nos = await F.stepNos(now.map((x) => x.id));
-      F.viewing = nos.length ? `画像を確認しています（手順 ${nos.slice(0, 5).join('・')}${nos.length > 5 ? ' ほか' : ''}）` : '画像を確認しています'; // 次の送信の間、表示する
+      const where = await F.stepsText(now.map((x) => x.id));
+      F.viewing = where ? `画像を確認しています（${where}）` : '画像を確認しています'; // 次の送信の間、表示する
       const got = await F.images.prepare(now, room, limits.edge);
       const items = got.items || got.ids.map((id) => ({ id, area: null }));
       const notes = [];
@@ -333,7 +333,7 @@
       F.jobAt += 1;
       F.region = null;
       F.canAsk = !job.only; // 手順別AI編集と指摘の修正は、対象と目的が決まっている
-      F.stepNos = (ids) => stepNumbers(F, job, ids);
+      F.stepsText = (ids) => stepsText(F, job, ids);
       const attached = (job.attachmentBlobs || []).length;
       const r = await Job.run(Object.assign({}, o.common, job, {
         ask: (prompt, blobs, opts) => F.ask(prompt, blobs, opts), bridge, ready: null, commands: createCommands(F), signal: o.signal,
@@ -379,13 +379,19 @@
     F.o.common.ops.relabel(u.changes, request.numbers);
     return `${[...new Set(u.changes.map((c) => c.label))].join('、')}: ${u.reason}`;
   }
-  // 画像がある手順の番号（小さい順。処理の状況に表示する）
-  async function stepNumbers(F, job, imageIds) {
+  // 画像がある手順（処理の状況に表示する）。対象が「すべての手順書」の時は、手順書の題も書く
+  async function stepsText(F, job, imageIds) {
     const sc = job.scope || {};
     const want = new Set(imageIds.map((id) => String(id).replace(/#\d+$/, '')));
     const full = await F.draft.getMany(sc.target === 'all' ? undefined : sc.checklistIds || [], { stepIds: [] });
-    const steps = ((full && full.checklists) || []).flatMap((c) => (c.sections || []).flatMap((s) => s.steps || []));
-    return [...new Set(steps.filter((st) => want.has(st.id)).map((st) => st.no))].sort((x, y) => x - y);
+    let left = 5; // 長くならないよう、5 件まで書く
+    const texts = ((full && full.checklists) || []).map((c) => {
+      const nos = (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)).map((st) => st.no).sort((x, y) => x - y);
+      const shown = nos.slice(0, left);
+      left -= nos.length;
+      return shown.length ? `${sc.target === 'all' ? `「${F.o.common.ops.short(c.title) || '無題'}」の` : ''}手順 ${shown.join('・')}` : '';
+    });
+    return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
   }
 
   // 結果の確認（結果を見て直す。基準 6-3）
