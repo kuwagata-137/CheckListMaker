@@ -112,6 +112,8 @@
   .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
   .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
   .cp-panel.is-revise .cp-target-row { display: none; }
+  .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
+  .cp-panel.is-range:not(.is-empty) .cr-list { max-height: max(96px, calc(100vh - 860px)); }
   .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
   .cp-panel.is-empty .cp-log { min-height: 0; }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
@@ -203,6 +205,7 @@
       instr: el('textarea', { id: 'cp-instr' }),
       revise: el('input', { type: 'checkbox', id: 'cp-revise-mode' }),
       dedupe: el('input', { type: 'checkbox', id: 'cp-dedupe' }),
+      dedupeWhy: el('small', { class: 'cp-note', id: 'cp-dedupe-why', hidden: true }), // 整理を使えない理由
       sendBtn: button('Claudeに送る', null, { class: 'btn primary', title: 'Ctrl+Enter でも送れます' }),
       stopBtn: button('止める'),
       spin: el('span', { class: 'cp-spin', 'aria-hidden': 'true' }),
@@ -211,7 +214,7 @@
       msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
     };
     u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
-    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する');
+    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する', u.dedupeWhy);
     u.status = el('div', { class: 'cp-status', hidden: true }, u.spin, u.statusText, u.time, u.stopBtn);
     u.form = el('div', { class: 'cp-form' },
       el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), u.target, u.selNote),

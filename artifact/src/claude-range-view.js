@@ -9,6 +9,7 @@
 //     box                         「対象」の下に置く、加えた範囲の一覧の要素。範囲がない時は隠れる
 //     list()・add(range)・remove(id)・clear()
 //     refresh()                   元の内容が変わったかを調べ直して表示する。戻り値は、無効な範囲の数
+//     reveal(id)                  一覧の中で、その範囲の行を見せる
 //     syncTarget(select)          「対象」の選択欄に「選んだ範囲」を加えるか外す。範囲を加えた時に選び、なくなった時は先頭の対象に戻す。
 //                                 1 回呼ぶと、その後は、指示欄が選択肢を作り直した時に自分で合わせ直す
 //     setEnabled(on)              ボタンの表示と非表示（処理中は隠す）
@@ -30,7 +31,7 @@
   };
   const MIN = 1; // 囲む範囲の最小（画像の幅・高さの %）
   const STYLE = `
-  .cr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; grid-column: 1 / -1; }
+  .cr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; grid-column: 1 / -1; max-height: max(132px, calc(100vh - 860px)); overflow-y: auto; } /* 3 件までは、すべて見える。多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
   .cr-list[hidden] { display: none; }
   .cr-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
   .cr-list > li.is-bad { border-color: var(--danger); }
@@ -61,6 +62,11 @@
     let enabled = true;
     const pics = new Map(); // 画像の範囲の ID → 一覧に出す小さい画像
     const box = el('ul', { class: 'cr-list', 'aria-label': '指示の対象に加えた範囲', hidden: true });
+    // 一覧の中で、範囲 id の行を見せる
+    function reveal(id) {
+      const row = [...box.children][ranges.findIndex((x) => x.id === id)];
+      if (row && row.getBoundingClientRect) box.scrollTop += row.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom;
+    }
 
     // ---- 加えた範囲の一覧 -------------------------------------------------------------
     function refresh() {
@@ -85,6 +91,7 @@
       ranges = R().addTo(ranges, r, lists());
       if (pic) pics.set(r.id, pic);
       refresh();
+      reveal(r.id);
       if (narrow()) app().showToast(TEXT.added(ranges.length)); else onAdd(r);
     }
     function remove(id) { ranges = ranges.filter((x) => x.id !== id); pics.delete(id); refresh(); }
@@ -278,7 +285,7 @@
     }
     app().store.subscribe(() => { if (ranges.length) refresh(); });
     document.addEventListener('clm:view', () => { if (ranges.length) refresh(); }); // 別の手順書を開くと、表示名に手順書の題が付くか外れる
-    return { box, list: () => ranges.slice(), add, remove, clear, refresh, syncTarget, setEnabled };
+    return { box, reveal, list: () => ranges.slice(), add, remove, clear, refresh, syncTarget, setEnabled };
   }
 
   window.CLMRangeView = { create, TEXT };

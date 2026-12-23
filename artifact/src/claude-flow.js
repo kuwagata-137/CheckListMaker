@@ -12,7 +12,7 @@
 //   probes            自己診断の関数の表（働きの名前 → 関数。14.10。PR 8 で登録する）
 //   parts             進行に差し込む働きの並び（14.10）。part(F) が、その指示で使う関数の表を返す。使わない指示では null
 //     caps（使える命令）・rules(F)（依頼文に加える節）・reply(F, { edits, commands })（返事の読み替え）・made()（選ばせる案がある場所の数）・
-//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
+//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-approval.js'), require('./claude-protocol.js'), require('./claude-verify.js'));
   else root.CLMFlow = factory(root.CLMJob, root.CLMApproval, root.CLMProtocol, root.CLMVerify);
@@ -467,7 +467,7 @@
         const shown = nos.slice(0, Math.max(0, left));
         const names = [shown.length ? `手順 ${shown.join('・')}` : '', added && left > nos.length ? '新しい手順' : ''].filter(Boolean).join('・');
         left -= nos.length + (added ? 1 : 0);
-        return names ? `${sc.target === 'all' ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
+        return names ? `${sc.target === 'all' || (sc.target === 'range' && lists.length > 1) ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
       });
       return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
     };
@@ -589,6 +589,7 @@
       const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal });
       if (r.ok) {
         F.dropped.push(...(r.unapplied || []));
+        for (const p of F.parts) if (p.committed) p.committed(r);
         F.reflected = new Set(r.images || []);
         for (const [ref, x] of F.drawn) x.stepId = (draft.imageIdOf(ref) || x.stepId).replace(/#\d+$/, ''); // 描いた後に、画像が別の手順へ移った時
         if (!r.record) return;

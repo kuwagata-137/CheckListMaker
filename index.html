@@ -16228,7 +16228,7 @@
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
         try {
-          const kept = within ? await inRanges(operations, within) : { operations, rejected: [] };
+          const kept = within ? await inRanges(operations, within) : { operations, rejected: [], refused: [] };
           const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf, fullTitles: true });
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
@@ -16257,7 +16257,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
         } finally {
           making.clear();
@@ -16309,11 +16309,11 @@
           let restore = settleFocus(); // 入力中の欄を先に確定する
           try {
             const beforeJson = JSON.stringify(store.state.checklists);
-            const keep = limit ? window.CLMRange.keepUnits(request, unitIds, limit, store.state.checklists, (currentChecklist() || { id: '' }).id) : { unitIds, lost: [] };
-            const { lost } = keep;
+            const keep = limit ? window.CLMRange.keepUnits(request, unitIds, limit, store.state.checklists, (currentChecklist() || { id: '' }).id) : { unitIds, lost: [], lostIds: [], dropped: [] };
+            const { lost, lostIds } = keep; // 元の内容が変わった範囲の表示文と ID
             const r = Changes.carry(JSON.parse(beforeJson), request, keep.unitIds);
             if (!r.done.length || JSON.stringify(r.checklists) === beforeJson) {
-              return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied, lost };
+              return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied.concat(keep.dropped), lost, lostIds };
             }
             const reflected = [...draftRefsIn(r.checklists)]; // 反映する画像。どの画像の編集を反映したかを、進行（claude-flow.js）へ返す
             const refs = reflected.filter((ref) => !stored.has(ref));
@@ -16338,7 +16338,7 @@
             const [was, is] = [before, r.checklists].map((x) => new Set(x.map((c) => c.id)));
             const record = { before, after: clone(r.checklists), changes: r.changes, sources: sourcesOf((ref) => (isDraftRef(ref) ? stored.get(ref) : ref), request.sources && [...request.sources]) }; // request は、ほかの下書きの変更を合わせた物のことがある（claude-plans.js）
             const done = { ok: true, record, request: Changes.build([record]), changes: r.changes, created: [...is].filter((id) => !was.has(id)),
-              deleted: [...was].filter((id) => !is.has(id)), unapplied: r.unapplied, images: reflected, lost };
+              deleted: [...was].filter((id) => !is.has(id)), unapplied: r.unapplied.concat(keep.dropped), images: reflected, lost, lostIds };
             writeAll(r.checklists, done.created, beforeJson);
             return done;
           } finally {

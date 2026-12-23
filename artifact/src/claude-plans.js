@@ -17,6 +17,7 @@
 //       rebase()                      今の手順書に合わせる。変える手順を利用者が直した案は除く（一部だけなら、反映できない変更を notes に加える）。戻り値は、案がなくなった場所の、反映できない変更
 //       redrawn(draft, drawn)         案の画像を描き直した時に、画像の記録を替える
 //       stepIds(id)                   その場所の手順の ID（［別の案を作る］で送る手順）
+//       rangesOf(id)                  その場所の案が書き換えた範囲（［別の案を作る］で送る範囲）。見分けられない時は、その場所の手順の範囲
 //       moreText(id)                  ［別の案を作る］の依頼文
 //       replace(id, commands, { signal })  その場所の案を入れ替える { ok, reason }。使える案がない時は、前の案を残す
 //       choose({ [id]: 案の番号 | null })  選んだ案をまとめた下書き（1 つも選んでいない時は null）。preview・rebase・commit・dispose は openDraft と同じ形
@@ -537,6 +538,12 @@
           }
         }
         return [...out];
+      },
+      rangesOf(id) {
+        const mine = ranges.filter((r) => this.stepIds(id).includes(r.stepId));
+        const used = mine.filter((r) => find(id).plans.flatMap((p) => p.accepted).some((o) => (o.op === 'replaceRange' ? o.range === r.id
+          : r.kind === 'image' ? String(o.imageId) === `${r.stepId}#${r.index}` : o.op === 'updateStep' && o.stepId === r.stepId && o[r.field] !== undefined)));
+        return used.length ? used : mine;
       },
       view(id) {
         const place = find(id);

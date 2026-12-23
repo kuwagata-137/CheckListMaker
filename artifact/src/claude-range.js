@@ -14,8 +14,11 @@
 //   assertRanges(ranges)             範囲の配列でない時は例外（渡し忘れた時に、制限なしで動かないようにする）
 //   prompt(ranges, checklists, { only, fence, textOf })   依頼文の「選んだ範囲」の節。only: 変更できる場所を、範囲の中だけに限る時（既定）。
 //                                    fence(name, text)（データを囲む）と textOf(html)（本文の文字。rangeTools.text）は必ず渡す
-//   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists), copy() }。下書き 1 つにつき 1 つ作る
-//   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文] }
+//   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists), copy() }。下書き 1 つにつき 1 つ作る。
+//                                    cut の戻り値は { operations, rejected: [理由], refused: [すべて断った操作] }
+//   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文], lostIds: [範囲の ID], dropped: [外した変更] }
+//   follow(ranges, checklists, textOf, later)   範囲の中を書き換えた後の、同じ範囲（修正指示に使う）{ ranges, failed: 位置を決められない範囲の数 }。
+//                                    文字は、範囲の外が元と同じ時だけ続ける。画像は、later（反映した直後の範囲）を渡した時は、その後に編集されていない時だけ続ける。空になった範囲は外す
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMRange = factory();
@@ -49,13 +52,14 @@
     return null;
   }
   const wordOf = (checklist) => (checklist && checklist.type === 'todo' ? '項目' : '手順');
+  const quoteText = (range) => clip(range.quote, QUOTE);
   // place: { no, checklist, index }。別の手順書の範囲には、手順書の題を付ける（here は、開いている手順書の ID。一覧の画面では ''、題が要らない時は null）
   function label(range, place = {}, here = null) {
     const { no, checklist } = place;
     const list = here !== null && range.checklistId !== here && checklist ? `「${clip(checklist.title, 20) || '無題'}」の` : '';
     const at = `${list}${no ? `${wordOf(checklist)} ${no} ` : `削除された${wordOf(checklist)}`}`;
     if (range.kind === 'image') return `${at}の画像 ${(place.index == null ? range.index : place.index) + 1} で囲んだ範囲`;
-    return `${at}の${FIELD_LABEL[range.field]}「${clip(range.quote, QUOTE)}」`;
+    return `${at}の${FIELD_LABEL[range.field]}「${quoteText(range)}」`;
   }
 
   // ---- 元の内容が変わったか（基準 7-3） -----------------------------------------------------
@@ -266,7 +270,7 @@
       if (op.text === x.value.slice(span.start, span.end)) return TEXT.same;
       return write(x, x.value.slice(0, span.start) + op.text + x.value.slice(span.end), range.id) ? '' : TEXT.outside;
     }
-    // updateStep で返した時は、範囲の外が元と同じ欄だけを受け付ける。戻り値は、受け付けなかった理由の並び
+    // updateStep で返した時は、範囲の外が元と同じ欄だけを受け付ける。戻り値は { why: 受け付けなかった理由の並び, wrote: 1 つでも受け付けたか }
     function updateStep(op, fields, checklists) {
       const why = new Set();
       let wrote = false;
@@ -286,7 +290,7 @@
         } else if (!write(x, op[k])) why.add(TEXT.outside); else wrote = true;
       }
       if (!wrote && !why.size) why.add(TEXT.same);
-      return [...why];
+      return { why: [...why], wrote };
     }
 
     // 画像の編集。囲んだ範囲から出る図形とモザイクを除く。戻り値 { op（残す操作。ない時は null）, why: [理由] }
@@ -336,18 +340,23 @@
       const fields = openFields(ranges, checklists);
       const rejected = [];
       const images = [];
+      const refused = [];
       const refuse = (i, op, why) => rejected.push(`${i + 1} 件目（${(isObj(op) && op.op) || '不明'}）: ${why}`);
       for (const [i, op] of (Array.isArray(operations) ? operations : []).entries()) {
-        if (!isObj(op)) { refuse(i, op, '操作の形が正しくありません'); continue; }
+        if (!isObj(op)) { refuse(i, op, '操作の形が正しくありません'); refused.push(op); continue; }
         if (op.op === 'replaceRange') {
           const why = replaceRange(op, ranges, fields);
-          if (why) refuse(i, op, why);
-        } else if (op.op === 'updateStep') updateStep(op, fields, checklists).forEach((why) => refuse(i, op, why));
+          if (why) { refuse(i, op, why); refused.push(op); }
+        } else if (op.op === 'updateStep') {
+          const r = updateStep(op, fields, checklists);
+          r.why.forEach((why) => refuse(i, op, why));
+          if (!r.wrote) refused.push(op);
+        }
         else if (op.op === 'editImage') {
           const r = await editImage(op, ranges, checklists);
           r.why.forEach((why) => refuse(i, op, why));
-          if (r.op) images.push(r.op);
-        } else refuse(i, op, TEXT.outside);
+          if (r.op) images.push(r.op); else refused.push(op);
+        } else { refuse(i, op, TEXT.outside); refused.push(op); }
       }
       const steps = new Map();
       for (const x of fields.values()) {
@@ -357,7 +366,7 @@
         if (!steps.has(x.stepId)) steps.set(x.stepId, { op: 'updateStep', stepId: x.stepId });
         steps.get(x.stepId)[x.field] = x.value;
       }
-      return { operations: [...steps.values(), ...images], rejected };
+      return { operations: [...steps.values(), ...images], rejected, refused };
     }
     return { cut, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)])) };
   }
@@ -371,5 +380,5 @@
     return { unitIds: unitIds.filter((id) => !drop.has(id)), lost: bad.map((x) => `${x.label}: ${x.reason}`) };
   }
 
-  return { TEXT, FIELD_LABEL, MARGIN, label, check, addTo, scope, limits, assertRanges, prompt, guard, keepUnits, trimmed, stepIn };
+  return { TEXT, FIELD_LABEL, MARGIN, label, quoteText, check, addTo, scope, limits, assertRanges, prompt, guard, keepUnits, follow, trimmed, stepIn };
 });

@@ -190,9 +190,12 @@ test('反映の直前の確かめ: 無効になった範囲の手順の変更を
   const lists = book();
   const ranges = [pick(lists, 'r1', 'a', 'note', '情報システム課'), pick(lists, 'r2', 'b', 'caution', '税込み')];
   const request = { units: [{ id: 'u1', stepIds: ['a'] }, { id: 'u2', stepIds: ['b'] }] };
-  assert.deepEqual(Range.keepUnits(request, ['u1', 'u2'], ranges, lists), { unitIds: ['u1', 'u2'], lost: [] });
+  const keep = (...a) => { const { unitIds, lost, lostIds, dropped } = Range.keepUnits(...a); return { unitIds, lost, lostIds, dropped: dropped.map((u) => [u.id, u.reason]) }; };
+  assert.deepEqual(keep(request, ['u1', 'u2'], ranges, lists), { unitIds: ['u1', 'u2'], lost: [], lostIds: [], dropped: [] });
   find(lists, 'b').caution = '税別';
-  assert.deepEqual(Range.keepUnits(request, ['u1', 'u2'], ranges, lists), { unitIds: ['u1'], lost: ['手順 2 の注意「税込み」: 元の内容が変わりました。もう一度選んでください。'] });
+  const why = '元の内容が変わりました。もう一度選んでください。';
+  assert.deepEqual(keep(request, ['u1', 'u2'], ranges, lists), { unitIds: ['u1'], lost: [`手順 2 の注意「税込み」: ${why}`], lostIds: ['r2'], dropped: [['u2', why]] });
+  assert.deepEqual(keep(request, ['u1'], ranges, lists).dropped, [], '反映しないことにした変更は、数えない');
   assert.deepEqual(['c1', 'c2'].map((here) => Range.keepUnits(request, ['u2'], ranges, lists, here).lost[0].split(':')[0]), ['手順 2 の注意「税込み」', '「交通費」の手順 2 の注意「税込み」'], '別の手順書を開いている時は、題を付ける');
 });
 

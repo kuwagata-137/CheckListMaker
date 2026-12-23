@@ -5,12 +5,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { browserPage } = require('./browser-harness');
 const { LIMIT, fakeDb } = require('./artifact-harness');
+const { drag } = require('./range-browser');
 
 const browserTest = browserPage(test, []);
 const UL = '<ul><li>往復のときは「往復」にチェックを付ける</li><li>金額は<b>片道</b>ではなく、実際に払った合計を入れる</li></ul>';
 const TABLE = '<p>前の段落</p><table class="rb-table"><thead><tr><th>項目</th><th>値</th></tr></thead><tbody><tr><td>金額</td><td>2,640 円</td></tr></tbody></table><p>後の段落</p>';
 
-// Claude 版の画面を、偽の Claude とデータベースで開き、指示欄の「対象」に範囲の部品をつなぐ（つなぎ方は claude-panel.js と同じにする）
+// Claude 版の画面を、偽の Claude とデータベースで開く。範囲の部品は、指示欄（claude-panel-range.js）がつないだ物を使う
 async function open({ url, browser }) {
   const page = await browser.newPage();
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -37,42 +38,13 @@ for (let x = 0; x < 1200; x += 8) { const v = 120 + Math.round(x / 10); g.fillSt
     A.store.commit((s) => { s.checklists = [{ id: 'c1', title: '交通費', type: 'template', createdAt: 1, updatedAt: 1000, sections: [{ id: 's1', title: '入力', items: [
       item('a', '金額を入力して「確認へ進む」を押す', { body: UL, caution: '税込みで入力する', note: 'わからない時は、上長に聞く。\n総務課にも聞ける。', images: [p.thumb, q.thumb], imagesFull: [p.full, q.full], imageEdits: [null, null] }),
       item('b', '表を見る', { body: TABLE })] }] }, { id: 'c2', title: '別の手順書', type: 'template', createdAt: 1, updatedAt: 900, sections: [{ id: 's2', title: '', items: [item('z', '別の手順', {})] }] }]; });
-    const sync = () => rv.syncTarget(document.getElementById('cp-target'));
-    const rv = window.CLMRangeView.create({ onAdd: () => { window.__clmClaudePanel.setOpen(true); sync(); }, onChange: sync, narrow: () => !!window.isNarrow });
-    sync();
-    document.querySelector('.cp-target-row').append(rv.box);
+    const rv = window.CLMPanelRange.view; // 指示欄が作った部品
     Object.assign(window, { rv, step: (id) => A.store.state.checklists.find((c) => c.id === 'c1').sections[0].items.find((x) => x.id === id), show: (id) => { window.__clmApp.goEditor('c1'); window.__clmApp.showStep('c1', id); } });
     window.show('a');
     window.__clmClaudePanel.setOpen(true);
   }, [UL, TABLE]);
   await page.waitForSelector('.item.is-open [data-range-image]');
   return page;
-}
-// 欄の中の文字 text を、マウスで選ぶ
-async function drag(page, selector, from, to = null) {
-  const p = await page.evaluate(([selector, from, to]) => {
-    const root = document.querySelector(`#app .item.is-open ${selector}`);
-    root.focus(); // 書式のボタンを先に開き、押した時に文字の位置が動かないようにする
-    root.scrollIntoView({ block: 'center' });
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let [a, b] = [null, null];
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const r = document.createRange();
-      const box = (i, len) => { r.setStart(n, i); r.setEnd(n, i + len); return r.getBoundingClientRect(); };
-      if (!a && n.data.includes(from)) a = box(n.data.indexOf(from), 1);
-      const last = to || from;
-      if (a && !b && n.data.includes(last)) b = box(n.data.indexOf(last) + last.length - 1, 1);
-    }
-    return [a.left + 1, a.top + a.height / 2, b.right - 1, b.top + b.height / 2];
-  }, [selector, from, to]);
-  await page.mouse.move(p[0], p[1]);
-  await page.mouse.down();
-  await page.mouse.move((p[0] + p[2]) / 2, (p[1] + p[3]) / 2, { steps: 4 });
-  await page.mouse.move(p[2], p[3], { steps: 4 });
-  const held = await page.locator('.cr-add').count();
-  await page.mouse.up();
-  await page.waitForSelector('.cr-add');
-  return held;
 }
 const chips = (page) => page.locator('.cr-list > li .cr-text').allTextContents();
 const target = (page) => page.evaluate(() => { const s = document.getElementById('cp-target'); return [s.value, [...s.options].map((o) => o.textContent)]; });
