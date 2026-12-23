@@ -37,8 +37,6 @@
     edited: 'モザイクかトリミングをした図は、指示で直せません。新しい図を作るように指示してください。',
     other: '指定した画像は Claude が作った図ではないため、指示で直せません。新しい図を作るように指示してください。',
     gone: '直す図が見つかりませんでした。図がある手順を選んで、もう一度指示してください。',
-    range: '選んだ範囲の外を変えるため、{V}。対象を「この手順書」にして、もう一度指示してください。',
-    runRange: '文章の範囲を選んだ指示では使えません。対象を「この手順書」にして、もう一度指示してください。',
     outside: '指定した画像が、対象の手順書にないため、{V}。使う画像がある手順書を対象に選んで、もう一度指示してください。',
     step: '入れる手順が分からないため、{V}。手順の番号を書いて、もう一度指示してください。',
     unseen: '図の今の内容を読み込む前に終わったため、{V}。図がある手順を選んで、もう一度指示してください。',
@@ -164,6 +162,7 @@
     let lost = []; // 直していない誤り { kind, place（直す画像の ID か、追加する手順の ID）, title, fix（直す指示か）, why（WHY の名前）, uses（合成の仕方と使う画像）, maybe（後で、ほかの物が作れた） }
     let runFails = 0;
     let byHand = false; // まとめて編集できなかった後に、Claude が操作を 1 件ずつ書いた
+    let unmade = false; // 作れなかった物のうち、lost に入れない物（案の比較と、使えない画面）があった
     let hints = []; // 案の中で作れなかった理由。案の説明（利用者に見せる）には短く書くため、Claude には次の依頼で伝える
     // 手順別AI編集と指摘の修正は、使える操作が決まっているため、使わせない
     const limited = () => !!(F.job && F.job.only && F.job.only.ops);
@@ -281,18 +280,19 @@
         if (old.length && old.length <= now.length) { old.forEach(take); now.slice(0, old.length).forEach((x) => rest.delete(x)); }
       }
       pair((x, w) => (x.kind === 'run' || x.why === 'step') && titled(x, w)); // 場所がない物は、題で見分ける
-      pair((x, w) => ['step', 'range'].includes(x.why) && !!x.uses && x.uses === w.uses); // 合成には題がないため、追加する場所の誤りは、使う画像と仕方で見分ける
+      pair((x, w) => x.why === 'step' && !!x.uses && x.uses === w.uses); // 合成には題がないため、追加する場所の誤りは、使う画像と仕方で見分ける
       // 直せない図の代わりに、同じ手順に新しい図を作った
       if (ok) pair((x, w) => x.fix && !w.fix && ['edited', 'other', 'gone', 'old'].includes(x.why) && stepOf(x.place) === w.place);
       if (ok) for (const w of rest) if (!w.fix) for (const x of lost) if (x.kind === w.kind) x.maybe = true;
     }
+    const usesOf = (spec) => JSON.stringify([spec.kind, lib().compose.imageIds(spec).sort()]); // 合成の仕方と、使う画像
     async function convert(S, draft, operations) {
-      const out = { operations: [], failed: [], notes: [], from: new Map() };
+      const out = { operations: [], failed: [], notes: [], denied: [], from: new Map() };
       const edited = new Set(); // 前の行で変えた画像
       const settled = [];
       const failed = [];
       const known = { edited, refs: refsIn(operations) };
-      for (const op of operations) {
+      for (const [i, op] of operations.entries()) {
         const kind = isObj(op) ? op.op : '';
         if (kind !== 'figure' && kind !== 'compose') {
           if (kind === 'editImage') edited.add(op.imageId);
@@ -302,7 +302,7 @@
         const place = idOf(op.imageId) || idOf(op.stepId) || stepOf(idOf(kind === 'compose' ? lib().compose.imageIds(op)[0] : ''));
         const fix = !!idOf(op.imageId);
         const title = clip(op.title, LIMITS.title) || (fix && kind === 'figure' && (draft.figureOf(op.imageId) || {}).title) || '';
-        const uses = kind === 'compose' && !fix ? JSON.stringify([op.kind, lib().compose.imageIds(op).sort()]) : ''; // 合成の仕方と、使う画像
+        const uses = kind === 'compose' && !fix ? usesOf(op) : '';
         const ref = idOf(op.imageId) ? refAt(draft, op.imageId, kind) : null;
         try {
           if (o.signal && o.signal.aborted) throw Job.cancelError();
@@ -317,6 +317,11 @@
           settled.push({ kind, place, title, fix, uses });
         } catch (e) {
           if (!e || !e.make) throw e;
+          if (e.why === 'range') { // 選んだ範囲の外の変更。結果とカードの文は、ほかの操作と同じに、断った場所から作る
+            out.denied.push({ op: kind === 'figure' && fix ? 'figureFix' : kind, stepId: stepOf(place), fields: null, uses, ref, why: e.message, reason: `${i + 1} 件目（${kind}）: ${e.message}` });
+            continue;
+          }
+          if (o.compare || e.blocked) unmade = true;
           out.failed.push({ text: `${kind}${title ? `「${title}」` : ''}: 誤り — ${e.message}`, later: !!e.later, ref, why: e.message, short: missedTexts([{ kind, title, fix, why: e.why }])[0] });
           // 前に作った画像を直せなかった時は、その画像が残る。案の時は、案の説明に理由を書く。使えない画面の時は、使えない働きの文を表示する
           if (o.compare) hints.push(Protocol.plain(out.failed[out.failed.length - 1].text, 500));
@@ -360,9 +365,10 @@
       const s = await S.screen(r.operations);
       const refused = s.rejected.map((x) => (typeof x === 'string' ? x : (x.labels || []).join('、'))).concat(s.failed.map((x) => x.text)).map((x) => Protocol.plain(x, 500));
       const listed = (list) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`);
-      if (refused.length) return listed(refused);
-      const applied = await ctx.apply(s.operations, { whole: true });
+      if (refused.length && !s.denied.length) return listed(refused);
+      const applied = await ctx.apply(s.operations, { whole: true, denied: s.denied });
       if (!applied) return { stop: true };
+      if (applied.held) return { held: applied }; // 選んだ範囲の外の変更がある。Claude が書いた操作と同じに扱う（claude-flow.js の hold）
       if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected.map((x) => Protocol.plain(x, 500)));
       settle([mine], true);
       if (!applied.changes.length) { runFails += 1; return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
@@ -397,11 +403,19 @@
 
     return {
       caps, convert,
+      // 断った時に、この働きの記録も、下書きと一緒に戻す（claude-flow.js の hold）。後から作れなかった物の記録は残す
+      mark() {
+        const was = { lost: lost.slice(), done: done.length, byHand };
+        return () => { lost = was.lost.concat(lost.filter((x) => !was.lost.includes(x))); done.length = was.done; byHand = was.byHand; };
+      },
+      lacking: () => lost.length > 0 || unmade,
+      // 断った合成 x を、後で、選んだ範囲の中に作って反映したか
+      remade: (x) => x.op === 'compose' && !!x.uses && [...F.drawn].some(([ref, d]) => F.reflected.has(ref) && d.made && d.made.kind === 'compose' && usesOf(d.made.spec) === x.uses),
       reply(S, { edits, commands }) {
         for (const { cmd } of commands) if (cmd.op === 'look') for (const x of Array.isArray(cmd.images) ? cmd.images : [cmd.imageId || cmd.id]) asked.add(idOf(isObj(x) ? x.id : x));
-        for (const { cmd } of commands) if (cmd.op === 'run' && caps.run.reason === 'range') { const x = { kind: 'run', place: '', title: clip(cmd.title, LIMITS.title), fix: false }; settle([x], false); lost.push(Object.assign(x, { why: 'runRange' })); }
+        const denied = commands.filter(({ cmd }) => cmd.op === 'run' && caps.run.reason === 'range').map(({ cmd }) => ({ op: 'run', stepId: '', fields: null, reason: `run「${clip(cmd.title, LIMITS.title) || RUN_TITLE}」: 選んだ範囲の文章だけを変更するため、run は使えません` }));
         if (edits.length && lost.some((x) => x.kind === 'run' && x.why === 'run') && !commands.some((x) => x.cmd.op === 'run')) byHand = true;
-        return { edits, commands };
+        return { edits, commands, denied };
       },
       rules: () => [sources(), hints.length ? ['# 作れなかった図と合成', ...hints.splice(0)].join('\n') : '', done.length ? ['# 実行したプログラム', '次のプログラムの結果は、下書きに入っています。同じプログラムを、もう一度書かないでください。', ...done.map((x) => `- 「${x.title}」: ${x.count} 件を変更`)].join('\n') : ''].filter(Boolean).join('\n\n'),
       drawing: () => (caps.figure.ok || caps.compose.ok ? `- ${[caps.figure.ok ? '図は「命令」の figure' : '', caps.compose.ok ? '画像の合成は「命令」の compose' : ''].filter(Boolean).join('、')} で作る。写真や、実際の画面の画像を、想像で作ることはできない。` : ''),

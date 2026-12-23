@@ -46,6 +46,7 @@ function draftOf(store, log) {
     figuresIn(ids) { return all().filter((it) => ids.includes(it.id)).flatMap((it) => it.images.map((_, i) => { const f = this.figureOf(`${it.id}#${i}`); return f && { imageId: `${it.id}#${i}`, ...f }; }).filter(Boolean)); },
     async apply(operations, o) {
       log.applied.push(operations);
+      if (o.denied && o.denied.length) return { changes: [], rejected: o.denied.map((x) => x.reason), refused: operations, held: 'outside', outside: o.denied, created: [], deleted: [], drawn: [] };
       const r = Ops.applyOperations(state, operations, { checklistId: o.checklistId, only: o.only || null, lists: log.lists });
       if (o.whole && r.rejected.length) return { changes: [], rejected: r.rejected, created: [], deleted: [], drawn: [] };
       state = r.state;
@@ -495,13 +496,14 @@ test('範囲: 文章だけの範囲では、図・合成・プログラムを説
   fake(t, Sandbox, 'run', async () => { made += 1; return { ok: true, ms: 1, operations: [] }; });
   const r = await run({ images: SEE, draft: { ranges: [WORDS] }, job: { ranges: [WORDS] }, steps: [step(1, { images: [`${PX}photo`] })], answers: [
     lines({ op: 'figure', stepId: 's1', title: '流れ', svg: svg() }, { op: 'compose', kind: 'pad', image: 's1#0', right: 20 }, program(), DONE),
-    (p) => { assert.match(p, /figure は使えません/); assert.match(p, /run[^\n]*選んだ範囲の中だけを変更するため、使えません/); return lines(DONE); }] });
+    (p) => { assert.match(p, /範囲の外の変更が含まれていたため、この返事の操作は/); assert.match(p, /figure は使えません/); assert.match(p, /compose は使えません/); assert.match(p, /run「時間を 2 倍」: [^\n]*run は使えません/); return lines(DONE); }] });
   assert.equal(made, 0);
   assert.doesNotMatch(r.log.prompts[0], /"op":"(figure|compose|run)"|この画面では、(?:図|プログラム|画像の合成)/);
   assert.equal(r.result.count, 0);
-  const text = ResultText.missed(r.result);
-  assert.deepEqual(text.sort(), ['「時間を 2 倍」は、まとめて編集できませんでした。文章の範囲を選んだ指示では使えません。対象を「この手順書」にして、もう一度指示してください。',
-    '図「流れ」と合成した画像は追加していません。選んだ範囲の外を変えるため、作れませんでした。対象を「この手順書」にして、もう一度指示してください。'].sort());
+  assert.deepEqual([r.result.outside.kind, r.result.outside.changes.map((x) => x.op)], ['outside', ['run', 'figure', 'compose']]);
+  assert.equal(ResultText.outsideText(r.result, 'この手順書'), '範囲の外の変更が必要な指示です。「対象」を「この手順書」に変えて送ってください。');
+  assert.equal(ResultText.outsideChanges(r.result, () => ({ no: 1, text: '手順1', where: '' })), '反映していない、範囲の外の変更: まとめて編集、手順 1「手順1」の図の作成、手順 1「手順1」の画像の合成');
+  assert.deepEqual([ResultText.missed(r.result), r.result.rejected], [[], []], '同じ事を 2 回書かない');
 });
 test('範囲: 画像の範囲では、選んだ図だけを直し、合成は選んだ画像のすぐ後ろだけに追加する。新しい図とほかの画像は断る', async (t) => {
   let made = 0;
@@ -515,11 +517,15 @@ test('範囲: 画像の範囲では、選んだ図だけを直し、合成は選
   assert.match(a.log.prompts[0], /"op":"compose"/);
   // 違う場所・新しい図・ほかの画像
   for (const more of [{ stepId: 's2' }, { index: 0 }, { stepId: 's1', index: 2 }]) {
-    const b = await go([lines({ op: 'compose', kind: 'pad', image: 's1#0', right: 20, ...more }, DONE), (p) => { assert.match(p, /選んだ画像のすぐ後ろにだけ追加できます/); return lines(DONE); }]);
+    const b = await go([lines({ op: 'compose', kind: 'pad', image: 's1#0', right: 20, ...more }, DONE), (p) => { assert.match(p, /選んだ画像のすぐ後ろにだけ追加できます/); return lines({ op: 'updateStep', stepId: 's1', note: 'x' }, DONE); }]);
     assert.deepEqual([b.items[0].images.length, b.items[1].images.length], [2, 1]);
-    assert.match(ResultText.missed(b.result).join(), /選んだ範囲の外を変えるため、作れませんでした。/);
+    assert.deepEqual(b.result.outside.changes.map((x) => x.op), ['compose']);
   }
   const c = await go([lines({ op: 'figure', stepId: 's1', title: '新', svg: svg() }, { op: 'figure', imageId: 's2#0', title: '別', svg: svg() }, DONE), (p) => { assert.match(p, /新しい図は追加できません/); assert.match(p, /直せるのは、選んだ範囲の画像だけです/); return lines(DONE); }]);
   assert.equal(made, 0);
   assert.equal(c.result.count, 0);
+  assert.deepEqual(c.result.outside.changes.map((x) => [x.op, x.stepId]), [['figure', 's1'], ['figureFix', 's2']]);
+  // 場所を直して書き直した合成は、反映していない変更に数えない
+  const d = await go([lines({ op: 'compose', kind: 'pad', image: 's1#0', right: 20, stepId: 's2' }, DONE), lines({ op: 'compose', kind: 'pad', image: 's1#0', right: 20 }, DONE), lines({ image: 's1#1', ok: true })]);
+  assert.deepEqual([d.items[0].images.length, d.result.outside], [3, null]);
 });

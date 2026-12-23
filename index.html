@@ -152,6 +152,7 @@
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
+    scroll-padding-right: 130px; /* Tab で移ったボタンを、右端に固定した［Claudeに指示する］の下に隠さない */
   }
   .topbar-tools > * { flex: none; }
   .topbar-tools > .topbar-spacer { flex: 1 1 8px; }
@@ -159,6 +160,8 @@
   .tb-group { display: flex; align-items: center; gap: 4px; }
   .tb-group:empty { display: none; }
   .tb-sep { width: 1px; height: 34px; margin: 0 4px; background: var(--border); flex: none; }
+  /* ［Claudeに指示する］と「選択待ち」などの印は、横に送っても、いつも右端に見える（v1.3.0） */
+  .topbar-tools > .tb-claude-box { position: sticky; right: 0; z-index: 1; display: flex; align-items: center; gap: 4px; background: var(--surface); }
   /* ［Claudeに指示する］（Artifact 版だけ表示。v1.1.0）。display 指定が [hidden] を上書きしないよう明示する */
   #topbar .tb-claude[hidden], #topbar .tb-claude-sep[hidden] { display: none; }
   /* メニューバーの線画アイコン（Tabler Icons・MIT の形） */
@@ -227,11 +230,15 @@
   /* 追加ボタンは、いちばんよく使うため地色を付けて目立たせる */
   #topbar .tb-editor-add .icon { background: color-mix(in srgb, var(--primary) 14%, var(--surface)); }
   #topbar .tb-editor-add .icon:hover { background: color-mix(in srgb, var(--primary) 24%, var(--surface)); }
-  @media (max-width: 900px) {
+  /* 幅が足りない窓では、先に間隔を、次に文字を小さくする。幅 1000px の窓で、横に送らずにすべてのボタンが見える（v1.3.0） */
+  @media (max-width: 1180px) {
     #topbar .topbar-tools .icon { padding: 3px 5px; }
-    #topbar .tb-lb { font-size: 0.66rem; }
-    .topbar-tools { gap: 2px; padding: 6px; }
+    .topbar-tools, .tb-group { gap: 2px; }
     .tb-sep { margin: 0 2px; }
+  }
+  @media (max-width: 1040px) {
+    #topbar .tb-lb { font-size: 0.66rem; }
+    .topbar-tools { padding: 6px; }
   }
   /* 録画ボタン: 黒い四角の中心に赤い丸のアイコン（一般的な録画マーク）。 */
   .icon .rec-ico { display: block; }
@@ -1975,6 +1982,7 @@
   }
   /* 画像編集を開いている間は、下端の［保存］や前後の画像のボタンに重ならない高さに表示する */
   html.ie-open #toast-host { bottom: 72px; }
+  html.is-toast-top #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない（watchCovers） */
   .toast {
     background: var(--surface); color: var(--text);
     border: 1px solid var(--border); border-left: 4px solid var(--accent);
@@ -2002,8 +2010,12 @@
     background: var(--surface); color: var(--text);
     border-bottom: 1px solid var(--border); border-left: 4px solid var(--accent);
   }
+  /* 利用者が打っている間に出す案内。画面に重ねて表示し、打っている欄を動かさない（CLMNotice） */
+  #notice-float { position: fixed; z-index: 40; top: 0; left: 0; right: 0; box-shadow: var(--shadow-hover); }
+  #notice-float.is-low { top: auto; bottom: 0; }
+  #notice-float:empty { display: none; }
   .app-notice-bar.warn, .save-conflict-bar { border-left-color: var(--danger); }
-  .app-notice-bar .app-notice-text { flex: 1 1 320px; }
+  .app-notice-bar .app-notice-text { flex: 1 1 320px; white-space: pre-line; overflow-wrap: anywhere; }
   .app-notice-bar .btn { flex: 0 0 auto; }
   @media print { .app-notice-bar { display: none !important; } }
 </style>
@@ -2055,12 +2067,14 @@
     <span class="topbar-spacer"></span>
     <!-- Claude 版（Artifact 版）だけ: ［Claudeに指示する］（v1.1.0。docs/spec-claude-edition-mcp.md 5 章）。
          artifact/src/claude-panel.js が、Claude を使える時に表示し、押した時の処理を付ける。 -->
+    <span class="tb-claude-box">
     <span class="tb-sep tb-claude-sep" aria-hidden="true" hidden></span>
     <button class="icon tb-claude" id="tb-claude" type="button" aria-label="Claudeに指示する" hidden
             data-tip="指示と資料（議事メモなど）を Claude に送り、手順書を編集させます（Ctrl+Shift+K）">
       <span class="tb-ic"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" fill="#d97757"/><path d="M19 15.5l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z" fill="#d97757" opacity=".7"/></svg></span>
       <span class="tb-lb">Claudeに指示する</span>
     </button>
+    </span>
     </div>
   </div>
 
@@ -2083,6 +2097,144 @@
     // アプリ自身の <script> 要素を同期実行中に捕捉しておく。
     // HTML 出力（自己クローン方式）で、このスクリプト本文をそのまま再パッケージするのに使う。
     const __selfScript = document.currentScript;
+
+    // =========================================================================
+    // キーボードの入力先を守る（v1.3.0。docs/spec-v1.3.0.md の「すべての PR に共通の基準」）
+    //   利用者が文字を打っている所から、画面のプログラムが入力先を奪わないようにする。focus()・select() のすべてに、ここだけで効かせる。
+    //   1. 枠（iframe）の中に表示していて、枠の外（会話欄など）に入力先がある時は、入力先を移さない。枠に戻った時も、後から移さない
+    //      （利用者が押した所を、いつも優先するため）。
+    //   2. 同じ画面の中でも、利用者が使っている入力欄（owned）からは、利用者の操作（押す・Tab・ショートカットキーなど）なしに移さない。
+    //   3. 窓は、利用者が使っている入力欄がある時（left・inField）は、自動で開かない。通知のボタンを押した時に開く。
+    //      手を止めた時間（quiet）は、窓を開いてよい理由にしない（続けて打った文字が、窓に入るため）。
+    //   4. 時間のかかる処理の後に欄を描き直す時は、quiet を待つ。日本語の変換中は描き直さず、確定した後にする（afterComposing）。
+    //   利用者の操作は、イベントの isTrusted で見分ける。プログラムの click() などは、利用者の操作と数えない。
+    // =========================================================================
+    const CLMInput = window.CLMInput = (() => {
+      let framed;
+      try { framed = window.top !== window; } catch (_) { framed = true; }
+      const st = { field: null, at: 0, tab: false, composing: null, later: new Set() };
+      const NOT_TEXT = 'input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="range"], [type="color"], [type="image"])';
+      const fieldOf = (t) => {
+        const el = t && t.closest ? t.closest('input, textarea, [contenteditable="true"]') : null;
+        return el && !el.matches(NOT_TEXT) ? el : null;
+      };
+      const away = () => framed && !document.hasFocus();
+      const owned = () => !!st.field && st.field === document.activeElement;
+      const USER_EVENT = /^(?:key|mouse|pointer|touch|click|dblclick|auxclick|contextmenu|drag|drop|paste|cut|copy|wheel)/;
+      const byUser = () => { const e = window.event; return !!e && e.isTrusted && USER_EVENT.test(e.type); };
+      const blocked = (el) => away() || (owned() && el !== st.field && !byUser());
+      const typed = (e) => { const f = fieldOf(e.target); if (f) { st.field = f; st.at = Date.now(); } };
+      const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
+      listen('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) { typed(e); return; }
+        const leaves = e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || e.key === 'Escape' || /^F\d+$/.test(e.key) || (e.key === 'Enter' && e.target.tagName === 'INPUT');
+        if (leaves) st.field = null; else typed(e);
+        if (e.key === 'Tab') { st.tab = true; setTimeout(() => { st.tab = false; }); }
+      });
+      listen('focusin', (e) => { if (st.tab && fieldOf(e.target)) st.field = fieldOf(e.target); }); // Tab で移った欄は、まだ打っていなくても、使っている欄に数える
+      listen('input', typed);
+      listen('pointerdown', () => { st.field = null; });
+      listen('click', (e) => { const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
+      listen('compositionstart', (e) => { typed(e); st.composing = e.target; });
+      const settle = () => {
+        if (!st.composing) return;
+        st.composing = null;
+        st.at = Date.now();
+        setTimeout(() => { if (st.composing) return; const list = [...st.later]; st.later.clear(); list.forEach((fn) => fn()); });
+      };
+      window.addEventListener('compositionend', settle, true); // 書式のある本文では、確定の合図の isTrusted が false になる（Chromium）
+      window.addEventListener('focusout', (e) => { if (e.target === st.composing) settle(); }, true);
+      window.addEventListener('blur', (e) => { if (e.target === window) settle(); });
+
+      for (const proto of [window.HTMLElement, window.SVGElement].filter(Boolean).map((x) => x.prototype)) {
+        const focus = proto.focus;
+        if (typeof focus === 'function') proto.focus = function (...a) { if (!blocked(this)) focus.apply(this, a); };
+      }
+      for (const proto of [window.HTMLInputElement.prototype, window.HTMLTextAreaElement.prototype]) {
+        const select = proto.select;
+        proto.select = function () { if (!away() && !(owned() && !byUser())) select.call(this); };
+      }
+      if (framed) { const focus = window.focus; window.focus = () => { if (!away()) focus.call(window); }; }
+      // dialog 要素は、開くと中の部品へ入力先が移る。移してはいけない間は、開く間だけ inert にする
+      for (const name of ['show', 'showModal']) {
+        const proto = window.HTMLDialogElement && window.HTMLDialogElement.prototype;
+        const open = proto && proto[name];
+        if (open) proto[name] = function (...a) {
+          const hold = blocked(this) && !this.inert;
+          if (hold) this.inert = true;
+          try { return open.apply(this, a); } finally { if (hold) this.inert = false; }
+        };
+      }
+      return {
+        away, owned, byUser,
+        own(el) { if (!away() && fieldOf(el) === document.activeElement) st.field = el; },
+        // 時間のかかる処理の間に、利用者が、枠の外か、画面の中の入力欄へ移ったか
+        left: () => away() || owned(),
+        // 文字を打てる所に入力先がある（選択欄も、文字のキーで選べるので含める）
+        inField() { const a = document.activeElement; return !!st.composing || !!fieldOf(a) || (!!a && a.tagName === 'SELECT'); },
+        composing: (within) => !!st.composing && st.composing.isConnected && (!within || !!st.composing.closest(within)),
+        afterComposing(fn) { st.later.add(fn); },
+        // 打つのが ms の間止まるまで待つ。max を過ぎたら、打っていても進む（変換中だけは、進まない）。変換が giveUp の間終わらない時は、誤りにする
+        async quiet({ ms = 1000, max = Infinity, giveUp = 120000 } = {}) {
+          for (const from = Date.now(); ; await new Promise((done) => setTimeout(done, 60))) {
+            const waited = Date.now() - from;
+            if (st.composing && !st.composing.isConnected) st.composing = null;
+            if (!st.composing && (!owned() || Date.now() - st.at >= ms || waited >= max)) return;
+            if (waited >= giveUp) throw new Error('文字の入力が続いているため、変更しませんでした。入力を終えてから、もう一度お試しください。');
+          }
+        },
+      };
+    })();
+
+    // =========================================================================
+    // 画面の一番上の案内（.app-notice-bar）を出す・消す（v1.3.0。docs/spec-v1.3.0.md の「すべての PR に共通の基準」）
+    //   案内は画面を下へ送るため、入力先が欄にある間に出すか消すと、打っている欄が動く。
+    //   show(bar, { urgent })  入力先が欄にある時は、欄を離れてから出す。urgent（保存の停止など、すぐに読む物）は、その間、画面に重ねて表示する
+    //   drop(bar)              消す。入力先が欄にある時は、見えなくして場所だけを残し、欄を離れてから消す
+    //   when(key, fn)          案内の高さが変わる処理を、入力先が欄にない時に行う。同じ key の処理は、後の物だけを行う
+    // =========================================================================
+    const CLMNotice = window.CLMNotice = (() => {
+      const later = new Map();
+      let timer = 0;
+      let pressing = false; // 押している途中で画面を動かすと、押したボタンが指の下から外れる
+      window.addEventListener('pointerdown', () => { pressing = true; }, true);
+      for (const type of ['pointerup', 'pointercancel', 'dragend', 'blur']) window.addEventListener(type, (e) => { if (type !== 'blur' || e.target === window) pressing = false; }, true);
+      const busy = () => pressing || CLMInput.inField();
+      const host = () => document.getElementById('notice-float');
+      function check() {
+        if (!busy()) for (const [key, fn] of [...later]) if (!(key.contains && key.contains(document.activeElement))) { later.delete(key); fn(); }
+        if (!later.size) { clearInterval(timer); timer = 0; }
+      }
+      function wait(key, fn) { later.set(key, fn); if (!timer) timer = setInterval(check, 200); }
+      const when = (key, fn) => { if (busy()) wait(key, fn); else { later.delete(key); fn(); } };
+      const dock = (bar) => document.body.insertBefore(bar, document.body.firstChild);
+      // 重ねる案内が、入力先の欄を隠す時は、画面の下に表示する
+      function side() {
+        const box = host();
+        if (!box || !box.firstChild) return;
+        const { top, bottom } = document.activeElement.getBoundingClientRect();
+        box.classList.toggle('is-low', CLMInput.inField() && top < box.offsetHeight && bottom < window.innerHeight - box.offsetHeight);
+      }
+      window.addEventListener('focusin', side);
+      return {
+        when,
+        show(bar, { urgent = false } = {}) {
+          if (!busy()) { dock(bar); return; }
+          wait(bar, () => dock(bar));
+          if (!urgent) return;
+          if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
+          host().append(bar);
+          side();
+        },
+        drop(bar) {
+          const docked = bar.parentNode === document.body;
+          later.delete(bar);
+          if (!docked || !busy()) { bar.remove(); return; }
+          bar.style.visibility = 'hidden';
+          wait(bar, () => bar.remove());
+        },
+      };
+    })();
 
     // =========================================================================
     // エラー可視化（ロードマップ 1-3・仕様は docs/spec-1-3-error-visibility.md）
@@ -2774,7 +2926,7 @@
     // 保存を止めたことを画面の上に表示し、［読み込み直す］か［この画面の内容で上書きする］を選んでもらう
     function showSaveConflict(adapter) {
       logError('save-conflict', SAVE_CONFLICT_TEXT);
-      document.querySelector('.save-conflict-bar')?.remove();
+      document.querySelectorAll('.save-conflict-bar').forEach(CLMNotice.drop);
       const bar = document.createElement('div');
       bar.className = 'app-notice-bar save-conflict-bar';
       bar.setAttribute('role', 'alert');
@@ -2797,7 +2949,7 @@
         if (res && res.ok) {
           adapter.conflict = false;
           adapter.lastError = null;
-          bar.remove();
+          CLMNotice.drop(bar);
           showToast('この画面の内容で保存しました。');
         } else {
           setBusy(over, false);
@@ -2806,7 +2958,7 @@
         }
       });
       bar.append(msg, reload, over);
-      document.body.insertBefore(bar, document.body.firstChild);
+      CLMNotice.show(bar, { urgent: true });
     }
 
     // 押した処理が終わるまで、そのボタンを押せなくする。使えないボタンと区別し、薄くしない（.btn[aria-busy]）
@@ -3821,10 +3973,26 @@
     // 範囲の中の文字がある、テキストノード（空白だけの物は除く）
     const rangeNodes = (nodes, start, end) => nodes.filter((x) => x.start < end && x.start + x.node.data.length > start && x.node.data.slice(Math.max(0, start - x.start), end - x.start).trim());
     const cellOf = (node, root) => { const c = node.parentElement.closest('td, th'); return c && root.contains(c) ? c : null; };
+    // el の中に、範囲（hit のテキストノード）より前か後ろにある、別の段落・項目があるか。文字のない物（記入欄だけの子の項目など）も含む。
+    // 選んでいない項目を、親の段落の一部と見て、一緒に消さないようにする。表の中のセルは、表の一部と見る
+    // 選んだ子の項目の親に、記入欄だけの行がある時も、別の行と見る
+    const hasOtherBlock = (el, hit) => [el, ...el.querySelectorAll('p, div, li')].some((b) => {
+      const cell = b.closest('td, th');
+      if (cell && el !== cell && el.contains(cell)) return false;
+      const [first, last] = [hit[0].node, hit[hit.length - 1].node];
+      if (/^(P|DIV|LI)$/.test(b.tagName)) {
+        const own = document.createElement('div');
+        for (const [node, side] of [[first, 4], [last, 2]]) { // 範囲の始まりより前か、終わりより後ろの物だけ
+          if (b.contains(node) && node.parentNode.closest('p, div, li, td, th') !== b) own.append(...[...b.childNodes].filter((n) => !(n.nodeType === 1 && n.matches(RANGE_BLOCKS)) && (n.compareDocumentPosition(node) & side)).map((n) => n.cloneNode(true)));
+        }
+        if (hasFillIn(own)) return true;
+      }
+      return !b.contains(first) && !b.contains(last) && !!((b.compareDocumentPosition(first) & 4) || (b.compareDocumentPosition(last) & 2));
+    });
     // 範囲と、段落・箇条書きの項目・表の全体が重なる時の、その要素（並んだ兄弟）。重ならない時は null
     function wholeBlocks(root, hit, start, end) {
       const nodes = rangeMap(root).nodes.filter((x) => x.node.data.trim());
-      const whole = (el) => nodes.every((x) => !el.contains(x.node) || hit.some((h) => h.node === x.node
+      const whole = (el) => !hasOtherBlock(el, hit) && nodes.every((x) => !el.contains(x.node) || hit.some((h) => h.node === x.node
         && !x.node.data.slice(0, Math.max(0, start - x.start)).trim() && !x.node.data.slice(Math.max(0, end - x.start)).trim()));
       let box = hit[0].node.parentElement;
       while (!hit.every((x) => box.contains(x.node))) box = box.parentElement;
@@ -3865,11 +4033,28 @@
     // 範囲の端（node）の段落・項目のうち、文字がすべて範囲に入っている物。その段落を削除する・html で入れ替える時は、中の字下げ・記入欄・空の行も一緒に扱う。ない時は null
     function wholeBlockAt(root, map, node, start, end) {
       const b = blockAround(node, root);
-      if (b === root || !/^(P|DIV|LI)$/.test(b.tagName) || b.querySelector('table')) return null;
+      if (b === root || !/^(P|DIV|LI)$/.test(b.tagName) || b.querySelector('table') || hasOtherBlock(b, rangeNodes(map.nodes, start, end))) return null;
       return map.nodes.every((x) => !b.contains(x.node) || (!x.node.data.slice(0, Math.max(0, start - x.start)).trim() && !x.node.data.slice(Math.max(0, end - x.start)).trim())) ? b : null;
     }
-    // 記入欄（下線などの書式の付いた、文字のない空白）
-    const hasFillIn = (el) => [...el.querySelectorAll('u, s, strike, span[style]')].some((n) => /\s/.test(n.textContent) && !n.textContent.trim());
+    // 記入欄（下線などの書式の付いた、文字のない空白）の数。文字と同じ下線の中の空白は、下線の端にある物と、2 文字以上続く物を数える
+    function countFillIns(el) {
+      const blank = (n) => /\s/.test(n.textContent) && !n.textContent.trim();
+      const only = [...el.querySelectorAll('u, s, strike, span[style]')].filter(blank);
+      let count = only.filter((n) => !only.some((m) => m !== n && m.contains(n))).length;
+      for (const n of el.querySelectorAll('u, s, strike, span[style*="background"]')) {
+        const up = n.parentElement.closest('u, s, strike, span[style*="background"]');
+        if (blank(n) || (up && el.contains(up))) continue;
+        const s = n.textContent;
+        for (const m of s.matchAll(/\s*[\u3000\u00a0]\s*/g)) if ((m[0].length > 1 || !m.index || m.index + m[0].length === s.length) && !only.some((x) => n.contains(x) && x.textContent.length === m[0].length)) count += 1;
+      }
+      return count;
+    }
+    const hasFillIn = (el) => countFillIns(el) > 0;
+    const FILL_IN = {
+      html: '選んだ段落に、記入欄（下線などの付いた空白）があります。記入欄を残す時は、html の中の同じ所に、<u>　　　　</u> のように、下線の付いた空白を書いてください。記入欄を消す時は、同じ操作に "dropBlank":true を加えてください',
+      text: '選んだ段落に、記入欄（下線などの付いた空白）があり、この文では記入欄が消えます。記入欄を残す時は、記入欄のある行の文を残してください。記入欄も消す時は、同じ操作に "dropBlank":true を加えてください',
+      move: '記入欄（下線などの付いた空白）のある行は、この範囲では、ほかの行へ移せません。記入欄のある行の位置を変えずに書いてください',
+    };
     // 改行（br）で分けた行。空の行も含む
     function splitAtBreaks(put) {
       const out = [];
@@ -3903,10 +4088,11 @@
       const shown = s.replace(/ {2,}/g, (m, i) => (i >= from && i + m.length <= to ? '\u00a0'.repeat(m.length - 1) + ' ' : '\u00a0'.repeat(m.length))).slice(from, to);
       return shown.split('\n').flatMap((x, i) => [...(i ? [document.createElement('br')] : []), ...(x ? [document.createTextNode(x)] : [])]);
     }
-    // 行の置き換える所。行頭の字下げ（画面に出る空白）は新しい行のとおりにし、行末の空白は、新しい行に書いていない時は残す
+    // 行の置き換える所。行頭の字下げ（画面に出る空白）は新しい行のとおりにし、行頭の記入欄と行末の空白は、新しい行に書いていない時は残す
     function partsFor(line, text) {
       const lead = textOfParts(line.full).match(/^\s*/)[0];
-      const [head, tail] = [/[^ \t\r\n]/.test(lead) || /^\s/.test(text), /\s$/.test(text)];
+      const field = line.full.slice(0, line.full.findIndex((x) => x.node === line.parts[0].node)).some((x) => x.node.parentElement.closest('u, s, strike, span[style]')); // 行頭の記入欄
+      const [head, tail] = [(/[^ \t\r\n]/.test(lead) && !field) || /^\s/.test(text), /\s$/.test(text)];
       if (!head && !tail) return line.parts;
       return line.full.map((x) => {
         const [p, q] = [line.parts[0], line.parts[line.parts.length - 1]];
@@ -4018,11 +4204,29 @@
       if (!first.node.data) first.node.remove();
       dropEmptyBoxes(root, boxes);
     }
+    // 行の文字のある所。行と一緒に移す、範囲のすぐ外の記入欄（before・after）も含む
+    const wideOf = (line) => [...(line.before || []), ...line.full, ...(line.after || [])];
     const setLine = (root, line, v) => (typeof v === 'string' ? setLineText : setLineHtml)(root, line, v);
+    const lineKey = (v) => v.replace(/[\u00a0\t\r\n]/g, ' ').trim();
+    // 前後の文字の半分より多くが同じか
+    function alikeLines(p, q) {
+      let [x, y] = [0, 0];
+      while (x < p.length && x < q.length && p[x] === q[x]) x += 1;
+      while (y < p.length - x && y < q.length - x && p[p.length - 1 - y] === q[q.length - 1 - y]) y += 1;
+      return (x + y) * 2 > Math.max(p.length, q.length);
+    }
+    // 端の行（old の番号 i）の文が残る、新しい行の番号。文が同じ行を優先し、書き直した行も探す。ない時は -1
+    function keptLine(old, rows, i) {
+      const now = lineKey(textOfParts(old[i].parts));
+      const at = rows.findIndex((v) => lineKey(v) === now);
+      if (at >= 0) return at;
+      const others = new Set(old.map((x) => lineKey(textOfParts(x.parts))));
+      return rows.findIndex((v) => alikeLines(now, lineKey(v)) && !others.has(lineKey(v))); // ほかの元の行と同じ文は、その行が移った物
+    }
     // 文で書いた新しい行（lines）の、書式の元にする行を決める。place: [元の行ごとの新しい行の番号]。行は、どの位置に移っても、文が同じ元の行の書式を使う。
     // 戻り値は、新しい行ごとの { from: 元の行の番号（ない時は -1）, put: 入れる内容 }。put が null の時は、その場所で文だけを直す
     function sourcesOf(root, old, lines, place) {
-      const key = (v) => v.replace(/[\u00a0\t\r\n]/g, ' ').trim();
+      const key = lineKey;
       const a = old.map((x) => key(textOfParts(x.parts)));
       const from = new Array(lines.length).fill(-1);
       const free = new Set(old.keys());
@@ -4032,12 +4236,7 @@
       for (const i of free) queue.set(a[i], [...(queue.get(a[i]) || []), i]);
       lines.forEach((v, j) => { const same = from[j] < 0 && queue.get(key(v)); if (same && same.length) use(j, same.shift()); });
       // 文を直した行は、前後の文字の半分より多くが同じ行（その場所の行を優先する）を元にする。ない時は、その場所の行が残っていれば、そこで直す
-      const alike = (p, q) => {
-        let [x, y] = [0, 0];
-        while (x < p.length && x < q.length && p[x] === q[x]) x += 1;
-        while (y < p.length - x && y < q.length - x && p[p.length - 1 - y] === q[q.length - 1 - y]) y += 1;
-        return (x + y) * 2 > Math.max(p.length, q.length);
-      };
+      const alike = alikeLines;
       const slot = new Map(place.map((j, i) => [j, i]));
       const here = (j) => (free.has(slot.get(j)) ? slot.get(j) : -1);
       lines.forEach((v, j) => { const i = here(j); if (from[j] < 0 && i >= 0 && alike(a[i], key(v))) use(j, i); });
@@ -4049,9 +4248,10 @@
         const put = document.createElement('div');
         if (i < 0) put.append(...textNodes(v));
         else {
-          put.append(...copyParts(root, old[i].full).childNodes);
+          const size = (parts) => (parts || []).reduce((n, x) => n + x.b - x.a, 0);
+          put.append(...copyParts(root, wideOf(old[i])).childNodes);
           const map = rangeMap(put);
-          setLineText(put, rangeLines(map, 0, map.text.length)[0], v);
+          setLineText(put, rangeLines(map, size(old[i].before), map.text.length - size(old[i].after))[0], v);
         }
         return { from: i, put };
       });
@@ -4062,11 +4262,12 @@
       const moves = sourcesOf(root, old, lines, place);
       const soloBox = (line) => {
         const b = blockAround(line.full[0].node, root);
+        const full = wideOf(line);
         if (b === root || !/^(P|DIV|LI)$/.test(b.tagName) || [...b.querySelectorAll('*')].some((n) => !n.firstChild)) return null;
         const walk = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
         for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-          const own = line.full.find((x) => x.node === n);
-          const rest = own ? n.data.slice(0, own.a) + n.data.slice(own.b) : n.data;
+          const own = full.filter((x) => x.node === n);
+          const rest = own.length ? n.data.slice(0, own[0].a) + n.data.slice(own[own.length - 1].b) : n.data;
           if (rest && !isTagGap(n) && (/[^ \t\r\n]/.test(rest) || n.parentNode !== b)) return null;
         }
         return b;
@@ -4084,7 +4285,7 @@
         const { from, put } = moves[j];
         if (!put) { setLineText(root, line, lines[j]); return; }
         const box = soloBox(line);
-        setLineHtml(root, line, put, line.full);
+        setLineHtml(root, line, put, wideOf(line));
         dress(box, from);
       };
       return { moves, dress, set };
@@ -4118,29 +4319,122 @@
       }
       return { to, add };
     }
+    // 端の行（pin の、先頭・末尾）は、新しい行の先頭・末尾と組にし、間の行を matchLines で組にする
+    function matchBetween(old, lines, [first, last], { head, tail }) {
+      const [a, b] = [first ? 1 : 0, last ? 1 : 0];
+      const [m, n] = [old.length, lines.length];
+      const { to, add } = matchLines(old.slice(a, m - b), lines.slice(a, n - b), { head: head && !first, tail: tail && !last });
+      return { to: [...(first ? [0] : []), ...to.map((j) => (j < 0 ? -1 : j + a)), ...(last ? [n - 1] : [])], add: add.map(({ i, at }) => ({ i: i + a, at: at + a })) };
+    }
+    // 端の段落 box に、範囲の外の、画面に出る空白か空の行があるか。行と一緒に移す記入欄（before・after）は数えない
+    function hasBlankBeside(root, box, old, k, start, end) {
+      const edge = k ? old[old.length - 1] : old[0];
+      const carried = (k ? edge.after : edge.before) || [];
+      const mine = k ? edge.full[edge.full.length - 1].node : edge.full[0].node;
+      if ([...box.querySelectorAll('br')].some((br) => mine.compareDocumentPosition(br) & (k ? 4 : 2))) return true;
+      return rangeMap(root).nodes.some((x) => {
+        if (!box.contains(x.node) || carried.some((y) => y.node === x.node)) return false;
+        const v = k ? x.node.data.slice(Math.max(0, end - x.start)) : x.node.data.slice(0, Math.max(0, start - x.start));
+        return !!v && (/[^ \t\r\n]/.test(v) || blockAround(x.node, root) !== x.node.parentNode);
+      });
+    }
+    // 範囲のすぐ外にある、端の行と同じ行の空白 [前, 後ろ]。記入欄（indent の時は字下げも）を含む時だけ返し、ない時は null
+    function fieldsBeside(root, text, old, start, end, indent = false) {
+      const { nodes } = rangeMap(root);
+      return [[text.lastIndexOf('\n', start - 1) + 1, start], [end, `${text}\n`.indexOf('\n', end)]].map(([p, q]) => {
+        const parts = nodes.map((x) => ({ node: x.node, a: Math.max(0, p - x.start), b: Math.min(x.node.data.length, q - x.start) })).filter((x) => x.a < x.b);
+        return parts.length && !textOfParts(parts).trim() && (hasFillIn(copyParts(root, parts)) || (indent && /[^ \t\r\n]/.test(textOfParts(parts)))) ? parts : null;
+      });
+    }
+    // 元の行 i の文が、端の位置（edge）から離れるか
+    // その行の文がなくなり、残った場所にほかの行が移る時は、記入欄がその行に付かないよう、離れたと見る（記入欄は、なくなる行と一緒に扱う）
+    const movesAway = (moves, to, i, edge) => {
+      const j = moves.findIndex((x) => x.from === i);
+      return j >= 0 ? j !== edge || to[i] !== j : to[i] >= 0 && moves[to[i]].from >= 0;
+    };
     // 範囲を、行ごとに置き換える。段落・項目・セルの区切りと種類は変えない。余った行は、隣の行と同じ種類の段落・項目として加え、足りない行は削除する
     function replaceLines(root, text, old, lines, start, end) {
       const [m, n] = [old.length, lines.length];
+      const strings = typeof lines[0] === 'string';
       const ends = [old[0].full[0].node, old[m - 1].full[old[m - 1].full.length - 1].node].map((node) => wholeBlockAt(root, rangeMap(root), node, start, end)); // 端の段落（文字がすべて範囲に入っている時）
       const head = !!text.slice(0, start).split('\n').pop().trim();
       const tail = !!text.slice(end).split('\n')[0].trim();
-      const firstOf = (line) => line.full[0].node;
-      const lastOf = (line) => line.full[line.full.length - 1].node;
+      const firstOf = (line) => wideOf(line)[0].node;
+      const lastOf = (line) => wideOf(line).pop().node;
       const blockOf = (node) => { const x = node.parentElement.closest('p, div, li, td, th'); return x && x !== root && root.contains(x) ? x : null; };
-      let map = { to: old.map((_, i) => i), add: [] };
-      if (n !== m) {
+      const match = () => {
+        if (n === m) return { to: old.map((_, i) => i), add: [] };
         // 範囲の外の字下げ・記入欄も、範囲の文と同じ行に残るため、文と同じに扱う
         const { nodes } = rangeMap(root);
         const kept = (p, q) => nodes.some((x) => { const v = x.node.data.slice(Math.max(0, p - x.start), Math.max(0, q - x.start)); return v && (/[^ \t\r\n]/.test(v) || blockAround(x.node, root) !== x.node.parentNode); });
-        const [front, back] = [kept(text.lastIndexOf('\n', start - 1) + 1, start), kept(end, `${text}\n`.indexOf('\n', end))];
-        map = matchLines(old, lines, { head: front, tail: back });
+        const front = !old[0].before && kept(text.lastIndexOf('\n', start - 1) + 1, start);
+        const back = !old[m - 1].after && kept(end, `${text}\n`.indexOf('\n', end));
+        let map = matchLines(old, lines, { head: front, tail: back });
+        // 端の行の文が残るのに、元の段落がなくなる時は、その段落の字下げと空の行も消える。端の段落を残して、ほかの行だけを組にする
+        const pin = [false, false];
+        const rows = lines.map((v) => (typeof v === 'string' ? v : v.textContent));
+        for (let again = true; again;) {
+          again = false;
+          for (const k of [0, 1]) {
+            const i = k ? m - 1 : 0;
+            if (pin[k] || map.to[i] >= 0 || !ends[k] || (pin[1 - k] && n < 2) || !hasBlankBeside(root, ends[k], old, k, start, end) || keptLine(old, rows, i) < 0) continue;
+            pin[k] = again = true;
+          }
+          if (again) map = matchBetween(old, lines, pin, { head: front, tail: back });
+        }
         // 入れ子の箇条書きの親の文だけを削除すると、空の項目が残るため、順に入れる
         const hollow = old.some((x, i) => { const li = map.to[i] < 0 && firstOf(x).parentElement.closest('li'); return li && root.contains(li) && old.some((y, k) => map.to[k] >= 0 && li.contains(firstOf(y)) && blockOf(firstOf(y)) !== blockOf(firstOf(x))); });
-        if (hollow) map = matchLines(old, lines, { head: front, tail: back, keepOrder: true });
+        return hollow ? matchLines(old, lines, { head: front, tail: back, keepOrder: true }) : map;
+      };
+      let map = match();
+      let mover = strings ? lineMover(root, old, lines, map.to) : null;
+      // 範囲のすぐ外に記入欄のある端の行が、ほかの位置に移る時は、記入欄も行と一緒に移す
+      const fields = fieldsBeside(root, text, old, start, end);
+      const rows = m === 1 && n === 1 && fields.some(Boolean) ? (strings ? lines[0].split('\n') : splitAtBreaks(lines[0].cloneNode(true)).map((x) => x.textContent)) : [];
+      if (rows.length > 1) { // 1 行の範囲に、行を足す時。足した行を、記入欄の外側に置く
+        const at = keptLine(old, rows, 0);
+        const [above, below] = [fields[0] && at > 0 ? at : 0, fields[1] && at >= 0 && at < rows.length - 1 ? rows.length - 1 - at : 0];
+        if ((above || below) && (!strings || (above && !ends[0]) || (below && !ends[1]))) return { error: FILL_IN.move };
+        if (above || below) {
+          const put = (rowsOut, before) => { const f = document.createDocumentFragment(); f.append(...(before ? [...textNodes(rowsOut.join('\n')), document.createElement('br')] : [document.createElement('br'), ...textNodes(rowsOut.join('\n'))])); return f; };
+          const box = blockAround(old[0].full[0].node, root);
+          setLineText(root, old[0], rows.slice(above, rows.length - below).join('\n'));
+          const [first, last] = [fields[0] && fields[0][0], fields[1] && fields[1][fields[1].length - 1]];
+          if (below) box.insertBefore(put(rows.slice(rows.length - below), false), splitInline(box, last.node, last.b));
+          if (above) box.insertBefore(put(rows.slice(0, above), true), splitInline(box, first.node, first.a));
+          dropEmptyBoxes(root, [first, last].filter(Boolean).map((x) => x.node.parentElement));
+          return { front: !!above, back: !!below };
+        }
+      } else if (!strings && m > 1 && n) { // html の行には、元の行の記入欄を付けられない
+        const plain = lines.map((x) => x.textContent);
+        const others = (i) => new Set(old.filter((_, k) => k !== i).map((x) => lineKey(textOfParts(x.parts))));
+        if (fields.some((parts, k) => {
+          const [i, edge] = k ? [m - 1, n - 1] : [0, 0];
+          const at = parts ? keptLine(old, plain, i) : edge;
+          return at >= 0 ? at !== edge : others(i).has(lineKey(plain[edge]));
+        })) return { error: FILL_IN.move };
+      } else if (strings) {
+        // 一方の端を移すと、行の組が変わり、もう一方の端も移ることがあるため、変わらなくなるまで調べる
+        for (;;) {
+          const moved = fields.map((parts, k) => parts && !(k ? old[m - 1].after : old[0].before) && movesAway(mover.moves, map.to, k ? m - 1 : 0, k ? n - 1 : 0));
+          if (moved.some((x, k) => x && !ends[k])) return { error: FILL_IN.move };
+          if (!moved.some(Boolean)) break;
+          if (moved[0]) old[0].before = fields[0];
+          if (moved[1]) old[m - 1].after = fields[1];
+          map = match();
+          mover = lineMover(root, old, lines, map.to);
+        }
+        // それでも、文が残る端の行の段落がなくなる時（入れ子の項目を、親から順に入れた時）は、字下げも行と一緒に移す
+        const carry = fieldsBeside(root, text, old, start, end, true).map((parts, k) => { const i = k ? m - 1 : 0; return parts && ends[k] && map.to[i] < 0 && !old[i][k ? 'after' : 'before'] && mover.moves.some((x) => x.from === i) ? parts : null; });
+        if (carry.some(Boolean)) {
+          if (carry[0]) old[0].before = carry[0];
+          if (carry[1]) old[m - 1].after = carry[1];
+          map = match();
+          mover = lineMover(root, old, lines, map.to);
+        }
       }
-      const mover = typeof lines[0] === 'string' ? lineMover(root, old, lines, map.to) : null;
       const nodesOf = (v) => (typeof v === 'string' ? textNodes(v) : [...v.childNodes]);
-      const isEmpty = (r) => !r.toString().trim() && !r.cloneContents().querySelector('br, table');
+      const isEmpty = (r) => !r.toString().trim() && !r.cloneContents().querySelector('br, table, p, div, li'); // 記入欄だけの子の項目も、残る物に数える
       // 行を加える。after: line の後ろに加える
       const addLine = (line, v, after) => {
         const node = after ? lastOf(line) : firstOf(line);
@@ -4200,7 +4494,7 @@
       }
       old.forEach((line, i) => {
         if (map.to[i] >= 0) { if (mover) mover.set(line, map.to[i]); else setLineHtml(root, line, lines[map.to[i]]); return; }
-        line.full.forEach(({ node, a, b }) => {
+        wideOf(line).reverse().forEach(({ node, a, b }) => {
           boxes.add(node.parentElement);
           node.data = node.data.slice(0, a) + node.data.slice(b);
           if (!node.data) node.remove();
@@ -4213,10 +4507,10 @@
         b.remove();
       });
       dropEmptyBoxes(root, boxes);
-      const [front, back] = ends.map((b) => !!b && !root.contains(b));
+      const [front, back] = ends.map((b, k) => !!b && (!root.contains(b) || !!(k ? old[m - 1].after : old[0].before)));
       return front || back ? { front, back } : null;
     }
-    // 表の複数のセルにまたがる範囲。空の行も数えて元と同じ行数か、空の行を除いて元と同じ行数の時に、行ごとに入れる。空のセルにも入れられる。入れられない時は false
+    // 表の複数のセルにまたがる範囲。空の行も数えて元と同じ行数か、空の行を除いて元と同じ行数の時に、行ごとに入れる。空のセルにも入れられる。入れられない時は false か { error }
     function replaceCells(root, map, old, lines, start, end) {
       const rows = map.text.slice(start, end).split('\n');
       const some = lines.filter((v) => !isBlankLine(v));
@@ -4224,21 +4518,16 @@
       const setAll = (pairs) => {
         const free = pairs.filter(([line, v]) => typeof v === 'string' && !cellOf(line.full[0].node, root));
         const mover = lineMover(root, free.map((x) => x[0]), free.map((x) => x[1]), free.map((_, i) => i));
-        pairs.forEach((x) => { if (free.includes(x)) mover.set(x[0], free.indexOf(x)); else setLine(root, ...x); });
+        const fields = fieldsBeside(root, map.text, old, start, end);
+        if ([old[0], old[old.length - 1]].some((line, k) => { const i = free.findIndex((x) => x[0] === line); return i >= 0 && fields[k] && movesAway(mover.moves, free.map((_, j) => j), i, i); })) return { error: FILL_IN.move };
+        return pairs.forEach((x) => { if (free.includes(x)) mover.set(x[0], free.indexOf(x)); else setLine(root, ...x); });
       };
-      if (lines.length !== rows.length) {
-        if (some.length !== old.length) return false;
-        setAll(old.map((line, i) => [line, some[i]]));
-        return true;
-      }
+      if (lines.length !== rows.length) return some.length === old.length && (setAll(old.map((line, i) => [line, some[i]])) || true);
       const at = rows.map((_, i) => rows.slice(0, i).reduce((sum, s) => sum + s.length + 1, start));
       const cells = at.map((p, i) => (rows[i].trim() ? null : map.empty.find((x) => x.start === p)));
-      if (rows.some((s, i) => !s.trim() && !isBlankLine(lines[i]) && !cells[i])) {
-        if (some.length !== old.length) return false;
-        setAll(old.map((line, i) => [line, some[i]]));
-        return true;
-      }
-      setAll(old.filter((x) => !isBlankLine(lines[x.row])).map((x) => [x, lines[x.row]]));
+      if (rows.some((s, i) => !s.trim() && !isBlankLine(lines[i]) && !cells[i])) return some.length === old.length && (setAll(old.map((line, i) => [line, some[i]])) || true);
+      const bad = setAll(old.filter((x) => !isBlankLine(lines[x.row])).map((x) => [x, lines[x.row]]));
+      if (bad) return bad;
       lines.forEach((v, i) => {
         const line = old.find((x) => x.row === i);
         if (line && !isBlankLine(v)) return;
@@ -4259,12 +4548,14 @@
     function trimBlankEnds(put) {
       for (const side of ['firstChild', 'lastChild']) while (put[side] && !put[side].textContent.trim() && !(put[side].nodeType === 1 && (put[side].matches('table') || put[side].querySelector('table'))) && (put[side].nodeType === 1 ? !put[side].textContent : isTagGap(put[side]) || put.childNodes.length === 1)) put[side].remove();
     }
-    // 本文の start〜end を、to = { text } か { html, dropBlank } に置き換える。戻り値 { html, loose } か { error }
-    //   loose: 端の段落を、範囲のすぐ外の字下げ・記入欄・空の行ごと消したか { front, back }（sameOutsideRange に渡す）。ない時は null。dropBlank: 記入欄を消してよい
+    // 本文の start〜end を、to = { text } か { html } に置き換える。dropBlank: 記入欄を消してよい（ない時は、記入欄が減る書き換えを断る）。戻り値 { html, loose } か { error }
+    //   loose: 端の段落を、範囲のすぐ外の字下げ・記入欄・空の行ごと消したか { front, back }（sameOutsideRange に渡す）。ない時は null
     function replaceBodyRange(html, start, end, to) {
       const root = richRoot(html);
       const map = rangeMap(root);
       const { nodes } = map;
+      const fillIns = countFillIns(root);
+      const isHtml = to.html !== undefined;
       const hit = rangeNodes(nodes, start, end);
       if (!hit.length) return { error: '範囲の文字が見つかりません' };
       // 範囲の次の行の文。間の段落を削除した時に、前の行に続かないようにする
@@ -4279,10 +4570,10 @@
         if (apart && root.contains(next.node) && !lineStart(next.node, /\s/)) next.node.before(document.createElement('br'));
         // 前の文字がなくなり、行の先頭になった空白（画面に出ない）
         if (rest && root.contains(rest.node) && /^[ \t\r\n]/.test(rest.node.data) && !isTagGap(rest.node) && blockAround(rest.node, root) === rest.node.parentNode && lineStart(rest.node)) rest.node.data = rest.node.data.replace(/^[ \t\r\n]+/, '');
+        if (!to.dropBlank && countFillIns(root) < fillIns) return { error: isHtml ? FILL_IN.html : FILL_IN.text };
         return { html: isBlankBody(root) ? '' : sanitizeBodyHtml(root.innerHTML), loose };
       };
       const blocks = wholeBlocks(root, hit, start, end);
-      const isHtml = to.html !== undefined;
       const put = isHtml ? richRoot(to.html) : null;
       const text = isHtml ? '' : String(to.text).replace(/\r\n?/g, '\n').replace(/[\u00a0\t]/g, ' ').replace(/^(\s*\n)+|(\n\s*)+$/g, '');
       if (isHtml) trimBlankEnds(put);
@@ -4294,8 +4585,10 @@
       if (!tags && !(empty && blocks)) {
         const cells = new Set(hit.map((x) => cellOf(x.node, root))).size > 1;
         const lines = empty ? [] : old.length === 1 ? [isHtml ? put : text] : isHtml ? splitAtBreaks(put) : text.split('\n');
-        if (!cells || empty) loose = replaceLines(root, map.text, old, old.length === 1 ? lines : lines.filter((v) => !isBlankLine(v)), start, end);
-        else if (!replaceCells(root, map, old, lines, start, end)) {
+        const did = !cells || empty ? replaceLines(root, map.text, old, old.length === 1 ? lines : lines.filter((v) => !isBlankLine(v)), start, end) : replaceCells(root, map, old, lines, start, end);
+        if (did && did.error) return did;
+        if (!cells || empty) loose = did;
+        else if (!did) {
           return { error: `範囲が表の複数のセルにまたがっています。範囲の text の 1 行を 1 行に書き換え（空のセルは空の行）、元と同じ ${map.text.slice(start, end).split('\n').length} 行で書いてください${blocks ? '。要約する時や、行数を変える時は、text の代わりに html を使い、段落・箇条書き・表のタグを付けて、範囲の全体を書いてください' : ''}` };
         }
         return done();
@@ -4308,9 +4601,6 @@
         put.append(box);
       }
       if (tags && put.querySelector('table') && cellOf(hit[0].node, root) && blocks[0].parentNode !== root) return { error: '表のセルの中に、表は入れられません' };
-      if (tags && !to.dropBlank && blocks.some((n) => n.nodeType === 1 && hasFillIn(n)) && !hasFillIn(put)) {
-        return { error: '選んだ段落に、記入欄（下線などの付いた空白）があります。記入欄を残す時は、html の中の同じ所に、<u>　　　　</u> のように、下線の付いた空白を書いてください。記入欄を消す時は、同じ操作に "dropBlank":true を加えてください' };
-      }
       loose = { front: true, back: true };
       const box = blocks[0].parentNode;
       const list = /^(UL|OL)$/.test(box.tagName);
@@ -4377,7 +4667,9 @@
       if (!inside.length) return false;
       if (loose) {
         const seen = (k) => k.at >= 0 && !!k.key.trim();
-        const own = (i) => { const b = x.list[i].up.filter(isBlock).pop(); return b && /^(P|DIV|LI)$/.test(b.tagName) && x.list.every((k) => !k.up.includes(b) || !seen(k) || (k.at >= start && k.at < end)) ? b : null; };
+        const picked = new Set(inside.flatMap((i) => x.list[i].up.filter(isBlock)));
+        const other = (k, b) => k.up.some((n) => /^(P|DIV|LI)$/.test(n.tagName) && b.contains(n) && !picked.has(n)) || /^(P|DIV|LI)\b/.test(k.key); // 選んでいない子の項目
+        const own = (i) => { const b = x.list[i].up.filter(isBlock).pop(); return b && /^(P|DIV|LI)$/.test(b.tagName) && x.list.every((k) => !k.up.includes(b) || (k.at >= start && k.at < end) || (!seen(k) && !other(k, b))) ? b : null; };
         const [a, b] = [loose.front && own(inside[0]), loose.back && own(inside[inside.length - 1])];
         while (a && inside[0] > 0 && x.list[inside[0] - 1].up.includes(a)) inside.unshift(inside[0] - 1);
         for (let i = inside[inside.length - 1] + 1; b && i < x.list.length && x.list[i].up.includes(b); i++) inside.push(i);
@@ -4411,10 +4703,12 @@
       const solid = inner.map((k, i) => (k.at >= 0 && k.key.trim() ? i : -1)).filter((i) => i >= 0);
       const block = (k) => k && k.up.filter(isBlock).pop();
       const isBr = (k) => !!k && k.key === 'BR';
+      const field = (k) => k.at >= 0 && !k.key.trim() && !k.up.every(isBlock); // 記入欄の空白。範囲の中に元からあった分は、加えた空の行に数えない
+      const fields = inner.filter(field).length <= inside.filter((i) => field(x.list[i])).length;
       const sameLine = (p, q) => !y.text.slice(Math.min(p.at, q.at), Math.max(p.at, q.at)).includes('\n');
       const extra = (items, from, near) => { // items: 範囲の中の文に近い順。near: その外側の隣
         const newCell = (k) => /^T[DH]\b/.test(k.key) || k.up.some((n) => /^T[DH]$/.test(n.tagName) && !from.up.includes(n) && !(near && near.up.includes(n))); // 表の空のセルは、空の行ではない
-        const more = items.filter((k) => (k.at < 0 || !sameLine(k, from)) && !newCell(k));
+        const more = items.filter((k) => (k.at < 0 || !sameLine(k, from)) && !newCell(k) && !(fields && field(k)));
         return more.length > 1 || (more.length === 1 && !(isBr(more[0]) && block(more[0]) === block(from) && !isBr(near)));
       };
       if (solid.length) {
@@ -4436,7 +4730,7 @@
     }
     const rangeTools = {
       canon: rangeCanon, text: (html) => rangeMap(richRoot(html)).text,
-      replace: replaceBodyRange, sameOutside: sameOutsideRange, boxes: aiEditBoxes,
+      fillIns: (html) => countFillIns(richRoot(html)), replace: replaceBodyRange, sameOutside: sameOutsideRange, boxes: aiEditBoxes,
     };
     // 編集画面で選んでいる文字列。戻り値 { field, el（欄）, checklistId, sectionId, stepId, start, end, quote, rect()（画面の位置） }。対象の欄で選んでいない時は null
     const RANGE_FIELDS = { 'edit-item': 'text', 'edit-caution': 'caution', 'edit-note': 'note' };
@@ -4486,11 +4780,8 @@
     function takeSelection(sel, { stay = false } = {}) {
       if (stay && sel.field === 'body') window.getSelection().collapseToEnd();
       else if (stay) sel.el.setSelectionRange(sel.el.selectionEnd, sel.el.selectionEnd);
-      const [keep, caret] = stay ? [focusedFieldIn(sel.stepId), bodyCaretIn(sel.stepId)] : [null, null];
-      blurActiveField();
-      window.getSelection().removeAllRanges();
-      if (keep) refocusField(sel.stepId, keep);
-      else if (caret != null) restoreBodyCaret(sel.stepId, caret);
+      if (stay) saveActiveField();
+      else { blurActiveField(); window.getSelection().removeAllRanges(); }
       const f = findStepById(sel.checklistId, sel.stepId);
       if (!f) return null;
       const value = String(f[sel.field] || '');
@@ -5878,15 +6169,17 @@
     function updateFoldHint() {
       const b = thumbsEl && thumbsEl.querySelector('.tsb-fold');
       if (!b || thumbsCollapsed()) return;
-      const editor = app.querySelector('.editor');
+      const editor = app.querySelector('.item.is-open') && app.querySelector('.editor'); // 手順を表示していない時は、幅を読まない（描き直しの途中で読むと、画面の全体を配置し直すため）
       const now = editor ? editor.offsetWidth : 0;
-      const widens = app.querySelector('.item.is-open') && now < SIDE_BY_SIDE && now + (thumbsWidth() - THUMBS_W_COLLAPSED) / editorZoom >= SIDE_BY_SIDE;
+      const widens = editor && now < SIDE_BY_SIDE && now + (thumbsWidth() - THUMBS_W_COLLAPSED) / editorZoom >= SIDE_BY_SIDE;
       b.title = widens ? '一覧を閉じる。閉じると、画像が文章の右に並びます' : '一覧を閉じる';
       if (widens) b.setAttribute('aria-label', '閉じる。閉じると、画像が文章の右に並びます');
       else b.removeAttribute('aria-label');
     }
     // render() から呼ぶ。編集画面のときだけ中身を作って出す（テンプレート型・ToDo 型の両方）。
-    function updateThumbSidebar(checklist) {
+    const thumbsTop = () => (thumbsEl && thumbsEl.querySelector('.tsb-scroll') || { scrollTop: 0 }).scrollTop;
+    // top は、一覧のスクロールの位置。本文を作り直す前に読んだ時に渡す（後で読むと、画面の全体をもう 1 回配置し直すため）
+    function updateThumbSidebar(checklist, top = null) {
       const on = !!checklist;
       if (!on || checklist.id !== pickFor) pickFor = null;
       document.body.classList.toggle('has-thumbs', on);
@@ -5896,12 +6189,12 @@
         return;
       }
       const el = ensureThumbsEl();
-      const keepTop = el.querySelector('.tsb-scroll')?.scrollTop || 0;
+      const keepTop = top == null ? thumbsTop() : top;
       el.innerHTML = renderThumbSidebar(checklist);
       el.classList.toggle('with-images', thumbsWithImages());
       el.setAttribute('aria-label', `${stepWordOf(checklist)}一覧`);
       const scroll = el.querySelector('.tsb-scroll');
-      if (scroll) scroll.scrollTop = keepTop;
+      if (scroll && keepTop) scroll.scrollTop = keepTop; // 0 の時は書かない（書くと、画面の全体を配置し直すため）
       applyThumbsChrome();
       attachDragAndDrop(el, handleMove, {
         item: '.tsb-card',
@@ -5945,6 +6238,8 @@
       const putTitle = (el, name) => put(el, 'title', [name, ...el.title.split('\n').slice(-2)].join('\n'));
       const p = progress(c);
       const template = c.type === MODES.TEMPLATE;
+      const cards = new Map(); // 手順の id → 行（手順ごとに一覧の全体を探すと、手順の数の 2 乗の時間がかかるため）
+      thumbsEl.querySelectorAll('.tsb-card').forEach((el) => { if (!cards.has(el.dataset.item)) cards.set(el.dataset.item, el); });
       thumbStepModel(c).forEach((sec, i) => {
         const head = thumbsEl.querySelector(`.tsb-phase-head[data-section="${CSS.escape(sec.id)}"]`);
         if (head) {
@@ -5962,7 +6257,7 @@
           box.querySelectorAll('.detail-phase').forEach((el) => { put(el, 'textContent', c.sections[i].title || ''); put(el, 'title', c.sections[i].title || ''); });
         }
         sec.items.forEach((it) => {
-          const card = thumbsEl.querySelector(`.tsb-card[data-item="${CSS.escape(it.id)}"]`);
+          const card = cards.get(it.id);
           if (!card) return;
           put(card.querySelector('.tsb-cap'), 'textContent', it.text || '（未入力）');
           putTitle(card, it.text || '（未入力）');
@@ -7018,11 +7313,14 @@
       if (!c) return;
       const sectionId = editor.dataset.section, itemId = editor.dataset.item;
       const clean = sanitizeBodyHtml(editor.innerHTML);
+      noteSaved(editor, drawnBody(clean));
       if (sanitizeBodyHtml(rbItemBody(c.id, sectionId, itemId)) === clean) return; // 変化なしなら何もしない
       // 編集中の contenteditable を DOM ごと作り直さないよう、再描画なしで保存する
       //（再描画すると書式ボタンを押すたびにフォーカスと編集セッションが失われる）
       commitInPlace((s) => M.setItemField(M.findChecklist(s, c.id), sectionId, itemId, 'body', clean));
     }
+    // 本文を描いた時の HTML（renderRichBody と同じ形）
+    const drawnBody = (html) => { const x = document.createElement('div'); x.innerHTML = sanitizeBodyHtml(html); return x.innerHTML; };
     function rbExec(cmd, editor, btn) {
       editor.focus();
       if (cmd === 'insertTable') return rbInsertTable(editor);
@@ -9530,11 +9828,12 @@
         if (!checklist) { goHome(); return; }
         // 描き直しの間は表示する 1 件がなくなり、ページが先頭へ戻る。同じ物を表示し続ける時は、元の位置に戻す
         const y = window.scrollY;
+        const listTop = thumbsTop();
         const was = lastDetailKey;
         const reopenTools = keepTools();
-        app.innerHTML = renderEditor(checklist);
+        swapHtml(app, renderEditor(checklist));
         attachImageDnD(app);
-        updateThumbSidebar(checklist);
+        updateThumbSidebar(checklist, listTop);
         applyDetail(checklist);
         reopenTools();
         if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
@@ -9575,12 +9874,16 @@
         const parts = c ? renderTopbarEditor(c) : { main: '', add: '', title: '' };
         main.innerHTML = parts.main;
         add.innerHTML = parts.add;
-        if (title) title.innerHTML = parts.title;
+        if (title) swapHtml(title, parts.title);
       }
       const swap = document.querySelector('#topbar .tb-replace');
       if (swap) swap.hidden = !c;
       const input = title && title.querySelector('.title-input');
-      if (c && input && input !== document.activeElement && input.value !== c.title) input.value = c.title;
+      if (c && input && input.value !== c.title && !suppressRender) {
+        const saved = fieldSaved.get(input);
+        if (input !== document.activeElement) input.value = c.title;
+        else if (saved && saved.shown === input.value && saved.stored !== c.title) { setFieldText(input, c.title); noteSaved(input, c.title); }
+      }
       const run = main.querySelector('[data-action="menu-run"], [data-action="play"]');
       if (run) {
         run.disabled = !(c && progress(c).total);
@@ -10706,6 +11009,12 @@
     function watchCovers() {
       const root = document.documentElement;
       new MutationObserver(() => {
+        // 通知を画面の上に出す窓（ボタンが画面の下にある窓に、data-toast-top を付ける）。CSS の body:has(…) では書かない。
+        // 1 字打つたびに画面の全体のスタイルを計算し直し、指示欄に 1,000 件の変更がある時に、1 字ごとに 0.3 秒止まるため
+        const top = [...document.body.children].some((x) => x.matches('.modal-overlay') && !!x.querySelector('[data-toast-top]'));
+        // 窓を開く前の通知は、画面の上へ移すと窓の見出しに重なるため、消す。誤りの通知は、読む前に消さない（v1.3.0）
+        if (top && !root.classList.contains('is-toast-top')) document.querySelectorAll('#toast-host .toast:not(.error)').forEach((x) => x.remove());
+        root.classList.toggle('is-toast-top', top);
         const on = [...document.body.children].some(coversPage);
         if (on === root.classList.contains('is-covered')) return;
         if (on) root.style.setProperty('--bar-w', `${window.innerWidth - root.getBoundingClientRect().width}px`); // 隠す前のスクロールバーの幅
@@ -10757,8 +11066,15 @@
       });
     }
     function appAlert(message) {
+      // 処理の後に、打っている所へ窓を開くと、続きの文字が失われる。その時は、画面の下の通知で知らせる
+      if (CLMInput.left() && !CLMInput.byUser()) { showToast(String(message), { type: 'error', duration: 60000 }); return Promise.resolve(true); }
       if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
       return appDialog({ message: String(message) });
+    }
+    // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ
+    function whenAsked(message, label) {
+      if (!CLMInput.left()) return Promise.resolve();
+      return new Promise((run) => { showToast(message, { duration: 600000, action: { label, run } }); });
     }
     function appConfirm(message) {
       if (!IS_ARTIFACT) return Promise.resolve(confirm(message));
@@ -11135,12 +11451,12 @@
         // Electron では原寸＋サムネの2枚を個別ファイルへ保存して参照を state に持つ
         //（ブラウザはサムネの dataURL を素通し）。
         const { thumb, full } = await storeImagePair(dataUrl);
-        const keep = focusedFieldIn(itemId); // 再描画で外れるフォーカスを戻す（続けて Ctrl+V できるように）
-        blurActiveField(); // 入力中の文字を先に保存する。保存しないと、描き直しで欄が古い文字に戻り、入力した文字が消える
-        const ok = commitImage((s) =>
+        await CLMInput.quiet({ ms: 0 }); // 日本語の変換中は、確定するまで待つ
+        const restore = settleFocus(); // 入力中の文字を先に保存し、描き直した後で、入力の位置を戻す（続けて Ctrl+V もできるように）
+        commitImage((s) =>
           M.addItemImage(M.findChecklist(s, c.id), sectionId, itemId, thumb, full)
         );
-        if (ok && keep) refocusField(itemId, keep);
+        restore();
       } catch (err) {
         appAlert(err.message || '画像の追加に失敗しました');
       }
@@ -11148,45 +11464,280 @@
     async function addImageFromBlob(c, sectionId, itemId, blob) {
       return addImageFromDataUrl(c, sectionId, itemId, await blobToDataUrl(blob));
     }
-    // その手順の文字欄（項目の文字・メモなど）にフォーカスがあれば、欄の種類とカーソル位置を返す。
-    function focusedFieldIn(itemId) {
-      const el = document.activeElement;
-      if (!el || !el.matches || !el.matches('textarea[data-action], input[data-action]')) return null;
-      const row = el.closest('.item');
-      if (!row || row.dataset.item !== itemId) return null;
-      let sel = null;
-      try { sel = [el.selectionStart, el.selectionEnd]; } catch (_) {} // チェック欄は選択範囲を持たない
-      return { action: el.dataset.action, sel };
+    // =========================================================================
+    // 入力中の欄を守る描き直し（v1.3.0。docs/spec-v1.3.0.md の「入力中の欄の描き直し」）
+    //   画面を描き直しても、入力先のある欄は作り直さず、同じ要素を残す（swapHtml）。欄の外だけを新しい内容に替えるため、入力先は一度も外れない。
+    //   欄の内容が変わる時だけ、変わる前と後の文を比べて、カーソルと選択の両端を、元と同じ字の所へ移す（carryCaret）。
+    //   保存していない文字（描いた後に打った文字）がある欄は、利用者の内容を残す。
+    // =========================================================================
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    // 2 つの文字の並びで、同じ字の組を探す。続けて並ぶ組を優先する。戻り値は、a の位置 → b の位置（同じ字がない所は -1）
+    function sameChars(a, b) {
+      const map = new Int32Array(a.length).fill(-1);
+      let head = 0;
+      while (head < a.length && head < b.length && a[head] === b[head]) { map[head] = head; head += 1; }
+      let tail = 0;
+      while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) { map[a.length - 1 - tail] = b.length - 1 - tail; tail += 1; }
+      const n = a.length - head - tail;
+      const m = b.length - head - tail;
+      if (!n || !m || n * m > 4e6) return map; // 長すぎる時は、間のすべてを変わった所とみなす
+      const w = m + 1;
+      const best = new Int32Array((n + 1) * w); // a の i 字と b の j 字までの点
+      const run = new Int32Array((n + 1) * w); // そのうち、最後の字どうしを組にした時の点（0 は、組にできない）
+      for (let i = 1; i <= n; i += 1) {
+        for (let j = 1; j <= m; j += 1) {
+          const at = i * w + j;
+          if (a[head + i - 1] === b[head + j - 1]) run[at] = a[head + i - 1].length > 1 ? best[at - w - 1] + 1 : Math.max(best[at - w - 1] + 4, run[at - w - 1] ? run[at - w - 1] + 6 : 0); // 段落の区切り（2 字以上の印）は、字より軽くみる
+          best[at] = Math.max(best[at - w], best[at - 1], run[at]);
+        }
+      }
+      for (let i = n, j = m, linked = false; i > 0 && j > 0;) {
+        const at = i * w + j;
+        if (linked || (run[at] && run[at] === best[at])) {
+          map[head + i - 1] = head + j - 1;
+          linked = a[head + i - 1].length === 1 && !!run[at - w - 1] && run[at] === run[at - w - 1] + 6;
+          i -= 1;
+          j -= 1;
+        } else if (best[at] === best[at - w]) i -= 1;
+        else j -= 1;
+      }
+      return map;
     }
-    // 本文（書式付きの欄）のカーソル位置を、先頭からの文字数で覚えて戻す
-    function bodyCaretIn(itemId) {
-      const el = document.activeElement;
-      const row = el && el.matches && el.matches('.rb-body') ? el.closest('.item') : null;
+    // 1 つの行・段落・セルの中で、カーソルの位置を移す。前の字が残っていればその後ろ、後ろの字が残っていればその前、どちらも変わった時は、変わった所の終わり
+    // near: 隣の字が残っている時だけ位置を返す（残っていなければ -1）
+    function carryOffset(a, b, at, { near = false } = {}) {
+      const map = sameChars(a, b);
+      if (at > 0 && map[at - 1] >= 0) return map[at - 1] + 1;
+      if (at === 0 && (!a.length || map[0] === 0)) return 0;
+      if (near) return at < a.length ? map[at] : -1;
+      for (let i = at; i < a.length; i += 1) if (map[i] >= 0) return map[i];
+      return b.length;
+    }
+    // 行・段落・セルどうしの似方（0〜1）。kind が違う物は、組にしない
+    function blockLikeness(a, b) {
+      if (a.kind !== b.kind) return 0;
+      if (a.text === b.text) return 1;
+      const pairs = (t) => { const out = new Map(); for (let i = 0; i < t.length - 1; i += 1) { const k = t.slice(i, i + 2); out.set(k, (out.get(k) || 0) + 1); } return out; };
+      const [x, y] = [pairs(a.text), pairs(b.text)];
+      let same = 0;
+      for (const [k, n] of x) same += Math.min(n, y.get(k) || 0);
+      const total = a.text.length + b.text.length - 2;
+      const v = total > 0 ? (2 * same) / total : 0;
+      return v >= 0.2 ? v * 0.99 : 0;
+    }
+    // from・to: [{ kind, text }] の並び。at: [何番目か, 何字目か]。戻り値も同じ形
+    function carryCaret(from, to, [block, offset]) {
+      if (!to.length) return [0, 0];
+      let head = 0;
+      while (head < from.length && head < to.length && blockLikeness(from[head], to[head]) === 1) head += 1;
+      let tail = 0;
+      while (tail < from.length - head && tail < to.length - head && blockLikeness(from[from.length - 1 - tail], to[to.length - 1 - tail]) === 1) tail += 1;
+      if (block < head) return [block, offset];
+      if (block >= from.length - tail) return [block + to.length - from.length, offset];
+      const n = from.length - head - tail;
+      const m = to.length - head - tail;
+      const pair = new Int32Array(n).fill(-1);
+      if (n * m && n * m <= 40000) {
+        const w = m + 1;
+        const best = new Float64Array((n + 1) * w);
+        const like = new Float64Array((n + 1) * w);
+        for (let i = 1; i <= n; i += 1) {
+          for (let j = 1; j <= m; j += 1) {
+            const at = i * w + j;
+            like[at] = blockLikeness(from[head + i - 1], to[head + j - 1]);
+            best[at] = Math.max(best[at - w], best[at - 1], like[at] ? best[at - w - 1] + like[at] : 0);
+          }
+        }
+        for (let i = n, j = m; i > 0 && j > 0;) {
+          const at = i * w + j;
+          if (like[at] && best[at] === best[at - w - 1] + like[at]) { pair[i - 1] = j - 1; i -= 1; j -= 1; } else if (best[at] === best[at - w]) i -= 1;
+          else j -= 1;
+        }
+      }
+      const at = block - head;
+      let to1 = pair[at];
+      if (to1 >= 0) {
+        const o = carryOffset(from[block].text, to[head + to1].text, offset, { near: true });
+        if (o >= 0) return [head + to1, o];
+      }
+      // 段落の分割と結合: 変わった段落をつなげた文で、隣の字を探す
+      const joined = (list, k) => { const text = []; const at0 = []; for (const x of list.slice(head, head + k)) { at0.push(text.length); text.push(...x.text.split(''), `/${x.kind}`); } return { text, at0 }; };
+      const [x, y] = [joined(from, n), joined(to, m)];
+      const map = sameChars(x.text, y.text);
+      const spot = x.at0[at] + offset;
+      const [left, right] = [offset > 0 ? map[spot - 1] : -1, offset < from[block].text.length ? map[spot] : -1];
+      if (left >= 0 || right >= 0) {
+        const pos = left >= 0 ? left + 1 : right;
+        let b = m - 1;
+        while (b > 0 && y.at0[b] > (left >= 0 ? left : right)) b -= 1;
+        return [head + b, pos - y.at0[b]];
+      }
+      if (to1 < 0) { // 似た物がない時: 間の数が同じなら、同じ順番の物。違う時は、変わった所の終わり
+        let up = at; while (up >= 0 && pair[up] < 0) up -= 1;
+        let down = at; while (down < n && pair[down] < 0) down += 1;
+        const first = up < 0 ? 0 : pair[up] + 1;
+        const end = down >= n ? m : pair[down];
+        const same = end - first === down - up - 1 ? first + at - up - 1 : -1;
+        if (same < 0 || from[block].kind !== to[head + same].kind) {
+          const last = head + end - 1;
+          if (last >= 0) return [last, to[last].text.length];
+          return [0, 0];
+        }
+        to1 = same;
+      }
+      return [head + to1, carryOffset(from[block].text, to[head + to1].text, offset)];
+    }
+    // -- 純関数ここまで --
+
+    // 入力欄の行、または本文の段落・セル。place(位置) は、画面の中の位置（本文は [node, offset]、入力欄は字数）。find は、その逆
+    function fieldBlocks(el) {
+      if (!el.matches('.rb-body')) {
+        const lines = el.value.split('\n').map((text) => ({ kind: 'line', text }));
+        return {
+          list: lines,
+          place: ([b, o]) => lines.slice(0, b).reduce((n, x) => n + x.text.length + 1, 0) + o,
+          find(at) { let b = 0; let left = at; while (b < lines.length - 1 && left > lines[b].text.length) { left -= lines[b].text.length + 1; b += 1; } return [b, left]; },
+        };
+      }
+      const list = [];
+      const boxOf = (n) => { let x = n.nodeType === 1 ? n : n.parentNode; while (x !== el && !RICH_BLOCKS.test(x.tagName)) x = x.parentNode; return x; };
+      const holds = (x) => [...x.children].some((k) => RICH_BLOCKS.test(k.tagName) || holds(k));
+      let open = null;
+      const block = (box) => { if (!open || open.box !== box) { open = { kind: box === el ? 'P' : box.tagName.replace('DIV', 'P').replace('TH', 'TD'), text: '', box, spots: [] }; list.push(open); } return open; };
+      (function walk(node) {
+        for (const x of node.childNodes) {
+          if (x.nodeType === 3) {
+            if (isTagGap(x)) continue;
+            const b = block(boxOf(x));
+            for (let i = 0; i < x.data.length; i += 1) b.spots.push([x, i]);
+            b.text += x.data.replace(/\u00a0/g, ' ');
+          } else if (x.tagName === 'BR') { const b = block(boxOf(x)); b.spots.push([x, 0]); b.text += '\n'; } else if (x.nodeType === 1) {
+            const box = RICH_BLOCKS.test(x.tagName);
+            if (box) { open = null; if (!holds(x)) block(x); }
+            walk(x);
+            if (box) open = null;
+          }
+        }
+      })(el);
+      const childAt = (x) => [...x.parentNode.childNodes].indexOf(x);
+      return {
+        list,
+        place([b, o]) {
+          const x = list[b];
+          if (!x) return [el, 0];
+          if (!x.spots.length) return [x.box, 0];
+          const [node, i] = o > 0 ? x.spots[Math.min(o, x.spots.length) - 1] : x.spots[0];
+          if (o === 0) return node.nodeType === 3 ? [node, 0] : [node.parentNode, childAt(node)];
+          if (node.nodeType === 3) return [node, i + 1];
+          const next = x.spots[o];
+          return next && next[0].nodeType === 3 ? [next[0], 0] : [node.parentNode, childAt(node) + 1];
+        },
+        find([node, offset]) {
+          const box = boxOf(node);
+          const point = document.createRange();
+          point.setStart(node, offset);
+          const before = ([x, i]) => (x === node ? i < offset : point.comparePoint(x.nodeType === 3 ? x : x.parentNode, x.nodeType === 3 ? i : childAt(x)) < 0);
+          let hit = null;
+          list.forEach((x, i) => { const n = x.spots.filter(before).length; if (x.box === box ? (!hit || hit[2] !== box || n) : n && (!hit || hit[2] !== box)) hit = [i, n, x.box]; });
+          return hit ? hit.slice(0, 2) : [0, 0];
+        },
+      };
+    }
+    // 欄の内容を next に替え、カーソルと選択の両端を、元と同じ字の所へ移す。next は、入力欄は文字、本文は HTML
+    function setFieldText(el, next) {
+      const rich = el.matches('.rb-body');
+      const was = fieldBlocks(el);
       const sel = window.getSelection();
-      if (!row || row.dataset.item !== itemId || !sel.rangeCount) return null;
-      const r = sel.getRangeAt(0).cloneRange();
-      r.setStart(el, 0);
-      return r.toString().length;
+      const inBody = rich && sel.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode);
+      const ends = rich ? (inBody ? [[sel.anchorNode, sel.anchorOffset], [sel.focusNode, sel.focusOffset]] : []) : el.selectionStart == null ? [] : [el.selectionStart, el.selectionEnd];
+      const spots = ends.map((x) => was.find(x));
+      const [dir, top] = [rich ? '' : el.selectionDirection, el.scrollTop];
+      if (rich) { el.innerHTML = next; el.classList.toggle('is-blank', rbIsBlank(el)); } else el.value = next;
+      const now = fieldBlocks(el);
+      const to = spots.map((x) => now.place(carryCaret(was.list, now.list, x)));
+      if (to.length && rich) sel.setBaseAndExtent(...to[0], ...to[1]);
+      else if (to.length) el.setSelectionRange(to[0], to[1], dir);
+      el.scrollTop = top;
     }
-    function restoreBodyCaret(itemId, offset) {
-      const el = app.querySelector(`.item[data-item="${CSS.escape(itemId)}"] .rb-body`);
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let left = offset;
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        if (left <= n.data.length) { window.getSelection().collapse(n, left); return; }
-        left -= n.data.length;
+    const TEXT_FIELDS = '.title-input, .rb-body[data-item], .section-title, .item-text, .step-time-input, .step-caution-input, .step-note-input';
+    const fieldText = (el) => (el.matches('.rb-body') ? el.innerHTML : el.value);
+    // 欄ごとに、保存した時（なければ、描いた時）の画面の内容（shown）と、保存してある内容を描いた時の形（stored）を覚える
+    const fieldSaved = new WeakMap();
+    const fieldFirst = new WeakMap(); // 欄に入った時（その後に、画面のプログラムが内容を変えた時は、変えた後）の内容。利用者がこの欄で打ったかを調べるため
+    document.addEventListener('focusin', (e) => {
+      const el = e.target;
+      if (!el.matches || !el.matches(TEXT_FIELDS)) return;
+      if (!fieldSaved.has(el)) noteSaved(el, fieldText(el));
+      if (!CLMInput.composing()) fieldFirst.set(el, fieldText(el));
+    }, true);
+    function noteSaved(el, stored) { fieldSaved.set(el, { shown: fieldText(el), stored }); }
+    // 描き直しても同じ欄を探すための場所。文字を打つ欄でない時は null
+    function fieldPath(a) {
+      if (!a || !a.matches || !a.matches(TEXT_FIELDS)) return null;
+      if (a.matches('.title-input')) return '.title-input';
+      const at = (k) => `[data-${k}="${CSS.escape(a.dataset[k])}"]`;
+      const kind = a.matches('.rb-body') ? '.rb-body' : at('action');
+      return a.dataset.item ? `.item${at('item')} ${kind}` : `${kind}${at('section')}`;
+    }
+    // 入力中の欄の内容を保存する。欄から入力先を外さず、描き直しもしない
+    function saveActiveField() {
+      const a = document.activeElement;
+      if (!fieldPath(a)) return;
+      if (a.matches('.rb-body')) { rbCommitEditor(a); return; }
+      if (fieldSaved.has(a) && fieldSaved.get(a).shown === a.value) return;
+      savingField = true;
+      try { a.dispatchEvent(new Event('change', { bubbles: true })); } finally { savingField = false; }
+    }
+    // root の中を html に替える。入力先のある欄は、同じ要素を残す
+    function swapHtml(root, html) {
+      const a = document.activeElement;
+      const path = root.contains(a) ? fieldPath(a) : null;
+      const tpl = path && document.createElement('template');
+      if (tpl) tpl.innerHTML = html;
+      const b = tpl && tpl.content.querySelector(path);
+      if (!b) { root.innerHTML = html; return; }
+      const saved = fieldSaved.get(a) || { shown: fieldText(a), stored: fieldText(a) };
+      const next = fieldText(b);
+      // 保存してある内容が変わらない時と、保存していない文字がある時は、欄に触れない
+      const change = next !== saved.stored && fieldText(a) === saved.shown;
+      if (b.tagName === a.tagName && chain(a, root).join() === chain(b, tpl.content).join()) {
+        for (const { name, value } of b.attributes) if (/^(data-|aria-|placeholder)/.test(name)) a.setAttribute(name, value);
+        let [old, now] = [a, b];
+        while (old !== root) {
+          const [up, from] = [old.parentNode, now.parentNode];
+          for (const x of [...up.childNodes]) if (x !== old) x.remove();
+          const kids = [...from.childNodes];
+          const at = kids.indexOf(now);
+          old.before(...kids.slice(0, at));
+          old.after(...kids.slice(at + 1));
+          if (up !== root) {
+            for (const { name } of [...up.attributes]) if (!from.hasAttribute(name)) up.removeAttribute(name);
+            for (const { name, value } of from.attributes) if (up.getAttribute(name) !== value) up.setAttribute(name, value);
+          }
+          [old, now] = [up, from];
+        }
+        if (change) { setFieldText(a, next); noteSaved(a, fieldText(a)); fieldFirst.set(a, fieldText(a)); }
+        return;
       }
+      // 欄の置き場所の形が違う時は、作り直した欄に、内容とカーソルを移す
+      const sel = window.getSelection();
+      const rich = a.matches('.rb-body');
+      const was = fieldBlocks(a);
+      const ends = rich ? (sel.rangeCount && a.contains(sel.anchorNode) && a.contains(sel.focusNode) ? [[sel.anchorNode, sel.anchorOffset], [sel.focusNode, sel.focusOffset]] : []) : [a.selectionStart, a.selectionEnd];
+      const spots = ends.map((x) => was.find(x));
+      const text = fieldText(a);
+      root.replaceChildren(tpl.content);
+      if (!change) { if (rich) b.innerHTML = text; else b.value = text; }
+      b.focus({ preventScroll: true });
+      const now = fieldBlocks(b);
+      const to = spots.map((x) => now.place(carryCaret(was.list, now.list, x)));
+      if (to.length) { if (rich) sel.setBaseAndExtent(...to[0], ...to[1]); else b.setSelectionRange(...to); }
+      fieldSaved.set(b, change ? { shown: fieldText(b), stored: next } : { shown: saved.shown, stored: next });
+      CLMInput.own(b);
     }
-    function refocusField(itemId, keep) {
-      const el = app.querySelector(`.item[data-item="${CSS.escape(itemId)}"] [data-action="${keep.action}"]`);
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      if (keep.sel && keep.sel[0] != null) {
-        try { el.setSelectionRange(keep.sel[0], keep.sel[1]); } catch (_) {}
-      }
-    }
+    // 要素から root までの、要素の種類の並び
+    function chain(el, root) { const out = []; for (let x = el; x !== root; x = x.parentNode) out.push(x.tagName); return out; }
+    let savingField = false;
     async function pickAndAddImage(c, sectionId, itemId) {
       // Electron: ネイティブダイアログで既定フォルダ（ピクチャ\CheckListMaker）を初期表示する。
       // 素のブラウザ・単体HTMLでは従来の <input type=file>（初期フォルダはブラウザ任せ）。
@@ -12392,6 +12943,16 @@
             </div>
           </div>
         </div>`;
+      if (!from && CLMInput.left()) { // 読み込みの間に、利用者が別の欄で打ち始めた時は、通知のボタンを押した時に開く
+        const ref = item.images[index];
+        whenAsked('画像の編集を開けます。', '開く').then(() => {
+          const now = findItemLive(c.id, sectionId, itemId);
+          const i = now && Array.isArray(now.images) ? now.images.indexOf(ref) : -1;
+          if (i < 0) showToast('画像が変わったため、開けませんでした。もう一度選んでください。', { type: 'error' });
+          else openImageEditor(c, sectionId, itemId, i);
+        });
+        return true;
+      }
       if (from) from.close(); // 前の画像の画面は、次の画像の用意ができてから閉じる（一覧が一瞬見えるのを防ぐ）
       document.documentElement.classList.add('ie-open');
       document.body.appendChild(overlay);
@@ -14993,15 +15554,11 @@
         e.preventDefault();
         const to = M.nearPlace(c, t.item, key === 'arrowup' ? -1 : 1);
         if (!to) return;
-        const keep = focusedFieldIn(t.item);
-        const caret = bodyCaretIn(t.item);
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
-        blurActiveField();
+        saveActiveField(); // 欄は、描き直しても残る
         commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
         if (to.crosses) revealStep(t.item);
-        if (keep) refocusField(t.item, keep);
-        else if (caret != null) restoreBodyCaret(t.item, caret);
-        else if (inList) thumbsEl.focus({ preventScroll: true });
+        if (inList) thumbsEl.focus({ preventScroll: true });
       }
     });
 
@@ -15402,6 +15959,11 @@
       if (!c) return;
       // 入力欄の DOM は既に編集後の値なので、保存は commitInPlace（再描画なし）で行う。
       // ここで全再描画すると、次にクリックした入力欄が消えてフォーカスが失われる。
+      if (fieldPath(el)) {
+        const saved = fieldSaved.get(el);
+        noteSaved(el, el.value);
+        if (saved && saved.shown === el.value && (savingField || !el.value || el.value.trim())) return; // saveActiveField で、もう保存した
+      }
       if (el.matches('[data-action="edit-title"]')) {
         commitInPlace((s) => M.renameChecklist(M.findChecklist(s, c.id), el.value));
       } else if (el.matches('[data-action="edit-section"]')) {
@@ -15411,7 +15973,7 @@
           M.editItem(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.value)
         );
       } else if (el.matches('[data-action="edit-note"], [data-action="edit-caution"]')) {
-        if (!el.value.trim()) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
+        if (!el.value.trim() && !savingField) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
         const item = c.sections.flatMap((s) => s.items).find((x) => x.id === el.dataset.item);
         if (item && (item[el.dataset.action.slice(5)] || '') === el.value) return; // 値が変わらない時は、元に戻すの履歴を増やさない
         commitInPlace((s) =>
@@ -15485,11 +16047,9 @@
           await absorbChecklistImages(checklist); // dataURL → 個別ファイル参照（Electronのみ）
           const existing = M.findChecklist(store.state, checklist.id);
           store.commit((s) => { M.mergeChecklistsInto(s, { checklists: [checklist] }); revealInHome([checklist]); });
-          appAlert(
-            existing
-              ? `「${checklist.title}」を更新しました。`
-              : `「${checklist.title}」を追加しました。`
-          );
+          const done = existing ? `「${checklist.title}」を更新しました。` : `「${checklist.title}」を追加しました。`;
+          if (CLMInput.left()) { showToast(done, { duration: 60000, action: { label: '開く', run: () => goEditor(checklist.id) } }); return; }
+          appAlert(done);
           goEditor(checklist.id);
           return;
         }
@@ -15501,6 +16061,7 @@
         }
         data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
         data.checklists.forEach(tidyChecklist);
+        await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ');
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
@@ -15515,7 +16076,7 @@
           store.commit((s) => { res = M.mergeChecklistsInto(s, data); revealInHome(data.checklists); });
           showToast(`${res.added}件を追加、${res.updated}件を更新しました。`);
         }
-        goHome();
+        if (!CLMInput.left()) goHome();
       } catch (err) {
         appAlert(err.message);
       }
@@ -15524,9 +16085,13 @@
     // ---- 起動 ----
     store.subscribe(() => {
       if (suppressRender) { updateTopbar(); refreshListLabels(); return; } // 入力内容の保存時は再描画しない
+      if (CLMInput.composing('#app, #topbar')) { CLMInput.afterComposing(drawState); return; } // 変換中の欄を作り直すと、変換中の文字が失われる
+      drawState();
+    });
+    function drawState() {
       render();
       restoreFocus();
-    });
+    }
     rbInit();
     // 所要時間ドロップダウンの候補（1〜60分・1分刻み）を datalist に流し込む。
     fillStepTimeOptions();
@@ -16120,25 +16685,46 @@
       }
       return { pdf, grid };
     }
-    // Claude の変更を適用する時に、入力中の欄を確定し、描き直した後で入力位置を戻す。戻り値は、入力位置を戻す関数
+    // Claude の変更を適用する時に、入力中の欄を先に保存する。欄から入力先を外さない。
+    // 戻り値は、描き直しで入力先がなくなった時に戻す関数（チェック欄など。文字を打つ欄は、描き直しても残る）
     function settleFocus() {
       const a = document.activeElement;
-      if (!a || !a.closest || !a.closest('#app, #thumbs, #topbar .title-input')) return () => {};
+      if (!a || !a.closest || !a.closest('#app, #topbar .title-input')) return () => {};
+      saveActiveField();
       const row = a.closest('.item');
-      const itemId = row && row.dataset.item;
-      const keep = itemId ? focusedFieldIn(itemId) : null;
-      const caret = itemId ? bodyCaretIn(itemId) : null;
-      blurActiveField();
+      const path = fieldPath(a) || (row && a.dataset.action ? `.item[data-item="${CSS.escape(row.dataset.item)}"] ${a.tagName}[data-action="${CSS.escape(a.dataset.action)}"]` : null);
       return () => {
-        if (a.isConnected) a.focus({ preventScroll: true });
-        else if (keep) refocusField(itemId, keep);
-        else if (caret != null) restoreBodyCaret(itemId, caret);
+        if (a.isConnected || document.activeElement !== document.body || !path) return; // 待つ間に、利用者が別の所へ移った時も動かさない
+        const el = app.querySelector(path);
+        if (el) el.focus({ preventScroll: true });
       };
     }
+    // AI エージェントの依頼は、Claude 版の下書きと違い、読んだ時の内容が分からない。利用者がこの画面で今打っている手順は、変えない（打った文字を消さないため）。
+    // 戻り値は、ops.editedSince と同じ形（なければ null）
+    function typingGuard() {
+      const a = document.activeElement;
+      if (!document.hasFocus() || !fieldPath(a) || !fieldFirst.has(a) || fieldFirst.get(a) === fieldText(a)) return null;
+      const id = (currentChecklist() || {}).id;
+      const of = (on, x) => new Set(on && x ? [x] : []);
+      const title = a.matches('.title-input');
+      return { steps: of(true, a.dataset.item), sections: of(!title && !a.dataset.item, a.dataset.section), metas: of(title, id), lists: of(true, id), moved: new Set(), checked: new Set() };
+    }
+    // 利用者が使っている欄が、変更の後の手順書（lists）になくなるか。なくなる時は、その欄を離れるまで、変更を待つ（打っている文字の行き先がなくなるため）
+    function losesField(lists) {
+      const a = document.activeElement;
+      if (!document.hasFocus() || !fieldPath(a) || !a.closest('#app, #topbar')) return false;
+      const c = lists.find((x) => x.id === (currentChecklist() || {}).id);
+      if (!c) return true;
+      if (a.matches('.title-input')) return false;
+      if (!a.dataset.item) return !c.sections.some((x) => x.id === a.dataset.section);
+      return !c.sections.some((x) => x.items.some((it) => it.id === a.dataset.item));
+    }
+    const WAIT_FIELD = {}; // 下書きの反映の 1 回分の戻り値: 利用者が欄を離れるのを待つ
     // aiBridge.apply の 1 回分。画像を編集している間に手順書が変わった時は、適用せずに null を返す
-    async function applyOnce(operations, { checklistId = null, expect = null, attachments = null, base = null, only = null, ready = null, record = false }) {
+    async function applyOnce(operations, { checklistId = null, expect = null, attachments = null, base = null, only = null, ready = null, record = false, until = Infinity }) {
       const ops = requireOps();
-      if (ready) await ready();
+      const calm = ready || (() => CLMInput.quiet({ max: 10000 })); // 打っている間は待つ。長く続く時は、変換中でなければ進める（入力の位置は戻す）
+      await calm();
       let restoreFocus = settleFocus(); // 入力中の欄を先に確定する（仕様 4.2）
       const stale = ops.checkExpect(store.state, expect);
       if (stale) { restoreFocus(); throw new Error(stale); }
@@ -16146,13 +16732,18 @@
       const beforeJson = JSON.stringify(store.state.checklists);
       const r = ops.applyOperations(store.state, operations, {
         sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
-        guard: base ? ops.editedSince(base, store.state) : null, only,
+        guard: base ? ops.editedSince(base, store.state) : typingGuard(), only,
       });
+      if (losesField(r.state.checklists)) { // 打っている手順がなくなる変更は、欄を離れるまで待つ
+        if (Date.now() > until) throw new Error('利用者がこの手順の欄を使っているため、変更しませんでした。欄を離れてから、もう一度お試しください。');
+        await new Promise((done) => setTimeout(done, 150));
+        return WAIT_FIELD;
+      }
       const slow = (r.imageEdits || []).length || (r.imageAdds || []).length || (r.imageRemakes || []).length;
       if (slow) restoreFocus(); // 絵を描いている間は、入力を続けられるようにする
       if (slow) await drawImages(liveCtx, r, attachments);
       if (slow) {
-        if (ready) await ready();
+        await calm();
         restoreFocus = settleFocus();
         if (r.changes.length && JSON.stringify(store.state.checklists) !== beforeJson) { restoreFocus(); return null; }
       }
@@ -16306,13 +16897,17 @@
     }
     // lists: 変更できる手順書の ID の配列。null は全部、[] は新しい手順書だけ。from: 基準にする手順書（省略時は、今の手順書）。maxImageBytes は試験で小さくするため
     // ranges（claude-range.js の範囲の配列）を渡すと、この下書きは、最後まで範囲の外の変更を受け付けない。反映の時も、無効になった範囲の手順を外す
-    function openDraft({ lists = null, ranges: limit = null, from = null, maxImageBytes = DRAFT_IMAGE_MAX } = {}) {
+    function openDraft({ lists = null, steps = null, ranges: limit = null, from = null, maxImageBytes = DRAFT_IMAGE_MAX } = {}) {
       if (limit) window.CLMRange.assertRanges(limit);
       const ops = requireOps();
       const Changes = window.CLMChanges;
       if (!Changes) throw new Error('この画面では、Claude の下書きを使えません。');
       const allowed = Array.isArray(lists) ? lists.slice() : null;
       let base = clone(from || store.state.checklists); // 基準の手順書
+      // 対象の手順書にあった手順。処理する間に利用者がほかの手順書へ移しても、対象として扱う。steps は、先に開いた下書きの stepIds()
+      const mine = new Set(steps || []);
+      const noteSteps = () => base.filter((c) => allowed && allowed.includes(c.id)).forEach((c) => c.sections.forEach((s) => s.items.forEach((it) => mine.add(it.id))));
+      noteSteps();
       let changes = [];
       let shown = null; // preview の戻り値の控え
       let closed = false;
@@ -16346,9 +16941,24 @@
           for (const x of o ? [o.src, o.full, o.edit && o.edit.base, o.edit && o.edit.strokes] : []) if (isDraftRef(x)) refs.add(x);
         }
         for (const ref of making) refs.add(ref);
+        if (marked) for (const ref of draftRefsIn(marked.lists)) refs.add(ref);
         return refs;
       }
       openDrafts.add(refsInUse);
+      // 範囲の外の変更を断った時に、それより前の返事の変更も取り消すための控え。rebase の後は使えない
+      let marked = null;
+      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.map((c) => [c, c.parts && c.parts.slice()]), maps: [origins, trails, makes, parents].map((map) => [map, new Map(map)]), allowed: allowed && allowed.slice() }; };
+      // 控えた時の内容に戻す
+      function back() {
+        if (!marked) return;
+        ctx.state = { checklists: marked.lists };
+        changes = marked.changes.map(([c, parts]) => { if (parts) c.parts.splice(0, c.parts.length, ...parts); return c; }); // 作り直しで、前の変更の文が書き換わることがある
+        for (const [map, was] of marked.maps) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
+        if (allowed) allowed.splice(0, allowed.length, ...marked.allowed);
+        marked = null;
+        shown = null;
+        sweepDraftImages();
+      }
 
       // 今の下書きの中で、縮小した画像の参照が ref の画像
       function imageOf(ref) {
@@ -16368,15 +16978,16 @@
       const inRanges = (operations, ranges, more) => theGuard().cut(operations, ranges, ctx.state.checklists, more);
       const rangeImages = () => (limit ? theGuard().spots(limit, ctx.state.checklists) : []);
       // whole: 受け付けない操作が 1 件でもあれば、何も適用しない（プログラムの結果。docs/design-ai-editing.md 8 章）
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, whole = false } = {}) {
+      // denied: 下書きに入れる前に、範囲の外の変更として断った物（claude-range.js の cut）
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, denied = [] } = {}) {
         if (closed) throw stopError();
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
-        const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
+        const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
-          const kept = within ? await inRanges(operations, within, { whole }) : { operations, rejected: [], refused: [] };
+          const kept = within ? await inRanges(operations, within, { partly, whole, denied }) : { operations, rejected: [], refused: [], held: '', outside: [] };
           if (whole && kept.rejected.length) return refused(kept);
-          const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf, fullTitles: true });
+          const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, steps: [...mine], originOf, fullTitles: true });
           if (whole && r.rejected.length) return refused(r);
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
@@ -16431,7 +17042,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made, figureGone }) => Object.assign({ ref, from, stepId, area, edit }, made && { made }, figureGone && { figureGone })) };
         } finally {
           making.clear();
@@ -16467,10 +17078,12 @@
       function rebase(from = null) {
         const target = from || store.state.checklists;
         if (JSON.stringify(target) === JSON.stringify(base)) return { dropped: [] };
+        marked = null;
         const { request } = preview();
         const next = clone(target);
         const r = Changes.carry(next, request, request.units.map((u) => u.id));
         base = next;
+        noteSteps();
         ctx.state = { checklists: clone(r.checklists) };
         changes = r.changes;
         shown = null;
@@ -16504,6 +17117,7 @@
             if (!r.done.length || JSON.stringify(r.checklists) === beforeJson) {
               return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied.concat(keep.dropped), lost, lostIds };
             }
+            if (losesField(r.checklists)) return WAIT_FIELD;
             const reflected = [...draftRefsIn(r.checklists)]; // 反映する画像。どの画像の編集を反映したかを、進行（claude-flow.js）へ返す
             const refs = reflected.filter((ref) => !stored.has(ref));
             if (refs.length) {
@@ -16551,6 +17165,7 @@
         try {
           for (let left = DRAFT_COMMIT_TRIES; left > 0; left--) {
             const r = await attempt();
+            if (r === WAIT_FIELD) { left += 1; await new Promise((done) => setTimeout(done, 150)); continue; }
             if (!r) continue;
             const used = new Set();
             eachImageRef(r.record ? r.record.after : [], (ref) => { used.add(ref); });
@@ -16569,13 +17184,14 @@
         ...bridgeReaders(ctx),
         snapshot: () => null, // 下書きは Claude しか変えないため、送った後の編集を見分けなくてよい
         // ranges を渡すと、この 1 回だけ、範囲の外の変更を受け付けない。openDraft に渡した時は、そちらを使う
-        // 変更案を下書きに適用する。戻り値は aiBridge.apply と同じ形に、drawn（描いた画像 { ref, stepId, area }）を加えた物
+        // 変更案を下書きに適用する。戻り値は aiBridge.apply と同じ形に、drawn（描いた画像 { ref, stepId, area }）を加えた物。
+        // 範囲の制限がある時に、範囲の外の変更が含まれていれば、何も入れずに held（理由の種類。claude-range.js の cut）を返す。partly の時は、残りを入れる
         apply(operations, opts) {
           const run = queue.then(() => applyNow(operations, opts));
           queue = run.catch(() => {});
           return run;
         },
-        imageIdOf, rangeImages, preview, rebase, commit,
+        imageIdOf, rangeImages, preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;
           making.clear();
@@ -16611,8 +17227,10 @@
       async apply(operations, opts = {}) {
         if (opts.ranges) throw new Error('範囲を選んだ指示は、下書き（openDraft）で適用してください。'); // 範囲の外を変えないようにするため
         const tries = opts.ready ? 3 : 1;
+        const until = opts.ready ? Infinity : Date.now() + 30000; // AI エージェントの依頼は、待ち続けずに理由を返す
         for (let left = tries - 1; ; left--) {
-          const r = await applyOnce(operations, opts);
+          const r = await applyOnce(operations, Object.assign({ until }, opts));
+          if (r === WAIT_FIELD) { left += 1; continue; }
           if (r) return r;
           if (!left) throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
         }
@@ -16686,9 +17304,11 @@
           list = data.checklists.filter((x) => x && typeof x === 'object').map(tidyChecklist);
         }
         for (const cl of list) await absorbChecklistImages(cl);
-        blurActiveField();
+        await CLMInput.quiet({ max: 10000 });
+        const restore = settleFocus();
         let res = { added: 0, updated: 0 };
         store.commit((s) => { res = M.mergeChecklistsInto(s, { checklists: list }); revealInHome(list); });
+        restore();
         return Object.assign(res, { checklists: list.map((c) => ({ id: c.id, title: c.title })) });
       },
       // 画面で手順書を開く
@@ -16769,7 +17389,13 @@
         }
         case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
         case 'import_checklist': return aiBridge.importText(args.name, args.text);
-        case 'open_checklist': return aiBridge.open(args.checklistId);
+        case 'open_checklist': {
+          const { title } = checklistOrThrow(args.checklistId);
+          if (args.checklistId === aiBridge.currentChecklistId() || !document.hasFocus() || !CLMInput.inField()) return aiBridge.open(args.checklistId);
+          // 利用者がこの画面の欄で打っている時は、打っている欄を閉じない
+          showToast(`Claude が「${title || '無題'}」を開こうとしています。`, { duration: 60000, action: { label: '開く', run: () => aiBridge.open(args.checklistId) } });
+          return { ok: true, opened: false, note: '利用者が文字を入力しているため、画面は切り替えていません。画面の通知の［開く］を利用者が押すと開きます。' };
+        }
         case 'set_print_settings': return aiBridge.printSettings(args);
         case 'get_page_image': return aiBridge.pageImages(args.checklistId, args.pages, args.maxEdge);
         default: throw new Error(`ツール「${tool}」はありません。`);
@@ -16789,7 +17415,7 @@
     window.__clmApp = {
       aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
       currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
-      overlayOpen, settleFocus, openImageZoom,
+      overlayOpen, settleFocus, openImageZoom, whenAsked, inField: () => CLMInput.inField(),
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
       shownStepId: () => detailTarget(currentChecklist()).item || null,
       showStep(checklistId, stepId) {
@@ -16863,7 +17489,7 @@
         // メニューバーの編集画面用ボタンと、手順／フェーズを追加する位置（v1.0.12）
         renderTopbarEditor, addHerePosition,
         // サムネイルサイドバー
-        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
+        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, sameChars, carryOffset, carryCaret, fieldBlocks, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
         clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）

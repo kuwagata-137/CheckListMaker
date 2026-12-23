@@ -9,9 +9,11 @@
 //   answerText({ answer })                  答えた後に残す文
 //   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
 //                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
+//                                           loss は、選んだ文が消えるだけの時の { items: [{ quote, now }], kind, places（断った、範囲の外の変更の場所の文を作る処理）, wider・stop（対象を変えて依頼するボタンの名前と、送れない理由を作る処理。kind が 'loss' の時は使わない） }。この時は、done('wider') がある
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
-//   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
+//   offer({ title, text, label }, done)     窓を開くボタンのカード
+//   cannot(item, { busy, onRequest, wider, stop })   対応できなかった要望 1 件。stop は、手順書がなくて送れない時の文
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -87,6 +89,7 @@
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
   // 削除の一覧。長い時は、続きの件数をボタンに書く
   const LIST_MAX = 6;
+  const LONG = 50; // 件数がこれを超える変更は、見えている所だけを配置する（claude-panel-view.js の CSS の is-long）
   function longList(texts) {
     const list = el('ul', { class: 'cc-list' }, ...texts.map((t) => el('li', null, ...[].concat(t))));
     if (texts.length <= LIST_MAX) return [list];
@@ -100,7 +103,14 @@
     }, { class: 'btn cc-rest', 'aria-expanded': 'false' });
     return [list, more];
   }
-  function approval({ measure, request, canExclude, where, live, now, toTop }, diff, onDone) {
+  // 選んだ文が消えるだけの時の文
+  const lossText = ({ quote, now }) => (now === null ? `選んだ文「${quote}」が短くなります。` : now ? `選んだ文「${quote}」が、「${now}」に短くなります。` : `選んだ文「${quote}」が消えます。`);
+  function lossNodes(loss, live) {
+    const { items, kind, places } = loss;
+    const rest = () => (kind === 'loss' ? '受け付けられない変更があったため、残りの変更だけを反映します。' : places() ? `範囲の外の変更（${places()}）は反映しません。` : '範囲の外の変更は反映しません。');
+    return [...items.slice(0, 5).map((x) => el('p', { class: 'cc-loss', text: lossText(x) })), items.length > 5 ? el('p', { text: `ほか ${items.length - 5} か所の文も、消えるか短くなります。` }) : null, live(el('p'), rest)];
+  }
+  function approval({ measure, request, canExclude, loss, where, live, now, toTop }, diff, onDone) {
     const done = once(onDone);
     const { deletes, deletedLists, goneSections } = measure;
     const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : '', goneSections.length ? `フェーズを ${goneSections.length} 件削除` : ''].filter(Boolean).join('・');
@@ -111,12 +121,13 @@
     const deleting = new Set(measure.deletingUnitIds);
     const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id] > goneSections.filter((s) => s.unitId === u.id).length)); // 削除だけの物は、上の一覧に出している
     const groups = window.CLMChanges.programs(request.units);
+    const rows = window.CLMApproval.rowsOf(request, measure);
     // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
     const unitNode = (u) => {
       const d = diff(request, u, gone);
-      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: t }))));
+      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : (rows.get(u.id) || []).filter((r) => !gone.has(r.key.slice(r.key.indexOf(':') + 1))).map((r) => el('p', { text: window.CLMApproval.rowText(r) }))));
     };
-    const more = el('div', { class: 'cc-more', hidden: true });
+    const more = el('div', { class: `cc-more${units.length > LONG ? ' is-long' : ''}`, hidden: true });
     const label = `${changed} 件の変更を表示`;
     const toggle = button(label, () => {
       if (!more.childNodes.length) more.append(...units.map(unitNode));
@@ -132,16 +143,16 @@
         .concat(deletes.map((d) => [where(d.listId, d.listTitle, d.stepId), live(el('span'), () => stepText(d, now))]))));
     }
     if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
-    const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
-    if (removed) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
+    const acts = loss ? [loss.kind === 'loss' ? null : live(button('', () => done('wider'), { class: 'btn primary' }), () => (loss.stop() ? '' : loss.wider())), button('この変更だけを反映する', () => done('all'))].filter(Boolean) : [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
+    if (removed && !loss) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
     acts.push(button('反映しない', () => done('discard')));
     const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
-      el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
-      ...groups.flatMap((p) => [el('p', { class: 'cp-note', text: `${p.n} 件をまとめて編集します（${p.title}）。` }), canExclude && removed && p.mixed ? el('p', { text: '［削除以外を反映する］を選ぶと、番号や時間が合わなくなることがあります。' }) : null]),
+      ...(loss ? lossNodes(loss, live) : []), loss && !measure.needs ? null : el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
+      ...groups.flatMap((p) => [el('p', { class: 'cp-note', text: `${p.n} 件をまとめて編集します（${p.title}）。` }), canExclude && removed && !loss && p.mixed ? el('p', { text: '［削除以外を反映する］を選ぶと、番号や時間が合わなくなることがあります。' }) : null]),
       ...lists, changed && units.length ? el('div', null, toggle) : null, more,
-      removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
-      removed && canExclude && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
-      el('div', { class: 'cp-acts' }, ...acts));
+      removed && !canExclude && !loss ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
+      removed && canExclude && !loss && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
+      loss ? live(el('p', { class: 'cp-note' }), loss.stop) : null, el('div', { class: 'cp-acts' }, ...acts));
     box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
     return box;
   }
@@ -160,12 +171,21 @@
   }
 
   // ---- 対応できなかった要望（6-7） --------------------------------------------------------
-  function cannot(item, { busy, onRequest }) {
+  // wider: 選んだ範囲の外の変更が必要な要望の時の { label, run }（対象を変えて、同じ指示を送る）。代わりの方法がある時は、［代わりの方法で依頼］が対象も変える
+  function cannot(item, { busy, onRequest, wider = null, stop = '' }) {
     const acts = item.asked ? el('span', { class: 'cp-note', text: '代わりの方法で依頼しました。' })
-      : item.alternative ? button('代わりの方法で依頼', onRequest, { 'data-claude-send': true, disabled: busy }) : null;
+      : stop && (item.alternative || wider) ? el('span', { class: 'cp-note', text: stop })
+      : item.alternative ? button('代わりの方法で依頼', onRequest, { 'data-claude-send': true, disabled: busy })
+        : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: busy }) : null;
     return card('cc-cannot', '対応できなかった要望', el('p', { class: 'cc-text', text: item.request }), el('p', { class: 'cp-note', text: `理由: ${item.reason}` }),
-      item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
+      item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null,
+      wider && item.alternative && !item.asked && !stop ? el('p', { class: 'cp-note', text: `選んだ範囲の外も変更するため、対象を「${wider.to}」に変えて送ります。` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
   }
 
-  return { question, answerText, approval, limit, cannot, changeText };
+  // ---- 窓を開くボタン（窓は自動では開かない。打っている文字が、窓に入らないようにするため） ----------------
+  function offer({ title, text, label }, onDone) {
+    return card('cc-offer', title, el('p', { class: 'cc-text', text }), el('div', { class: 'cp-acts' }, button(label, once(onDone), { class: 'btn primary' })));
+  }
+
+  return { question, answerText, approval, limit, cannot, offer, changeText };
 });

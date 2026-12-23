@@ -389,8 +389,13 @@ function createGadget() {
     // finishSession を通らずに閉じた（想定外）ときも、セッションを確定して本体を戻す。
     if (gadgetWin === w) {
       gadgetWin = null;
-      if (!quitting) finishSession({ importNow: false });
+      if (!quitting) finishSession({ importNow: false, byUser: false });
     }
+  });
+  // ガジェットの画面が異常終了した時は、録画を止めるボタンが使えない。キーとマウスの監視を残さないよう、ガジェットを閉じて録画を終える
+  w.webContents.on('render-process-gone', (_e, d) => {
+    console.error('録画ガジェットの画面が異常終了しました:', d && d.reason);
+    if (!quitting && !w.isDestroyed()) w.destroy(); // closed の処理が、監視を止めて本体へ知らせる
   });
 }
 
@@ -569,14 +574,15 @@ function pauseRecording() {
 //   importNow: false … 開かせず、本体はトーストで知らせるだけ（確認の窓の「取り込まずに閉じる」）
 // 0枚のセッションはフォルダごと削除されるため shots:0 で通知し、本体はトースト表示のみ行う。
 // セッションを作らないまま閉じた（何も撮っていない）ときは通知しない。
-function finishSession({ importNow }) {
+//   byUser: false … 利用者が閉じたのではない時。ほかの窓で打っている文字を奪わないよう、本体を手前へ出しても入力先は移さない
+function finishSession({ importNow, byUser = true }) {
   pauseRecording();
   if (gadgetWin && !gadgetWin.isDestroyed()) {
     const w = gadgetWin;
     gadgetWin = null; // closed ハンドラから再帰しないよう先に外す
     w.destroy(); // close() だと close ハンドラの確認の窓が出るため destroy で閉じる
   }
-  restoreMainWindow(); // 開いたときに最小化した本体を元に戻して前面へ
+  restoreMainWindow({ activate: byUser }); // 開いたときに最小化した本体を元に戻して前面へ
   notifyState();
   // recording=false・ガジェットなし以降は新規の enqueue が無いため、この時点のチェーンが最終形。
   persistChain.then(() => {
@@ -695,9 +701,10 @@ function persistSnap(shot) {
   notifyShotSaved(raw, fileName);
 }
 
-function restoreMainWindow() {
+function restoreMainWindow({ activate = true } = {}) {
   if (mainWin && !mainWin.isDestroyed()) {
     try {
+      if (!activate) { mainWin.showInactive(); return; }
       if (mainWin.isMinimized()) mainWin.restore();
       mainWin.show();
       mainWin.focus();
@@ -1013,7 +1020,7 @@ async function captureShot(physX, physY) {
     const raw = await screenshot(opts);
     return { raw, disp, physX, physY };
   } finally {
-    if (hideForShot && gadgetWin && !gadgetWin.isDestroyed()) gadgetWin.show();
+    if (hideForShot && gadgetWin && !gadgetWin.isDestroyed()) gadgetWin.showInactive(); // 撮るたびに、打っている窓から入力先を奪わないように
   }
 }
 

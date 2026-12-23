@@ -18,6 +18,7 @@
     full: `編集案が ${Plans.LIMITS.places} か所になったため、残りの手順の編集案は作っていません。残りは、続けて指示してください。`,
     lost: '編集案の一部を作れませんでした',
     none: '案が返りませんでした',
+    outside: '選んだ範囲の外の変更を含む編集案は、範囲の中の変更も含めて使えません。範囲の中の変更だけで書き直してください。範囲の外へ書く必要がある指示（ほかの欄や手順へ移す・写す・分ける）は、範囲の文を消すだけの案にせず、plan の代わりに、"outside":true を加えた cannot を返してください。',
   };
   const isOp = (x) => !!x && typeof x === 'object' && typeof x.op === 'string';
 
@@ -36,22 +37,32 @@
     const scope = o.jobs[0].scope || {};
     const ranges = o.jobs.flatMap((j) => j.ranges || []);
     const lost = new Map(); // 区切りの番号 → 使える案ができなかった場所の理由。後の返事で書き直した時は消す
+    // 区切りの番号 → 範囲の外の変更を含むため、使えなかった案 { hidden（同じ場所に、ほかの案がある物）, failed（場所ごと使えず、書き直させた物） }
+    const outside = new Map();
+    let heldNow = []; // 今の返事で、範囲の外の変更を含んでいた案
     let sender = F; // 送っている状態（［別の案を作る］の間は、その状態）
     let chosen = false;
     const plans = Plans.create({
       open: ({ from }) => F.openDraft({ from }),
       lists: () => F.draft.preview().before, // Claude に見せた内容を基準にする
       now: () => F.openDraft(),
-      ranges,
+      ranges, warn: (plan) => warn(plan),
       here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
-        const { operations: edits, rejected, failed, originalOf } = await sender.screen(operations, draft);
-        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
-        const kept = new Set(edits.map(originalOf));
+        const { operations: edits, rejected, failed, denied, originalOf } = await sender.screen(operations, draft);
+        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null, denied });
+        if (r.held) { const x = { kind: r.held, reasons: r.rejected, outside: r.outside || [] }; heldNow.push(x); F.refused.push(x); }
+        const kept = new Set(r.held ? [] : edits.map(originalOf));
         return Object.assign({}, r, { rejected: rejected.concat(failed.map((x) => x.short), r.rejected), refused: operations.filter((x) => !kept.has(x)).concat((r.refused || []).map(originalOf)) });
       },
     });
+    // 案の下に書く注意。範囲の外の変更が必要な指示で、その案では選んだ文が消えるだけになる時
+    const warn = (plan) => {
+      const preview = plan.draft.preview();
+      const list = Flow.tools.losses(F, preview, preview.request.units.map((u) => u.id));
+      return !list.length ? '' : `選んだ文が${list.some((x) => x.now === '') ? '消えます' : '短くなります'}。${F.refused.some((x) => x.kind === 'outside') ? '範囲の外の変更は含みません。' : ''}`;
+    };
     const made = () => (chosen ? 0 : plans.places().length);
     const countPlans = () => plans.places().reduce((n, p) => n + p.plans.length, 0);
 
@@ -79,13 +90,18 @@
       async take(round, rounds) {
         const before = countPlans();
         if (this.commands.length) result.planned = true;
+        heldNow = [];
         const r = await plans.add(this.commands.splice(0), { round });
         noteImages();
-        if (r.failed.length) lost.set(round, r.failed); else lost.delete(round);
+        // 範囲の外の変更のために使えなかった案は、結果の outside に書くため、ここには書かない
+        const other = r.failed.filter((x) => !heldNow.some((h) => h.kind === 'outside' && h.reasons.some((why) => x.includes(why))));
+        if (other.length) lost.set(round, other); else lost.delete(round);
+        const old = (outside.get(round) || { hidden: [] }).hidden;
+        outside.set(round, r.failed.length ? { hidden: old, failed: heldNow.slice() } : { hidden: old.concat(heldNow), failed: [] });
         const full = round < rounds && !r.failed.length && r.places >= Plans.LIMITS.places;
         if (full && !result.unable.includes(TEXT.full)) result.unable.push(TEXT.full);
         return { ok: r.plans > before, stop: full, again: r.failed.length > 0,
-          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.map(plain).join('\n')}` : '', received()].filter(Boolean).join('\n') };
+          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.map(plain).join('\n')}` : '', r.failed.length && heldNow.length ? TEXT.outside : '', received()].filter(Boolean).join('\n') };
       },
     };
 
@@ -158,6 +174,9 @@
       },
       finish(r) {
         if (!['applied', 'nothing'].includes(r.ended)) return;
+        // 窓に並べなかった案がある時は、その件数も書く。書き直させた案は、claude-flow.js の tellRefused が書く
+        const hidden = [...outside.values()].flatMap((x) => x.hidden);
+        if (hidden.length) r.outside = Object.assign({ kind: hidden.some((x) => x.kind === 'outside') ? 'outside' : 'loss', changes: hidden.flatMap((x) => x.outside) }, r.outside, { plans: hidden.length });
         r.rejected.push(...new Set([...lost.values()].flat().map((x) => `${TEXT.lost}: ${x}`)));
       },
       dispose: () => plans.dispose(),

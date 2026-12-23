@@ -263,3 +263,33 @@ test('下書きの進行（fake-flow）: 無作為の操作と、途中の利用
   }
   assert.ok(applied > 20, `反映した数 ${applied}`);
 });
+
+test('下書き: back は、mark の時の内容・変更の一覧・新しい手順書・画像に戻す。その間に作った画像は捨て、前の画像は残す。rebase の後は戻さない', async (t) => {
+  const s = await boot(t);
+  const d = s.open();
+  await d.apply([{ op: 'updateStep', stepId: 'a', note: '先の変更' }, add('b')], { checklistId: 'c1' });
+  const kept = plain(d.preview().after);
+  const [ref] = draftRefs(kept);
+  d.mark();
+  const r = await d.apply([{ op: 'updateStep', stepId: 'a', note: '' }, { op: 'removeImage', imageId: 'b#0' }, add('c', PNG2), { op: 'createChecklist', title: '新しい', sections: [{ title: '', items: [{ text: '一つ目' }] }] }], { checklistId: 'c1' });
+  assert.equal(r.changes.length, 4);
+  const [made] = draftRefs(d.preview().after);
+  assert.notEqual(made, ref);
+  d.back();
+  assert.deepEqual(plain(d.preview().after), kept);
+  assert.deepEqual(plain(d.preview().changes).map((c) => c.kind), ['updateStep', 'addImage']);
+  assert.ok((await d.image('b#0', 100)).data, '前の画像は、読み込める');
+  assert.equal(d.imageIdOf(made), null);
+  d.back();
+  assert.deepEqual(plain(d.preview().after), kept, '控えがない時は、何もしない');
+  d.mark();
+  await d.apply([{ op: 'updateStep', stepId: 'c', note: '後の変更' }], { checklistId: 'c1' });
+  s.store.commit((st) => { st.checklists[0].sections[1].items[0].note = '利用者の編集'; });
+  d.rebase();
+  d.back();
+  const items = d.preview().after[0].sections.flatMap((x) => x.items);
+  assert.deepEqual(['a', 'c', 'd'].map((id) => items.find((it) => it.id === id).note), ['先の変更', '後の変更', '利用者の編集']);
+  const { request, unitIds } = s.all(d);
+  assert.equal((await d.commit({ request, unitIds })).ok, true);
+  assert.equal(s.step('a').note, '先の変更');
+});

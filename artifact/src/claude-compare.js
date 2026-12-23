@@ -10,7 +10,7 @@
   const CSS = `
   .modal.cmp-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
   .cmp-dialog [hidden] { display: none; }
-  .cmp-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
+  .cmp-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; outline: none; }
   .cmp-dialog p { margin: 0; font-size: 0.9rem; overflow-wrap: anywhere; }
   .cmp-dialog .cmp-msg:empty { display: none; }
   .cmp-dialog .cmp-msg { color: var(--text); margin-top: 6px; }
@@ -39,6 +39,9 @@
     :root:not([data-theme]) .cmp-html { --text: #1c2430; --border-strong: #c4cbd3; color-scheme: light; background: #fff; color: var(--text); border-radius: 7px; padding: 6px 9px; }
   }
   .cmp-none { color: var(--muted); }
+  .cmp-dialog .cmp-warn { margin-top: 6px; color: var(--danger); font-weight: 700; }
+  .cmp-notes { margin: 0; padding-left: 1.3em; }
+  .cmp-notes li, .cmp-dialog .cmp-msg { white-space: pre-line; }
   .cmp-pics { display: grid; gap: 6px; }
   .cmp-pics img { display: block; width: 100%; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
   .cmp-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -48,13 +51,14 @@
   .cmp-acts .cmp-quit:hover { color: var(--text); }
   @media (max-width: 900px) { .cmp-acts { gap: 5px; } .cmp-acts > .cmp-space { flex-basis: 0; min-width: 0; } .cmp-acts .btn { padding: 7px; font-size: 0.86rem; } }
   `;
-  const LIMITS = { hold: 500 }; // hold（ミリ秒）: 窓を開いた時と場所を切り替えた時に、ボタンと Enter を受け付けない時間（ダブルクリックや入力の続きで、見ていない案を決めないため）。過ぎた後は、続けて押した操作も受け付ける
+  const LIMITS = { hold: 500 }; // hold（ミリ秒）: 窓を開いた時と場所を切り替えた時に、ボタンを受け付けない時間（ダブルクリックで、見ていない案を決めないため）。過ぎた後は、続けて押した操作も受け付ける
   const PIC_EDGE = 900; // 並べる画像の長辺。画面の拡大率が 2 倍の時も、細かい字が読める大きさ
   const TEXT = {
     esc: '案を選んで反映するか、［反映しない］を押してください。',
     escAll: '案を選んで進むか、やめる時は［すべて反映しない］を押してください。',
     making: '別の案を作っています。前の案も選べます。',
     failed: '別の案を作れませんでした。前の案から選んでください。',
+    hidden: (n) => `範囲の外を変える案 ${n} 件は、表示していません。`,
     noImage: '画像を読み込めませんでした。',
     skipped: 'この場所は［反映しない］を選んでいます。案を選び直すこともできます。',
   };
@@ -85,6 +89,7 @@
 
     const lead = el('p', { id: `${id}-lead` });
     const rest = el('p');
+    const hidden = el('p', { class: 'cmp-hidden', hidden: true });
     const msg = el('p', { class: 'cmp-msg', role: 'status' });
     const cards = el('fieldset', { class: 'cmp-cards', 'aria-label': '編集案' });
     const scroll = el('div', { class: 'cmp-scroll' }, cards);
@@ -97,8 +102,9 @@
     if (quit) { quit.classList.add('cmp-quit'); quit.title = '窓を閉じます。手順書は変わりません。送った指示は、入力欄に戻ります'; }
     const again = button('別の案を作る', makeMore);
     const go = el('button', { class: 'btn primary', type: 'submit' });
-    const form = el('form', { class: 'modal cmp-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
-      el('h2', { id: `${id}-title`, text: '編集案を比べる' }), lead, rest, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
+    const title = el('h2', { id: `${id}-title`, tabindex: '-1', text: '編集案を比べる' });
+    const form = el('form', { class: 'modal cmp-dialog', 'data-toast-top': '', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
+      title, lead, rest, hidden, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
     const overlay = el('div', { class: 'modal-overlay' }, form);
 
     const say = (text, isError = false) => { msg.textContent = text; msg.classList.toggle('is-error', isError); };
@@ -126,14 +132,17 @@
       }
     }
     const home = () => cards.querySelector('input:checked');
-    // focus: 選んでいる案にフォーカスを移す
-    function show({ focus = true } = {}) {
+    // 表示した直後の入力先は、見出しにする。続けて押した Enter・Space で、見ていない案を決めないため
+    const toTitle = () => title.focus({ preventScroll: true });
+    function show() {
       const v = plans.view(order[at]);
       const turn = (drawn += 1);
       const jobs = [];
       const many = order.length > 1;
       lead.textContent = `${v.name}${many ? `（${at + 1} / ${order.length} か所目）` : ''}。${{ range: '囲んだ範囲の周りを拡大しています。', changed: '変えた所の周りを拡大しています。' }[v.zoom] || ''}選んだ案だけを手順書に反映します。`;
       rest.textContent = restText();
+      hidden.hidden = !v.hidden;
+      hidden.textContent = v.hidden ? TEXT.hidden(v.hidden) : '';
       const image = (alt) => (pic) => { const node = el('img', { alt }); jobs.push({ pic, node }); return node; };
       const cellsOf = (get, name) => v.rows.map((r) => el('div', { class: 'cmp-cell' }, v.rows.length > 1 ? el('span', { class: 'cmp-label', text: r.label }) : null, cellNode(get(r), image(`${name}の画像`))));
       const chosen = v.plans.some((p) => p.no === marked[order[at]]) ? marked[order[at]] : v.plans[0].no;
@@ -141,7 +150,8 @@
         const radio = el('input', { type: 'radio', name: `${id}-plan`, value: String(p.no), id: `${id}-p${p.no}`, 'aria-describedby': `${id}-c${p.no}`, onchange: () => { mark(); syncGo(); } });
         radio.checked = p.no === chosen;
         const cells = cellsOf((r) => p.cells[r.id], `案 ${p.no}`);
-        if (p.notes.length) cells[cells.length - 1].append(el('p', { class: 'cmp-none', text: `この案のうち、反映できない変更: ${p.notes.map(window.CLMResultText.rejection).join('、')}` }));
+        if (p.warn) cells[cells.length - 1].append(el('p', { class: 'cmp-warn', text: p.warn }));
+        if (p.notes.length) cells[cells.length - 1].append(el('div', { class: 'cmp-none' }, 'この案のうち、反映できない変更:', el('ul', { class: 'cmp-notes' }, ...p.notes.map((x) => el('li', { text: window.CLMResultText.rejection(x) })))));
         const card = el('div', { class: 'cmp-card', 'data-no': String(p.no), id: `${id}-c${p.no}` }, el('div', { class: 'cmp-title' }, radio, el('label', { for: radio.id, text: `案 ${p.no}　${p.title}` })), ...cells);
         // 案のどこを押しても選べる。文字を選んでいる間は、選択を変えない
         card.addEventListener('click', (e) => {
@@ -163,7 +173,7 @@
       say(choice[order[at]] === null ? TEXT.skipped : '');
       syncGo();
       ready = performance.now() + LIMITS.hold;
-      if (focus) home().focus();
+      toTitle();
       loadImages(jobs, turn);
     }
     function stopMaking() {
@@ -180,7 +190,7 @@
       again.textContent = '作っています…';
       again.disabled = true;
       again.setAttribute('aria-busy', 'true');
-      if (!form.contains(document.activeElement) || document.activeElement === again) cards.querySelector('input:checked').focus();
+      if (!form.contains(document.activeElement) || document.activeElement === again) toTitle();
       say(TEXT.making);
       let r;
       try { r = await more(order[at], ctrl.signal); } catch (e) { r = { ok: false, reason: (e && (e.text || e.message)) || '' }; }
@@ -206,8 +216,7 @@
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); say(quit ? TEXT.escAll : TEXT.esc); }
-      if (document.activeElement !== form) return;
-      if (e.key === 'Enter' && !e.repeat && accepts()) { e.preventDefault(); decide(picked()); }
+      if (![form, title].includes(document.activeElement)) return;
       if (e.key.startsWith('Arrow')) { e.preventDefault(); home().focus(); }
     }
 
@@ -226,7 +235,7 @@
       if (signal && signal.aborted) { stop(); return; }
       if (signal) signal.addEventListener('abort', stop, { once: true });
       document.body.append(overlay);
-      window.CLMPanelView.keepInside(overlay, { home, onKey });
+      window.CLMPanelView.keepInside(overlay, { home: () => title, onKey });
       show();
     });
   }

@@ -42,6 +42,10 @@
     openingRequests: '記録を読み込んでいます…',
     requestsUnread: '対応できなかった要望の記録を読み込めませんでした。もう一度押してください。',
     undone: 'Claude の変更の前に戻しました。',
+    widerRest: '選んだ範囲の中の変更は済んでいます。範囲の外に必要な変更だけを行ってください。',
+    widerPlaces: '選んだ範囲（指示の「ここ」）は、選んだ後に内容が変わりました。今の場所は、次のとおりです。',
+    widerQuotes: '範囲の中を変える前の文:',
+    rangeOnly: (what) => `前回選んだ範囲（${what}）だけを直します。`,
     rangeMoved: '前回の指示で選んだ範囲が、その後に変わったため、続けて送れません。範囲をもう一度選んで、新しい指示として送ってください。',
     noImages: 'この画面では画像を Claude に送れないため、使えません。',
     noSteps: 'この手順書には、点検する手順がありません。',
@@ -57,7 +61,7 @@
   };
   // 指示の画面に加える働き。要素・送る時の内容・待つ画面を、それぞれの部品が持つ（docs/design-ai-editing.md 14.10）
   const FEATURES = ['CLMPanelPlans', 'CLMPanelRange'];
-  const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。' };
+  const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。', reviseRange: '例: もう少し短くしてください。' };
 
   let sample = null;
   let limits = null; // 送れる画像の形式と枚数（送れない画面では null）
@@ -78,7 +82,17 @@
   // ---- 手順書を調べる ----------------------------------------------------------------
   const lists = () => app().store.state.checklists;
   const itemsOf = (c) => (c ? c.sections || [] : []).flatMap((s) => s.items || []);
+  // 履歴の 1 回分を作る間だけ使う、手順の ID → { c, no, item }。手順ごとに手順書の全体を探すと、件数の 2 乗の時間がかかるため
+  let found = null;
+  function withSteps(fn) {
+    if (found) return fn();
+    found = new Map();
+    for (const c of lists()) itemsOf(c).forEach((item, i) => { if (!found.has(item.id)) found.set(item.id, { c, no: i + 1, item }); });
+    try { return fn(); } finally { found = null; }
+  }
+  const nodeOf = (entry) => withSteps(() => window.CLMPanelView.entryNode(entry, act));
   function findStep(id) {
+    if (found) return found.get(id) || null;
     for (const c of lists()) {
       const no = itemsOf(c).findIndex((it) => it.id === id) + 1;
       if (no) return { c, no, item: itemsOf(c)[no - 1] };
@@ -128,7 +142,7 @@
 
   // ---- 入力欄 -----------------------------------------------------------------------
   // 履歴を、node の先頭が見える位置へ送る（docs/design-ai-editing.md 15 章の 2）
-  const toTop = (node) => { view.log.scrollTop += node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; };
+  const toTop = (node) => { view.log.scrollTop += node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; st.logTop = view.log.scrollTop; };
   const revising = () => !!st.last && !view.reviseRow.hidden && view.revise.checked;
   // ほかの AI のボタンを押せない理由（押せる時は空）
   const busyWhy = () => (st.busy ? (st.wait ? st.wait.off : TEXT.toolsBusy) : '');
@@ -168,14 +182,28 @@
     view.root.classList.toggle('is-busy', st.busy);
     view.root.classList.toggle('is-empty', !st.entries.length);
     view.instrLabel.textContent = rv ? '修正指示' : '指示内容';
-    view.instr.placeholder = EXAMPLE[rv ? 'revise' : view.target.value === 'range' ? 'range' : 'instr'];
+    const only = rv && st.last.scope && st.last.scope.target === 'range'; // 修正指示も、前回選んだ範囲の中だけを直す
+    view.reviseNote.textContent = only ? lastRangeText(st.last) : '';
+    view.reviseNote.hidden = !only;
+    view.instr.placeholder = EXAMPLE[only ? 'reviseRange' : rv ? 'revise' : view.target.value === 'range' ? 'range' : 'instr'];
     view.sendBtn.textContent = rv ? '修正を指示する' : 'Claudeに送る';
     view.sendBtn.disabled = st.busy || st.reading;
     view.reviewBtn.disabled = st.busy || !app().currentChecklist();
-    document.querySelectorAll('[data-claude-send]').forEach((b) => { b.disabled = st.busy; b.title = busyWhy(); });
-    document.querySelectorAll('[data-claude-tool]').forEach((b) => { b.disabled = st.busy || b.hasAttribute('data-off'); b.title = busyWhy() || b.dataset.title; });
+    const why = busyWhy();
+    document.querySelectorAll('[data-claude-send], [data-claude-tool]').forEach((b) => {
+      const tool = b.hasAttribute('data-claude-tool');
+      b.disabled = st.busy || (tool && b.hasAttribute('data-off'));
+      b.title = why || (tool ? b.dataset.title : '');
+    });
     view.reviewBtn.title = busyWhy() || view.reviewBtn.dataset.title;
     syncMark();
+  }
+  // 修正指示の対象「前回選んだ範囲（手順 4 の本文「…」 ほか 2 か所）だけを直します。」
+  function lastRangeText(last) {
+    const ranges = rangesAfter(last);
+    if (!ranges) return TEXT.rangeMoved;
+    const [first] = window.CLMRange.check(ranges, lists(), st.listId || '');
+    return TEXT.rangeOnly(`${first.label}${ranges.length > 1 ? ` ほか ${ranges.length - 1} か所` : ''}`);
   }
   function setLast(entry) {
     st.last = entry;
@@ -193,7 +221,7 @@
   function pointedText() {
     const { selected, shown } = pointed();
     const no = (id) => (findStep(id) || {}).no;
-    if (selected.length) return `選択中の手順: ${selected.map(no).filter(Boolean).sort((a, b) => a - b).join('・')}`;
+    if (selected.length) return `選択中の手順: ${withSteps(() => selected.map(no)).filter(Boolean).sort((a, b) => a - b).join('・')}`;
     return shown && no(shown) ? `表示中の手順: ${no(shown)}` : '';
   }
   // 画面の移動・選択の変化に合わせる（index.html の clm:view）
@@ -230,23 +258,46 @@
   function addEntry(props) {
     const entry = Object.assign({ title: '', target: '', files: [], state: 'busy', notice: '', summary: '', elapsed: '', message: '', isError: false, request: null,
       undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null,
-      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', missed: [], incomplete: false, failures: [], notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
+      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', missed: [], incomplete: false, failures: [], notes: [], question: null, card: null, cannot: [], cannotNote: '', outside: null, sent: null, sentNote: '', names: new Map(lists().map((c) => [c.id, c.title])) }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
-    entry.node = window.CLMPanelView.entryNode(entry, act);
+    entry.node = nodeOf(entry);
     view.log.append(entry.node);
     view.log.scrollTop = view.log.scrollHeight;
+    st.logTop = view.log.scrollTop;
     return entry;
   }
+  // カードの中に入力先がある時は、カードを動かさず、まわりだけを書き直す（回答を打っている途中の文字と、日本語の変換を失わないため）
+  function redrawAround(entry) {
+    const { card, node: old } = entry;
+    const slot = document.createElement('div');
+    entry.card = slot;
+    const node = nodeOf(entry);
+    entry.card = card;
+    for (const x of [...old.childNodes]) if (x !== card) x.remove();
+    const next = [...node.childNodes];
+    const at = next.indexOf(slot);
+    card.before(...next.slice(0, at));
+    card.after(...next.slice(at + 1));
+  }
   function redraw(entry) {
-    const inCard = entry.card && entry.card.contains(document.activeElement) ? document.activeElement : null; // カードは作り直さず、同じ要素を置き直す
-    const at = [...entry.node.querySelectorAll('button')].indexOf(document.activeElement);
-    const node = window.CLMPanelView.entryNode(entry, act);
+    const inCard = entry.card && entry.card.parentNode === entry.node && entry.card.contains(document.activeElement);
+    const from = entry.node.contains(document.activeElement) ? document.activeElement : null;
+    const same = (node) => [...node.querySelectorAll('button')].filter((b) => b.textContent === from.textContent);
+    const at = from ? same(entry.node).indexOf(from) : -1;
+    const labels = (node) => [...node.querySelectorAll('button')].map((b) => b.textContent);
+    const nth = from ? [...entry.node.querySelectorAll('button')].indexOf(from) : -1;
+    const before = labels(entry.node);
+    if (inCard) { redrawAround(entry); return; }
+    const node = nodeOf(entry);
     entry.node.replaceWith(node);
     entry.node = node;
-    if (inCard && inCard.isConnected) { inCard.focus({ preventScroll: true }); return; }
-    const buttons = node.querySelectorAll('button');
-    if (at >= 0 && buttons.length) buttons[Math.min(at, buttons.length - 1)].focus({ preventScroll: true });
+    // 同じ名前のボタンがなくなった時は、ほかのボタンへ移さない（続けて押した Enter で、別の操作をしないため）
+    // 押すと名前だけが変わるボタン（［無効化］と［有効化］など）は、同じボタンとみなす
+    if (!from) return;
+    const now = labels(node);
+    const renamed = nth >= 0 && now.length === before.length && now.every((x, i) => i === nth || x === before[i]) && node.querySelectorAll('button')[nth];
+    (same(node)[at] || renamed || view.log).focus({ preventScroll: true });
   }
   const unitsOf = (entry, undone) => (entry && entry.request ? entry.request.units.filter((u) => entry.undone.has(u.id) === undone) : []);
   const canUndo = (entry) => unitsOf(entry, false).some((u) => u.keys.length);
@@ -333,6 +384,7 @@
     if (!entry.result) return;
     entry.notes = notesOf(entry, entry.result);
     entry.rejected = rejectedOf(entry, entry.result).map(window.CLMResultText.rejection);
+    if (entry.outside) Object.assign(entry.outside, outsideOf(entry, entry.result));
   }
   // 会話の履歴のボタンの処理（claude-panel-view.js から呼ぶ）
   const act = {
@@ -351,6 +403,12 @@
     undo: undoUnits,
     fix: (entry, findings) => sendFix(entry, findings),
     alternative: (entry, item) => sendAlternative(entry, item),
+    missing: (entry) => missing(entry),
+    // 対象を変えて送るボタン { label, to, run }。範囲が理由でない時と、送れない時は null
+    wider(entry, item) {
+      if (!needsWider(entry, item)) return null;
+      return { to: widerName(entry), label: widerLabel(entry), run: () => sendWider(entry, item) };
+    },
     knowledgeNodes: (entry) => knowledgeView.nodes(entry),
   };
 
@@ -426,12 +484,14 @@
     showMsg(TEXT.opening);
     try { await knowledge.load(); } catch (_) { showMsg(TEXT.knowledgeFailed, true); return; }
     showMsg('');
+    await app().whenAsked(`${kind === 'memory' ? 'Claudeメモリ' : '名寄せ辞書'}を開けます。`, '開く');
     if (!app().overlayOpen()) window.CLMKnowledgeEditor.open({ kind, knowledge, item });
   }
   // ---- 利用者の回答を待つカード（質問・反映の前の確認・上限。docs/design-ai-editing.md 14.5） ---------------
-  function notifyWait() {
+  function notifyWait(action = { label: '表示', run: () => setOpen(true, { focus: true }) }) {
     const target = targetText(st.cardEntry);
-    st.toast = app().showToast(`${st.wait.toast}${target ? `（${target}）` : ''}`, { action: { label: '表示', run: () => setOpen(true, { focus: true }) } });
+    dropToast();
+    st.toast = app().showToast(`${st.wait.toast}${target ? `（${target}）` : ''}`, { action });
   }
   function dropToast() { if (st.toast) st.toast.remove(); st.toast = null; }
   function waitFor(card, wait) {
@@ -444,8 +504,16 @@
     view.time.textContent = wait ? '' : timeText();
     syncForm();
   }
+  // 利用者が、会話の履歴を操作しているか（中のボタンや欄に入力先がある、マウスのボタンを押している、ほかの結果を読むために動かした）。この間は、表示する位置も入力先も動かさない
+  function handling() {
+    const a = document.activeElement;
+    if (st.pressing || (a !== view.log && view.log.contains(a))) return true;
+    const { scrollTop, scrollHeight, clientHeight } = view.log;
+    return st.logTop != null && Math.abs(scrollTop - st.logTop) > 4 && scrollHeight - scrollTop - clientHeight > 4;
+  }
   // make(done) でカードを作り、答えを Promise で返す。待っている間は、処理の状況と［Claudeに指示する］に、待っていることを表示する（wait は WAIT の 1 つ）
-  function present(entry, wait, make) {
+  // direct: 窓を開くボタンのカード（hold）。指示欄を開いていても通知を出し、通知のボタンで、そのまま窓を開く。入力先は、カードへ移さない
+  function present(entry, wait, make, direct = false) {
     const { signal } = st.ctrl;
     return new Promise((resolve) => {
       const close = () => {
@@ -457,35 +525,36 @@
       };
       const stop = () => { if (entry.card) close(); };
       signal.addEventListener('abort', stop, { once: true });
-      const card = make((answer) => {
+      const answered = (answer) => {
+        if (!entry.card) return;
         signal.removeEventListener('abort', stop);
         close();
         view.statusText.textContent = st.busyText;
         resolve(answer);
-      });
-      const mine = view.root.contains(document.activeElement) || document.activeElement === document.body;
+      };
+      const card = make(answered);
+      const free = !handling();
+      const mine = !direct && free && !app().inField() && (view.root.contains(document.activeElement) || document.activeElement === document.body);
       entry.card = card;
       waitFor(card, wait);
       redraw(entry);
       view.statusText.textContent = wait.status;
-      toTop(card);
+      if (free) toTop(card);
       if (!st.open) notifyWait();
+      else if (direct) notifyWait({ label: wait.offer.label, run: () => answered() });
       else if (mine) card.focus({ preventScroll: true }); // 手順書を編集している時は、フォーカスを動かさない
     });
   }
   // 窓で利用者の答えを待つ。show(signal) は、窓を開いて答えを返す。
-  // 指示欄を閉じている時は、窓を急に出さず、通知と印で知らせ、指示欄を開いた時に出す。入力や画像の編集の途中には出さない
+  // 窓は、自動では開かない。会話の履歴に、窓を開くボタンのあるカード（wait.offer）を出し、利用者が押した時に開く。
+  // 利用者が打ち終えたのか、考えているのかを、手を止めた時間では区別できず、続けて打った文字と Enter を、窓が受け取ってしまうため
   async function hold(wait, show) {
     const { signal } = st.ctrl;
-    waitFor(null, wait);
-    view.statusText.textContent = wait.status;
-    if (!st.open) notifyWait();
+    const entry = st.cardEntry;
     try {
-      while (!st.open || occupied()) {
-        if (signal.aborted) throw window.CLMJob.cancelError();
-        await new Promise((done) => setTimeout(done, 150));
-      }
-      dropToast();
+      await Promise.race([present(entry, wait, (done) => targeted(entry, window.CLMCards.offer(wait.offer, done)), true), whenAborted(signal)]);
+      waitFor(null, wait);
+      view.statusText.textContent = wait.status;
       return await show(signal);
     } finally {
       if (st.ctrl && st.ctrl.signal === signal) { waitFor(null, null); view.statusText.textContent = st.busyText; }
@@ -503,12 +572,14 @@
       const see = () => window.CLMChanges.foresee(info.request, lists(), (cid, title) => whereText(entry, cid, title));
       see();
       const { el, diffNode } = window.CLMPanelView;
+      const { loss } = info;
       const card = window.CLMCards.approval(Object.assign({ live, toTop,
         where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
           const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
           return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
         }),
-        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info),
+        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.outside.kind, items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
+        places: () => withSteps(() => window.CLMResultText.outsidePlaces(loss.outside.changes, placeIn(entry))), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
       (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
       const { renew } = card;
       card.renew = () => { see(); renew(); };
@@ -563,6 +634,7 @@
     syncForm();
     if (typed) view.statusText.focus({ preventScroll: true }); // 入力の部分を隠すため
     view.log.scrollTop = view.log.scrollHeight;
+    st.logTop = view.log.scrollTop;
     const t0 = Date.now();
     Object.assign(st, { t0, waited: 0 });
     view.time.textContent = timeText();
@@ -572,6 +644,7 @@
       entry.message = errorOf(e);
     }
     clearInterval(tick);
+    const free = !handling();
     st.progress = null;
     entry.state = 'done';
     entry.elapsed = secondsText(Date.now() - t0 - (entry.waitedMs || 0)); // 利用者の回答を待った時間は、処理時間に含めない
@@ -584,13 +657,16 @@
     syncForm();
     recordCannot(entry);
     if (entry.afterShown) entry.afterShown();
-    if (typed && (view.root.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
-    toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
-    if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.missed[0] || '', entry.missed.length > 1 ? `ほかにも、反映していない物があります。` : '', targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.missed.length ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
+    if (typed && (view.status.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
+    if (free) toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
+    if (!st.open && !(entry.result && entry.result.wider)) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.missed[0] || '', entry.missed.length > 1 ? 'ほかにも、反映していない物があります。' : '', targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.missed.length ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
-  const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; });
+  const placeIn = (entry) => (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; };
+  const notesOf = (entry, r) => withSteps(() => window.CLMResultText.notes(r, placeIn(entry)));
+  // 範囲の外の変更を断った時に、結果の先頭に書く内容
+  const outsideOf = (entry, r) => withSteps(() => ({ text: window.CLMResultText.outsideText(r, missing(entry) ? '' : widerName(entry)), places: window.CLMResultText.outsideChanges(r, placeIn(entry)) }));
   // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時（forClaude）は、この文のまま使う
   function rejectedOf(entry, { rejected, reasons, request }, forClaude = false) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
@@ -605,6 +681,7 @@
     if (r.ended !== 'cancelled') entry.cannot = r.cannot.map((x) => Object.assign({ asked: false }, x));
     entry.result = r;
     entry.notes = notesOf(entry, r);
+    if (r.outside) entry.outside = Object.assign({ asked: false, outside: r.outside.kind === 'outside', first: r.ended !== 'applied' }, outsideOf(entry, r));
     if (r.ended === 'cancelled' || r.ended === 'failed') {
       entry.isError = true;
       entry.message = r.ended === 'cancelled' ? TEXT.cancelled : `${errorOf(r.error)}${TEXT.unchanged}`.replace(TEXT.unchanged + TEXT.unchanged, TEXT.unchanged);
@@ -612,13 +689,14 @@
     }
     if (r.ended === 'discarded') { entry.message = TEXT.discarded; return false; }
     const n = r.count; // 確認のカードと同じ数え方の件数
-    entry.notice = window.CLMResultText.notice(r);
+    entry.notice = r.outside && r.ended === 'nothing' ? TEXT.unchanged : window.CLMResultText.notice(r);
     entry.summary = window.CLMResultText.summary(r);
     entry.missed = window.CLMResultText.missed(r);
     entry.incomplete = window.CLMResultText.incomplete(r);
     if (r.partial) entry.alert = [r.error ? errorOf(r.error) : '', n ? TEXT.partial : ''].join('');
     entry.failures = r.missed;
-    if (r.ended === 'nothing') return !r.rejected.length && !r.missed.length;
+    if (r.wider) entry.afterShown = () => Promise.resolve().then(() => sendWider(entry, entry.outside, true)); // 前の処理の片付けが終わってから送る
+    if (r.ended === 'nothing') return !r.rejected.length && !r.outside && !r.missed.length;
     entry.request = r.request;
     entry.created = r.created.slice();
     entry.listIds = [...new Set(entry.listIds.concat(r.created))];
@@ -649,6 +727,7 @@
     showMsg(TEXT.openingRequests);
     try { await requests.load(); } catch (_) { showMsg(TEXT.requestsUnread, true); return; }
     showMsg('');
+    await app().whenAsked('対応できなかった要望の記録を開けます。', '開く');
     if (!app().overlayOpen()) requests.open();
   }
 
@@ -659,7 +738,7 @@
     return { target: 'range', checklistId: checklistIds.length === 1 ? checklistIds[0] : null, checklistIds, selectedStepIds: stepIds, shownStepId: null, label: TARGET_LABEL.range, count: ranges.length };
   }
   function currentScope(target, ranges) {
-    if (target === 'range') return rangeScope(ranges);
+    if (target === 'range') return Object.assign(rangeScope(ranges), { seenStepId: pointed().shown }); // 送った時に表示していた手順。対象を変えて送る時に、「この手順」の場所として渡す
     const { selected, shown } = pointed();
     const here = target === 'current';
     return { target, checklistId: here ? st.listId : null, checklistIds: here ? [st.listId] : target === 'new' ? [] : undefined,
@@ -688,7 +767,7 @@
     markChanged(null);
     let ok = false;
     await process(entry, busy, async () => { ok = await req(); });
-    if (ok) return;
+    if (ok || (entry.result && entry.result.wider)) return; // 対象を変えて送る時は、続けて送る依頼が、入力した内容を持つ
     if (view.instr.value.trim() || attach.list().length) return; // 次の指示を入力している時は、混ぜない
     view.instr.value = typed.text;
     attach.set(typed.files);
@@ -708,16 +787,16 @@
     const instruction = text || DEDUPE_ONLY;
     const scope = currentScope(target, ranges);
     const entry = addEntry({ title: text || '重複した画像と説明を整理する', target: titleOf(scope), files: files.map((a) => a.name), instruction, scope, ranges, attachments: files, listIds: scope.checklistIds || lists().map((c) => c.id) });
-    return submit(entry, async () => {
-      const r = await runJob(entry, Object.assign({ scope, instruction, attachments: files, dedupe, dedupeOnly: !text, learn: !!text, ranges, flow: Object.assign({}, ...extra.map((x) => x.flow)) }, imagesFor(scope, text, ranges)));
+    entry.sent = { text, files, req: Object.assign({ scope, instruction, attachments: files, dedupe, dedupeOnly: !text, learn: !!text, ranges, flow: Object.assign({}, ...extra.map((x) => x.flow)) }, imagesFor(scope, text, ranges)), done(r, to) {
       if (r.ended === 'applied') extra.forEach((x) => { if (x.applied) x.applied(); });
-      const ok = settle(entry, r);
+      const ok = settle(to, r);
       if (ok && !r.partial) {
         if (dedupe) view.dedupe.checked = false; // 整理は済んだため、次の指示では行わない
         features.forEach((x) => { if (x.done) x.done(); });
       }
       return ok;
-    }, { text, files }, (extra.find((x) => x.busy) || {}).busy);
+    } };
+    return submit(entry, async () => entry.sent.done(await runJob(entry, entry.sent.req), entry), { text, files }, (extra.find((x) => x.busy) || {}).busy);
   }
   // 続けて送る依頼の範囲。前の依頼で付けた図形は、直せるようにする
   const afterOnly = (only) => (only ? Object.assign({}, only, { own: false }) : only);
@@ -760,17 +839,88 @@
       ...(last.rejected.length || last.failures.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(last.failures.concat(rejectedOf(last, last.result, true)), Math.floor(maxPromptBytes / 16)))] : []),
     ].join('\n');
     const entry = addEntry({ title: text, target: targetAfter(last, scope), step: last.step, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, ranges, attachments: files, listIds: last.listIds });
-    return submit(entry, async () => {
-      const r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: afterOnly(last.only), ranges, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`, ranges)));
+    const req = Object.assign({ scope, instruction: text, attachments: files, only: afterOnly(last.only), ranges, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`, ranges));
+    const done = (r, entry) => {
       const ok = settle(entry, r);
       const bad = entry.alert || (entry.isError || r.ended === 'discarded' ? entry.message : '');
-      if (r.ended !== 'cancelled') {
+      const refused = r.ended === 'nothing' && (r.outside || r.rejected.length) && !(r.reviseReport || []).length; // 理由は、結果の先頭か「受け付けなかった操作」に書いてある
+      if (r.ended !== 'cancelled' && !refused) {
         entry.report = D().claudeRevise.reportOf({ instruction: text, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: bad || undefined, rejected: [] });
         if (bad) { entry.message = ''; entry.alert = ''; } else if (entry.incomplete && !entry.report.notice) entry.report.notice = TEXT.reportDraft;
       }
       entry.only = afterOnly(last.only);
       return ok;
-    }, { text, files: more });
+    };
+    entry.sent = { text, files: more, req, done };
+    return submit(entry, async () => done(await runJob(entry, req), entry), { text, files: more });
+  }
+  // ---- 選んだ範囲の外の変更が必要な指示を、対象を変えて送る（docs/design-ai-editing.md 6 章） ---------------------
+  // item: 範囲の外の変更を断った結果（entry.outside）か、対応できなかった要望。Claude が印（outside）を付けていない時は、理由の文で見分ける
+  const needsWider = (entry, item) => !!entry.scope && entry.scope.target === 'range' && (item.outside === true || /範囲/.test(item.reason || ''));
+  const widerIds = (from) => window.CLMRange.scope(from.ranges, lists()).checklistIds.filter((id) => act.lists([id]).length);
+  // 続けて送る手順書か手順がなくなって、送れない時の文。送れる時は ''
+  function missing({ scope, ranges, names }) {
+    if (!scope || !['range', 'current'].includes(scope.target)) return '';
+    const ids = (scope.checklistIds || []).filter(Boolean);
+    const [here, gone] = [true, false].map((yes) => ids.filter((id) => !!act.lists([id]).length === yes));
+    if (scope.target === 'range' ? ranges.some((r) => window.CLMRange.stepIn(lists(), r.stepId, r.checklistId)) : here.length || !ids.length) return '';
+    return here.length ? '選んだ手順がないため、送れません。' : `手順書${gone.map((id) => `「${names.get(id) || '無題'}」`).join('')}がないため、送れません。`;
+  }
+  // 変えた後の対象の名前。範囲が 2 冊以上にある時は、すべての手順書にする
+  function widerName(from) {
+    const ids = from.scope && from.scope.target === 'range' ? widerIds(from) : [];
+    if (ids.length > 1) return 'すべての手順書';
+    return !ids.length || ids[0] === st.listId ? 'この手順書' : nameOfList(from, (act.lists(ids)[0] || {}).title);
+  }
+  const widerLabel = (from) => `対象を「${widerName(from)}」に変えて依頼`;
+  // 変えた後の依頼。範囲は、変更できる所の制限ではなく、指示の「ここ」の場所として渡す
+  function widen(from) {
+    const now = from.rangesAfter || from.ranges;
+    const ranges = window.CLMRange.check(now, lists()).filter((x) => x.ok).map((x) => x.range);
+    const ids = widerIds(from);
+    const all = ids.length > 1;
+    // 選んだ文や画像が変わった範囲は、手順の番号と欄で渡す
+    const lost = from.ranges.filter((r) => !ranges.some((x) => x.id === r.id)).map((r) => ({ r, f: window.CLMRange.stepIn(lists(), r.stepId, r.checklistId) })).filter((x) => x.f).map(({ r, f }) => {
+      const image = r.kind === 'image';
+      const at = `${all ? `「${nameOfList(from, f.checklist.title)}」の` : ''}${f.checklist.type === 'todo' ? '項目' : '手順'} ${f.no}${image ? ((f.item.images || [])[r.index] ? ` の画像 ${r.index + 1}` : '') : ` の${window.CLMRange.FIELD_LABEL[r.field]}`}`;
+      return { image, at, imageId: image && (f.item.images || [])[r.index] ? `${r.stepId}#${r.index}` : null, line: `- ${at}${image ? '' : `（選んだ時の文:「${r.quote}」）`}` };
+    });
+    const places = [...new Set(lost.map((x) => x.at))].join('、');
+    const what = lost.every((x) => x.image) ? '囲んだ画像' : lost.some((x) => x.image) ? '選んだ文と画像' : '選んだ文';
+    const seen = !all && window.CLMRange.stepIn(lists(), from.scope.seenStepId);
+    const scope = { target: all ? 'all' : 'current', checklistId: all ? null : ids[0], checklistIds: all ? undefined : ids, selectedStepIds: [], shownStepId: seen && seen.checklist.id === ids[0] ? seen.item.id : null, label: TARGET_LABEL[all ? 'all' : 'current'] };
+    return { imageIds: lost.map((x) => x.imageId).filter(Boolean), lines: lost.length ? [`\n${TEXT.widerPlaces}`, ...lost.map((x) => x.line)].join('\n') : '', sentNote: lost.length ? `${what}が変わったため、${places}として送りました。` : '',
+      scope, ranges, target: `${titleOf(scope)}（「選んだ範囲」から変更）`, listIds: all ? lists().map((c) => c.id) : ids };
+  }
+  const withImages = (given, more) => Object.assign(given, { imageIds: [...new Set((given.imageIds || []).concat(more))] });
+  // ボタンを表示した後に手順書がなくなった時は、送らずに理由を書く
+  function refuseMissing(from) {
+    showMsg(missing(from), true);
+    redraw(from);
+    return undefined;
+  }
+  // 同じ指示を、対象を変えて送る。asked: 確認のカードで選んだ時（入力欄は、もう空にしてある）
+  function sendWider(from, item, asked = false) {
+    if (st.busy || item.asked) return undefined;
+    if (missing(from)) return refuseMissing(from);
+    const { scope, ranges, target, listIds, lines, sentNote, imageIds } = widen(from);
+    const { text, files, req, done } = from.sent;
+    const already = from.request && from.request.units.length;
+    // 消した文を、ほかの欄や手順に書けるように、変える前の文も渡す
+    const more = already ? [`\n${TEXT.widerRest}`, TEXT.widerQuotes, ...from.ranges.filter((r) => r.kind === 'text').map((r) => `「${r.quote}」`)].join('\n') : '';
+    const entry = addEntry({ title: from.title, target, step: from.step, files: files.map((a) => a.name), instruction: from.instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds, sentNote });
+    entry.sent = { text, files, done, req: Object.assign({}, req, { scope, ranges, instruction: `${req.instruction}${lines}${more}` }, withImages(imagesFor(scope, req.instruction, ranges), imageIds)) };
+    item.asked = true;
+    redraw(from);
+    const work = async () => {
+      let ok = false;
+      try { ok = done(await runJob(entry, entry.sent.req), entry); } finally { if (!ok) { item.asked = false; redraw(from); } }
+      return ok;
+    };
+    // 断られた指示が入力欄に戻っている時は、送った物として空にする。別の文を入力している時は、触らない
+    if (text && (view.instr.value.trim() === text || (asked && !view.instr.value.trim()))) return submit(entry, work, { text, files });
+    markChanged(null);
+    return process(entry, TEXT.busy, work);
   }
   const send = () => { if (view.sendBtn.disabled) return undefined; return revising() ? sendRevise() : sendRequest(); };
 
@@ -790,18 +940,22 @@
   // 対応できなかった要望を、代わりの方法で依頼する（基準 6-7）。前の依頼と同じ対象で、新しい指示として送る。代わりの方法は Claude の書いた文のため、学習には使わない
   function sendAlternative(from, item) {
     if (st.busy || item.asked) return undefined;
-    const ranges = rangesAfter(from);
+    if (missing(from)) return refuseMissing(from);
+    const wide = needsWider(from, item) ? widen(from) : null;
+    const ranges = wide ? wide.ranges : rangesAfter(from);
     if (!ranges) { showMsg(TEXT.rangeMoved, true); return undefined; }
-    const scope = scopeAfter(from, ranges);
+    const scope = wide ? wide.scope : scopeAfter(from, ranges);
     const instruction = ['前の指示のうち、対応できなかった要望の代わりに、次の方法で手順書を編集してください。', `代わりの方法: ${item.alternative}`, `対応できなかった要望: ${item.request}`,
-      `前の指示（参考。済んでいる変更は繰り返さないでください）: ${from.instruction}`].join('\n');
-    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: targetAfter(from, scope), step: from.step, instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds: from.listIds });
+      `前の指示（参考。済んでいる変更は繰り返さないでください）: ${from.instruction}`].join('\n') + (wide ? wide.lines : '');
+    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: wide ? wide.target : targetAfter(from, scope), step: from.step, instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds: wide ? wide.listIds : from.listIds, sentNote: wide ? wide.sentNote : '' });
+    const req = Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only), ranges }, withImages(imagesFor(scope, item.alternative, ranges), wide ? wide.imageIds : []));
+    entry.sent = { text: '', files: [], req, done: (r, to) => settle(to, r) };
     item.asked = true;
     redraw(from);
     markChanged(null);
     return process(entry, TEXT.busy, async () => {
       let ok = false;
-      try { ok = settle(entry, await runJob(entry, Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only), ranges }, imagesFor(scope, item.alternative, ranges)))); } finally {
+      try { ok = settle(entry, await runJob(entry, req)); } finally {
         if (!ok) { item.asked = false; redraw(from); }
       }
     });
@@ -871,6 +1025,8 @@
     });
     const files = (dt) => [...(dt && dt.files) || []];
     const hasFiles = (e) => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+    p.addEventListener('pointerdown', () => { st.pressing = true; });
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { st.pressing = false; }, true);
     p.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); p.classList.add('is-drag'); });
     p.addEventListener('dragleave', (e) => { if (!p.contains(e.relatedTarget)) p.classList.remove('is-drag'); });
     p.addEventListener('drop', (e) => { p.classList.remove('is-drag'); const f = files(e.dataTransfer); if (!f.length) return; e.preventDefault(); e.stopPropagation(); attach.add(f); });
@@ -912,7 +1068,7 @@
     knowledgeView.bar.append(requestsBtn);
     view = V.build(attach, knowledgeView.bar);
     view.dedupe.checked = true;
-    features = FEATURES.map((name) => window[name].create({ view, hold, sync: () => { if (features.length) syncView(); }, open: () => setOpen(true), narrow: () => st.over }));
+    features = FEATURES.map((name) => window[name].create({ view, hold, sync: () => { if (features.length) syncView(); }, open: (range, { type } = {}) => { setOpen(true); if (type) view.instr.focus({ preventScroll: true }); }, narrow: () => st.over }));
     const empty = V.emptyNote();
     view.log.append(empty);
     window.CLMFlow.capabilities({ imageLimits: limits, runtime: sample }).then((caps) => empty.show(caps), () => {}); // この画面で頼める事の例を加える

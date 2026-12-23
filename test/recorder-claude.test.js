@@ -24,7 +24,7 @@ function fakeDesktop(root) {
     if (!s.startsWith(WIN_HOME)) throw new Error('EACCES: outside home ' + s);
     return path.join(root, ...s.slice(WIN_HOME.length).split('\\').filter(Boolean));
   };
-  const calls = { hide: 0, show: 0, opened: [] };
+  const calls = { hide: 0, show: 0, opened: [], exec: [] };
   const desktop = {
     calls,
     real,
@@ -43,7 +43,7 @@ function fakeDesktop(root) {
     window: { async hide() { calls.hide++; }, async show() { calls.show++; } },
     shell: { async openPath(p) { calls.opened.push(p); } },
     childProcess: {
-      async exec() { throw new Error('ENOSYS: not in this test'); },
+      async exec(cmd) { calls.exec.push(cmd); if (!desktop.pictures) throw new Error('ENOSYS: not in this test'); return { stdout: [desktop.pictures, WIN_HOME + '\\AppData\\Roaming'].map((x) => Buffer.from(x).toString('base64')).join('|') + '\r\n', stderr: '', code: 0 }; },
     },
   };
   return desktop;
@@ -87,7 +87,7 @@ function fakeHost(desktop) {
     };
   };
   h.emit = (msg) => h.ctx.onMessage(msg);
-  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1 });
+  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1, appData: WIN_HOME + '\\AppData\\Roaming\\', window: h.window || 'none' });
   h.uia = (req, o) => h.emit({ ev: 'uia', req, ok: true, controlType: 50000, localizedType: '', className: '', frameworkId: 'Win32', windowTitle: 'メモ帳', appName: 'notepad.exe', elapsedMs: 3, error: '', ...o });
   // クリック（押す → UIA の返事 → 離す）
   h.click = (x, y, o = {}) => {
@@ -116,15 +116,19 @@ function setup() {
   let t = Date.parse('2026-12-17T10:00:00Z');
   const clock = { now: () => t, advance: (ms) => { t += ms; } };
   const notices = [];
-  const api = createRecorder({
+  const preparing = [];
+  const shown = []; // 準備を始めた時に渡した「前に窓が表示されたか」と、窓が表示された知らせ
+  const appData = [];
+  const open = () => createRecorder({
     desktop, sep: '\\', userDataDir: WIN_HOME + '\\AppData\\Roaming\\CheckListMaker', homeDir: WIN_HOME,
-    csSource: '// cs', notify: (s) => notices.push(s), spawnHost: host.spawn, now: clock.now,
+    csSource: '// cs', notify: (s) => notices.push(s), onPreparing: (on, w) => { preparing.push(on); if (on) shown.push(w); }, onShownWindow: () => shown.push('今回'), onAppData: (p) => appData.push(p), spawnHost: host.spawn, now: clock.now,
   });
+  const api = open();
   const states = [];
   const done = [];
   api.onState((d) => states.push(d));
   api.onDone((d) => done.push(d));
-  return { root, desktop, host, clock, api, states, done, notices };
+  return { root, desktop, host, clock, api, open, states, done, notices, preparing, shown, appData };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 15));
@@ -388,6 +392,85 @@ test('何も撮らずに閉じた時は、空のセッションフォルダを�
   assert.deepEqual(fs.readdirSync(desktop.real(WIN_HOME + '\\Pictures\\CheckListMaker')), []);
 });
 
+test('保存先: PowerShell を別に起動して調べるのは、覚えていない時の 1 回だけ。録画ガジェットを開いた時は、その返事を覚える', async () => {
+  const file = WIN_HOME + '\\AppData\\Roaming\\CheckListMaker\\gadget-settings.json';
+  const saved = (d) => JSON.parse(fs.readFileSync(d.real(file), 'utf8'));
+  const a = setup();
+  await tick();
+  assert.deepEqual(a.desktop.calls.exec, [], '画面を開いただけでは、起動しない');
+  a.desktop.pictures = WIN_HOME + '\\OneDrive\\画像';
+  await Promise.all([a.api.listSessions(), a.api.listSessions()]); // ［画像インポート］を続けて押した時
+  await settle(a.api);
+  assert.equal(a.desktop.calls.exec.length, 1);
+  assert.match(a.desktop.calls.exec[0], / -WindowStyle Hidden /);
+  assert.equal(saved(a.desktop).picturesDir, a.desktop.pictures);
+  assert.deepEqual(a.appData, [WIN_HOME + '\\AppData\\Roaming'], '本物の %APPDATA% も知らせる');
+  await fs.promises.mkdir(a.desktop.real(a.desktop.pictures), { recursive: true });
+  await a.open().listSessions(); // 画面を開き直した時
+  assert.equal(a.desktop.calls.exec.length, 1, '覚えた場所を使う');
+  fs.rmSync(a.desktop.real(a.desktop.pictures), { recursive: true });
+  await a.open().listSessions();
+  assert.equal(a.desktop.calls.exec.length, 2, '覚えた場所がなくなった時は、調べ直す');
+
+  // 録画ガジェットを開いた時
+  const b = setup();
+  await b.api.startRecording('手順');
+  await settle(b.api);
+  b.host.ready();
+  await settle(b.api);
+  await fs.promises.mkdir(b.desktop.real(WIN_HOME + '\\Pictures'), { recursive: true });
+  await b.api.listSessions();
+  await b.open().listSessions();
+  assert.deepEqual(b.desktop.calls.exec, []);
+  // 読めない設定のファイル（書いている途中・壊れた時）は、自動では書き換えない
+  fs.writeFileSync(b.desktop.real(file), '{"alwaysOnTop": fal');
+  b.host.ready();
+  await settle(b.api);
+  assert.equal(fs.readFileSync(b.desktop.real(file), 'utf8'), '{"alwaysOnTop": fal');
+});
+
+test('窓の知らせ: PowerShell の窓が表示された時だけ知らせ、画面を開き直した後も、次の準備の間に知らせる', async () => {
+  const { host, api, open, shown, appData } = setup();
+  const once = async (a) => {
+    await a.startRecording('手順');
+    await settle(a);
+    host.ready();
+    host.emit({ ev: 'button', id: 'close' });
+    await settle(a);
+  };
+  for (const w of ['none', 'hidden']) { host.window = w; await once(api); }
+  assert.deepEqual(shown, [false, false]);
+  assert.deepEqual(appData, [WIN_HOME + '\\AppData\\Roaming', WIN_HOME + '\\AppData\\Roaming']);
+  host.window = 'window';
+  await once(api);
+  assert.deepEqual(shown.splice(0), [false, false, false, '今回']);
+  const again = open();
+  await tick();
+  await once(again);
+  assert.deepEqual(shown.splice(0), [true, '今回']);
+  host.window = 'none'; // アプリの更新などで、窓を隠すようになった時
+  await once(again);
+  await once(again);
+  assert.deepEqual(shown, [true, false]);
+});
+
+test('準備の間の通知: 起動した時に始め、録画ガジェットを表示した時と、失敗した時に終える', async () => {
+  const { host, api, preparing, notices } = setup();
+  await api.startRecording('手順');
+  assert.deepEqual(preparing, [true]);
+  await api.startRecording('手順'); // もう一度押した時
+  assert.deepEqual(preparing, [true]);
+  host.ready();
+  assert.deepEqual(preparing, [true, false]);
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+  assert.deepEqual(preparing, [true, false]);
+  await api.startRecording('手順');
+  host.emit({ ev: 'fatal', b64: Buffer.from('誤り').toString('base64') });
+  assert.deepEqual(preparing, [true, false, true, false]);
+  assert.equal(notices.length, 1);
+});
+
 test('常に手前に表示する: 既定はオン。外すと gadget-settings.json に覚え、次に開く時はその状態で開く', async () => {
   const { desktop, host, api } = setup();
   const file = WIN_HOME + '\\AppData\\Roaming\\CheckListMaker\\gadget-settings.json';
@@ -400,7 +483,7 @@ test('常に手前に表示する: 既定はオン。外すと gadget-settings.j
   assert.equal(init1.labels.title, '録画ガジェット');
   host.emit({ ev: 'button', id: 'ontop', on: false });
   await settle(api);
-  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { picturesDir: WIN_HOME + '\\Pictures', launchWindow: 'none', alwaysOnTop: false });
   host.emit({ ev: 'button', id: 'close' });
   await settle(api);
 
@@ -420,7 +503,7 @@ test('常に手前に表示する: 既定はオン。外すと gadget-settings.j
   host.ready();
   host.emit({ ev: 'button', id: 'ontop', on: true });
   await settle(api);
-  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: true, other: 1 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: true, other: 1, picturesDir: WIN_HOME + '\\Pictures', launchWindow: 'none' });
   host.emit({ ev: 'button', id: 'close' });
   await settle(api);
 });
@@ -448,7 +531,7 @@ test('録画中にプログラムが終わった時は、セッションを確�
   assert.equal(done[0].import, false);
   assert.equal(done[0].shots, 1);
   assert.match(notices[0], /^録画ガジェットが終了しました。撮った画像（1枚）は保存しました。/);
-  assert.equal(desktop.calls.show, 1);
+  assert.equal(desktop.calls.show, 0, '利用者の操作でない時は、画面を手前に出さない（ほかの窓で打っている文字を奪わない）');
 });
 
 test('起動部: Recorder.cs をコンパイルして動かし、失敗は fatal の行で返す', () => {
@@ -522,6 +605,69 @@ test('Recorder.cs: 入力の画像の時機の判定（キーの分類・選び�
     assert.equal(kind, KIND[p.kind], JSON.stringify(c));
     if (p.kind === 'after') assert.equal(Number(at), p.at, JSON.stringify(c));
   });
+});
+
+// 本物の監視はせず、Windows の関数を偽物（HookFake.c）に替えて、監視の付け外しだけを確かめる。csSource を書き換えて、壊した版も動かせる
+function driveHooks(csSource) {
+  const exe = compileSelfTest();
+  if (!exe || spawnSync('gcc', ['--version']).error) return null;
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-hook-'));
+  const fx = path.join(ROOT, 'test', 'fixtures', 'recorder');
+  const at = (f) => path.join(work, f);
+  fs.copyFileSync(path.join(path.dirname(exe), 'UIAutomationClient.dll'), at('UIAutomationClient.dll'));
+  fs.writeFileSync(at('Recorder.cs'), csSource);
+  execFileSync('gcc', ['-shared', '-fPIC', '-pthread', '-w', '-o', at('libfake.so'), path.join(fx, 'HookFake.c')]);
+  execFileSync('mcs', ['-langversion:5', '-nowarn:618', '-out:' + at('drive.exe'), '-main:HookDrive', '-r:System.Windows.Forms', '-r:System.Drawing',
+    '-r:System.Web.Extensions', '-r:WindowsBase', '-r:' + at('UIAutomationClient.dll'), at('Recorder.cs'), path.join(fx, 'HookDrive.cs')]);
+  fs.writeFileSync(at('drive.exe.config'), `<configuration>${['user32.dll', 'kernel32.dll', 'fake'].map((d) => `<dllmap dll="${d}" target="${at('libfake.so')}"/>`).join('')}</configuration>`);
+  const out = execFileSync('mono', [at('drive.exe')], { encoding: 'utf8', timeout: 60000 });
+  fs.rmSync(work, { recursive: true, force: true });
+  return out;
+}
+const RECORDER_CS = path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs');
+
+test('Recorder.cs: キーの監視は録画している間だけで、F9 はホットキーで受け取る。ページの合図が 3 分途切れたら、監視も F9 も手放す（Mono と gcc がある時だけ）', (t) => {
+  const src = fs.readFileSync(RECORDER_CS, 'utf8');
+  const out = driveHooks(src);
+  if (out == null) { t.skip('mcs か gcc がない'); return; }
+  const said = Object.fromEntries([...out.matchAll(/^# (\w+) A=(-?\d+) F9=(-?\d+)/gm)].map((m) => [m[1], `${m[2]},${m[3]}`]));
+  // -1: 監視していない、77: 監視しているが、キーはそのまま次のアプリへ渡す
+  assert.deepEqual(said, { open: '-1,-1', recording: '77,77', quiet170: '77,77', quiet190: '-1,-1', heard: '77,77', paused: '-1,-1', gone: '-1,-1' });
+  assert.equal(out.match(/"id":"snap"/g).length, 2, 'F9 は、録画していない間も録画している間も 1 枚撮影になる');
+  assert.equal(out.match(/HOTKEY\+/g).length, out.match(/HOTKEY-/g).length, 'F9 の登録を残さない');
+  assert.equal(out.match(/HOOK\+ key/g).length, out.match(/HOOK- key/g).length, 'キーの監視を残さない');
+  assert.doesNotMatch(out, /"ev":"key"[^\n]*"vk":120/, 'F9 を記録しない');
+  // 壊した版（一時停止しても監視を外さない）は、同じ確認で見つかる
+  const broken = src.replace('if (!recording) Unhook(); continue;', 'continue;');
+  assert.notEqual(broken, src);
+  assert.match(driveHooks(broken), /^# paused A=77/m);
+});
+
+test('録画ガジェットは、利用者の操作でない時に、ほかの窓から入力先を奪わない', async () => {
+  const src = fs.readFileSync(RECORDER_CS, 'utf8');
+  assert.match(src, /override bool ShowWithoutActivation \{ get \{ return true; \} \}/);
+  assert.equal(src.match(/\.Activate\(\)/g).length, 1, '手前に出すのは、もう一度［録画］を押した時（focus の指示）だけ');
+  // 準備の間に、利用者が会話欄やほかのアプリへ移った時は、画面を最小化しない
+  const run = async (focused) => {
+    const { host, api, desktop, root } = setup();
+    global.document = { hasFocus: () => focused };
+    try { await api.startRecording('手順'); host.ready(); await tick(); } finally { delete global.document; }
+    fs.rmSync(root, { recursive: true, force: true });
+    return desktop.calls.hide;
+  };
+  assert.equal(await run(true), 1);
+  assert.equal(await run(false), 0);
+});
+
+test('録画ガジェットが開いている間は 30 秒ごとに合図を送り、F9 を登録できない時は知らせる', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { host, api } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  t.mock.timers.tick(90000);
+  assert.equal(host.sent.filter((m) => m.cmd === 'alive').length, 3);
+  host.emit({ ev: 'hookError', kind: 'hotkey', code: 1409 });
+  assert.match(host.sent.filter((m) => m.cmd === 'warn').pop().message, /^F9 キーを使えません/);
 });
 
 test('Recorder.cs: C# 5 の文法で通り、赤枠の描き込み・拡大の切り出し・PNG の保存ができる（Mono がある時だけ）', (t) => {

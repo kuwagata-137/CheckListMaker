@@ -8,7 +8,7 @@ async function drag(page, selector, from, to = null) {
   const p = await page.evaluate(([selector, from, to]) => {
     const root = document.querySelector(`#app .item.is-open ${selector}`);
     root.focus(); // 書式のボタンを先に開き、押した時に文字の位置が動かないようにする
-    root.scrollIntoView({ block: 'center' });
+    root.scrollIntoView({ block: 'nearest' });
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let [a, b] = [null, null];
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
@@ -66,7 +66,7 @@ async function start(s) {
     async pick(selector, from, to) { await drag(t.page, selector, from, to); await realClick(t.page, () => document.querySelector('.crv-add')); },
     // 1 行の欄（手順の内容・注意・メモ）の文字を選ぶ
     async pickField(action, text) {
-      await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); x.focus(); x.scrollIntoView({ block: 'center' }); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
+      await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); x.focus(); x.scrollIntoView({ block: 'nearest' }); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
       await t.page.waitForSelector('.crv-add');
       await realClick(t.page, () => document.querySelector('.crv-add'));
     },
