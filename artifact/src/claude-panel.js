@@ -511,6 +511,7 @@
   // direct: 窓を開くボタンのカード（hold）。指示欄を開いていても通知を出し、通知のボタンで、そのまま窓を開く。入力先は、カードへ移さない
   function present(entry, wait, make, direct = false) {
     const { signal } = st.ctrl;
+    if (wait === WAIT.approve) entry.approved = true; // 確認のカードを見せた（process が、結果の見せ方を決める）
     return new Promise((resolve) => {
       const close = () => {
         const focused = entry.card && entry.card.contains(document.activeElement);
@@ -563,27 +564,24 @@
       redraw(entry);
       return a;
     },
-    approve: (info) => {
-      entry.approved = true; // 確認のカードを見せた（process が、結果の見せ方を決める）
-      return present(entry, WAIT.approve, (done) => {
-        // 反映の前は、どの手順も、今の手順一覧の番号で書く（3.1）
-        const see = () => window.CLMChanges.foresee(info.request, lists(), (cid, title) => whereText(entry, cid, title));
-        see();
-        const { el, diffNode } = window.CLMPanelView;
-        const { loss } = info;
-        const card = window.CLMCards.approval(Object.assign({ live, toTop,
-          where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
-            const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
-            return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
-          }),
-          now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.missed.some((x) => x.out) ? 'outside' : 'loss', items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
-          missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), cannots: window.CLMResultText.cannotText(loss.cannots), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
-        (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
-        const { renew } = card;
-        card.renew = () => { see(); renew(); };
-        return card;
-      });
-    },
+    approve: (info) => present(entry, WAIT.approve, (done) => {
+      // 反映の前は、どの手順も、今の手順一覧の番号で書く（3.1）
+      const see = () => window.CLMChanges.foresee(info.request, lists(), (cid, title) => whereText(entry, cid, title));
+      see();
+      const { el, diffNode } = window.CLMPanelView;
+      const { loss } = info;
+      const card = window.CLMCards.approval(Object.assign({ live, toTop,
+        where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
+          const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
+          return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
+        }),
+        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.missed.some((x) => x.out) ? 'outside' : 'loss', items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
+        missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), cannots: window.CLMResultText.cannotText(loss.cannots), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
+      (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
+      const { renew } = card;
+      card.renew = () => { see(); renew(); };
+      return card;
+    }),
     limit: (info) => present(entry, WAIT.limit, (done) => targeted(entry, window.CLMCards.limit(info, done))),
   }, ...features.map((x) => x.ui));
 
