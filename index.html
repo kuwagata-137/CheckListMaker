@@ -16019,7 +16019,7 @@
       };
       const put = () => { if (el) el.textContent = store.adapter.lastError ? '保存できていません' : savedText; };
       // 文字の幅が変わると、同じ帯の検索欄とタイトルの欄が動くため、そこに入力先がある間は変えない
-      const show = () => { if (el && el.parentElement.contains(document.activeElement)) CLMNotice.when(el, put); else put(); };
+      const show = () => { if (el && el.parentElement.contains(el.ownerDocument.activeElement)) CLMNotice.when(el, put); else put(); };
       if ('onFailed' in store.adapter) store.adapter.onFailed = show;
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
       app.addEventListener('input', (e) => {
