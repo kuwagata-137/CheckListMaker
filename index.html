@@ -12689,9 +12689,18 @@
         const put = enter(back, early ? commitInPlace : (fn) => store.commit(fn));
         back.filter((x) => !put.includes(x)).forEach((x) => choose(x, '欄に入れられなかったため'));
         if (!put.length) return;
-        const [{ e: first }] = put;
-        later(() => showToast(`前に開いていた画面で保存できていなかった文字を、${placeOf(first)}${put.length > 1 ? ` ほか ${put.length - 1} か所` : ''}に戻しました（Ctrl+Z で取り消せます）。`,
-          { duration: 30000, action: { label: '表示', run: () => showPlace(first) } }));
+        later(() => tell(put));
+      }
+      // 自動で戻した事の通知。前の画面が 2 つ以上ある時も、1 件にまとめる（通知は 3 件までのため、分けると、古い物が読む前に消える）
+      let told = null; // 今の通知 { toast, places: 欄 → 控え }
+      function tell(put) {
+        const places = new Map(told && told.toast.isConnected ? told.places : []);
+        if (told) told.toast.remove();
+        for (const x of put) places.set(x.k, x.e);
+        const [first] = places.values();
+        const toast = showToast(`前に開いていた画面で保存できていなかった文字を、${placeOf(first)}${places.size > 1 ? ` ほか ${places.size - 1} か所` : ''}に戻しました（Ctrl+Z で取り消せます）。`,
+          { duration: 30000, action: { label: '表示', run: () => showPlace(first) } });
+        told = { toast, places };
       }
       // 控えの字を手順書に入れ、この画面の控えに移す。戻り値は、実際に入った物。前の控えは、この画面の控えを書けた時か、保存が終わった時に消す
       function enter(list, commit) {

@@ -246,6 +246,30 @@ draftTest('控え: 元に戻した字は、保存の前に画面が消えても�
     }
   }
 });
+draftTest('控え: 前の画面が 4 つあり、それぞれの字を戻した時も、通知は 1 件にまとめ、戻した所の数を書く', {}, async (s) => {
+  await s.hold();
+  const typed = { タイトル: 'ゑあ', 手順の内容: 'ゑい', 注意: 'ゑう', メモ: 'ゑえ' };
+  for (const [field, text] of Object.entries(typed)) await s.type(field, text);
+  await wait(100);
+  const url = s.page.url();
+  await s.page.goto(new URL('/none', url).href);
+  const n = await s.page.evaluate(() => { // 1 つの画面の控えを、欄ごとに別の画面の控えに分ける
+    const [key] = Object.keys(localStorage).filter((k) => k.startsWith('clm.draft.') && k !== 'clm.draft.probe');
+    const { at, entries } = JSON.parse(localStorage.getItem(key));
+    localStorage.removeItem(key);
+    Object.entries(entries).forEach(([k, e], i) => localStorage.setItem(`clm.draft.old${i}`, JSON.stringify({ at, entries: { [k]: e } })));
+    return Object.keys(entries).length;
+  });
+  assert.equal(n, 4);
+  await s.page.goto(url);
+  await until(() => s.app.evaluate(() => !!window.__clmApp && !!document.getElementById('tb-claude') && !document.getElementById('tb-claude').hidden).catch(() => false), '開き直した画面');
+  await wait(300);
+  const lists = await s.lists();
+  for (const text of Object.values(typed)) assert.ok(lists.includes(text), text);
+  const notes = await s.notes();
+  assert.equal(notes.length, 1, notes.join(' / '));
+  assert.match(notes[0], / ほか 3 か所に戻しました/);
+});
 draftTest('控え: 入力先が欄に残ったまま、確定と同じ欄の書き換えが続いても、控えを残さない。次に開いても、古い字は戻らない', {}, async (s) => {
   for (const mode of ['ok', 'fail']) {
     await s.type('メモ', '古い字');
