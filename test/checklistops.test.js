@@ -526,3 +526,45 @@ test('editPrompt: 添付した画像の番号の節と、addImage・作業の操
   assert.match(p, /# 添付した画像の番号\n.*\n1: "画面1\.png"\n2: "\\"注意\\"\\n\.png"$/);
   assert.doesNotMatch(O.editPrompt({ outline: {}, scope: {}, instruction: 'x' }), /# 添付した画像の番号/);
 });
+
+// ---- 下書きのための引数（docs/design-ai-editing.md 4.4・14.1） ----
+test('lists: 対象の手順書と、この変更案で作った手順書だけを変更できる', () => {
+  const st = { checklists: [
+    { id: 'c1', title: '一', type: 'template', sections: [{ id: 's1', title: '', items: [{ id: 'a', text: 'A', images: ['p'] }] }] },
+    { id: 'c2', title: '二', type: 'template', sections: [{ id: 's2', title: '', items: [{ id: 'b', text: 'B', done: true, images: ['q'] }] }] },
+  ] };
+  const run = (ops, lists = ['c1']) => O.applyOperations(st, ops, { checklistId: 'c1', lists });
+  const outside = [
+    { op: 'updateStep', stepId: 'b', note: 'x' }, { op: 'deleteStep', stepId: 'b' }, { op: 'moveStep', stepId: 'b', sectionId: 's1' }, { op: 'moveStep', stepId: 'a', sectionId: 's2' },
+    { op: 'mergeSteps', stepId: 'a', intoStepId: 'b' }, { op: 'addStep', sectionId: 's2', text: 'x' }, { op: 'removeImage', imageId: 'b#0' }, { op: 'moveImage', imageId: 'b#0', toStepId: 'a' },
+    { op: 'copyImage', imageId: 'a#0', toStepId: 'b' }, { op: 'addImage', stepId: 'b', attachment: 1 }, { op: 'editImage', imageId: 'b#0', clear: true },
+    { op: 'addSection', checklistId: 'c2', title: 'x' }, { op: 'renameSection', sectionId: 's2', title: 'x' }, { op: 'moveSection', sectionId: 's2' }, { op: 'deleteSection', sectionId: 's2' },
+    { op: 'updateChecklist', checklistId: 'c2', title: 'x' }, { op: 'updateCover', checklistId: 'c2', author: 'x' }, { op: 'addRevision', checklistId: 'c2', note: 'x' },
+    { op: 'resetChecks', checklistId: 'c2' }, { op: 'clearCompleted', checklistId: 'c2' }, { op: 'deleteChecklist', checklistId: 'c2' },
+  ];
+  const r = run(outside);
+  assert.equal(r.changes.length, 0);
+  assert.equal(r.rejected.length, outside.length);
+  for (const x of r.rejected) assert.match(x, /手順書「二」は、この指示の対象ではないため、変更しませんでした/);
+  // 対象外の手順書からのコピーと複製は、元を変えないためできる。作った手順書は、続けて変更できる
+  const ok = run([{ op: 'copyImage', imageId: 'b#0', toStepId: 'a' }, { op: 'duplicateChecklist', checklistId: 'c2', ref: 'd' }, { op: 'addSection', checklistId: 'd', title: 'x', ref: 's' }, { op: 'addStep', sectionId: 's', text: 'x' }]);
+  assert.deepEqual(ok.rejected, []);
+  assert.equal(run([{ op: 'updateStep', stepId: 'a', note: 'x' }], []).rejected.length, 1, '[] は、新しい手順書だけ');
+  assert.equal(run([{ op: 'updateStep', stepId: 'b', note: 'x' }], null).changes.length, 1, 'null は、すべての手順書');
+});
+
+test('editImage の redo: 描く前の画像の図形で確かめ、edit.redo を付ける。originOf がない時（MCP連携）は、今までと同じ', () => {
+  const st = { checklists: [{ id: 'c1', title: '一', type: 'template', sections: [{ id: 's1', title: '', items: [
+    { id: 'a', text: 'A', images: ['draft:2'], imagesFull: ['draft:1'], imageEdits: [{ v: 1, base: 'p', strokes: '', objects: [{ id: 'old', type: 'rect' }, { id: 'new', type: 'rect' }] }] }] }] }] };
+  const originOf = (src) => (src === 'draft:2' ? { src: 'p', full: null, edit: { v: 1, objects: [{ id: 'old', type: 'rect' }] } } : null);
+  const run = (op, more) => O.applyOperations(st, [Object.assign({ op: 'editImage', imageId: 'a#0' }, op)], Object.assign({ checklistId: 'c1' }, more));
+  assert.equal(run({ redo: true, remove: ['new'] }, { originOf }).rejected.length, 1, '描いた後に足した図形は指せない');
+  const r = run({ redo: true, remove: ['old'], mosaic: [{ x: 1, y: 1, w: 9, h: 9 }] }, { originOf });
+  assert.equal(r.imageEdits[0].edit.redo, true);
+  assert.equal(r.imageEdits[0].edit.restore, undefined);
+  const back = run({ redo: true }, { originOf });
+  assert.equal(back.imageEdits[0].edit.restore, true);
+  assert.match(back.changes[0].label, /画像を編集（この指示の前の画像に戻す）/);
+  assert.equal(run({ redo: true }).rejected.length, 1);
+  assert.equal(run({ redo: true, remove: ['new'] }).imageEdits[0].edit.redo, undefined);
+});

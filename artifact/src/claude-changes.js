@@ -8,8 +8,11 @@
 //   - 戻す時は、後の層から順に、今の内容が適用した後と同じことを確かめて、変更前の内容にする。
 //
 // 関数一覧
-//   build(records)                  1 回分の記録を作る { layers, units }。unit は { id, labels, stepIds }
+//   build(records)                  1 回分の記録を作る { layers, units, changes }。unit は { id, labels, stepIds, changes }
+//                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
+//   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
+//   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason }] を加える
 //   standing(checklists, request)   今の内容が、変更前と適用した後のどちらか（unit の id → 'before'・'after'・''）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -19,6 +22,10 @@
   const TEXT = {
     edited: '後で編集されているため、元に戻せません。',
     noPlace: '戻す先のフェーズか手順書が削除されているため、元に戻せません。',
+  };
+  const FORWARD_TEXT = {
+    [TEXT.edited]: 'Claude に送った後に編集されたため、反映しませんでした。',
+    [TEXT.noPlace]: '入れる先のフェーズか手順書が削除されているため、反映しませんでした。',
   };
   const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
   const omit = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !keys.includes(k)));
@@ -89,6 +96,17 @@
     }
     return map;
   }
+  // 全体として扱う 2 冊の間で移った手順（削除した手順書から、作成した手順書へ移した時など）。片方だけを戻すと、同じ手順が 2 か所に現れる
+  function joinWhole(groups, layers) {
+    const home = new Map(); // 手順の ID → 手順書
+    for (const e of layers.flatMap((l) => [...l.touch.values()])) {
+      if (e.type !== 'list') continue;
+      for (const it of [e.before, e.after].flatMap((side) => (side ? sectionsOf(side.value) : [])).flatMap(itemsOf)) {
+        if (home.has(it.id)) groups.join(home.get(it.id), `list:${e.id}`);
+        else home.set(it.id, `list:${e.id}`);
+      }
+    }
+  }
   // 手順の物。全体として扱う手順書の中の手順は、その手順書。追加した後に統合されて消えた手順は、つながりを保つための仮の物（ghost）
   function holderOf(stepId, groups, inside) {
     if (groups.has(`step:${stepId}`)) return `step:${stepId}`;
@@ -119,8 +137,9 @@
       c.anchor = hit[0] && `step:${hit[0].id}`;
     }
   }
-  // 同じ画像がなくなった物と、増えた物（コピーした後に元の画像を削除した時など）。片方だけを戻すと、画像が失われる
-  function joinImages(groups, layers) {
+  // 同じ画像がなくなった物と、増えた物（コピーした後に元の画像を削除した時など）。片方だけを戻すと、画像が失われる。
+  // 増えた画像が、コピーした後に描き直した物の時は、元の画像も増えたとみなす（sources）
+  function joinImages(groups, layers, sources) {
     const imagesOf = (e) => new Set(!e ? [] : (e.value.sections ? sectionsOf(e.value).flatMap(itemsOf) : [e.value]).flatMap((it) => it.images || []));
     const lost = new Map();
     const gained = new Map();
@@ -129,7 +148,11 @@
       if (e.type !== 'step' && e.type !== 'list') continue;
       const [a, b] = [imagesOf(e.before), imagesOf(e.after)];
       for (const src of a) if (!b.has(src)) put(lost, src, key);
-      for (const src of b) if (!a.has(src)) put(gained, src, key);
+      for (const src of b) {
+        if (a.has(src)) continue;
+        put(gained, src, key);
+        if (sources.has(src) && !a.has(sources.get(src))) put(gained, sources.get(src), key);
+      }
     }
     for (const [src, keys] of lost) for (const k of keys) for (const to of gained.get(src) || []) groups.join(k, to);
   }
@@ -149,7 +172,9 @@
     return whole;
   }
   function build(records) {
-    const list = records.map((r) => ({ before: r.before, after: r.after, changes: r.changes.map((c) => Object.assign({}, c)) }));
+    const given = new Map(); // 写し → 渡された変更
+    const copyOf = (c) => { const x = Object.assign({}, c); given.set(x, c); return x; };
+    const list = records.map((r) => ({ before: r.before, after: r.after, changes: r.changes.map(copyOf) }));
     const whole = wholeLists(list);
     const groups = makeGroups();
     const layers = list.map((r) => ({ touch: touchedIn(r, whole) }));
@@ -158,18 +183,20 @@
     layers.forEach((l) => { for (const k of l.touch.keys()) groups.add(k); });
     const unstable = new Set(layers.flatMap((l) => [...l.touch.values()].filter((e) => e.type === 'section' && (!e.before || !e.after)).map((e) => e.id)));
     layers.forEach((l, i) => joinRelated(groups, l, list[i], unstable, inside));
-    joinImages(groups, layers);
+    joinWhole(groups, layers);
+    joinImages(groups, layers, new Map(records.flatMap((r) => Object.entries(r.sources || {}))));
     const units = new Map();
     const unitOf = (key) => {
       const id = groups.top(key);
-      if (!units.has(id)) units.set(id, { id, labels: [], keys: [], stepIds: [] });
+      if (!units.has(id)) units.set(id, { id, labels: [], keys: [], stepIds: [], changes: [] });
       return units.get(id);
     };
     // 変更の一覧の順（適用した順）に並べる
     for (const c of list.flatMap((r) => r.changes)) {
       const key = keyOfChange(c, groups, inside);
-      if (!key) { units.set(`note:${units.size}`, { id: `note:${units.size}`, labels: [c.label], keys: [], stepIds: [] }); continue; }
+      if (!key) { units.set(`note:${units.size}`, { id: `note:${units.size}`, labels: [c.label], keys: [], stepIds: [], changes: [given.get(c)] }); continue; }
       const u = unitOf(key);
+      u.changes.push(given.get(c));
       if (!u.labels.includes(c.label)) u.labels.push(c.label);
     }
     for (const key of groups.keys()) {
@@ -181,7 +208,7 @@
     }
     const first = new Map(); // 1 回分のすべてを戻した時に、最終更新日も戻すため
     for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
-    return { layers, whole, first, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), units: [...units.values()] };
+    return { layers, whole, first, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), units: [...units.values()], changes: records.flatMap((r) => r.changes) };
   }
   // 並び（親の ID → 子の ID の並び。手順書の並びは ''）
   function orderOf(lists) {
@@ -339,6 +366,49 @@
     return { checklists: lists, done: ok.map((u) => u.id), failed };
   }
 
+  // ---- 下書きの変更を、今の手順書に入れる（docs/design-ai-editing.md 4.2・14.6） ----------------
+  // 分類だけを変えた手順書は、最終更新日を変えない（画面の［分類］と同じ。docs/spec-category-caution.md 3.3）
+  function keepDate(checklists, before) {
+    for (const c of checklists) {
+      const old = findList(before, c.id);
+      if (old && old.updatedAt !== c.updatedAt && same(omit(metaOf(old), ['category']), omit(metaOf(c), ['category'])) && same(old.sections, c.sections)) c.updatedAt = old.updatedAt;
+    }
+  }
+  // undo の確かめ（verify）では分からない、利用者の変更があるか。今までの guard（checklist-ops.js の blockedReason）と同じ物を守る
+  //   - チェックの付いた手順の一括削除の後に、利用者がチェックを外した手順
+  //   - Claude が移動した手順を、利用者が同じフェーズの中で移動した時
+  function heldByUser(request, u, now, order) {
+    const cleared = u.changes.some((c) => c.kind === 'clearCompleted');
+    const near = (list, other, id) => { const both = list.filter((x) => other.includes(x)); return both[both.indexOf(id) - 1]; };
+    return request.layers.some((l) => u.keys.some((k) => {
+      const e = l.touch.get(k);
+      const cur = e && e.type === 'step' && e.before && now.step.get(e.id);
+      if (!cur) return false;
+      if (!e.after) return cleared && doneOf(e.before) && !doneOf(cur);
+      if (!e.moved || cur.sid !== e.before.sid) return false;
+      const [was, is] = [request.order.get(cur.sid) || [], order.get(cur.sid)];
+      return near(was, is, e.id) !== near(is, was, e.id);
+    }));
+  }
+  function forward(checklists, request, ids, { now = Date.now() } = {}) {
+    const turn = (e) => Object.assign({}, e, { before: e.after, after: e.before });
+    const layers = request.layers.slice().reverse().map((l) => Object.assign({}, l, { touch: new Map([...l.touch].map(([k, e]) => [k, turn(e)])) }));
+    const flip = Object.assign({}, request, { layers, first: new Map(), order: request.orderAfter, orderAfter: request.order, displaced: displacedIn(layers) });
+    const [here, order] = [indexOf(checklists, request.whole), orderOf(checklists)];
+    const held = request.units.filter((u) => ids.includes(u.id) && heldByUser(request, u, here, order)).map((u) => u.id);
+    const r = undo(checklists, flip, ids.filter((id) => !held.includes(id)), { now });
+    if (r.done.length) keepDate(r.checklists, checklists);
+    r.failed = held.map((id) => ({ id, reason: FORWARD_TEXT[TEXT.edited] })).concat(r.failed.map((f) => ({ id: f.id, reason: FORWARD_TEXT[f.reason] || f.reason })));
+    return r;
+  }
+  function carry(checklists, request, ids, opts) {
+    const r = forward(checklists, request, ids, opts);
+    const unitOf = (id) => request.units.find((u) => u.id === id);
+    const used = new Set(r.done.flatMap((id) => unitOf(id).changes));
+    return Object.assign(r, { changes: request.changes.filter((c) => used.has(c)),
+      unapplied: r.failed.map((f) => ({ id: f.id, labels: unitOf(f.id).labels.slice(), reason: f.reason })) });
+  }
+
   // ---- 今の内容が、変更前と適用した後のどちらか（Ctrl+Z・Ctrl+Y の後に使う） ------------------
   const last = (list) => list[list.length - 1];
   const previousIn = (order, id) => (order || [])[(order || []).indexOf(id) - 1];
@@ -367,5 +437,5 @@
     }));
   }
 
-  return { build, undo, standing, TEXT };
+  return { build, undo, forward, carry, standing, TEXT, FORWARD_TEXT };
 });

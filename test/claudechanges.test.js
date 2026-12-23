@@ -303,3 +303,126 @@ test('claude-changes: 送信の後に利用者が移動した手順・チェッ�
     assert.match(r.rejected.join(), /同じ画像を残す手順が、Claude に送った後に編集されたため、画像を削除しませんでした/);
   }
 });
+
+// ---- 下書きの変更を、今の手順書に入れる（forward・carry。docs/design-ai-editing.md 4.2・14.6） ----
+const R = require('./fake-random');
+const idsOf = (req) => req.units.map((u) => u.id);
+const record = (before, after, changes) => ({ before, after, changes });
+// 何回かに分けて適用した変更を、1 層の記録にまとめる（下書きの preview と同じ）
+function draftOf(before, batches) {
+  let lists = before;
+  const changes = [];
+  for (const ops of batches) {
+    const r = R.applyOps(lists, typeof ops === 'function' ? ops(lists) : ops);
+    lists = r.lists;
+    changes.push(...r.changes);
+  }
+  return { after: lists, changes, req: Changes.build([record(before, lists, changes)]) };
+}
+
+test('claude-changes: forward は、1 層にまとめた変更を今の手順書に入れると、下書きと同じ内容になり、元に戻すと元の内容になる（無作為）', () => {
+  let n = 0;
+  for (let seed = 1; seed <= 1200; seed++) {
+    const pick = R.rng(seed * 6007);
+    const before = R.twoBooks();
+    const { after, changes, req } = draftOf(before, Array.from({ length: 1 + pick(4) }, () => (lists) => (lists.length ? R.randomOps(lists, pick, 4) : [])));
+    if (!req.units.some((u) => u.keys.length)) continue;
+    n++;
+    const memo = `seed ${seed}: ${changes.map((c) => c.label).join('、')}`;
+    const now = R.clone(before);
+    const f = Changes.carry(now, req, idsOf(req), { now: 3000 });
+    assert.deepEqual(now, before, `渡した手順書は変えない ${memo}`);
+    assert.deepEqual(f.failed, [], memo);
+    assert.deepEqual(R.contentOf(f.checklists), R.contentOf(after), memo);
+    assert.deepEqual(f.changes, changes.filter((c) => f.changes.includes(c)), `変更は、適用した順に返す ${memo}`);
+    // 反映の前後から作り直した記録で、元に戻せる
+    const back = Changes.build([record(before, R.clone(f.checklists), f.changes)]);
+    const u = undoAll(f.checklists, back);
+    assert.deepEqual(u.failed, [], memo);
+    assert.deepEqual(u.checklists, before, memo);
+  }
+  assert.ok(n > 1100, `確かめた数 ${n}`);
+});
+
+test('claude-changes: carry を 3 回はさみ、その間に利用者が手順を直しても、利用者の内容を失わず、ID も重ならない（無作為）', () => {
+  let refused = 0;
+  for (let seed = 1; seed <= 1200; seed++) {
+    const pick = R.rng(seed * 4001);
+    let base = R.twoBooks();
+    let draft = R.clone(base);
+    let changes = [];
+    const memo = () => `seed ${seed}: ${changes.map((c) => c.label).join('、')}`;
+    for (let round = 0; round < 4; round++) {
+      for (let k = 1 + pick(2); k > 0 && draft.length; k--) {
+        const r = R.applyOps(draft, R.randomOps(draft, pick, 3));
+        draft = r.lists;
+        changes.push(...r.changes);
+      }
+      const now = R.clone(base);
+      const mine = R.userEdit(now, pick);
+      const req = Changes.build([record(base, draft, changes)]);
+      const r = Changes.carry(now, req, idsOf(req), { now: 3000 });
+      refused += r.failed.length;
+      const [was, is] = [R.contentOf(now), R.contentOf(r.checklists)];
+      for (const id of mine) {
+        assert.ok(is.steps[id], `利用者の手順 ${id} が残る ${memo()}`);
+        for (const k of ['text', 'note', 'caution', 'body', 'time']) assert.equal(is.steps[id][k], was.steps[id][k], `${id} の ${k} ${memo()}`);
+      }
+      const ids = R.stepsIn(r.checklists).map((it) => it.id);
+      assert.equal(new Set(ids).size, ids.length, memo());
+      // 前にも、入れた後の下書きにもある画像は、入れた後の手順書にもある
+      const [p, q, z] = [now, draft, r.checklists].map(R.imagesIn);
+      for (const src of p) if (q.has(src)) assert.ok(z.has(src), `画像 ${src} ${memo()}`);
+      base = now;
+      draft = R.clone(r.checklists);
+      changes = r.changes;
+    }
+  }
+  assert.ok(refused > 200, `入れなかった変更 ${refused}`);
+});
+
+test('claude-changes: forward は、利用者が後で直した手順・消した入れ先・並べ替え・外したチェックには入れず、理由を返す', () => {
+  const before = sample();
+  const run = (ops, change) => {
+    const { req } = draftOf(before, [ops]);
+    const now = clone(before);
+    change(now[0].sections);
+    return { r: Changes.carry(now, req, idsOf(req)), now };
+  };
+  const edited = run([{ op: 'updateStep', stepId: 'a', note: 'x' }, { op: 'updateStep', stepId: 'e', note: 'y' }], (s) => { s[0].items[0].text = '利用者'; });
+  assert.deepEqual(edited.r.unapplied.map((u) => u.reason), ['Claude に送った後に編集されたため、反映しませんでした。']);
+  assert.match(edited.r.unapplied[0].labels[0], /手順 1「領収書を集める」のメモを変更/);
+  assert.equal(edited.r.changes.length, 1);
+  assert.equal(edited.r.checklists[0].sections[1].items[1].note, 'y', 'ほかの手順には入れる');
+  const gone = run([{ op: 'addStep', sectionId: 's2', text: '追加' }], (s) => { s.pop(); });
+  assert.deepEqual(gone.r.unapplied.map((u) => u.reason), ['入れる先のフェーズか手順書が削除されているため、反映しませんでした。']);
+  assert.deepEqual(gone.r.checklists, gone.now);
+  const moved = run([{ op: 'moveStep', stepId: 'a', sectionId: 's2' }], (s) => { s[0].items.reverse(); });
+  assert.equal(moved.r.failed.length, 1);
+  assert.equal(stepIds(moved.r.checklists), 'cba|de');
+  const cleared = run([{ op: 'clearCompleted' }], (s) => { s[1].items[0].done = false; });
+  assert.equal(cleared.r.failed.length, 1);
+  assert.equal(stepIds(cleared.r.checklists), 'abc|de');
+});
+
+test('claude-changes: forward は、分類だけを変えた手順書の最終更新日を変えない', () => {
+  const before = sample();
+  const go = (ops) => { const { req } = draftOf(before, [ops]); return Changes.forward(before, req, idsOf(req), { now: 3000 }).checklists[0]; };
+  const c = go([{ op: 'updateChecklist', category: '総務' }]);
+  assert.deepEqual([c.category, c.updatedAt], ['総務', 1000]);
+  assert.equal(go([{ op: 'updateChecklist', category: '総務', title: '経費' }]).updatedAt, 3000);
+});
+
+test('claude-changes: コピーした画像に描いた後に元の画像を消した時も、1 件にまとめる（sources）', () => {
+  const before = sample();
+  const { after, changes } = draftOf(before, [[{ op: 'copyImage', imageId: 'b#0', toStepId: 'e' }, { op: 'deleteStep', stepId: 'b' }]]);
+  after[0].sections[1].items[1].images[0] = 'draft:1'; // コピーした画像に描いた
+  assert.equal(Changes.build([record(before, after, changes)]).units.length, 2);
+  const req = Changes.build([Object.assign(record(before, after, changes), { sources: { 'draft:1': 'p3' } })]);
+  assert.equal(req.units.length, 1);
+  assert.equal(req.units[0].changes.length, 2);
+  const now = clone(before);
+  now[0].sections[1].items[1].note = '利用者';
+  const r = Changes.carry(now, req, idsOf(req));
+  assert.deepEqual(r.checklists, now, 'コピー先に入れられない時は、元の手順も消さない');
+});
