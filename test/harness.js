@@ -100,6 +100,7 @@ function bootApp({ storage = null, localStorage = null, logs = null, recorder = 
           available: true,
           load: () => storage.ipc('storage:load'),
           save: (json, opts) => storage.ipc('storage:save', json, opts),
+          onWaiting: (fn) => { storage.waiting = fn; },
           imageSave: (dataUrl) => storage.ipc('image:save', dataUrl),
           imageGet: (ref) => storage.ipc('image:get', ref),
           imageDelete: (ref) => storage.ipc('image:delete', ref),

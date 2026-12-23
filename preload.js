@@ -119,6 +119,11 @@ contextBridge.exposeInMainWorld('storageAPI', {
   // state 全体（JSON文字列）のアトミック書き込み。戻り値 { ok } / { ok:false, error } /
   // { ok:false, conflict:true, error }（読み込んだ後にほかのアプリが保存していた。opts.force で上書きする）。
   save: (json, opts) => ipcRenderer.invoke('storage:save', json, opts),
+  // 保存のために、ほかの窓の保存が終わるのを待っているか（true・false）の通知。右上の表示に使う。
+  onWaiting: (cb) => {
+    ipcRenderer.removeAllListeners('storage:waiting');
+    ipcRenderer.on('storage:waiting', (_e, on) => cb(on));
+  },
   // 画像 dataURL を個別ファイルへ保存し参照 'img:<uuid>.<ext>' を返す。
   imageSave: (dataUrl) => ipcRenderer.invoke('image:save', dataUrl),
   // 参照から dataURL を復元する。戻り値 { ok, dataUrl } / { ok:false, error }。

@@ -685,8 +685,10 @@
   // アプリとしてインストールした画面で、パソコンのファイルを使う許可がある時はパソコンのファイル（6.1）、
   // それ以外はデータベース（6.2）。データベースにした時は、理由と次にできることを画面の上に表示する。
   let desktopPromise = null;
+  // Claude のデスクトップアプリの中では、閉じる前のブラウザの確認を出さない。確認の窓が出ず、理由を示さないまま閉じられなくなることがあるため
+  let inBrowser = !/Electron/.test(navigator.userAgent);
   const getDesktop = () => {
-    if (!desktopPromise) desktopPromise = withTimeout(use('desktop'), 20000, 'timeout').catch(() => null);
+    if (!desktopPromise) desktopPromise = withTimeout(use('desktop'), 20000, 'timeout').catch(() => null).then((x) => { if (x) inBrowser = false; return x; });
     return desktopPromise;
   };
   // 'unavailable' は、アプリがサインイン中などで、まだ分からない時にも返るため、少し待って確かめ直す
@@ -829,7 +831,7 @@
   async function reloadWhenIdle(refuse) {
     if (!(await window.__clmApp.whenAsked('設定を変えました。画面を読み込み直すと、使えます。', '読み込み直す'))) return;
     try { await saveAll(); } catch (e) { refuse(errText(e)); return; }
-    location.reload();
+    window.clmReload();
   }
   // 2 つの場所が、同じフォルダを指しているか（会社の設定で、フォルダがつながっている時）。片方に置いた空のファイルが、もう片方に見えるかで調べる
   async function isSameFolder(fs, a, b) {
@@ -906,6 +908,9 @@
     imageDelete: (ref) => backend.imageDelete(ref),
     knowledgeGet: (name) => backend.knowledgeGet(name),
     knowledgeSave: (name, record) => { const work = Promise.resolve(backend.knowledgeSave(name, record)); return window.__clmApp ? window.__clmApp.showSaving(work) : work; },
+    onWaiting: (fn) => D.onWait(fn),
+    // 保存できていない変更がある時に、閉じる前のブラウザの確認を出すか（index.html の beforeunload）
+    confirmClose: () => inBrowser,
     // 今の保存先（試験と画面の表示用）: 'files' か 'db'
     get kind() { return backend === dbStorage ? 'db' : 'files'; },
     get dir() { return backend.dir || ''; },

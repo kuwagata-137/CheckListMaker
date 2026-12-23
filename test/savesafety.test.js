@@ -134,7 +134,7 @@ test('保存を止めている時も、閉じる前の確定は「保存でき�
   x.app.close();
 });
 
-test('保存が 3 秒を超えたら「保存しています…」、10 秒を超えたら、ほかの窓を待っている事を右上に表示する。検索の欄にいる間は変えない', async () => {
+test('保存が 3 秒を超えたら「保存しています…」、10 秒を超えたら、ほかの窓を待っているか、時間がかかっているかを右上に表示する。検索の欄にいる間は変えない', async () => {
   const st = heldStorage();
   const x = await boot(st);
   const saved = () => x.d.querySelector('.tb-saved').textContent;
@@ -145,7 +145,11 @@ test('保存が 3 秒を超えたら「保存しています…」、10 秒を�
   await waitFor(() => saved() === '保存しています…', { timeout: 5000, label: '3 秒' });
   assert.ok(Date.now() - adapter.running >= 2990);
   adapter.set({ running: Date.now() - 9900 });
-  await waitFor(() => saved() === 'ほかの窓の保存が終わるのを待っています。', { label: '10 秒' });
+  await waitFor(() => saved() === '保存に時間がかかっています。', { label: '10 秒' });
+  st.waiting(true);
+  await waitFor(() => saved() === 'ほかの窓の保存が終わるのを待っています。', { label: 'ほかの窓の印がある時' });
+  st.waiting(false);
+  await waitFor(() => saved() === '保存に時間がかかっています。', { label: '印がなくなった後' });
   st.calls[0].done({ ok: true });
   await waitFor(() => /^保存済み/.test(saved()), { label: '終わり' });
   // 検索の欄に入力先がある間は、幅を変えない
@@ -157,7 +161,7 @@ test('保存が 3 秒を超えたら「保存しています…」、10 秒を�
   await pause(300);
   assert.equal(saved(), before);
   x.d.getElementById('tb-search').blur();
-  await waitFor(() => saved() === 'ほかの窓の保存が終わるのを待っています。', { label: '欄を離れた後' });
+  await waitFor(() => saved() === '保存に時間がかかっています。', { label: '欄を離れた後' });
   st.calls[1].done({ ok: true });
   await waitFor(() => /^保存済み/.test(saved()), { label: '2 回目の終わり' });
   // 登録（名寄せ辞書など）の保存も、同じ所に表示する
@@ -271,6 +275,27 @@ test('鍵: 往復が遅くても、全員が取れる。同時に 2 つが持つ
   assert.equal(turns, 16);
   assert.ok(Math.max(...passed) <= 7, `待つ間に、ほかの窓が取った回数: ${passed}`);
   await waitFor(() => !tokens.size, { label: '印を残さない' });
+});
+
+test('鍵: ほかの窓の印がある間だけ、待っている事を知らせる。保存先が遅いだけの時は知らせず、待つのをやめた時も元に戻す', async () => {
+  const tokens = new Set();
+  const make = (more) => D.createLock({ put: async (x) => { await pause(40); tokens.add(x); }, list: async () => { await pause(40); return [...tokens]; }, drop: async (x) => { tokens.delete(x); }, beat: 100, stale: 5000, wait: 6000, ...more });
+  const heard = [];
+  D.onWait((on) => heard.push(on));
+  await make().run('x', async (hold) => { await pause(300); await hold(); });
+  assert.deepEqual(heard, [false], '1 つの窓だけの時');
+  let go;
+  let inside;
+  const began = new Promise((r) => { inside = r; });
+  const first = make().run('x', () => { inside(); return new Promise((r) => { go = r; }); });
+  await began;
+  const second = make().run('x', async () => { assert.equal(heard.at(-1), false, '鍵を取った後'); });
+  await waitFor(() => heard.at(-1) === true, { label: '待ち始め' });
+  await assert.rejects(make({ wait: 200, stale: 90000 }).run('x', async () => {}), /ほかの窓の保存が終わらない/);
+  assert.equal(heard.at(-1), true, 'まだ待っている窓がある');
+  go();
+  await Promise.all([first, second]);
+  assert.deepEqual(heard, [false, true, false]);
 });
 
 test('鍵: タイマーが動かない間（裏に回ったタブ）も、読み書きの間に印を新しくすれば、ほかの窓に外されない', async (t) => {

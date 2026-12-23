@@ -3170,7 +3170,7 @@
       const reload = document.createElement('button');
       reload.className = 'btn';
       reload.textContent = '読み込み直す';
-      reload.addEventListener('click', () => location.reload());
+      reload.addEventListener('click', () => window.clmReload());
       const over = document.createElement('button');
       over.className = 'btn';
       over.textContent = 'この画面の内容で上書きする';
@@ -8835,7 +8835,19 @@
     // 保存の途中か、保存し直している時に true（save-before-close.js が、閉じるのを待つ長さを決める）
     window.clmSaving = () => !!(store.adapter.unsaved && store.adapter.unsaved() && !store.adapter.conflict);
     // ブラウザ版・単体 HTML は localStorage へ同期で保存するので、閉じる直前にフォーカスを外すだけで保存できる
-    window.addEventListener('beforeunload', blurActiveField);
+    // ブラウザで開いた Claude 版では、保存できていない変更がある時だけ、ブラウザの標準の確認を出す（v1.3.0。文は選べない）。
+    // デスクトップ版は、save-before-close.js が確かめる。アプリが自分で読み込み直す時（clmReload）は、選んだ後か保存した後なので、出さない
+    let reloading = false;
+    let recordsSaving = () => false; // 登録（名寄せ辞書など）の保存の途中か
+    window.clmReload = () => { reloading = true; location.reload(); };
+    window.addEventListener('beforeunload', (e) => {
+      blurActiveField();
+      const api = window.storageAPI;
+      if (reloading || !api || !api.confirmClose || !api.confirmClose()) return;
+      if (!window.clmUnsaved() && !store.adapter.lastError && !recordsSaving()) return;
+      e.preventDefault();
+      e.returnValue = true; // 古いブラウザのため
+    });
     // 枠（iframe）ごと閉じられた時は beforeunload が届かない。ほかのタブに移った時にも保存し、非同期で保存する版（Claude 版）が、閉じる前に書き終えられるようにする
     window.addEventListener('pagehide', blurActiveField);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveActiveField(); });
@@ -16210,11 +16222,12 @@
       let typing = false; // 欄に、まだ保存していない字がある
       let timer = null;
       // 右上の文字は、いつもここで、保存の状態から決める
+      let others = false; // ほかの窓の保存が終わるのを待っている
       const status = () => {
         if (adapter.lastError) return '保存できていません';
         if (typing) return '入力中';
         const waited = savingFor();
-        if (waited >= SAVING_LONG_MS) return 'ほかの窓の保存が終わるのを待っています。';
+        if (waited >= SAVING_LONG_MS) return others ? 'ほかの窓の保存が終わるのを待っています。' : '保存に時間がかかっています。';
         if (waited >= SAVING_SLOW_MS) return '保存しています…';
         const at = adapter.savedAt;
         return at ? `保存済み ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}` : '';
@@ -16239,6 +16252,8 @@
         return work;
       };
       adapter.onChange = show;
+      recordsSaving = () => recordSaves.size > 0;
+      if (window.storageAPI && window.storageAPI.onWaiting) window.storageAPI.onWaiting((on) => { others = on; show(); });
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
       app.addEventListener('input', (e) => {
         if (e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) { typing = true; show(); }

@@ -26,7 +26,7 @@ const screenshot = require('screenshot-desktop');
 const { uIOhook } = require('uiohook-napi');
 const windowStateKeeper = require('electron-window-state');
 const { initStorage } = require('./storage');
-const { createFiles } = require('./data-files');
+const { createFiles, onWait } = require('./data-files');
 const { guardCloseUntilSaved, reloadAfterSave } = require('./save-before-close');
 const { initErrorLog } = require('./errorlog');
 const session = require('./session');
@@ -1890,6 +1890,7 @@ app.whenReady().then(() => {
   });
   // ファイル保存基盤（storage:* / image:*）。実装は storage.js（1-1）。
   storageHandle = initStorage(app, ipcMain);
+  onWait((on) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('storage:waiting', on); });
   // エラーのローカルログ（log:write）。実装は errorlog.js（1-3）。
   initErrorLog(app, ipcMain);
 

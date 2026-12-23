@@ -19,6 +19,7 @@
 //   createWindowList({ write, remove })         この窓で使った画像の名前の記録
 //   sweepImages({ images, used, stamp, remove })  使っていない画像を消す
 //   rescueState(texts)・rescueKnowledge(texts)・rescueChecklist(text)  壊れた JSON から、読める物を取り出す
+//   onWait(fn)                鍵を待っている間に、ほかの窓の印があるかを fn(true・false) で知らせる（右上の「ほかの窓の保存が終わるのを待っています。」）
 //   pressAgain(work)          同時の保存で書けなかった時の説明に、もう一度押すことを加える
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -81,6 +82,14 @@
   // list() は、確かめられない時（保存先の返事でない時）に null を返す。
   // older(a, b) は、b が a より何ミリ秒前に置かれたか（ファイルの更新日時の差。渡した時は、LOCK_OLD より前の印を早く外す）
   // later: 鍵を外すのを待たずに、結果を返す（往復に時間がかかるデータベース）
+  const waits = new Set(); // ほかの窓の印がなくなるのを待っている処理
+  const hearing = new Set();
+  function waitOn(key, on) {
+    const was = waits.size > 0;
+    if (on) waits.add(key); else waits.delete(key);
+    if (was !== waits.size > 0) for (const fn of hearing) fn(!was);
+  }
+  const onWait = (fn) => { hearing.add(fn); fn(waits.size > 0); };
   const takenIn = (name, tokens) => tokens.filter((t) => t.startsWith(`taken.${name}~`)).map((t) => ({ token: t, place: t.slice(t.indexOf('~') + 1).split('.')[0], at: Number(t.split('.').pop()) }));
   const recent = (x) => Date.now() - x.at < DAY; // 止まっていた窓を待つ長さ
   function createLock({ put, list, drop, older = null, wait = LOCK_WAIT, stale = LOCK_STALE, beat = LOCK_BEAT, later = false }) {
@@ -157,6 +166,7 @@
       const seen = new Map(); // ほかの窓の印 → 見続けた時間
       let last = Date.now();
       let crowded = false; // ほかの窓の印を見た
+      const key = {};
       try {
         for (;;) {
           const first = ![...seen.keys()].some((t) => placeOf(t) < place);
@@ -168,6 +178,7 @@
           if (tokens) {
             crowded = crowded || tokens.some((t) => isOf(name)(t) && !mine.has(t));
             const others = tokens.filter((t) => isOf(name)(t) && !mine.has(t));
+            waitOn(key, others.length > 0);
             if (claim.now && !tokens.includes(claim.now)) await renew(tokens);
             else if (claim.now && !others.length) {
               claim.tokens = (crowded && await timed(list)) || tokens; // 印を外した記録を、読み落とさないように
@@ -198,7 +209,7 @@
       } catch (e) {
         await claim.off();
         throw e;
-      }
+      } finally { waitOn(key, false); }
     }
 
     // work(hold) の hold() は、書く直前と、書いた後に呼ぶ。鍵を失っていた時は、失敗する。
@@ -731,5 +742,5 @@
     return removed;
   }
 
-  return { bestSafe, beaten, nextSeq, takenIn, recent, UNTRACED, createLock, createFiles, createWindowList, sweepImages, rescueState, rescueKnowledge, rescueChecklist, imageNames, again, pressAgain, fail, uid, CONFLICT_TEXT, DAY, WINDOW_LIFE };
+  return { bestSafe, beaten, nextSeq, takenIn, recent, UNTRACED, createLock, onWait, createFiles, createWindowList, sweepImages, rescueState, rescueKnowledge, rescueChecklist, imageNames, again, pressAgain, fail, uid, CONFLICT_TEXT, DAY, WINDOW_LIFE };
 });
