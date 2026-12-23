@@ -333,14 +333,14 @@ test('指示欄: 返事を受け取れなかった時と止めた時は、理由
   const cut = { text: '{"op":"upd', truncated: true };
   t.fake.answers.push(cut);
   const e = await t.ask('手順書を作ってください。', cut, 1);
-  assert.equal(e.querySelector('.cp-msg').textContent, 'Claude の返事が途中で切れ、続きを受け取れませんでした。手順書は変更していません。');
+  assert.equal(e.querySelector('.cp-msg').textContent, '手順書は変更していません。Claude の返事が途中で切れ、続きを受け取れませんでした。');
   assert.equal(e.querySelector('.cp-notice'), null);
   t.fake.answers.push(Object.assign(new Error('stop'), { code: 'cancelled' }));
   t.send();
   assert.equal((await t.idle(2)).querySelector('.cp-msg').textContent, '止めました。手順書は変更していません。');
   t.fake.answers.push('申し訳ありません。', '申し訳ありません。');
   t.send();
-  assert.match((await t.idle(3)).querySelector('.cp-msg').textContent, /^Claude の返事を読み取れませんでした。指示を短く分けて、もう一度お試しください。手順書は変更していません。$/);
+  assert.match((await t.idle(3)).querySelector('.cp-msg').textContent, /^手順書は変更していません。Claude の返事を読み取れませんでした。指示を短く分けて、もう一度お試しください。$/);
   t.app.close();
 });
 

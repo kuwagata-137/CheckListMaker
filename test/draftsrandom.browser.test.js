@@ -141,14 +141,16 @@ async function run(browser, seed) {
   async function opened(w, before, when) {
     const p = await look(w);
     let n = 0;
+    const changed = [];
     for (const [k, v] of Object.entries(p.state)) {
       const old = before[k];
       if (old === undefined || old === v) continue;
       n += 1;
+      changed.push(`${k}「${old}」→「${v}」`);
       assert.ok((closed.get(k) || []).some((x) => x === null || x.trim() === v.trim()), `閉じた時と違う内容が戻った: ${k}「${v}」（前は「${old}」。閉じた時は ${JSON.stringify(closed.get(k))}） ${when}`);
     }
     const said = p.toasts.reduce((x, t) => x + 1 + Number((/ ほか (\d+) か所/.exec(t) || [0, 0])[1]), 0);
-    assert.equal(said, n, `戻した数の通知が違う: ${p.toasts.join(' / ')} ${when}`);
+    assert.equal(said, n, `戻した数の通知が違う: ${p.toasts.join(' / ')} ${when} ${changed.join('、')}`);
     if (p.instr) assert.ok((closed.get('instr') || []).includes(p.instr), `閉じた時と違う指示内容が戻った:「${p.instr}」 ${when}`);
   }
   const free = (before, after, keep = new Set()) => { for (const t of before) if (!after.has(t) && !keep.has(t) && tokens.has(t)) tokens.get(t).gone = true; };
@@ -275,7 +277,8 @@ async function run(browser, seed) {
   }
   async function open(calm) {
     const quiet = !wins.length || !(await Promise.all(wins.map(look))).some((p) => p.unsaved); // 先に調べる（保存の途中の窓があると、開く間に内容が変わる）
-    const before = await stored();
+    let before = await stored();
+    for (let was = null; calm && was !== JSON.stringify(before);) { was = JSON.stringify(before); await wait(150); before = await stored(); } // 閉じた窓が最後に書いた内容は、別の画面に少し遅れて届く
     const w = add(await ctx.newPage());
     await w.page.goto(s.url);
     await live(w);

@@ -32,13 +32,14 @@ function guard(browser) {
   return browser;
 }
 
-async function launch() {
+async function launch({ scrollbars = false } = {}) {
   const tried = [];
+  const bars = scrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {}; // 画面に表示しない時も、スクロールバーを出す
   for (const name of ['puppeteer', 'playwright', '/opt/node22/lib/node_modules/playwright']) {
     let lib;
     try { lib = require(name); } catch (_) { tried.push(`${name} がない`); continue; }
     try {
-      return { browser: guard(name === 'puppeteer' ? await lib.launch({ headless: true, args: ['--no-sandbox'] }) : await lib.chromium.launch()) };
+      return { browser: guard(name === 'puppeteer' ? await lib.launch({ headless: true, args: ['--no-sandbox'], ...bars }) : await lib.chromium.launch(bars)) };
     } catch (e) { tried.push(`${name} の Chromium を起動できない（${String(e.message).split('\n')[0]}）`); }
   }
   return { reason: `Chromium が見つからないため省略: ${tried.join('、')}` };
@@ -60,10 +61,10 @@ function serve() {
 }
 
 // 1 つの試験ファイルで、ブラウザとサーバーを 1 回だけ用意する。files を渡すと、その部品だけの空の画面にする（省くと Claude 版の画面全体）
-function browserPage(test, files) {
+function browserPage(test, files, options) {
   let ready = null;
   const start = async () => {
-    const b = await launch();
+    const b = await launch(options);
     if (!b.browser) return b;
     const site = await serve();
     const page = await b.browser.newPage();

@@ -16,11 +16,12 @@ async function open({ url, browser }) {
     window.testDb = (${fakeDb})();
     window.sent = [];
     window.answers = [];
-    // 返事: 文字、{ code }（失敗）、{ hang: true }（返事をしない）。図形の ID は __SHAPE__ と書く
+    // 返事: 文字、{ code }（失敗）、{ hang: true }（返事をしない）。window.slow は、返事までのミリ秒。図形の ID は __SHAPE__ と書く
     const sample = async (prompt, o) => {
       window.sent.push({ prompt, images: (o.images || []).length });
       const a = window.answers.shift();
       if (!a) throw new Error('返事を用意していない送信');
+      if (window.slow) await new Promise((r) => setTimeout(r, window.slow));
       if (a.hang) await new Promise((_, no) => o.signal.addEventListener('abort', () => no(Object.assign(new Error('x'), { code: 'cancelled' }))));
       if (a.code) throw Object.assign(new Error('x'), { code: a.code });
       const shape = /"shapes":\\[\\{"id":"([^"]+)"/.exec(prompt);
