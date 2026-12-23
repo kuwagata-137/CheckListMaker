@@ -244,6 +244,16 @@
   .home-type .n { font-variant-numeric: tabular-nums; opacity: 0.8; }
   .cards { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .empty { color: var(--muted); margin: 0; padding: 18px; }
+  /* 手順書が 0 冊の時の案内（v1.3.0。docs/spec-split-view.md 3） */
+  .first-guide { padding: 28px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  .first-guide h2 { margin: 0 0 6px; font-size: 1.25rem; }
+  .first-guide p { margin: 0; color: var(--muted); }
+  .first-ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+  .first-ways .mode-card { align-content: start; padding: 18px; border-color: var(--border-strong); }
+  .first-ways .mode-card:first-child { border: 2px solid var(--primary); padding: 17px; }
+  .first-ways .mode-card:disabled { opacity: 0.45; cursor: default; }
+  .first-ways .mode-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  @media (max-width: 760px) { .first-ways { grid-template-columns: minmax(0, 1fr); } }
   .card { border-top: 1px solid var(--border); padding: 4px 10px 8px 4px; }
   .card:first-child { border-top: 0; }
   .card:hover { background: color-mix(in srgb, var(--primary) 5%, transparent); }
@@ -3791,8 +3801,7 @@
       const shown = matched.filter((c) => !homeType || c.type === homeType);
       const cards = shown.length
         ? sortHomeChecklists(shown, sortKey).map((c) => renderCard(c, found.get(c.id))).join('')
-        : `<p class="empty">${!checklists.length ? 'まだチェックリストがありません。「新規作成」から始めましょう。'
-            : terms.length ? '該当するチェックリストはありません。' : 'この種類のチェックリストはありません。'}</p>`;
+        : `<p class="empty">${terms.length ? '該当するチェックリストはありません。' : 'この種類のチェックリストはありません。'}</p>`;
       const types = [['', 'すべて'], [MODES.TEMPLATE, modeLabel(MODES.TEMPLATE)], [MODES.TODO, modeLabel(MODES.TODO)]].map(([key, label]) => `
               <button type="button" class="home-type" data-action="home-type" data-type="${key}" aria-pressed="${homeType === key}">
                 <span>${label}</span><span class="n">${matched.filter((c) => !key || c.type === key).length}</span></button>`).join('');
@@ -3810,11 +3819,27 @@
               <button class="btn" data-action="export">エクスポート</button>
             </div>
           </div>
-          <div class="home-body">
+          ${checklists.length ? `<div class="home-body">
             <nav class="home-types" aria-label="種類">${types}</nav>
             <div class="cards">${cards}</div>
-          </div>
+          </div>` : firstGuideHtml()}
         </section>`;
+    }
+    // 手順書が 0 冊の時の案内（v1.3.0 案 18）。使えない作り方は表示しない（Claude 版・録画に対応しない環境・単体のブラウザ）
+    function firstGuideHtml() {
+      const ways = [
+        ...(canRecord() ? [['first-record', 'キャプチャ撮影から作成', 'パソコンを操作しながら画面を撮影し、操作の順に手順を作ります。']] : []),
+        ...(canPickImages() ? [['first-images', '画像から作成', '用意した画像を選びます。画像1枚につき、手順を1件作ります。']] : []),
+        ['new', '空の手順書を作成', '題名を付けて、手順を1件ずつ入力します。'],
+      ];
+      return `
+        <div class="first-guide">
+          <h2>最初の手順書を作る</h2>
+          <p>${ways.length > 1 ? '作り方を選んでください。' : ''}後から手順や画像を追加できます。</p>
+          <div class="first-ways">${ways.map(([action, name, text]) =>
+            `<button type="button" class="mode-card" data-action="${action}"><strong>${name}</strong><span>${text}</span></button>`).join('')}</div>
+          <p>ほかのパソコンで作った手順書は、右上の［インポート］で読み込めます。</p>
+        </div>`;
     }
     // 一覧の日付（例 2026/12/21）。日時がない古いデータは「—」
     function cardDate(ms) {
@@ -6841,6 +6866,9 @@
     let isRecording = false;
     // ガジェットが開いている（録画準備・録画中・録画停止中）。この間は画像インポートを押せない（v1.0.10）
     let isGadgetActive = false;
+    // キャプチャ撮影と、パソコンの画像をまとめて選ぶ機能が使えるか（単体のブラウザと Claude 版では、使えないことがある）
+    const canRecord = () => !!window.recorderAPI;
+    const canPickImages = () => !!(window.fileAPI && window.fileAPI.pickImages);
     function updateRecordButton() {
       const btn = document.querySelector('[data-action="record"]');
       if (!btn) return;
@@ -7045,11 +7073,31 @@
       };
     }
 
+    // 画像を選ぶ窓を開き、選んだ画像の一覧を返す。選ばなかった時は null（失敗は通知する）
+    async function pickImportFiles(btn) {
+      setBusy(btn, true);
+      let res = null;
+      try { res = await window.fileAPI.pickImages(); }
+      catch (_) { res = { error: true }; }
+      setBusy(btn, false);
+      if (!res || res.canceled) return null;
+      if (res.error || !Array.isArray(res.files) || !res.files.length) {
+        showToast('画像を選択できませんでした。', { type: 'error' });
+        return null;
+      }
+      return res.files;
+    }
+    // 手順書が 0 冊の時の［画像から作成］（v1.3.0）。取り込み先は、新しい手順書になる
+    async function createFromImages(btn) {
+      const files = await pickImportFiles(btn);
+      if (files) openImportWizard(makeFilesSource(files));
+    }
+
     // 📥「画像インポート」の入口。「フォルダから選択」と「キャプチャを取込む
     // （録画セッション一覧）」の2択（仕様は docs/spec-image-batch-import.md 1章）。
     async function openImportPicker() {
-      const canPickFiles = !!(window.fileAPI && window.fileAPI.pickImages);
-      const canSessions = !!window.recorderAPI;
+      const canPickFiles = canPickImages();
+      const canSessions = canRecord();
       if (!canPickFiles && !canSessions) return;
       let sessions = [];
       if (canSessions) {
@@ -7093,18 +7141,10 @@
       const pickBtn = overlay.querySelector('[data-iw-pick-files]');
       if (pickBtn) {
         pickBtn.addEventListener('click', async () => {
-          setBusy(pickBtn, true);
-          let res = null;
-          try { res = await window.fileAPI.pickImages(); }
-          catch (_) { res = { error: true }; }
-          setBusy(pickBtn, false);
-          if (!res || res.canceled) return; // キャンセルはモーダルに留まる
-          if (res.error || !Array.isArray(res.files) || !res.files.length) {
-            showToast('画像を選択できませんでした。', { type: 'error' });
-            return;
-          }
+          const files = await pickImportFiles(pickBtn);
+          if (!files) return; // キャンセルはモーダルに留まる
           closeModal(overlay);
-          openImportWizard(makeFilesSource(res.files));
+          openImportWizard(makeFilesSource(files));
         });
       }
       overlay.querySelectorAll('.iw-session').forEach((btn) => {
@@ -8033,12 +8073,16 @@
 
     // 📥ボタンの表示制御（ブラウザ単体では非表示・録画中は無効）。
     function updateImportButton() {
+      // 最初の画面の案内（手順書が 0 冊の時）も、同じ間は押せなくする
+      document.querySelectorAll('.first-ways [data-action^="first-"]').forEach((b) => {
+        b.disabled = isRecording || isGadgetActive;
+        b.title = b.disabled ? 'キャプチャ撮影の途中です。撮影を終えると使えます' : '';
+      });
       const btn = document.querySelector('[data-action="import-rec"]');
       if (!btn) return;
       // キャプチャ取込（recorderAPI）もフォルダ選択（fileAPI.pickImages）も無い
       // 環境（ブラウザ単体・単体HTML）では非表示。どちらかがあれば出す。
-      const canImport = !!(window.recorderAPI || (window.fileAPI && window.fileAPI.pickImages));
-      if (!canImport) { btn.style.display = 'none'; return; }
+      if (!canRecord() && !canPickImages()) { btn.style.display = 'none'; return; }
       // ガジェットが開いている間は、書きかけのセッションを取り込ませない（v1.0.10）
       btn.disabled = isRecording || isGadgetActive;
     }
@@ -13557,7 +13601,8 @@
         case 'replace': return openReplaceDialog();
         case 'undo': return travelHistory('undo');
         case 'redo': return travelHistory('redo');
-        case 'record': return toggleRecording();
+        case 'record': case 'first-record': return toggleRecording();
+        case 'first-images': return createFromImages(btn);
         case 'import-rec': return openImportPicker();
         case 'play': return c && openPlayer(c.id);
         case 'play-section': return c && openPlayer(c.id, sectionId);
