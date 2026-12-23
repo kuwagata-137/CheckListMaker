@@ -1159,7 +1159,7 @@ CLMProtocol.register({
   rule: (caps) => string,           // 命令の説明
   check: (cmd, F) => string,        // 誤りの文。正しければ ''
   edit?: true,                      // 操作の並びの中に残す命令（図・合成）。run は呼ばない
-  run: async (cmd, F, ctx) => ({ feedback?, again?, stuck?, stop? }), // stuck: 直させる誤りがある、stop: 処理を続けられない
+  run: async (cmd, F, ctx) => ({ feedback?, again?, stuck?, stop?, changed? }), // stuck: 直させる誤りがある、stop: 処理を続けられない、changed: 下書きに入れた変更の件数
   end?: async (F, ctx) => ({ feedback?, again?, ok?, stop? }) }); // 1 回の返事の命令をすべて受け取った後に、1 回だけ呼ぶ。
                                     // again: 直させる誤りがある、ok: 受け取った物がある、stop: この指示の送信を終える
 ```
