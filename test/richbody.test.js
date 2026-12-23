@@ -45,7 +45,41 @@ test('暗い配色では、本文を表示する所を白い面にし、文字�
   for (const [fg, bg] of [[text, '#ffffff'], [text, head], [ctl[1], '#ffffff'], [ctl[2], '#ffffff']]) {
     assert.ok(contrast(fg, bg) >= 4.5, `${fg} と ${bg} のコントラスト比が 4.5 以上`);
   }
-  assert.match(m[3], /\.print-body p, \.cover p, \.rb-body p \{ color: inherit; \}/, '窓の中の白い面では、窓の文字色を使わない');
+});
+
+test('印刷プレビューと表紙のプレビューの文字に、窓の文字色（.modal の指定）を使わない（v1.3.0）', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  const T = await app.api();
+  const doc = app.document;
+  const c = T.M.createChecklist('template', '題');
+  const it = T.M.createItem('手順');
+  it.body = '<p>段落の<b>文章</b></p><ul><li>箇条</li></ul><table><tbody><tr><td><p>表の段落</p></td></tr></tbody></table>';
+  it.note = 'メモ';
+  c.sections[0].items.push(it);
+  c.coverPage = Object.assign(T.M.createCoverPage(), { subtitle: '<p>説明</p>', author: '<p>総務部</p>' });
+  T.store.commit((s) => { s.checklists.push(c); });
+  // color を決める規則を、書いた順に並べる（@media の中は、配色や印刷で変わるため除く）
+  const rules = [...doc.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => r.selectorText && r.style.color);
+  const check = (root) => {
+    const all = [...root.querySelectorAll('*')];
+    let paragraphs = 0;
+    for (const el of all) {
+      const hit = rules.filter((r) => { try { return el.matches(r.selectorText); } catch (_) { return false; } });
+      const at = hit.findIndex((r) => /^\.modal [a-z0-9]+$/.test(r.selectorText));
+      if (at < 0) continue;
+      paragraphs += 1;
+      assert.ok(at < hit.length - 1, `${el.outerHTML.slice(0, 60)} に「${hit[at].selectorText}」の文字色が付く`);
+    }
+    return paragraphs;
+  };
+  await T.openPrintPreview(c);
+  const sheets = await waitFor(() => doc.querySelector('.pp-sheet .print-body') && doc.querySelector('.pp-sheets'), { label: '印刷プレビュー' });
+  assert.ok(check(sheets) >= 4, '本文と表紙の段落を確かめた');
+  doc.querySelector('.print-preview [data-close]').click();
+  app.window.location.hash = `#/c/${c.id}`;
+  (await waitFor(() => doc.querySelector('[data-action="cover"]'), { label: '編集画面' })).click();
+  assert.ok(check(doc.querySelector('.ce-preview')) >= 2, '表紙の段落を確かめた');
 });
 
 test('中身が空の本文には印（is-blank）を付け、入力して欄を離れると外す（v1.3.0）', async (t) => {

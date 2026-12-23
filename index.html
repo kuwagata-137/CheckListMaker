@@ -1665,9 +1665,10 @@
     :root:not([data-theme]) .rb:focus-within .rb-body { border-radius: 0 0 7px 7px; }
     /* 表の操作ボタンは白いので、文字と枠も明るい配色の色にする */
     :root:not([data-theme]) #rb-tctl { --primary: #b45309; --muted: #5f6b7a; --border: #c4cbd3; }
-    /* 窓の中の白い面（印刷プレビュー・表紙の編集画面）では、窓の文字色（.modal p）を使わない */
-    .print-body p, .cover p, .rb-body p { color: inherit; }
   }
+  /* 窓の中の白い面（印刷プレビュー・表紙の編集画面）では、窓の文字色（.modal p）を使わず、印刷と同じ色にする */
+  .print-body p, .cover p, .rb-body p { color: inherit; }
+  .cover p { margin: 1em 0; } /* 同じ理由で、余白も印刷と同じにする（.modal p を使わない） */
   /* 行列コントロール（フローティング・近接時のみ表示） */
   #rb-tctl { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
   #rb-tctl[hidden] { display: none; }
