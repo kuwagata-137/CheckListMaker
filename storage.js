@@ -12,6 +12,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const fsp = fs.promises;
 const crypto = require('crypto');
 const { createFiles } = require('./data-files');
@@ -20,6 +21,13 @@ const IMG_REF_PREFIX = 'img:';
 // 画像ファイル名は UUID + 拡張子のみ許可（パストラバーサル防止）
 const IMG_FILE_RE = /^[0-9a-fA-F-]{36}\.(jpg|png)$/;
 const GC_DELAY_MS = 3000;
+// 窓の記録（open-windows）の持ち主。終える時に外せなかった記録を、同じパソコンで次に開いた時に消すため
+const OWNER = { app: 'desktop', host: os.hostname(), pid: process.pid };
+function ownerGone(o) {
+  if (o.app !== OWNER.app || o.host !== OWNER.host || !Number.isInteger(o.pid)) return false;
+  if (o.pid === OWNER.pid) return true; // この窓の記録は、調べる前に除いてある
+  try { process.kill(o.pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } // 0 は、動いているかを調べるだけ
+}
 
 function initStorage(app, ipcMain) {
   const dataDir = () => path.join(app.getPath('userData'), 'data');
@@ -28,7 +36,7 @@ function initStorage(app, ipcMain) {
   function store() {
     if (!parts) {
       const files = createFiles(fsp, path.sep);
-      parts = { state: files.createState(dataDir()), images: files.createImages(dataDir()) };
+      parts = { state: files.createState(dataDir()), images: files.createImages(dataDir(), { owner: OWNER, gone: ownerGone }) };
     }
     return parts;
   }
@@ -52,6 +60,7 @@ function initStorage(app, ipcMain) {
       const { state, images } = store();
       await ensureDirs();
       await images.open();
+      await images.removeGone().catch((e) => console.warn('前の窓の記録を消せませんでした:', e));
       const { json, broken } = await state.load();
       images.note(json, true);
       if (json != null && !sweepTimer) {
@@ -71,7 +80,7 @@ function initStorage(app, ipcMain) {
     }
     const { state, images } = store();
     images.note(json);
-    return state.save(json, !!(opts && opts.force)).catch((err) => ({ ok: false, error: String(err.message || err) }));
+    return state.save(json, !!(opts && opts.force)).catch((err) => ({ ok: false, code: err.code, error: String(err.message || err) }));
   });
 
   ipcMain.handle('image:save', async (_e, dataUrl) => {
@@ -112,8 +121,13 @@ function initStorage(app, ipcMain) {
     }
   });
 
-  // 試験では、3 秒を待たずに sweepImages を呼ぶ。close は、アプリを終える時に呼ぶ（この窓の記録を外す）
-  return { sweepImages: () => store().images.sweep(), close: () => store().images.close() };
+  // アプリを終える時に呼ぶ。待たずに終わるため、この窓の記録はここで消し終える（残った時は、次に開いた時に消す）
+  function close() {
+    if (!parts) return;
+    parts.images.close();
+    try { fs.rmSync(parts.images.recordFile, { force: true }); } catch (e) { console.warn('窓の記録を消せませんでした:', e); }
+  }
+  return { sweepImages: () => store().images.sweep(), close }; // 試験では、3 秒を待たずに sweepImages を呼ぶ
 }
 
 module.exports = { initStorage };

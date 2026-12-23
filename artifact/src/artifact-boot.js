@@ -61,13 +61,42 @@
     return parts.length ? parts : [''];
   };
   // 1 件目 path に { ...extra, n, c0 }、2 件目以降を chunks/<key>~<k> に書く。書き直す時は、key に毎回違う名前を使い、
-  // 1 件目を書き終えてから、前の分（old）の 2 件目以降を消す（途中で止まっても、前の内容か新しい内容のどちらかを読めるように）
-  async function writeChunked(d, path, key, text, extra, old) {
+  // 1 件目を書き終えてから、前の分（old）の 2 件目以降を消す（途中で止まっても、前の内容か新しい内容のどちらかを読めるように）。
+  // 途中で止まって残った 2 件目以降を後で片付けられるよう、書く前に writes/<ID> へ名前を書き、終わったら消す（sweepWrites）。
+  // set(path, 値) は 1 件目の書き方（手順書は、鍵を確かめてから書く）。retry は、同じ key で書き直す時（記録は、前の回の物を残す）
+  async function writeChunked(d, path, key, text, extra, old, { set = (p, v) => d.doc(p).set(v), retry = false } = {}) {
     const parts = split(text);
-    for (let k = 1; k < parts.length; k++) await d.doc(`chunks/${key}~${k}`).set({ c: parts[k] });
-    await d.doc(path).set(Object.assign({}, extra || {}, { n: parts.length, c0: parts[0] }));
-    if (old) for (let k = 1; k < (old.n || 1); k++) if (old.key !== key || k >= parts.length) await d.doc(`chunks/${old.key}~${k}`).delete();
+    const oldN = (old && old.n) || 1;
+    const note = !retry && (parts.length > 1 || oldN > 1) ? d.doc(`writes/${key}`) : null;
+    if (note) await note.set({ at: Date.now(), path, keys: [{ key, n: parts.length }].concat(oldN > 1 ? [{ key: old.key, n: oldN }] : []) });
+    await each(parts.length - 1, (i) => d.doc(`chunks/${key}~${i + 1}`).set({ c: parts[i + 1] }));
+    await set(path, Object.assign({}, extra || {}, { n: parts.length, c0: parts[0] }));
+    if (oldN > 1) await each(oldN - 1, async (i) => { if (old.key !== key || i + 1 >= parts.length) await d.doc(`chunks/${old.key}~${i + 1}`).delete(); });
+    if (note) note.delete().catch(() => {});
     return parts.length;
+  }
+  // work(0)〜work(count - 1) を、4 件ずつ同時に行う
+  async function each(count, work) {
+    for (let i = 0; i < count; i += 4) await Promise.all(Array.from({ length: Math.min(4, count - i) }, (_, k) => work(i + k)));
+  }
+  // 書きかけの記録にある 2 件目以降のうち、今の 1 件目が使っていない物を消す
+  async function cleanWrite(d, note, { path, keys }) {
+    const snap = await d.doc(path).get();
+    if (snap.metadata && snap.metadata.fromCache) return;
+    const live = snap.exists ? chunkKey(snap.data(), path.split('/').pop()) : null;
+    for (const x of keys) if (x.key !== live) await each(x.n - 1, (i) => d.doc(`chunks/${x.key}~${i + 1}`).delete());
+    await note.delete();
+  }
+  // 途中で止まった保存が残した 2 件目以降。24 時間より前の記録だけを調べる（まだ書いている窓があるかもしれないため）
+  async function sweepWrites(d) {
+    const copies = await d.collection('safe').limit(1000).get(); // 止まっていた窓が戻すための控え（withGuard）
+    if (!(copies.metadata && copies.metadata.fromCache)) for (const x of copies.docs) if (Date.now() - (x.data() || {}).at >= D.DAY) await d.doc(`safe/${x.id}`).delete();
+    const s = await d.collection('writes').limit(1000).get();
+    if (s.metadata && s.metadata.fromCache) return;
+    for (const x of s.docs) {
+      const v = x.data() || {};
+      if (Date.now() - v.at >= D.DAY && Array.isArray(v.keys)) await cleanWrite(d, d.doc(`writes/${x.id}`), v);
+    }
   }
   const chunkKey = (v, key) => (v && v.k) || key; // 2 件目以降の名前。k は手順書の件に書く（v1.2.0 までの件にはない）
   async function readParts(d, v, key) {
@@ -91,9 +120,13 @@
       }
     }
   }
-  async function deleteChunked(d, path, key, v) {
-    await d.doc(path).delete();
-    for (let k = 1; k < ((v && v.n) || 1); k++) await d.doc(`chunks/${chunkKey(v, key)}~${k}`).delete();
+  async function deleteChunked(d, path, key, v, del = (p) => d.doc(p).delete()) {
+    const n = (v && v.n) || 1;
+    const note = n > 1 ? d.doc(`writes/${D.uid()}`) : null;
+    if (note) await note.set({ at: Date.now(), path, keys: [{ key: chunkKey(v, key), n }] });
+    await del(path);
+    await each(n - 1, (i) => d.doc(`chunks/${chunkKey(v, key)}~${i + 1}`).delete());
+    if (note) note.delete().catch(() => {});
   }
   // meta の記録は、データベースが答えた内容（fromCache でない）を待ってから読む。
   // 保存したデータがあるのに「ない」と読んで、空のデータで上書きしないため。
@@ -110,9 +143,11 @@
     });
   }
 
-  // 前に読み書きした内容。checklists: id → { text, n, key（2 件目以降の名前）, stamp（書いた回の印）, pending（書いている回の印） }。
+  // 前に読み書きした内容。checklists: id → { text, n, key（2 件目以降の名前）, stamp（書いた回の印） }。
   // order・settings は、この画面の並びと設定。gone は、ほかの窓が消した手順書の id。absent は、並びにだけあって、手順書がない id
   const saved = { checklists: new Map(), order: [], settings: {}, gone: new Set(), absent: new Set() };
+  // 書いたことを確かめられていない回。id → [{ rev, n, text（最後の回だけ） }]。同じ内容を書き直す時は、同じ印を使い、2 件目以降を増やさない
+  const attempts = new Map();
   let loadFailed = null;
   const stampOf = (v) => (v ? [v.rev || '', v.updatedAt || '', v.n || 1].join('|') : '');
   const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -126,6 +161,7 @@
           put: (t) => d.doc(`locks/${t}`).set({ at: Date.now() }),
           list: async () => { const s = await d.collection('locks').limit(1000).get(); return s.metadata && s.metadata.fromCache ? null : s.docs.map((x) => x.id); },
           drop: (t) => d.doc(`locks/${t}`).delete(),
+          later: true,
         }),
         windows: D.createWindowList({ write: (id, record) => d.doc(`windows/${id}`).set(record), remove: (id) => d.doc(`windows/${id}`).delete() }),
       };
@@ -160,14 +196,38 @@
     if (!state || !Array.isArray(state.order)) return null;
     const lists = await all('checklists'); // 並びにない手順書も含めて、すべて調べる
     if (!lists || state.order.some((id) => !lists.some((x) => x.id === docId(id)))) return null;
-    for (const x of lists) D.imageNames(await readParts(d, x.data(), x.id)).forEach((n) => out.add(n));
+    let damagedAt = 0; // 一部が欠けた手順書のうち、一番後に保存した物の時刻
+    for (const x of lists) {
+      const v = x.data();
+      const { text, lack } = await readSome(d, v, x.id);
+      D.imageNames(text).forEach((n) => out.add(n));
+      if (lack) damagedAt = Math.max(damagedAt, savedAt(v));
+    }
     const meta = await all('meta');
     if (!meta) return null;
     for (const x of meta) D.imageNames(JSON.stringify(x.data())).forEach((n) => out.add(n));
-    return out;
+    // 欠けた部分にあった画像の名前は分からない。その手順書を最後に保存した時より前に加えた画像と、加えた時刻が分からない画像は、すべて残す
+    return { has: (name, { addedAt, data }) => out.has(name) || (damagedAt > 0 && (!(addedAt > damagedAt + D.DAY) || !!data.found)) };
+  }
+  // 手順書を保存した時刻。書いた回の印（rev）の先頭に入っている。ない時（v1.2.0 まで）は、手順書を直した時刻
+  function savedAt(v) {
+    const at = parseInt(String(v.rev || '').split('-')[0], 36);
+    return at > 1e12 && at < 1e13 ? at : Number(v.updatedAt) || Date.now();
+  }
+  // 読める部分だけを読む。lack は、欠けた部分がある時に true。欠けた部分の位置は「\0」にする
+  async function readSome(d, v, key) {
+    let text = String(v.c0 || '');
+    let lack = false;
+    for (let k = 1; k < (v.n || 1); k++) {
+      const s = await d.doc(`chunks/${chunkKey(v, key)}~${k}`).get();
+      if (!s.exists) lack = true;
+      text += s.exists ? String(s.data().c || '') : '\0';
+    }
+    return { text, lack };
   }
   async function sweepDb(d) {
     try {
+      await sweepWrites(d);
       await D.sweepImages({
         images: async () => {
           const snap = await d.collection('images').limit(1000).get();
@@ -175,7 +235,7 @@
           return snap.docs.filter((x) => IMG_NAME_RE.test(x.id)).map((x) => ({ name: x.id, addedAt: (x.data() || {}).addedAt, data: x.data() }));
         },
         used: () => usedInDb(d),
-        stamp: (x) => d.doc(`images/${x.name}`).set(Object.assign({}, x.data, { addedAt: Date.now() })),
+        stamp: (x) => d.doc(`images/${x.name}`).set(Object.assign({}, x.data, { addedAt: Date.now(), found: true })), // found: 加えた時刻ではなく、見つけた時刻
         remove: (x) => deleteChunked(d, `images/${x.name}`, x.name, x.data),
       });
     } catch (e) {
@@ -210,54 +270,115 @@
     const list = Array.isArray(state.checklists) ? state.checklists : [];
     const order = list.map((c) => String(c.id));
     const settings = state.settings || { theme: 'auto' };
-    const changed = list.map((c) => ({ id: String(c.id), c, text: JSON.stringify(c) })).filter((x) => { const p = saved.checklists.get(x.id); return !p || p.text !== x.text; });
+    const changed = list.map((c) => ({ id: String(c.id), c, text: JSON.stringify(c) })).filter((x) => { const p = saved.checklists.get(x.id); return !p || p.text !== x.text || attempts.has(x.id); }); // 書けたか分からない回がある時は、元の内容に戻していても書く
     const removed = [...saved.checklists.keys()].filter((id) => !order.includes(id));
     if (!changed.length && !removed.length && sameJson(order, saved.order) && sameJson(settings, saved.settings)) return { ok: true };
-    return dbTools(d).lock.run('state', async (hold) => {
-      const meta = (await readMeta(d, 'state')) || {};
+    return withGuard(d, 'state', async (g) => {
+      const both = [...changed, ...removed.map((x) => ({ id: x, text: null }))];
+      const [state0, ...snaps] = await Promise.all([readMeta(d, 'state'), ...both.map((x) => d.doc(`checklists/${docId(x.id)}`).get())]);
+      const meta = state0 || {};
       const remote = Array.isArray(meta.order) ? meta.order.map(String) : [];
       // この画面で変えた手順書を、読み込んだ後にほかの窓が変えていた時は、何も書かずに選んでもらう（6.3 と同じ）
       const heads = new Map();
-      for (const { id, text } of [...changed, ...removed.map((x) => ({ id: x, text: null }))]) {
+      for (const [i, { id, text }] of both.entries()) {
         const key = docId(id);
-        const snap = await d.doc(`checklists/${key}`).get();
-        const v = snap.exists ? snap.data() : null;
+        const v = snaps[i].exists ? snaps[i].data() : null;
         heads.set(id, v);
         const p = saved.checklists.get(id);
-        const known = p ? stampOf(v) === p.stamp || (!!v && !!p.pending && v.rev === p.pending) : !v || !remote.includes(id);
-        if (force || known || (!v && text === null)) continue;
+        const known = p ? stampOf(v) === p.stamp : !v || !remote.includes(id);
+        if (force || known || (v && (attempts.get(id) || []).some((x) => x.rev === v.rev)) || (!v && text === null)) continue;
         const now = v ? await readParts(d, v, key).catch((e) => { if (e && e.code === 'damaged') return null; throw e; }) : null; // 印が違っても、内容が同じなら、ほかの窓の変更ではない
         if (now === null || (now !== text && now !== (p && p.text))) return { ok: false, conflict: true, error: CONFLICT_TEXT };
       }
+      const done = []; // 書いたことを、最後に確かめてから覚える
       for (const { id, c, text } of changed) {
         const key = docId(id);
-        const rev = D.uid();
         const old = heads.get(id);
-        const p = saved.checklists.get(id);
-        if (p) p.pending = rev;
-        await hold();
+        const tries = attempts.get(id) || [];
+        attempts.set(id, tries);
+        const last = tries[tries.length - 1];
+        const retry = !!last && last.text === text;
+        const rev = retry ? last.rev : D.uid();
+        if (retry) last.retry = true;
+        else { if (last) last.text = null; tries.push({ rev, text }); }
         const extra = { id, updatedAt: c.updatedAt || Date.now(), rev, k: `${key}~${rev}` };
-        const n = await writeChunked(d, `checklists/${key}`, extra.k, text, extra, old && { n: old.n, key: chunkKey(old, key) });
-        saved.checklists.set(id, { text, stamp: stampOf(Object.assign(extra, { n })) });
-        saved.gone.delete(id);
+        const n = await writeChunked(d, `checklists/${key}`, extra.k, text, extra, old && !retry && { n: old.n, key: chunkKey(old, key) }, { set: g.set, retry });
+        done.push([id, { text, stamp: stampOf(Object.assign(extra, { n })) }]);
       }
+      for (const [id] of done) saved.gone.delete(id);
       for (const id of saved.checklists.keys()) if (!remote.includes(id) && !changed.some((x) => x.id === id)) saved.gone.add(id);
       for (const id of saved.absent) if ((await d.doc(`checklists/${docId(id)}`).get()).exists) saved.absent.delete(id); // 開く時に、ほかの窓が書いている途中だった物
       const next = { order: mergeOrder(order, remote), settings: mergeSettings(settings, meta.settings || {}) };
-      if (!sameJson(next, { order: remote, settings: meta.settings })) {
-        await hold();
-        await d.doc('meta/state').set(Object.assign({}, next, { savedAt: Date.now() }));
+      if (!sameJson(next, { order: remote, settings: meta.settings })) await g.set('meta/state', Object.assign({}, next, { savedAt: Date.now(), rev: D.uid() }));
+      for (const id of removed) {
+        const key = docId(id);
+        if (heads.get(id)) await deleteChunked(d, `checklists/${key}`, key, heads.get(id), g.del);
       }
+      await g.check();
+      for (const [id, x] of done) {
+        saved.checklists.set(id, x);
+        const tries = attempts.get(id) || [];
+        if (tries.length > 1 || (tries[0] && tries[0].retry)) { // 失敗した回の、使わない 2 件目以降
+          for (const t of tries) {
+            const note = d.doc(`writes/${docId(id)}~${t.rev}`);
+            note.get().then((s) => (s.exists ? cleanWrite(d, note, s.data()) : null)).catch(() => {});
+          }
+        }
+        attempts.delete(id);
+      }
+      for (const id of removed) { saved.checklists.delete(id); saved.gone.delete(id); }
       saved.order = order;
       saved.settings = settings;
-      for (const id of removed) {
-        await hold();
-        const key = docId(id);
-        if (heads.get(id)) await deleteChunked(d, `checklists/${key}`, key, heads.get(id));
-        saved.checklists.delete(id);
-        saved.gone.delete(id);
-      }
       return { ok: true };
+    });
+  }
+
+  // 鍵を取って書く。work(g) は、g.set(path, 値〔rev を入れる〕)・g.del(path) で書き、終わりに g.check() を呼ぶ。
+  // 直前と終わりに鍵を確かめ、読み直して自分の内容かを確かめる。止まっていた窓の印を外した後は、控え（safe/）も書く。
+  // 書いている間に鍵を失っていた時は、自分の後に鍵を取った窓の内容を控えから戻し、読み直してもう一度行う（data-files.js の recover と同じ）
+  const safePath = (path) => `safe/${path.replace('/', '~')}`;
+  async function withGuard(d, name, work) {
+    const { lock } = dbTools(d);
+    const wrote = new Map(); // path → rev（消した時は null）
+    const revOf = (s) => (s.exists ? s.data().rev || '' : null);
+    const guard = (hold) => {
+      const write = async (path, value) => {
+        if (hold.taken.length) await d.doc(safePath(path)).set(Object.assign({}, value || {}, { taken: hold.taken, gone: !value, at: Date.now() }));
+        await hold();
+        wrote.set(path, value ? value.rev : null);
+        if (value) await d.doc(path).set(value); else await d.doc(path).delete();
+      };
+      return {
+        set: write,
+        del: (path) => write(path, null),
+        async check() {
+          const [, ...now] = await Promise.all([
+            hold().catch((e) => { throw e && e.code === 'lock_lost' ? Object.assign(D.fail('overlap', e.message), { place: hold.place }) : e; }),
+            ...[...wrote.keys()].map((path) => d.doc(path).get()),
+          ]);
+          if ([...wrote.values()].some((rev, i) => revOf(now[i]) !== rev)) throw D.fail('changed', 'ほかの窓が同時に保存したため、保存を確かめられませんでした。');
+        },
+      };
+    };
+    return lock.run(name, async (hold) => {
+      try { return await work(guard(hold)); } catch (e) {
+        if (e && e.code === 'lock_lost' && wrote.size) throw Object.assign(D.fail('overlap', e.message), { place: hold.place });
+        throw e;
+      }
+    }).catch(async (e) => {
+      if (!e || e.code !== 'overlap') throw e;
+      const mine = new Map(wrote);
+      await D.again(() => lock.run(name, async (hold) => {
+        for (const [path, rev] of mine) {
+          const [now, safe] = [await d.doc(path).get(), await d.doc(safePath(path)).get()];
+          const v = safe.exists ? safe.data() : null;
+          if (!v || !Array.isArray(v.taken) || !v.taken.includes(e.place) || revOf(now) !== rev) continue;
+          const { taken, gone, at, ...value } = v;
+          await guard(hold).set(path, gone ? null : value);
+        }
+        await hold.forget(e.place);
+      }));
+      throw e;
     });
   }
 
@@ -270,7 +391,7 @@
         const meta = await readMeta(d, 'state');
         if (!meta) { windows.note('', true); return { ok: true, json: null }; }
         const checklists = [];
-        let unreadable = 0;
+        const lacking = [];
         const order = (Array.isArray(meta.order) ? meta.order : []).map(String);
         for (const id of order) {
           const key = docId(id);
@@ -281,10 +402,10 @@
             saved.checklists.set(id, { text: r.text, stamp: stampOf(r.meta) });
           } catch (e) {
             if (!(e instanceof SyntaxError) && !(e && e.code === 'damaged')) throw e;
-            unreadable += 1; // 並びとデータベースには残す（saved に入れないため、保存の時に消えない）
+            lacking.push(id); // 並びとデータベースには残す（saved に入れないため、保存の時に消えない）
           }
         }
-        if (unreadable) damaged = { unreadable };
+        if (lacking.length) damaged = await lookDamaged(d, lacking);
         const state = { checklists, settings: meta.settings || { theme: 'auto' } };
         const json = JSON.stringify(state);
         saved.order = checklists.map((c) => String(c.id));
@@ -303,7 +424,7 @@
         dbTools(d).windows.note(json);
         return await D.again(() => saveToDb(d, json, !!(opts && opts.force)));
       } catch (e) {
-        return { ok: false, error: e && e.code === 'quota_exceeded' ? 'データベースの容量の上限に達しました。使っていない手順書や画像を削除してください。' : errText(e) };
+        return { ok: false, code: e && e.code, error: e && e.code === 'quota_exceeded' ? 'データベースの容量の上限に達しました。使っていない手順書や画像を削除してください。' : errText(e) };
       }
     },
     async imageSave(dataUrl) {
@@ -349,16 +470,30 @@
     async knowledgeSave(name, record) {
       const d = await getDb();
       const merge = mergeOf(record);
-      await D.again(() => dbTools(d).lock.run(name, async (hold) => {
+      await D.pressAgain(D.again(() => withGuard(d, name, async (g) => {
         const next = merge ? merge(await readMeta(d, name)) : record;
-        const rev = D.uid();
-        await hold();
-        await d.doc(`meta/${name}`).set(Object.assign({}, next, { rev }));
-        const back = await readMeta(d, name);
-        if (!back || back.rev !== rev) throw D.fail('changed', 'ほかの窓が同時に保存したため、保存を確かめられませんでした。もう一度押してください。');
-      }));
+        await g.set(`meta/${name}`, Object.assign({}, next, { rev: D.uid() }));
+        await g.check();
+      })));
     },
   };
+  // 一部が欠けた手順書 { lists: [{ id, title, stamp, rescued }] }。［このまま残す］を押した物（meta/kept_damaged）は、もう一度は知らせない
+  async function lookDamaged(d, ids) {
+    try {
+      const kept = ((await d.doc('meta/kept_damaged').get()).data() || {}).lists || {};
+      const lists = [];
+      for (const id of ids) {
+        const key = docId(id);
+        const snap = await d.doc(`checklists/${key}`).get();
+        if (!snap.exists || kept[key] === stampOf(snap.data())) continue;
+        const rescued = D.rescueChecklist((await readSome(d, snap.data(), key)).text);
+        lists.push({ id: key, title: rescued.title, stamp: stampOf(snap.data()), rescued });
+      }
+      return lists.length ? { lists, kept } : null;
+    } catch (e) {
+      return { lists: ids.map((id) => ({ id: docId(id), title: '', stamp: '', rescued: null })), kept: {} };
+    }
+  }
   const mergeOf = (record) => (window.CLMRecords && window.CLMRecords.mergeOf ? window.CLMRecords.mergeOf(record) : null);
   let damaged = null; // 壊れていたデータ（clm:ready の後に知らせる）
 
@@ -438,7 +573,7 @@
       async save(json, opts) {
         if (typeof json !== 'string' || !json) return { ok: false, error: '保存データが不正です。' };
         images.note(json);
-        return state.save(json, !!(opts && opts.force)).catch((e) => ({ ok: false, error: errText(e) }));
+        return state.save(json, !!(opts && opts.force)).catch((e) => ({ ok: false, code: e && e.code, error: errText(e) }));
       },
       async imageSave(dataUrl) {
         try {
@@ -477,7 +612,7 @@
       async knowledgeGet(name) { return ((await files.read(knowledgeFile, knowledgeOpts)).value || {})[name] || null; },
       async knowledgeSave(name, record) {
         const merge = mergeOf(record);
-        await files.update(knowledgeFile, (all) => Object.assign(all, { [name]: merge ? merge(all[name] || null) : record }), knowledgeOpts);
+        await D.pressAgain(files.update(knowledgeFile, (all) => Object.assign(all, { [name]: merge ? merge(all[name] || null) : record }), knowledgeOpts));
       },
     };
   }
@@ -613,6 +748,12 @@
   // 画面を開く時は、窓が手前に出るのを避けるため、本物の %APPDATA% を調べない。録画ガジェットなどの返事で場所が分かった時に比べる。
   // 自動では切り替えない。今開いているデータは、消さず、書き換えない
   let placeChecked = false;
+  // 画面を読み込み直す前に、入力中の文字と変更をすべて保存する。保存できない時は例外を投げる
+  async function saveAll() {
+    await window.clmFlushBeforeUnload();
+    const { adapter } = window.__clmApp.store;
+    if (adapter && (adapter.conflict || adapter.lastError)) throw new Error('今開いているデータに、保存できていない変更があります');
+  }
   async function checkDataPlace(appData) {
     if (placeChecked || !recorderPlan) return;
     placeChecked = true;
@@ -626,9 +767,7 @@
       if (rec && rec.__active && rec.__active()) { n.say(text('録画ガジェットを閉じてから、もう一度押してください。')); return; }
       b.disabled = true;
       try {
-        await window.clmFlushBeforeUnload(); // 今開いているデータの、入力中の文字を先に保存する
-        const { adapter } = window.__clmApp.store;
-        if (adapter && (adapter.conflict || adapter.lastError)) throw new Error('今開いているデータに、保存できていない変更があります');
+        await saveAll(); // 今開いているデータの、入力中の文字を先に保存する
         if (rec && rec.__idle) await rec.__idle();
         const home = trimDir(await desktop.os.homedir());
         const file = placeFile(home);
@@ -638,15 +777,15 @@
         n.say(text(`切り替えられませんでした（${errText(e)}）。`));
         return;
       }
-      reloadWhenIdle();
+      reloadWhenIdle((why) => { b.disabled = false; n.say(text(`画面を読み込み直していません（${why}）。`)); });
     });
   }
-  // 画面を読み込み直す。利用者がほかの欄で打っている時は、通知の［読み込み直す］を押した時に行う
-  async function reloadWhenIdle() {
-    if (await window.__clmApp.whenAsked('設定を変えました。画面を読み込み直すと、使えます。', '読み込み直す')) {
-      if (window.clmFlushBeforeUnload) await window.clmFlushBeforeUnload(); // 待つ間に打った字も保存する
-      location.reload();
-    }
+  // 画面を読み込み直す。利用者がほかの欄で打っている時は、通知の［読み込み直す］を押した時に行う。待つ間に打った字も、すべて保存できてから
+  // 読み込み直す。保存できない時は、読み込み直さずに refuse(理由) を呼ぶ
+  async function reloadWhenIdle(refuse) {
+    if (!(await window.__clmApp.whenAsked('設定を変えました。画面を読み込み直すと、使えます。', '読み込み直す'))) return;
+    try { await saveAll(); } catch (e) { refuse(errText(e)); return; }
+    location.reload();
   }
   // 2 つの場所が、同じフォルダを指しているか（会社の設定で、フォルダがつながっている時）。片方に置いた空のファイルが、もう片方に見えるかで調べる
   async function isSameFolder(fs, a, b) {
@@ -779,13 +918,50 @@
     }
   }
   // 壊れていたデータの知らせ（6.4）。手順書のファイル（checklists.json）の分は、デスクトップ版と同じく index.html が知らせる
-  function showDamaged({ unreadable, records, count, kept }) {
-    if (unreadable) {
-      noticeBar(`手順書 ${unreadable} 件は、保存したデータの一部が欠けているため、読み込めませんでした。データベースからは消していません。\nこの画面を開き直しても表示されない時は、JSON で出力した控えを取り込んでください。`, { warn: true, urgent: true, cls: 'artifact-damaged-notice' });
-    } else if (records) {
+  function showDamaged({ lists, kept, records, count }) {
+    if (lists) return showLacking(lists, kept);
+    if (records) {
       const found = count ? `読めた ${count} 件を戻しました。足りない物は、もう一度登録してください。` : '読める登録がありませんでした。もう一度登録してください。';
-      noticeBar(`Claude の登録内容（名寄せ辞書・Claudeメモリなど）のファイルが壊れていたため、${found}\n壊れたファイルは、名前を変えて残しています: ${kept.join('、')}`, { warn: true, urgent: true, cls: 'artifact-damaged-notice' });
+      noticeBar(`Claude の登録内容（名寄せ辞書・Claudeメモリなど）のファイルが壊れていたため、${found}\n壊れたファイルは、名前を変えて残しています。消すまでは、その中の画像も残します。不要になったら消してください: ${kept.join('、')}`, { warn: true, urgent: true, cls: 'artifact-damaged-notice' });
     }
+  }
+  // 一部が欠けた手順書。読める部分を JSON に出力するか、このまま残すかを選んでもらう。どちらでも、データベースからは消さない
+  function showLacking(lists, kept) {
+    const steps = (x) => (x.rescued ? x.rescued.count : 0);
+    const names = lists.map((x) => (x.title ? `「${x.title}」` : '（手順書名は読めません）') + `: 読める手順 ${steps(x)} 件`).join('\n');
+    const n = noticeBar(`手順書 ${lists.length} 件は、保存したデータの一部が欠けているため、読み込めませんでした。データベースからは消していません。\n${names}`, { warn: true, closable: false, urgent: true, cls: 'artifact-damaged-notice' });
+    const text = n.msg.textContent;
+    n.add('このまま残す', async (b) => { // 次に開いた時は、知らせない
+      b.disabled = true;
+      try {
+        const d = await getDb();
+        const all = Object.assign({}, kept);
+        for (const x of lists) if (x.stamp) all[x.id] = x.stamp;
+        await d.doc('meta/kept_damaged').set({ lists: all });
+        window.CLMNotice.drop(n.bar);
+      } catch (e) {
+        b.disabled = false;
+        n.say(`${text}\n選んだことを保存できませんでした（${errText(e)}）。もう一度押してください。`);
+      }
+    });
+    const found = lists.filter((x) => steps(x));
+    if (!found.length) return;
+    n.add('読める部分を出力する', async (b) => {
+      b.disabled = true;
+      const checklists = found.map((x) => x.rescued.checklist);
+      for (const it of checklists.flatMap((c) => c.sections).flatMap((x) => x.items)) { // 画像も入れる。読めない物は、参照のまま書く
+        for (const key of ['images', 'imagesFull']) {
+          for (let i = 0; Array.isArray(it[key]) && i < it[key].length; i++) {
+            const r = /^img:/.test(it[key][i] || '') ? await dbStorage.imageGet(it[key][i]) : null;
+            if (r && r.ok) it[key][i] = r.dataUrl;
+          }
+        }
+      }
+      const r = await download('読める部分.json', JSON.stringify({ checklists, settings: { theme: 'auto' } }, null, 2));
+      b.disabled = false;
+      if (r.canceled) return;
+      n.say(`${text}\n${r.error ? `出力できませんでした（${r.error}）。` : '読める部分を出力しました。［インポート］で読み込むと、別の手順書として追加できます。'}`);
+    });
   }
   document.addEventListener('clm:ready', () => {
     if (damaged) showDamaged(damaged);
@@ -795,17 +971,17 @@
     }
     if (!notice) return;
     const { kind, desktop } = notice;
-    const reloadIfGranted = (st) => { if (st === 'granted') reloadWhenIdle(); };
+    const reloadIfGranted = (n, st) => (st === 'granted' ? reloadWhenIdle((why) => n.say(`許可を確かめましたが、画面を読み込み直していません（${why}）。保存できてから、画面を開き直してください。`)) : undefined);
     if (kind === 'lost') {
       noticeBar(`前に選んだデスクトップ版のデータが見つかりません。\n今開いているデータ: ${notice.dir}\n見つからないデータ: ${notice.lost}`, { warn: true, cls: 'artifact-place-notice' });
     } else if (kind === 'install') {
       showInstallNotice(desktop);
     } else if (kind === 'prompt') {
       const n = noticeBar('パソコンのファイルを使う許可がないため、デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
-      n.add('許可する', () => desktop.permissions.request(['full-access']).then((m) => reloadIfGranted(m && m['full-access'])).catch(() => {}));
+      n.add('許可する', () => desktop.permissions.request(['full-access']).then((m) => reloadIfGranted(n, m && m['full-access'])).catch(() => {}));
     } else if (kind === 'denied') {
       const n = noticeBar('パソコンのファイルを使う許可がないため、デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
-      n.add('許可を変更する', () => desktop.permissions.manage().then(() => desktop.permissions.state('full-access')).then(reloadIfGranted).catch(() => {}));
+      n.add('許可を変更する', () => desktop.permissions.manage().then(() => desktop.permissions.state('full-access')).then((st) => reloadIfGranted(n, st)).catch(() => {}));
     } else if (kind === 'unavailable') {
       noticeBar('この画面では、パソコンのファイルを使う許可を設定できません（組織の設定などによる）。デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
     } else if (kind === 'error') {

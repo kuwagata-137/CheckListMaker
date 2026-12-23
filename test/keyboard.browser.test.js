@@ -95,7 +95,7 @@ const EVENTS = {
   async 点検({ app }) { await app.evaluate(() => { window.__reply = Array(6).fill('{"done":true}'); [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent === '手順書点検').click(); }); await idle(app); await app.evaluate(() => { window.__reply = []; }); },
   async 案の比較({ app, ids }) { await compareOn(app); await send(app, '比べたい', PLANS(ids[1])); await appear(app, '.cc-offer'); await wait(6000); assert.equal(await app.evaluate(() => !!document.querySelector('.cmp-dialog')), false, '手を止めても、窓を開かない'); await answer(app, '.cp-status', '止める'); await idle(app); await compareOn(app, false); },
   async 元に戻す({ app }) { await app.evaluate(() => { window.__clmApp.store.undo(); window.__clmApp.store.redo(); }); },
-  async 保存の失敗({ app }) { await app.evaluate(() => { const real = window.storageAPI.save; window.storageAPI.save = async () => ({ ok: false, error: '試験' }); window.__clmApp.store.commit((s) => { s.checklists.find((c) => c.title.startsWith('出張申請')).title += '。'; }); setTimeout(() => { window.storageAPI.save = real; }, 1500); }); await wait(1800); },
+  async 保存の失敗({ app }) { await app.evaluate(() => { const real = window.storageAPI.save; window.storageAPI.save = async () => ({ ok: false, error: '試験' }); window.__clmApp.store.commit((s) => { s.checklists.find((c) => c.title.startsWith('出張申請')).title += '。'; }); setTimeout(() => { window.storageAPI.save = real; }, 1500); }); await appear(app, '.save-retry-bar'); await until(() => app.evaluate(() => !document.querySelector('.save-retry-bar')), '保存し直して、表示が消える'); },
   async 描き直し({ app }) { await app.evaluate(() => { const A = window.__clmApp; A.setStepTools((item, t) => window.CLMStepEdit.html(item, t, '')); A.renderTopbar(); }); await wait(300); },
 };
 async function typeInside(s, name, events) {
@@ -277,4 +277,18 @@ withApp('デスクトップ版: 打っている間に、AI エージェントの
   assert.deepEqual([open.result.opened, dialogs], [false, 0]);
   assert.match(await app.evaluate(() => document.getElementById('toast-host').textContent), /Claude が「取り込み」を開こうとしています。開く/);
   assert.deepEqual(s.errors, []);
+});
+
+// ---- 通知の高さが変わった時の配置 ----
+withApp('保存できていない事の通知の行数が変わっても、手順一覧が上の帯に重ならない', {}, async ({ app }) => {
+  const gap = () => app.evaluate(() => Math.round(document.getElementById('thumbs').getBoundingClientRect().top - document.getElementById('topbar').getBoundingClientRect().bottom) || 0);
+  const fail = (r) => app.evaluate((x) => { window.storageAPI.save = async () => x; window.__clmApp.store.commit((s) => { s.checklists[0].title += '。'; }); }, r);
+  await wait(300);
+  const usual = await gap();
+  await fail({ ok: false, code: 'locked', error: '試験' });
+  await appear(app, '.save-retry-bar');
+  await fail({ ok: false, error: 'ENOSPC: 試験' });
+  await until(() => app.evaluate(() => /空き容量/.test(document.querySelector('.save-retry-bar').textContent)), '通知の文章');
+  await wait(300);
+  assert.equal(await gap(), usual);
 });

@@ -1392,7 +1392,7 @@ function createRecorder(opts) {
     markImported: (dir) => markImported(dir),
   };
   // 試験用: 保存の待ち行列が空になるまで待つ
-  Object.defineProperty(api, '__idle', { value: () => persistChain.then(() => persistChain), enumerable: false });
+  Object.defineProperty(api, '__idle', { value: () => persistChain.then(() => persistChain).then(() => settingsChain), enumerable: false });
   // 録画ガジェットが開いているか（開いている間は、画面を読み込み直さない。artifact-boot.js）
   Object.defineProperty(api, '__active', { value: () => gadgetOpen, enumerable: false });
   return api;

@@ -500,3 +500,75 @@ lateTest('Claude の処理中: 上に重ねる知らせと、押すまで消え�
     await app.evaluate(() => { document.activeElement.blur(); document.getElementById('test-bar').remove(); document.querySelectorAll('.toast').forEach((x) => x.remove()); });
   }
 });
+lateTest('保存の失敗・保存し直し・壊れたファイルの知らせは、出る時・文章が変わる時・消える時に、打っている欄を動かさず、入力先を奪わない', {}, async (s) => {
+  const { app, page, ids } = s;
+  await app.evaluate(() => { window.__res = { ok: true }; window.storageAPI.save = async () => window.__res; });
+  const change = (res) => app.evaluate((r) => { window.__res = r; window.__clmApp.store.commit((st) => { st.checklists[1].title += '。'; }); }, res);
+  const place = (sel) => app.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(); return [r.left, r.top, r.width].map(Math.round); }, sel);
+  const bar = () => app.evaluate(() => { const b = document.querySelector('.save-retry-bar'); return b ? [b.parentElement.id || 'top', /空き容量/.test(b.textContent)] : null; });
+  for (const sel of [noteOf(ids), '#topbar .title-input', '#tb-search']) {
+    for (const docked of [false, true]) { // docked: 打ち始める前から、一番上に出ている
+      await app.evaluate(() => document.activeElement.blur());
+      await change({ ok: true });
+      await until(async () => !(await bar()), '元の状態');
+      await wait(300);
+      if (docked) { await change({ ok: false, error: '試験' }); await until(async () => (await bar() || [])[0] === 'top', '一番上の知らせ'); await wait(300); }
+      await app.click(sel);
+      await page.keyboard.press('Control+End');
+      await type(page, 'a', 10);
+      const was = [await value(app, sel), await place(sel)];
+      const same = async (label, more) => { was[0] += more; await type(page, more, 10); assert.deepEqual([await value(app, sel), await place(sel), await active(app, sel)], [...was, true], `${sel}・${docked ? '前から出ている' : '打っている間に出る'}: ${label}`); };
+      await change({ ok: false, error: '試験' });
+      await until(async () => !!(await bar()), '知らせ');
+      await wait(250);
+      await same('出た後', 'b');
+      await change({ ok: false, error: `ENOSPC: ${'長い理由。'.repeat(60)}` });
+      if (!docked) await until(async () => (await bar())[1], '文章');
+      await wait(250);
+      await same('文章が変わった後', 'c');
+      await app.evaluate(() => { window.__res = { ok: true, kept: 'checklists.json.broken-1' }; return window.__clmApp.store.flushPending(); });
+      await until(() => app.evaluate(() => !document.querySelector('.save-retry-bar') && !!document.querySelector('#notice-float .data-notice-bar')), '保存できた');
+      await wait(250);
+      await same('消えた後', 'd');
+      await app.evaluate(() => { [...document.querySelectorAll('.data-notice-bar button')].forEach((b) => b.click()); });
+    }
+  }
+});
+lateTest('画面が移る時・隠れる時・閉じる時の保存は、二重に書かない。失敗しても、閉じる前の確定は終わる', {}, async (s) => {
+  const { app, page, ids } = s;
+  await app.evaluate(() => { window.__json = []; window.__ok = true; window.storageAPI.save = async (j) => { window.__json.push(j); await new Promise((r) => setTimeout(r, 200)); return window.__ok ? { ok: true } : { ok: false, error: '試験' }; }; });
+  const leave = () => app.evaluate(async () => {
+    const { store } = window.__clmApp;
+    const undo = store.undoStack.length;
+    history.back();
+    await new Promise((r) => setTimeout(r, 50));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    const t0 = Date.now();
+    const ok = await window.clmFlushBeforeUnload();
+    window.dispatchEvent(new Event('beforeunload'));
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    delete document.visibilityState;
+    return { ok, saving: window.clmSaving(), late: Date.now() - t0 > 3000, commits: store.undoStack.length - undo, n: window.__json.length, last: window.__json[window.__json.length - 1] };
+  });
+  await app.click(noteOf(ids));
+  await page.keyboard.press('Control+End');
+  await type(page, 'abc', 10);
+  const a = await leave();
+  assert.deepEqual([a.ok, a.saving, a.commits, a.n, a.last.includes('abc')], [true, false, 1, 1, true]);
+  await app.evaluate((id) => { window.__clmApp.goEditor(window.__clmApp.store.state.checklists.find((c) => c.sections[0].items.some((x) => x.id === id)).id); window.__ok = false; window.__json = []; }, ids[0]);
+  await app.waitForSelector(noteOf(ids));
+  await app.click(noteOf(ids));
+  await page.keyboard.press('Control+End');
+  await type(page, 'def', 10);
+  const b = await leave();
+  assert.deepEqual([b.ok, b.saving, b.late, b.commits], [false, true, false, 1], '失敗のまま終わり、閉じるのを止めない');
+  assert.ok(b.n <= 2 && b.last.includes('def'), `書いた回数 ${b.n}`);
+});
+test('一番上の案内は、すべて CLMNotice で出し入れする（打っている欄を動かさないため）', () => {
+  const read = (f) => require('fs').readFileSync(require('path').join(H.ROOT, f), 'utf8');
+  const index = read('index.html');
+  assert.equal(index.split('document.body.insertBefore(bar').length - 1, 1, 'CLMNotice の dock だけ');
+  const boot = read('artifact/src/artifact-boot.js');
+  for (const bad of ['document.body.insertBefore(', 'bar.remove()', 'n.msg.textContent =']) assert.equal(boot.includes(bad), false, bad);
+});

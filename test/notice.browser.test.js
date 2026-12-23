@@ -13,7 +13,7 @@ const REAL = 'D:\\Prof\\Roaming\\CheckListMaker\\data';
 const DESKTOP = `(() => {
   const files = new Map([['${`${USUAL}\\checklists.json`.replace(/\\/g, '\\\\')}', '{"checklists":[]}'], ['${`${REAL}\\checklists.json`.replace(/\\/g, '\\\\')}', '{"checklists":[]}']]);
   const none = () => { throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }); };
-  const fs = { exists: async (p) => files.has(p), readFile: async (p) => (files.has(p) ? files.get(p) : none()), writeFile: async (p, d) => { files.set(p, d); }, mkdir: async () => {}, readdir: async () => [], rm: async (p) => { files.delete(p); },
+  const fs = { exists: async (p) => files.has(p), readFile: async (p) => (files.has(p) ? files.get(p) : none()), writeFile: async (p, d) => { files.set(p, d); }, mkdir: async () => {}, readdir: async (dir) => [...files.keys()].filter((p) => p.startsWith(dir + '\\\\') && !p.slice(dir.length + 1).includes('\\\\')).map((p) => p.slice(dir.length + 1)), rm: async (p) => { files.delete(p); },
     rename: async (a, b) => { if (!files.has(a)) none(); files.set(b, files.get(a)); files.delete(a); }, stat: async (p) => (files.has(p) ? { mtimeMs: 1, size: files.get(p).length } : none()) };
   const desktop = { fs, permissions: { state: async () => 'granted', request: async () => ({}) }, os: { platform: async () => 'win32', homedir: async () => '${HOME.replace(/\\/g, '\\\\')}' }, childProcess: { exec: async () => ({ stdout: '', stderr: '', code: 0 }) } };
   const use = window.claude.use;
@@ -126,7 +126,7 @@ withApp('上の案内: 壊れたデータと読めないデータの知らせも
   for (const [name, fn] of Object.entries({
     手順書のファイル: () => window.__data('手順書のデータのファイルが壊れていたため、読めた手順書 2 件を戻しました。\n壊れたファイルは、名前を変えて残しています: a'),
     登録内容のファイル: () => window.__damaged({ records: true, count: 3, kept: ['b'] }),
-    データベースの手順書: () => window.__damaged({ unreadable: 1 }),
+    データベースの手順書: () => window.__damaged({ lists: [{ id: 'x', title: '欠けた手順書', stamp: 's', rescued: { count: 0 } }], kept: {} }),
   })) {
     await typeAround(s, NOTE(ids), () => app.evaluate(fn));
     const [[at, seen, text]] = await bars(app);
