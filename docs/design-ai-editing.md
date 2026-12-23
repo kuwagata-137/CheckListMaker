@@ -181,7 +181,7 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 `CLMApproval.measure(request)`（`claude-approval.js`）が、下書きの前後の比較で数える。Claude の書いた操作の数は使わない。
 
 - 削除: 前にあって、後にない手順の数。`deleteStep`・`clearCompleted`・手順書の削除に含まれる手順を数える。手順書の削除は、手順が 0 件でも確認する。
-- **統合（`mergeSteps`）で消える手順は、手順の内容・注意・本文・メモのどれかに文字がある時だけ、削除に数える**。統合では画像だけが移り、消える手順の文章は残らないためである。画像だけの手順の統合は、失われる物がないため、変更にだけ数える（統括役の決定）。「手順 9 旧システムで印刷する（手順 8 へ統合）」と表示する。
+- **統合（`mergeSteps`）で消える手順は、手順の内容・注意・所要時間・本文・メモのどれかに文字がある時だけ、削除に数える**。所要時間も、失われる物がある時は必ず確認するために含める（統括役の決定 2026-12-23）。統合では画像と注意だけが移り、消える手順のほかの文章は残らないためである。画像だけの手順の統合は、失われる物がないため、変更にだけ数える（統括役の決定）。「手順 9 旧システムで印刷する（手順 8 へ統合）」と表示する。
 - 変更: 内容か位置が変わった手順・追加した手順・フェーズ・手順書の題と表紙を、それぞれ 1 件と数える。同じ手順の複数の欄を変えても 1 件とする。新しい手順書は 1 冊で 1 件、チェックだけの一括変更は 1 回で 1 件とする。
 - 確認する条件: 削除が 1 件以上、または変更が 20 件以上。欄ごとの内訳（本文 42 件・注意 3 件）も表示する。
 - ［○件の変更を表示］は、`claude-panel-view.js` の `diffNode` を、反映前の request で使う。
@@ -493,7 +493,13 @@ type Unapplied = { id: string; labels: string[]; reason: string };
 - `apply` は、`await` で 1 つずつ呼ぶ。途中で誤りが出た時、下書きは呼ぶ前のまま残る。1 枚の画像の失敗は、今と同じく `rejected` に入れて続ける。`draft_full` だけは投げる。
 - `preview().request` は、基準の手順書と今の下書きから作った 1 層の記録である。何回 `apply` しても 1 層にまとめる。次の `apply` か `rebase` まで、同じ物を返す。
 - `rebase()` は、今の手順書を新しい基準にし、下書きの変更を `CLMChanges.forward` で入れ直す。今の手順書が基準と同じなら何もしない。入れられなかった変更は、下書きと `changes` から外して返す。
-- `editImage` の `redo: true` は、その画像の、下書きを開いた時の `src`・`full`・`edit` から描き直す。下書きは、`draft:` の参照ごとに元の 3 つを覚える。
+- `editImage` の `redo: true` は、その画像の、下書きを開いた時の `src`・`full`・`edit` から描き直す。下書きは、`draft:` の参照ごとに元の 3 つを覚える。下書きで追加した画像は、追加した時の 3 つとする。
+  - `remove`・`update` の図形の ID と、すべての位置は、描き直す前（元）の画像の物とする。元の画像を編集していない時は、`redo` のない `editImage` と同じになる。
+  - `redo: true` だけで、ほかの項目がない時は、元の画像に戻す。この時は `changes` に 1 件を返し、`drawn` は返さない。
+  - 描き直した画像の、前の `editImage` の変更は、`preview().changes` から外す。変更の一覧に、結果と違う「モザイク 2 か所」などが残らないようにするためである。
+- `drawn` は、`editImage` で描いた画像だけとする（`addImage` で追加した画像は含まない）。図形やモザイクを足していない時（トリミング・削除だけの時）の `area` は `null` とする。
+- 元の画像と手描きの線は、モザイクかトリミングをしない限り、今の参照をそのまま使う（4.1 の画質）。`aiBridge.apply`（MCP連携）も同じにする。見た目は変わらない。
+- `redo` で元に戻した画像と、画像の項目がない古い手順に付く空の配列は、変更と数えない。
 
 【実測】2〜5 回に分けて適用した変更を 1 層にまとめた 5,902 通りで、反映の結果が下書きと一致し、［元に戻す］で元の内容に戻った。`rebase` を 3 回挟み、その間に利用者が手順を直した 5,000 通りで、反映の直前に利用者が直した内容の消失・ID の重なり・例外は 0 件だった。画像の描画は含まない。
 
@@ -513,6 +519,10 @@ type Committed =
 - `ok: false` の時は、手順書を変えず、保存した画像を消す。下書きは残り、もう一度 `commit` できる。`busy` は、3 回やり直しても手順書が変わり続けた時とする。
 - `store.commit` の前に `signal` が中止になった時は、保存した画像を消し、`CLMJob.cancelError()` と同じ誤り（`name: 'AbortError'`、`code: 'cancelled'`）を投げる。`store.commit` の後は中止しない。
 - `created` は、反映の前になく、後にある手順書の ID とする。
+- 反映の結果が今の手順書と同じになる時（同じ位置への移動だけなど）も、`record` は null とし、履歴を増やさない。
+- 保存済みの画像は、やり直しの時に使い回す。そのため `busy` は、やり直すたびに別の画像が要る時だけ起きる。
+- `save_failed` の時は、［元に戻す］［やり直す］の履歴も、反映の前に戻す。
+- `record.sources` は、描いた画像 → 描く前の画像の参照とする。コピーした画像に描いた後に元の画像を消した時も、`CLMChanges.build` が 1 件にまとめるために使う（片方だけを戻すと、画像が失われるため）。
 
 `settle(entry, r)` は、14.3 の `FlowResult` を受け取る。
 
@@ -676,7 +686,8 @@ CLMApproval.measure(preview) → {     // 同期。preview は draft.preview() �
   deletedLists: { unitId, id, title }[],
   changed: number,                   // 削除を除いた変更の件数
   fields: { label: string; n: number }[],   // 「本文」42 など
-  deletingUnitIds: string[] }
+  deletingUnitIds: string[],
+  byUnit: { [unitId]: number } }     // unit ごとの、削除を除いた変更の件数。withoutDeletion が使う
 CLMApproval.withoutDeletion(request, measure) → { unitIds: string[]; excluded: { deletes, changes } }
 CLMApproval.allUnits(request) → string[]     // keys が 1 つ以上ある unit
 ```
@@ -686,10 +697,13 @@ CLMApproval.allUnits(request) → string[]     // keys が 1 つ以上ある uni
 
 ```js
 // 統合で消えた手順を、削除に数えるか（それ以外の方法で消えた手順は、文字がなくても数える）
-const hasText = (it) => ['text', 'caution', 'note'].some((k) => String(it[k] || '').trim())
+const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => String(it[k] || '').trim())
   || !!ops.htmlToText(it.body || '').trim();
 ```
 
+- `fields` の `label` は、手順の欄（「手順の内容」「注意」「所要時間」「メモ」「本文」「画像」）、「手順の移動」「チェック」「手順の追加」「文字のない手順の統合」「フェーズ名」「フェーズの追加」「フェーズの移動」「フェーズの削除」「題」「分類」「表紙」「手順書の作成」とし、この順に返す。1 件の手順が 2 つの欄に入るため、`n` の合計は `changed` と同じとは限らない。
+- 統合先も消えた時は、移した画像も失われるため、文字のない手順でも削除に数え、`merged` を false にする。
+- 手順が 0 件の手順書の削除は、`deletes` にも `changed` にも入らない。`deletedLists` で見分ける。
 - 数えない統合は `changed` に 1 件を加え、`fields` に「文字のない手順の統合」として入れる。［削除以外を反映する］でも反映する。
 - 注意は `caution`、分類は手順書の `category` とする（PR 5 の作業中の変更で確かめた名前）。
 - `withoutDeletion` は、`deletingUnitIds` を除いた unit を返す。`unitIds` が空の時は `canExclude` を false にする。`excluded.changes` は、外した unit に含まれる、削除以外の変更の件数とする。
@@ -714,7 +728,15 @@ function forward(checklists, request, ids, { now = Date.now() } = {}) {
 //               noPlace →「入れる先のフェーズか手順書が削除されているため、反映しませんでした。」
 ```
 
+`forward` は、次の時も `edited` と同じ理由で入れない（今までの `guard` と同じ物を守るため）: チェックの付いた手順の一括削除の後に、利用者がチェックを外した手順。Claude が移動した手順を、利用者が同じフェーズの中で移動した時。分類だけを変えた手順書の `updatedAt` は変えない。
+
+`rebase` と `commit` は、`forward` に次を加えた `CLMChanges.carry(checklists, request, ids, { now })` を使う: 入れた変更 `changes`（適用した順）と、入れられなかった `unapplied`（14.1 の `Unapplied[]`）。
+
 `build` の unit に `changes`（その unit に入った `Change` の配列）を加える。`rebase` と `commit` が、反映した unit の `changes` だけを次の記録に渡すために使う。`keys` が空の unit（下書きの中で追加して削除した手順など）は、反映後の一覧に入れない。
+
+削除した手順書から、作成した手順書へ手順を移した時は、2 冊を 1 件にまとめる。別々に反映すると、同じ手順が 2 か所に現れるためである（無作為の試験で見つかった。［元に戻す］でも同じ）。
+
+【実測】実装した処理で、4.2・14.1 と同じ確かめ方の無作為の試験を、種を固定して `test/claudechanges.test.js`・`test/claudeapproval.test.js` に入れた（1,200 通りずつ）。手元では、`forward` と `rebase` を 12,000 通りずつ、［削除以外］を 9,000 通り確かめ、利用者の内容の消失・ID の重なり・画像の欠落は 0 件だった。画像の描画は `test/claudedraft.browser.test.js` で確かめる。
 
 ### 14.7 画像の切り出しと `draft:` の参照
 
@@ -727,6 +749,8 @@ image(imageId, maxEdge = 1024, { area = null, grid = false } = {})
 - `grid` は、画像全体の割合の目盛りを付ける。間隔は 1・2・5・10・20 のうち、線が 10 本以下になる最小の値とする。線は青、数字は白地に青とする。
 - `area` も `grid` もない時の動作は、MCP連携が使うため変えない。canvas を使えない画面で `area` か `grid` を求めた時は、誤りを投げる。
 - `CLMImages.prepare(list, room, maxEdge)` は、`list` に ID の文字列か `{ id, area, grid }` を受け取る。戻り値に `items: [{ id, area }]` を加え、`blobs`・`ids` は残す。
+- `area` がない時の戻り値の `area` は `null` とする。`x`・`y`・`w`・`h` が数でない時は誤りを投げる。
+- 目盛りの間隔は、縦と横で別に決める。
 - 結果の確認では、画像ごとに全体（目盛りなし）と `drawn.area`（目盛りあり）の 2 枚を送る。枚数が足りない時は `drawn.area` だけを送る。
 
 `draft:` の参照
