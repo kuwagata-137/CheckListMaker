@@ -162,3 +162,13 @@ test('checklist-ops: movedItems は、移動の操作をした物のうち、位
     for (const x of out) assert.ok(!same(new Set([...out].filter((y) => y !== x))), `seed ${seed}`);
   }
 });
+
+test('1 行の文: 同じ手順の 2 か所を別々に変えた時（案の比較で 2 つの範囲を選んだ時など）は、同じ文を 1 回だけ書く。画像の編集にも、手順の名前を 2 回書かない', () => {
+  const step = { id: 'a', text: '申請する', at: 'after' };
+  const change = (...tail) => ({ kind: 'updateStep', stepId: 'a', parts: [step, ...tail], label: `手順 1「申請する」${tail.map((x) => x.screen || x).join('')}` });
+  const text = (...changes) => Approval.rowText({ changes, deleted: null });
+  const [body, image] = [change('の本文を変更'), change('の画像を編集（四角 1 つを追加', '）')];
+  assert.equal(text(body, change('の本文を変更')), '手順 1「申請する」の本文を変更');
+  assert.equal(text(body, image, change('の本文を変更')), '手順 1「申請する」の本文を変更、画像を編集（四角 1 つを追加）');
+  assert.equal(text(body, change('の画像を編集（矢印 1 つを追加', { text: ' wide', screen: '。使えない項目は反映していません: 矢印の幅' }, '）')), '手順 1「申請する」の本文を変更、画像を編集（矢印 1 つを追加。使えない項目は反映していません: 矢印の幅）');
+});
