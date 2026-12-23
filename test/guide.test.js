@@ -195,6 +195,18 @@ test('guide — 本文と画像の枚数を小窓へ送る（v1.3.0 4-6）', asy
     overlay.querySelector('[data-pl="exit"]').click();
   });
 
+  await t.test('小窓は、画像の読み込みを待たずに、押した時に開く。画像は、読み込んだ後に加える', async () => {
+    const { stub, calls } = stubGuideAPI();
+    app.window.guideAPI = stub;
+    const overlay = T.openPlayer(c.id, null, { gadget: true });
+    assert.deepEqual([calls.open.length, calls.open[0].image], [1, null], '押した時に開く');
+    await waitFor(() => calls.update.length === 1, { label: '画像' });
+    assert.deepEqual([calls.update[0].index, calls.update[0].image], [1, PX_JPEG]);
+    stub.closedCb();
+    overlay.querySelector('[data-pl="exit"]').click();
+    delete app.window.guideAPI;
+  });
+
   await t.test('小窓の［次の画像］［前の画像］で画像だけを切り替え、全画面に戻っても同じ画像を表示する', async () => {
     const { stub, calls } = stubGuideAPI();
     app.window.guideAPI = stub;

@@ -53,6 +53,7 @@
       "preload.js",
       "storage.js",
       "save-before-close.js",
+      "save-target.js",
       "errorlog.js",
       "session.js",
       "uia.js",

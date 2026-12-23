@@ -39,8 +39,6 @@
     toolsBusy: 'Claude が処理中のため、終わるまで使えません。',
     requestsFailed: '対応できなかった要望を、記録できませんでした。',
     reportDraft: '下の対応は、編集案の内容です。このうち、反映していない変更があります。',
-    openingRequests: '記録を読み込んでいます…',
-    requestsUnread: '対応できなかった要望の記録を読み込めませんでした。もう一度押してください。',
     undone: 'Claude の変更の前に戻しました。',
     widerRest: '選んだ範囲の中の変更は済んでいます。範囲の外に必要な変更だけを行ってください。',
     rangeOnly: (what) => `前回選んだ範囲（${what}）だけを直します。`,
@@ -48,8 +46,7 @@
     noImages: 'この画面では画像を Claude に送れないため、使えません。',
     noSteps: 'この手順書には、点検する手順がありません。',
     noKnowledge: '名寄せ辞書と Claudeメモリを読み込めなかったため、この依頼には適用していません。',
-    opening: '一覧を読み込んでいます…',
-    knowledgeFailed: '名寄せ辞書と Claudeメモリを読み込めませんでした。もう一度押してください。',
+    later: 'Claude の処理が終わると、送れます。',
   };
   // 利用者の回答を待つカード。status: 処理の状況、mark: ［Claudeに指示する］の印、toast: 指示欄を閉じている時の通知、off: ほかの AI のボタンを押せない理由
   const WAIT = {
@@ -59,7 +56,7 @@
   };
   // 指示の画面に加える働き。要素・送る時の内容・待つ画面を、それぞれの部品が持つ（docs/design-ai-editing.md 14.10）
   const FEATURES = ['CLMPanelPlans', 'CLMPanelRange'];
-  const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。', reviseRange: '例: もう少し短くしてください。' };
+  const EXAMPLE = { busy: '次の指示を書いておけます', instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。', reviseRange: '例: もう少し短くしてください。' };
 
   let sample = null;
   let limits = null; // 送れる画像の形式と枚数（送れない画面では null）
@@ -133,7 +130,7 @@
     if (on) { syncView(); dropToast(); }
     if (on && st.card) toTop(st.card);
     if (!on && st.wait) notifyWait(); // 回答を待っている間に閉じた時も、待っていることを知らせる
-    if (on && focus) (st.busy ? st.card || view.statusText : view.instr).focus({ preventScroll: true });
+    if (on && focus) (st.card || view.instr).focus({ preventScroll: true });
     if (save) app().saveSetting('claudePanelOpen', on);
   }
   const toggle = () => { if (!app().overlayOpen()) setOpen(!st.open, { focus: true }); };
@@ -183,9 +180,10 @@
     const only = rv && st.last.scope && st.last.scope.target === 'range'; // 修正指示も、前回選んだ範囲の中だけを直す
     view.reviseNote.textContent = only ? lastRangeText(st.last) : '';
     view.reviseNote.hidden = !only;
-    view.instr.placeholder = EXAMPLE[only ? 'reviseRange' : rv ? 'revise' : view.target.value === 'range' ? 'range' : 'instr'];
+    view.instr.placeholder = st.busy ? EXAMPLE.busy : EXAMPLE[only ? 'reviseRange' : rv ? 'revise' : view.target.value === 'range' ? 'range' : 'instr'];
     view.sendBtn.textContent = rv ? '修正を指示する' : 'Claudeに送る';
     view.sendBtn.disabled = st.busy || st.reading;
+    view.sendBtn.title = st.busy ? TEXT.later : 'Ctrl+Enter でも送れます';
     view.reviewBtn.disabled = st.busy || !app().currentChecklist();
     const why = busyWhy();
     document.querySelectorAll('[data-claude-send], [data-claude-tool]').forEach((b) => {
@@ -478,11 +476,8 @@
     if (added.length && !entry.isError && !(entry.request && entry.request.units.length) && !entry.created.length) entry.notice = `${added.join('、')}登録しました。手順書は変更していません。`;
     redraw(entry);
   }
-  async function openEditor(kind, item) {
-    showMsg(TEXT.opening);
-    try { await knowledge.load(); } catch (_) { showMsg(TEXT.knowledgeFailed, true); return; }
-    showMsg('');
-    await app().whenAsked(`${kind === 'memory' ? 'Claudeメモリ' : '名寄せ辞書'}を開けます。`, '開く');
+  // 窓は、押した時にすぐ開く。一覧は、開いた窓の中で読み込む（後から開くと、打っている欄から入力先を奪うため。docs/spec-v1.3.0.md）
+  function openEditor(kind, item) {
     if (!app().overlayOpen()) window.CLMKnowledgeEditor.open({ kind, knowledge, item });
   }
   // ---- 利用者の回答を待つカード（質問・反映の前の確認・上限。docs/design-ai-editing.md 14.5） ---------------
@@ -628,7 +623,8 @@
     view.statusText.textContent = text;
     showMsg('');
     syncForm();
-    if (typed) view.statusText.focus({ preventScroll: true }); // 入力の部分を隠すため
+    // ［指示内容］の欄は残し、続けて打った文字を、次の指示の書きかけとして受け取る。ほかの部分は隠すため、そこにある入力先だけを移す
+    if (typed && document.activeElement !== view.instr) view.statusText.focus({ preventScroll: true });
     view.log.scrollTop = view.log.scrollHeight;
     st.logTop = view.log.scrollTop;
     const t0 = Date.now();
@@ -649,6 +645,7 @@
     st.busy = false;
     st.ctrl = null;
     view.status.hidden = true;
+    if (view.msg.textContent === TEXT.later) showMsg('');
     redraw(entry);
     syncForm();
     recordCannot(entry);
@@ -716,13 +713,7 @@
     lastSave = Promise.race([saving.catch(() => {}), late]).then(() => clearTimeout(timer));
     return saving;
   }
-  async function openRequests() {
-    showMsg(TEXT.openingRequests);
-    try { await requests.load(); } catch (_) { showMsg(TEXT.requestsUnread, true); return; }
-    showMsg('');
-    await app().whenAsked('対応できなかった要望の記録を開けます。', '開く');
-    if (!app().overlayOpen()) requests.open();
-  }
+  const openRequests = () => { if (!app().overlayOpen()) requests.open(); };
 
   // ---- 指示を送る --------------------------------------------------------------------
   const TARGET_LABEL = { current: 'この手順書', all: 'すべての手順書', new: '新しい手順書を作る（既存の手順書は変更しない）', range: '選んだ範囲（変更できるのは、範囲の中だけ）' };
@@ -887,7 +878,7 @@
     markChanged(null);
     return process(entry, TEXT.busy, work);
   }
-  const send = () => { if (view.sendBtn.disabled) return undefined; return revising() ? sendRevise() : sendRequest(); };
+  const send = () => { if (st.busy) showMsg(TEXT.later); if (view.sendBtn.disabled) return undefined; return revising() ? sendRevise() : sendRequest(); };
 
   // ---- 手順別AI編集（5 章）と、手順書点検の修正の依頼（6 章） ------------------------------
   // 対象を限った依頼。入力欄の内容は使わず、変えない

@@ -1246,6 +1246,10 @@
   }
   .iw-mode button.active { background: var(--primary); color: #fff; font-weight: 600; }
   .iw-hint { color: var(--muted); font-size: 0.78rem; }
+  .modal p.iw-ready { margin: 12px 0 0; font-weight: 600; color: var(--text); }
+  .modal-overlay.is-loading { animation: loading-in 0.15s ease-in; } /* すぐ終わる時に、ちらつかせない。入力は、開いた時から止める */
+  @keyframes loading-in { from { opacity: 0; } }
+  .loading-text { margin: 0; padding: 18px 4px; text-align: center; }
 
   .ip { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 9px 10px; }
   .ip[hidden] { display: none; }
@@ -2095,6 +2099,7 @@
     //      手を止めた時間（quiet）は、窓を開いてよい理由にしない（続けて打った文字が、窓に入るため）。
     //   4. 時間のかかる処理の後に欄を描き直す時は、quiet を待つ。日本語の変換中は描き直さず、確定した後にする（afterComposing）。
     //   利用者の操作は、イベントの isTrusted で見分ける。プログラムの click() などは、利用者の操作と数えない。
+    //   使っている欄かどうかは、キーの種類（Ctrl+C・Alt・F7 など）では決めない。入力先がその欄にある間は、使っている欄として扱う。
     // =========================================================================
     const CLMInput = window.CLMInput = (() => {
       let framed;
@@ -2114,13 +2119,11 @@
       const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
       listen('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) { typed(e); return; }
-        const leaves = e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || e.key === 'Escape' || /^F\d+$/.test(e.key) || (e.key === 'Enter' && e.target.tagName === 'INPUT');
-        if (leaves) st.field = null; else typed(e);
+        typed(e);
         if (e.key === 'Tab') { st.tab = true; setTimeout(() => { st.tab = false; }); }
       });
       listen('focusin', (e) => { if (st.tab && fieldOf(e.target)) st.field = fieldOf(e.target); }); // Tab で移った欄は、まだ打っていなくても、使っている欄に数える
       listen('input', typed);
-      listen('pointerdown', () => { st.field = null; });
       listen('click', (e) => { const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
       listen('compositionstart', (e) => { typed(e); st.composing = e.target; });
       const settle = () => {
@@ -2135,7 +2138,11 @@
 
       for (const proto of [window.HTMLElement, window.SVGElement].filter(Boolean).map((x) => x.prototype)) {
         const focus = proto.focus;
-        if (typeof focus === 'function') proto.focus = function (...a) { if (!blocked(this)) focus.apply(this, a); };
+        if (typeof focus === 'function') proto.focus = function (...a) {
+          if (blocked(this)) return;
+          focus.apply(this, a);
+          if (byUser() && fieldOf(this) === document.activeElement && fieldOf(this)) st.field = document.activeElement; // 利用者の操作で移した欄（追加した手順など）は、まだ打っていなくても守る
+        };
       }
       for (const proto of [window.HTMLInputElement.prototype, window.HTMLTextAreaElement.prototype]) {
         const select = proto.select;
@@ -2179,7 +2186,8 @@
     //   保存失敗 → 右下トースト（30秒に1回まで。force は必ず表示）＋ローカルログ
     // =========================================================================
     // action（{ label, run }）を渡すと、通知の右にボタンを付ける（v1.2.0。削除後の［元に戻す］）
-    function showToast(message, { type = 'info', duration = 10000, action = null } = {}) {
+    // keep: 利用者が打っている間に終わった処理の入口。ボタンか［閉じる］を押すまで消えない（v1.3.0）。onClose は、押さずに閉じた時に呼ぶ
+    function showToast(message, { type = 'info', duration = 10000, action = null, keep = false, onClose = null } = {}) {
       let host = document.getElementById('toast-host');
       if (!host) {
         host = document.createElement('div');
@@ -2189,8 +2197,10 @@
       const el = document.createElement('div');
       el.className = 'toast' + (type === 'error' ? ' error' : '');
       el.textContent = message;
-      el.title = 'クリックで閉じる';
-      el.addEventListener('click', () => el.remove());
+      if (!keep) {
+        el.title = 'クリックで閉じる';
+        el.addEventListener('click', () => el.remove());
+      }
       if (action) {
         el.textContent = '';
         const text = document.createElement('span');
@@ -2203,9 +2213,19 @@
         btn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); action.run(); });
         el.append(text, btn);
       }
+      if (keep) {
+        el.classList.add('is-kept');
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'toast-action';
+        close.textContent = '閉じる';
+        close.addEventListener('click', () => { el.remove(); if (onClose) onClose(); });
+        el.append(close);
+      }
       host.appendChild(el);
-      while (host.children.length > 3) host.firstChild.remove(); // 溜めても読めないため最大3件
-      setTimeout(() => el.remove(), duration);
+      const passing = [...host.children].filter((x) => !x.classList.contains('is-kept'));
+      while (passing.length > 3) passing.shift().remove(); // 溜めても読めないため最大3件
+      if (!keep) setTimeout(() => el.remove(), duration);
       return el;
     }
 
@@ -2970,6 +2990,15 @@
       throw new Error((res && res.error) || '画像の保存に失敗しました');
     }
 
+    // 保存したが、手順書で使わなかった画像を消す（取り込みのキャンセル・反映しなかった下書き）
+    async function dropImageRefs(refs) {
+      for (const ref of refs) {
+        if (!isImgRef(ref)) continue;
+        imageCache.delete(ref);
+        try { await window.storageAPI.imageDelete(ref); } catch (e) { console.warn('使わなかった画像を削除できませんでした:', ref, e); }
+      }
+    }
+
     // checklist 内の全画像（images[] / imagesFull[] / imageEdits[].base / .strokes）へ
     // fn を適用する。coverPage.logo は対象外（小さく同期参照されるため dataURL 直持ち）。
     async function mapChecklistImages(checklist, fn) {
@@ -3023,9 +3052,9 @@
       return copy;
     }
     // dataURL → 参照（インポート/マイグレーション時。渡されたオブジェクトを直接書き換える）
-    async function absorbChecklistImages(checklist) {
+    async function absorbChecklistImages(checklist, save = storeImage) {
       if (!HAS_FILE_IMAGES) return checklist;
-      return mapChecklistImages(checklist, storeImage);
+      return mapChecklistImages(checklist, save);
     }
 
     // 折りたたんだフェーズの id（settings.foldedSections。v1.3.0）から、なくなったフェーズの id を除く。
@@ -3132,20 +3161,59 @@
     // =========================================================================
     // io — JSON のエクスポート/インポートと、URLリンク共有のエンコード/デコード
     // =========================================================================
-    function exportStateToFile(state) {
-      const stamp0 = new Date().toISOString().slice(0, 10);
+    // ファイルの出力の流れ（v1.3.0。docs/spec-v1.3.0.md の「時間がたってから動く処理」）。
+    //   デスクトップ版: 押したらすぐに保存先を選んでもらい（saveAPI.choose）、その後で make が中身を作って書く。終わりは通知だけにする。
+    //     中身を作れなかった時は、選んだファイルに触れない
+    //   Claude 版・素のブラウザ: 保存の確認は、中身を作った後にしか出せない。作っている間に利用者が打ち始めた時は、通知の［保存する］を押した時に出す
+    // make(ticket) は { saved, name, ticket } か { canceled } か { error } を返す
+    async function exportFile(kind, label, title, make) {
+      saveActiveField();
+      let ticket = null;
+      let note = null;
+      try {
+        if (window.saveAPI) {
+          const t = await window.saveAPI.choose({ kind, title });
+          if (t && t.error) throw new Error(t.error);
+          if (!t || !t.ticket) return; // キャンセル
+          ticket = t.ticket;
+        }
+        note = showToast(`${label} を作成しています…`, { duration: 600000 });
+        const res = await make(ticket);
+        note.remove();
+        if (res && res.error) throw new Error(res.error);
+        if (res && res.saved && res.ticket) {
+          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', run: async () => {
+            const r = await window.saveAPI.open(res.ticket);
+            if (r && r.error) showToast(`ファイルを開けませんでした: ${r.error}`, { type: 'error' });
+          } } });
+        }
+      } catch (e) {
+        if (note) note.remove();
+        if (ticket) window.saveAPI.drop(ticket).catch(() => {});
+        showToast(`${label} の出力に失敗しました: ${e.message}`, { type: 'error', duration: 60000 });
+      }
+    }
+    // 素のブラウザで、ダウンロードする。ブラウザの設定で保存の窓が開くことがあるため、打っている間は始めない
+    async function downloadText(filename, text, type, label) {
       // Artifact 版は <a download> が動かないため、downloads で保存する（v1.1.0。仕様 7 章）
-      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(`checklists-${stamp0}.json`, JSON.stringify(state, null, 2));
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
+      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(filename, text);
+      if (!(await whenAsked(`${label} のファイルができました。`, '保存する'))) return { canceled: true };
+      const url = URL.createObjectURL(new Blob([text], { type }));
       const a = document.createElement('a');
-      const stamp = new Date().toISOString().slice(0, 10);
       a.href = url;
-      a.download = `checklists-${stamp}.json`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      return { saved: true };
+    }
+    function exportAllToJson() {
+      const name = `checklists-${new Date().toISOString().slice(0, 10)}`;
+      return exportFile('json', 'JSON', name, async (ticket) => {
+        const text = JSON.stringify(await materializeState(store.state), null, 2);
+        return ticket ? window.saveAPI.text({ ticket, text }) : downloadText(`${name}.json`, text, 'application/json', 'JSON');
+      });
     }
 
     // ---- HTML 出力（自己完結・フル編集可能）／HTML 取り込み ----
@@ -3200,37 +3268,20 @@
         .replace(/[\\/:*?"<>|]/g, '_')
         .slice(0, 120);
     }
-    function downloadHtml(filename, html) {
-      if (window.__clmArtifactDownload) return window.__clmArtifactDownload(/\.html?$/i.test(filename) ? filename : filename + '.html', html);
-      const blob = new Blob([html], { type: 'text/html' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = /\.html?$/i.test(filename) ? filename : filename + '.html';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    }
     async function saveAsHtml(checklist) {
-      const def = sanitizeFilename(checklist.title || 'checklist');
-      // 画像参照を dataURL に戻してから埋め込む（単体HTMLは自己完結が仕様）
-      const html = buildStandaloneHtml(await materializeChecklist(checklist));
-      // Electron 版: window.prompt() が使えない（例外になる）ため、
-      // ファイル名の入力ごとネイティブの保存ダイアログに任せる。
-      if (window.fileAPI && window.fileAPI.saveHtml) {
-        try {
-          const res = await window.fileAPI.saveHtml({ title: def, html });
-          if (res && res.error) appAlert('HTML の保存に失敗しました: ' + res.error);
-        } catch (e) {
-          appAlert('HTML の保存に失敗しました: ' + e.message);
-        }
-        return;
+      let name = sanitizeFilename(checklist.title || 'checklist');
+      const own = window.fileAPI && window.fileAPI.saveHtml;
+      if (!own) { // 素のブラウザ: 先にファイル名を入力してもらう
+        name = await appPrompt('ファイル名（.html）', name);
+        if (name == null) return; // キャンセル
+        name = sanitizeFilename(name);
       }
-      // 素のブラウザ: prompt でファイル名を確認してダウンロード。
-      const input = await appPrompt('ファイル名（.html）', def);
-      if (input == null) return; // キャンセル
-      downloadHtml(sanitizeFilename(input), html);
+      return exportFile('html', 'HTML', name, async (ticket) => {
+        // 画像参照を dataURL に戻してから埋め込む（単体HTMLは自己完結が仕様）
+        const html = buildStandaloneHtml(await materializeChecklist(checklist));
+        return own ? window.fileAPI.saveHtml({ ticket, title: name, html })
+          : downloadText(/\.html?$/i.test(name) ? name : `${name}.html`, html, 'text/html', 'HTML');
+      });
     }
     // 本アプリが出力した HTML から、埋め込みチェックリストを取り出す。
     function parseChecklistFromHtml(text) {
@@ -3371,7 +3422,8 @@
         appAlert('.docx 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      return exportFile('docx', 'Word', title, async (ticket) => {
         // 画像参照を dataURL に戻す（html-to-docx は実データが必要）
         checklist = await materializeChecklist(checklist);
         // 表紙有効なテンプレートは、アプリの表紙を画像化して 1 ページ目に埋め込む。
@@ -3382,15 +3434,8 @@
           opts.coverImage = await rasterizeCoverToPng(cover, checklist.title);
         }
         const { html, meta } = buildStaticHtmlForDocx(checklist, opts);
-        const res = await window.docxAPI.save({
-          title: sanitizeFilename(checklist.title || 'checklist'),
-          html,
-          meta,
-        });
-        if (res && res.error) appAlert('.docx の出力に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('.docx の出力に失敗しました: ' + e.message);
-      }
+        return window.docxAPI.save({ ticket, title, html, meta });
+      });
     }
 
     // ---- Excel(.xlsx) / CSV 出力（Electron 版のみ）----
@@ -3612,34 +3657,21 @@
         appAlert('Excel 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      return exportFile('xlsx', 'Excel', title, async (ticket) => {
         // 画像参照を dataURL に戻してから出力仕様を組む
-        const c = await materializeChecklist(checklist);
-        const data = buildXlsxSheetData(c);
+        const data = buildXlsxSheetData(await materializeChecklist(checklist));
         await measureXlsxImages(data.rows);
-        const res = await window.xlsxAPI.save({
-          title: sanitizeFilename(c.title || 'checklist'),
-          data,
-        });
-        if (res && res.error) appAlert('Excel の出力に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('Excel の出力に失敗しました: ' + e.message);
-      }
+        return window.xlsxAPI.save({ ticket, title, data });
+      });
     }
     async function saveCsvViaElectron(checklist) {
       if (!window.csvAPI || !window.csvAPI.save) {
         appAlert('CSV 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
-        const res = await window.csvAPI.save({
-          title: sanitizeFilename(checklist.title || 'checklist'),
-          text: buildCsvText(checklist),
-        });
-        if (res && res.error) appAlert('CSV の出力に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('CSV の出力に失敗しました: ' + e.message);
-      }
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      return exportFile('csv', 'CSV', title, async (ticket) => window.csvAPI.save({ ticket, title, text: buildCsvText(checklist) }));
     }
 
     function utf8ToBase64(str) {
@@ -5282,6 +5314,7 @@
     function setDetail(want) {
       const c = currentChecklist();
       if (!c) return;
+      leaveView();
       const before = detailTarget(c);
       if (want && want.item) revealStep(want.item);
       detailTargets.set(c.id, want);
@@ -7233,7 +7266,7 @@
       if (!editor) return;
       // 表紙のテキスト欄はチェックリスト項目ではないので専用の保存経路へ。
       if (editor.dataset.rbCover) { if (coverRichCommit) coverRichCommit(editor); return; }
-      const c = currentChecklist();
+      const c = drawnChecklist();
       if (!c) return;
       const sectionId = editor.dataset.section, itemId = editor.dataset.item;
       const clean = sanitizeBodyHtml(editor.innerHTML);
@@ -8189,10 +8222,14 @@
       if (m) return { name: 'editor', id: m[1] };
       return { name: 'home' };
     }
-    function goHome() { location.hash = '#/'; }
-    function goEditor(id) { location.hash = '#/c/' + id; }
+    // 画面を移すのは、この 2 つと、ブラウザーの［戻る］［進む］・アドレスの変更（startRouter が受ける）だけ。どれも、移る前に、
+    // 入力中の欄を保存する（v1.3.0。docs/spec-v1.3.0.md の「時間がたってから動く処理」）。欄を離れずに画面が移ると、change が届かないため
+    function goHome() { leaveView(); location.hash = '#/'; }
+    function goEditor(id) { leaveView(); location.hash = '#/c/' + id; }
+    // 入力中の欄を、その欄を描いた手順書へ保存する。画面・手順の表示が替わる時は、必ずここを通す
+    function leaveView() { saveActiveField(); }
     function startRouter(onChange) {
-      const handler = () => onChange(parseHash());
+      const handler = () => { leaveView(); onChange(parseHash()); };
       window.addEventListener('hashchange', handler);
       handler();
       return () => window.removeEventListener('hashchange', handler);
@@ -8268,6 +8305,9 @@
     };
     // ブラウザ版・単体 HTML は localStorage へ同期で保存するので、閉じる直前にフォーカスを外すだけで保存できる
     window.addEventListener('beforeunload', blurActiveField);
+    // 枠（iframe）ごと閉じられた時は beforeunload が届かない。ほかのタブに移った時にも保存し、非同期で保存する版（Claude 版）が、閉じる前に書き終えられるようにする
+    window.addEventListener('pagehide', blurActiveField);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveActiveField(); });
     const app = document.getElementById('app');
     const fileInput = document.getElementById('file-input');
 
@@ -8528,7 +8568,11 @@
       if (!canPickFiles && !canSessions) return;
       let sessions = [];
       if (canSessions) {
-        try { sessions = (await window.recorderAPI.listSessions()) || []; } catch (_) { /* 0件扱い */ }
+        const got = await whileLoading('録画の一覧を読み込んでいます…', async () => {
+          try { return (await window.recorderAPI.listSessions()) || []; } catch (_) { return []; /* 0件扱い */ }
+        });
+        if (!got) return;
+        sessions = got.value;
       }
       if (!canPickFiles && !sessions.length) {
         showToast('取り込める録画セッションがありません。まず録画してください。');
@@ -8587,7 +8631,9 @@
     // 入力ソース（画像の読み方だけが異なり、編集・取込パイプラインは共通）。
     async function openImportWizard(source) {
       if (!source) return;
-      const loaded = await source.load();
+      const got = await whileLoading('画像の一覧を読み込んでいます…', () => source.load());
+      if (!got) return;
+      const loaded = got.value;
       if (!loaded) {
         showToast(source.loadErrorMessage, { type: 'error' });
         return;
@@ -8644,6 +8690,7 @@
             <div class="ip-strip"></div>
           </div>
         </div>
+        <p class="iw-ready" role="status" hidden></p>
         <div class="modal-actions">
           <button class="btn" data-close type="button">キャンセル</button>
           <button class="btn primary" data-iw-import type="button">取り込む</button>
@@ -8873,29 +8920,55 @@
         if (n) renderList();
       });
 
+      // 取り込みの途中で閉じた時（［キャンセル］・背景）は、処理を止め、手順書に何も加えず、途中まで保存した画像も消す（v1.3.0）。
+      // 画像は、先にすべて保存してから、手順書へ 1 回で加える
       const importBtn = overlay.querySelector('[data-iw-import]');
+      const readyEl = overlay.querySelector('.iw-ready');
+      const pairs = new Map(); // 画像のファイル → 保存した画像 { thumb, full }（読めなかった時は null）
+      const made = new Set(); // 保存した画像の参照
+      let importing = false;
+      const say = (text) => { readyEl.textContent = text; readyEl.hidden = !text; };
+      const keep = async (dataUrl) => { const ref = await storeImage(dataUrl); made.add(ref); return ref; };
+      const dropUnused = (used = new Set()) => { const list = [...made].filter((ref) => !used.has(ref)); made.clear(); return dropImageRefs(list); };
+      const gone = new MutationObserver(() => {
+        if (overlay.isConnected) return;
+        gone.disconnect();
+        if (!importing) dropUnused(); // 取り込みの途中の時は、今の 1 枚を保存し終えてから消す
+      });
+      gone.observe(document.body, { childList: true });
+      const filesOf = (st) => st.shots.flatMap(wizardShotFiles);
       importBtn.addEventListener('click', async () => {
         if (!steps.length) { showToast(`取り込む${iwStep()}がありません。`, { type: 'error' }); return; }
         setBusy(importBtn, true);
+        importing = true;
+        say('');
         try {
           // 画像を原寸で読み直し → 既存パイプラインで圧縮 → （Electronでは）参照化。
           // 1枚の失敗はそのステップの画像だけ諦めて続行する（文は取り込む）。
-          const imagesByStep = [];
-          for (const st of steps) {
-            const imgs = [];
-            for (const shot of st.shots) {
-              for (const f of wizardShotFiles(shot)) {
-                try {
-                  const raw = await source.read(f);
-                  if (raw) imgs.push(await storeImagePair(raw)); // 原寸＋サムネの2段構成
-                } catch (err) {
-                  console.error('画像の取り込みに失敗しました（文のみ取り込みます）:', f, err);
-                }
-              }
+          // 待つ間も一覧は直せるため、毎回、今の一覧にある、まだ用意していない画像を探す
+          for (let file; (file = steps.flatMap(filesOf).find((f) => !pairs.has(f))) !== undefined;) {
+            let pair = null;
+            try {
+              const raw = await source.read(file);
+              if (raw && overlay.isConnected) pair = await storeImagePair(raw, keep); // 原寸＋サムネの2段構成
+            } catch (err) {
+              console.error('画像の取り込みに失敗しました（文のみ取り込みます）:', file, err);
             }
-            imagesByStep.push(imgs);
-            importBtn.textContent = `取り込み中… ${imagesByStep.length}/${steps.length}`;
+            if (!overlay.isConnected) {
+              await dropUnused();
+              showToast('取り込みを中止しました。手順書は変更していません。');
+              return;
+            }
+            pairs.set(file, pair);
+            importBtn.textContent = `取り込み中… ${steps.filter((st) => filesOf(st).every((f) => pairs.has(f))).length}/${steps.length}`;
           }
+          // この画面の欄で打っている時は、窓を閉じない。打ち終えて［取り込む］を押した時に、入力した内容で取り込む
+          if (CLMInput.owned() && overlay.contains(document.activeElement)) {
+            say('画像の用意ができました。［取り込む］を押すと、入力した内容で取り込みます。');
+            return;
+          }
+          if (!steps.length) { showToast(`取り込む${iwStep()}がありません。`, { type: 'error' }); return; }
+          const imagesByStep = steps.map((st) => filesOf(st).map((f) => pairs.get(f)).filter(Boolean));
           const title = overlay.querySelector('.iw-title').value.trim() || defaultTitle;
           const destSel = destSelect.value;
           const insertMode = destMode === 'insert' && canInsert();
@@ -8936,17 +9009,24 @@
           }
           // 取り込み済みマークは結果に影響させない（session ソースのみ・files は no-op）
           source.markImported();
+          dropUnused(new Set(imagesByStep.flat().flatMap((x) => [x.thumb, x.full])));
           closeModal(overlay);
-          if (firstNew) detailTargets.set(destId, { item: firstNew });
-          goEditor(destId);
-          const shown = currentChecklist();
-          if (firstNew && shown && shown.id === destId) setDetail({ item: firstNew }); // すでに開いている手順書は描き直さないため
-          showToast(
-            fellBack
-              ? `挿入先の${phaseWord}が見つからなかったため、末尾に新しい${phaseWord}として${steps.length}件を取り込みました（Ctrl+Z で取り消せます）。`
-              : `${steps.length}件の${stepWord}を取り込みました（Ctrl+Z で取り消せます）。`
-          );
+          const show = () => {
+            if (firstNew) detailTargets.set(destId, { item: firstNew });
+            goEditor(destId);
+            const shown = currentChecklist();
+            if (firstNew && shown && shown.id === destId) setDetail({ item: firstNew }); // すでに開いている手順書は描き直さないため
+          };
+          const fell = fellBack ? `挿入先の${phaseWord}が見つからなかったため、末尾に新しい${phaseWord}として` : '';
+          // 利用者がほかの欄で打っている時は、画面を移さない
+          if (CLMInput.left()) {
+            showToast(`${fell}${imagesByStep.flat().length} 枚を取り込みました。`, { keep: true, action: { label: '開く', run: show } });
+            return;
+          }
+          show();
+          showToast(`${fell}${steps.length}件${fell ? '' : `の${stepWord}`}を取り込みました（Ctrl+Z で取り消せます）。`);
         } finally {
+          importing = false;
           setBusy(importBtn, false);
           importBtn.textContent = importLabel();
         }
@@ -9343,8 +9423,11 @@
           listAt = -1; // 隠している間に、一覧のスクロールの位置が失われるため、表示中の手順まで送り直す
           renderPlayer();
         });
-        const p = await guidePayloadWithImage();
-        if (guideOn) await window.guideAPI.open(p);
+        // 小窓は、押した時にすぐ開く。画像は、読み込んだ後に加える（後から開くと、ほかの窓で打っている字を受け取るため。v1.3.0）
+        const seq = ++guideSeq;
+        const opened = window.guideAPI.open(guideStepPayload(checklist, steps, idx, results, imgIndex));
+        const [p] = await Promise.all([guidePayloadWithImage(), opened]);
+        if (guideOn && p && p.image && seq === guideSeq) window.guideAPI.update(p);
       }
       function exitGuide({ focusMain = false } = {}) {
         if (!guideOn) return Promise.resolve();
@@ -9750,6 +9833,7 @@
       if (route.name === 'editor') {
         const checklist = M.findChecklist(store.state, route.id);
         if (!checklist) { goHome(); return; }
+        drawnId = checklist.id;
         // 描き直しの間は表示する 1 件がなくなり、ページが先頭へ戻る。同じ物を表示し続ける時は、元の位置に戻す
         const y = window.scrollY;
         const listTop = thumbsTop();
@@ -9762,6 +9846,7 @@
         reopenTools();
         if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
       } else {
+        drawnId = null;
         const list = app.querySelector('.home-filter-list'); // 分類の欄の中のスクロールの位置を保つ
         const top = list ? list.scrollTop : 0;
         app.innerHTML = renderHome(store.state);
@@ -9798,7 +9883,11 @@
         const parts = c ? renderTopbarEditor(c) : { main: '', add: '', title: '' };
         main.innerHTML = parts.main;
         add.innerHTML = parts.add;
-        if (title) swapHtml(title, parts.title);
+        if (title) {
+          // 別の手順書へ移る時は、打っている［タイトル］の欄を残さない（続けて打った文字が、移った先のタイトルに入るため）
+          if (title.contains(document.activeElement)) document.activeElement.blur();
+          swapHtml(title, parts.title);
+        }
       }
       const swap = document.querySelector('#topbar .tb-replace');
       if (swap) swap.hidden = !c;
@@ -9818,6 +9907,9 @@
       const route = parseHash();
       return route.name === 'editor' ? M.findChecklist(store.state, route.id) : null;
     }
+    // 画面に描いてある手順書。［戻る］などでは、アドレスが先に替わり、描き直すまでは前の手順書の欄が残っているため、欄の保存にはこれを使う
+    let drawnId = null;
+    const drawnChecklist = () => (drawnId && M.findChecklist(store.state, drawnId)) || null;
 
     // 手順を動かす。toIndex は動かす前の並びでの挿入位置（M.moveItems の約束）。
     // 並びが変わらない時はコミットせず（元に戻す履歴を汚さない）、false を返す。
@@ -10680,32 +10772,34 @@
     // 直下からも、印刷プレビュー内からも同じこの関数で呼べる。
     // pageRanges: '2-5' のような 1 始まりの範囲文字列（省略＝全ページ。印刷プレビューの
     // 「ページ N 〜 M」から渡る。ツールバー直下の 📕 PDF は常に全ページ）。
+    let printRootJob = Promise.resolve(); // #print-root は 1 つなので、続けて押した時は 1 つずつ作る
     async function savePdfViaElectron(checklist, pageRanges) {
       if (!window.printAPI || !window.printAPI.savePdf) {
         appAlert('PDF 出力はデスクトップ版（Electron）でのみ利用できます。');
         return;
       }
-      try {
+      const title = sanitizeFilename(checklist.title || 'checklist');
+      const make = async (ticket) => {
         // 画像参照を dataURL に戻してから印刷ビューを組む（ツールバー直下から呼ばれた
         // ときは未 materialize の checklist が渡るため。dataURL は素通しなので二重適用も安全）。
-        checklist = await materializeChecklist(checklist);
-        // 用紙・向きの @page 上書きと倍率（#print-root の zoom）。印刷と同じ仕組みで掛ける。
-        applyPrintPageStyle();
-        const root = await fillPrintRoot(checklist);
-        await waitForPrintImages(root); // 画像のデコード完了を待ってから撮る（欠け防止）
-        const res = await window.printAPI.savePdf({
-          title: sanitizeFilename(checklist.title || 'checklist'),
+        const c = await materializeChecklist(checklist);
+        try {
+          // 用紙・向きの @page 上書きと倍率（#print-root の zoom）。印刷と同じ仕組みで掛ける。
+          applyPrintPageStyle();
+          const root = await fillPrintRoot(c);
+          await waitForPrintImages(root); // 画像のデコード完了を待ってから撮る（欠け防止）
           // 倍率は zoom で掛け済み。printToPDF の scale で二重に掛けない（zoom と scale は
           // 同じ組版になることを Electron 31 で実測済み。仕様 docs/spec-pdf-output-scale.md）
-          scale: 1,
-          pageRanges: pageRanges || undefined,
-        });
-        if (res && res.error) appAlert('PDF の保存に失敗しました: ' + res.error);
-      } catch (e) {
-        appAlert('PDF の保存に失敗しました: ' + e.message);
-      } finally {
-        clearPrintRoot();
-      }
+          return await window.printAPI.savePdf({ ticket, title, scale: 1, pageRanges: pageRanges || undefined });
+        } finally {
+          clearPrintRoot();
+        }
+      };
+      return exportFile('pdf', 'PDF', title, (ticket) => {
+        const job = printRootJob.then(() => make(ticket));
+        printRootJob = job.catch(() => {});
+        return job;
+      });
     }
 
     // 印刷ビューを差し込んでブラウザの印刷ダイアログを開く。
@@ -10713,6 +10807,12 @@
     async function printChecklist(checklist) {
       applyPrintPageStyle(); // 用紙・向き・倍率は印刷にも効く（PDF・プレビューと同じ zoom）
       await fillPrintRoot(checklist);
+      // ページを組む間に、利用者がほかの欄で打ち始めた時は、印刷の窓を開かない。もう一度押すと、組み直して開く
+      if (CLMInput.left()) {
+        clearPrintRoot();
+        showToast('印刷の用意ができました。', { keep: true, action: { label: '印刷する', run: () => printChecklist(checklist) } });
+        return;
+      }
       const cleanup = () => {
         clearPrintRoot();
         window.removeEventListener('afterprint', cleanup);
@@ -10754,12 +10854,11 @@
     // Electron の window.print() は OS のダイアログだけでプレビューが無いため、
     // アプリ内でプレビューを出す（@media print で .modal-overlay は紙面から除外済み）。
     // ページは印刷・PDF と同じ composePrintPages で組み、1ページずつの紙にして縦に並べる（v1.0.9）。
-    let printPreviewOpening = false;
+    // 窓は、押した時にすぐ開き、画像の読み込みとページを組む処理は、開いた窓の中で行う（v1.3.0）
     async function openPrintPreview(checklist) {
-      if (printPreviewOpening) return; // 準備の間に続けて押した時に、2 枚開かないようにする
-      printPreviewOpening = true;
       // 画像参照を dataURL に戻した複製で印刷/PDF ビューを組む
-      try { checklist = await materializeChecklist(checklist); } finally { printPreviewOpening = false; }
+      const full = materializeChecklist(checklist);
+      full.catch(() => {}); // 誤りは、ページを組む所で表示する
       const word = stepWordOf(checklist);
       const overlay = buildModal(`
         <h3>印刷プレビュー</h3>
@@ -10828,7 +10927,7 @@
           </span>
           <span class="pp-hint pp-over-hint" hidden>赤い枠の${word}は、文が長くて${word}の箱に入りきっていません（はみ出した部分は印刷されません）。縦の段を減らすか、倍率を下げてください。</span>
         </div>
-        <div class="print-preview-body"><div class="print-preview-stage"><div class="pp-sheets"></div></div></div>
+        <div class="print-preview-body"><div class="print-preview-stage"><div class="pp-sheets"><p class="loading-text" role="status">ページを組んでいます…</p></div></div></div>
       `);
       overlay.querySelector('.modal').classList.add('print-preview');
       const helpBtn = overlay.querySelector('[data-pp-help]');
@@ -10891,7 +10990,11 @@
         orientSelect.value = opts.orient;
         rowsSelect.value = String(opts.grid.rows);
         colsSelect.value = String(opts.grid.cols);
-        const layout = await composePrintPages(checklist, opts);
+        let layout;
+        try { layout = await composePrintPages(await full, opts); } catch (e) {
+          if (my === renderSeq && sheetsEl.isConnected) sheetsEl.innerHTML = `<p class="loading-text" role="alert">ページを組めませんでした: ${escapeHtml(e.message)}</p>`;
+          return;
+        }
         if (my !== renderSeq || !sheetsEl.isConnected) return;
         const sheets = previewSheetsHtml(layout, opts);
         sheetsEl.innerHTML = sheets.html;
@@ -10905,7 +11008,11 @@
       scaleInput.addEventListener('change', () => { setPdfOutSettings({ scale: scaleInput.value }); renderPreview(); });
       paperSelect.addEventListener('change', () => { setPdfOutSettings({ paper: paperSelect.value }); renderPreview(); });
       orientSelect.addEventListener('change', () => { setPdfOutSettings({ orient: orientSelect.value }); renderPreview(); });
-      overlay.querySelector('[data-pp-print]').addEventListener('click', () => printChecklist(checklist));
+      overlay.querySelector('[data-pp-print]').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        setBusy(btn, true);
+        try { await printChecklist(await full); } catch (err) { showToast(`印刷できませんでした: ${err.message}`, { type: 'error' }); } finally { setBusy(btn, false); }
+      });
       const pdfBtn = overlay.querySelector('[data-pp-pdf]');
       if (pdfBtn) {
         pdfBtn.addEventListener('click', async () => {
@@ -10927,6 +11034,28 @@
       return overlay;
     }
     function closeModal(overlay) { overlay.remove(); }
+    // 押してから開くまでに読み込みを待つ画面（画像編集・取り込み）のための窓。押した時にすぐ開いて、読み込みの間に、利用者がほかの欄で
+    // 打ち始めないようにする（v1.3.0）。戻り値は、読み込んだ値 { value }。利用者が閉じた時は null
+    async function whileLoading(text, load) {
+      const back = document.activeElement;
+      const overlay = buildModal(`<p class="loading-text" role="status">${escapeHtml(text)}</p>
+        <div class="modal-actions"><button class="btn" data-close type="button">キャンセル</button></div>`);
+      overlay.classList.add('is-loading');
+      const box = overlay.querySelector('.modal');
+      box.tabIndex = -1;
+      box.style.outline = 'none';
+      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(overlay); });
+      box.focus();
+      let got = null;
+      try {
+        const value = await load();
+        if (overlay.isConnected) got = { value };
+        return got;
+      } finally {
+        closeModal(overlay);
+        if (!got && document.activeElement === document.body && back && back.isConnected) back.focus({ preventScroll: true }); // 開かなかった時だけ、押した所へ戻す
+      }
+    }
     // 画面全体を覆う表示（作業中の画面・画像の拡大・画像編集画面・表紙の編集画面）の間は、裏のスクロールバーを隠す（v1.3.0。
     // docs/spec-split-view.md 2.5）。後ろが見える普通の窓では、裏の幅が動かないように、そのままにする
     const coversPage = (el) => el.matches('.player-overlay, .img-zoom, .ie-overlay') || (el.matches('.modal-overlay') && !!el.querySelector('.cover-editor'));
@@ -10992,10 +11121,11 @@
       if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
       return appDialog({ message: String(message) });
     }
-    // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ
+    // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ。
+    // 戻り値は、開いてよければ true、利用者が［閉じる］を押した時は false
     function whenAsked(message, label) {
-      if (!CLMInput.left()) return Promise.resolve();
-      return new Promise((run) => { showToast(message, { duration: 600000, action: { label, run } }); });
+      if (!CLMInput.left()) return Promise.resolve(true);
+      return new Promise((done) => { showToast(message, { keep: true, action: { label, run: () => done(true) }, onClose: () => done(false) }); });
     }
     function appConfirm(message) {
       if (!IS_ARTIFACT) return Promise.resolve(confirm(message));
@@ -12700,9 +12830,15 @@
     // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close, run }。
     // run は、画像編集を開いてから閉じるまで引き継ぐ: { histories: 画像ごとの履歴, saved: 自動で保存した画像 }（キーは「手順の id:何枚目」）。
     // 開けた時は true を返す。
-    async function openImageEditor(c, sectionId, itemId, index, from = null) {
+    async function openImageEditor(c, sectionId, itemId, index, from = null, read = false) {
       const item = findItemLive(c.id, sectionId, itemId);
       if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return false;
+      if (!from && !read) {
+        // 画像の読み込みを待つ間も、押した時に開いた窓を表示しておく（後から開いて、打っている字を受け取らないように。v1.3.0）
+        const edit = (item.imageEdits || [])[index] || {};
+        const got = await whileLoading('画像を読み込んでいます…', () => Promise.all([item.images[index], (item.imagesFull || [])[index], edit.base, edit.strokes].filter(Boolean).map(resolveImageAsync)));
+        return got ? openImageEditor(c, sectionId, itemId, index, null, true) : false;
+      }
       let openedSig = ieImageSig(item, index);
       // 参照化されている場合は実データ（dataURL）に解決してから編集を開く
       const srcUrl = await resolveImageAsync(item.images[index]);
@@ -12866,7 +13002,8 @@
         </div>`;
       if (!from && CLMInput.left()) { // 読み込みの間に、利用者が別の欄で打ち始めた時は、通知のボタンを押した時に開く
         const ref = item.images[index];
-        whenAsked('画像の編集を開けます。', '開く').then(() => {
+        whenAsked('画像の編集を開けます。', '開く').then((ok) => {
+          if (!ok) return;
           const now = findItemLive(c.id, sectionId, itemId);
           const i = now && Array.isArray(now.images) ? now.images.indexOf(ref) : -1;
           if (i < 0) showToast('画像が変わったため、開けませんでした。もう一度選んでください。', { type: 'error' });
@@ -15671,7 +15808,7 @@
         case 'import': return fileInput.click();
         case 'export':
           // 画像参照を dataURL に戻してから書き出す（バックアップの自己完結性を守る）
-          return materializeState(store.state).then(exportStateToFile);
+          return exportAllToJson();
         case 'duplicate':
           return store.commit((s) => M.duplicateChecklist(s, id));
         case 'rename': {
@@ -15861,7 +15998,7 @@
 
     document.addEventListener('change', (e) => {
       const el = e.target;
-      const c = currentChecklist();
+      const c = drawnChecklist();
       if (!c) return;
       // 入力欄の DOM は既に編集後の値なので、保存は commitInPlace（再描画なし）で行う。
       // ここで全再描画すると、次にクリックした入力欄が消えてフォーカスが失われる。
@@ -15944,13 +16081,29 @@
       const file = fileInput.files[0];
       fileInput.value = '';
       if (!file) return;
+      // 読み込みと画像の保存の間は、ファイルを選んだ時にすぐ開いた窓を表示しておく。［キャンセル］を押した時は、手順書を変えず、
+      // 保存した画像も消す（v1.3.0）
+      const made = [];
+      const absorb = async (list) => {
+        const open = document.querySelector('.modal-overlay.is-loading');
+        for (const cl of list) {
+          if (!open.isConnected) return;
+          await absorbChecklistImages(cl, async (d) => { if (!open.isConnected) return d; const ref = await storeImage(d); made.push(ref); return ref; });
+        }
+      };
+      const giveUp = () => { dropImageRefs(made); showToast('取り込みを中止しました。手順書は変更していません。'); };
       try {
-        const text = await readFileText(file);
-        const isHtml = /\.html?$/i.test(file.name) || /id=["']clm-data["']/.test(text);
-        if (isHtml) {
-          // 本アプリ出力の HTML を取り込む。同一IDなら更新、無ければ新規追加。
+        const got = await whileLoading('ファイルを読み込んでいます…', async () => {
+          const text = await readFileText(file);
+          if (!/\.html?$/i.test(file.name) && !/id=["']clm-data["']/.test(text)) return { text };
           const checklist = parseChecklistFromHtml(text);
-          await absorbChecklistImages(checklist); // dataURL → 個別ファイル参照（Electronのみ）
+          await absorb([checklist]); // dataURL → 個別ファイル参照（Electronのみ）
+          return { checklist };
+        });
+        if (!got) { giveUp(); return; }
+        const { text, checklist } = got.value;
+        if (checklist) {
+          // 本アプリ出力の HTML を取り込む。同一IDなら更新、無ければ新規追加。
           const existing = M.findChecklist(store.state, checklist.id);
           store.commit((s) => { M.mergeChecklistsInto(s, { checklists: [checklist] }); revealInHome([checklist]); });
           const done = existing ? `「${checklist.title}」を更新しました。` : `「${checklist.title}」を追加しました。`;
@@ -15967,11 +16120,12 @@
         }
         data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
         data.checklists.forEach(tidyChecklist);
-        await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ');
+        if (!(await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ'))) return;
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
-        for (const cl of data.checklists) await absorbChecklistImages(cl);
+        if (!(await whileLoading('画像を取り込んでいます…', () => absorb(data.checklists)))) { giveUp(); return; }
+        saveActiveField();
         if (mode === 'replace') {
           homeType = '';
           homeCategory = null;
@@ -16039,7 +16193,8 @@
           showToast(`撮った画像（${d.shots}枚）を保存しました。「画像インポート」から取り込めます。`);
           return;
         }
-        openImportWizard(makeSessionSource(d.dir));
+        // 打っている時は開かず、押すまで消えない通知を入口にする。画像は録画のフォルダにあり、［画像インポート］からも取り込める（v1.3.0）
+        whenAsked(`録画が終わりました。撮った画像は ${d.shots} 枚です。`, '取り込む').then((ok) => { if (ok) openImportWizard(makeSessionSource(d.dir)); });
       });
     }
     updateRecordButton();
@@ -16863,13 +17018,7 @@
         const fail = (code, message) => Object.assign(new Error(message), { code });
         const checkStop = () => { if (signal && signal.aborted) throw stopError(); };
         // 保存した画像のうち、手順書で使わなかった物を消す
-        async function discard(used = new Set()) {
-          for (const ref of stored.values()) {
-            if (!isImgRef(ref) || used.has(ref)) continue;
-            imageCache.delete(ref);
-            try { await window.storageAPI.imageDelete(ref); } catch (e) { console.warn('使わなかった画像を削除できませんでした:', ref, e); }
-          }
-        }
+        const discard = (used = new Set()) => dropImageRefs([...stored.values()].filter((ref) => !used.has(ref)));
         // 1 回分。画像を保存する間に手順書が変わった時は、null を返す
         async function attempt() {
           if (ready) await ready();
@@ -17217,7 +17366,7 @@
         // 録画取り込みウィザードの純関数（2-R4）
         wizardDefaultChoice, wizardStepsFrom, wizardMergeUp, wizardBulkReplace,
         wizardShotFiles, buildImportSection, buildImportItems, clampInsertIndex, insertItemsAt,
-        openImportWizard,
+        openImportWizard, openImportPicker, openImageEditor, setDetail, imageCache,
         // 画像一括インポート（フォルダから選択）
         naturalCompareFilenames, wizardStepsFromFiles, makeFilesSource, makeSessionSource,
         // 画像編集の図形ジオメトリ（8ハンドル・フリーフォーム・線分距離）

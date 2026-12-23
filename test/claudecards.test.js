@@ -381,7 +381,9 @@ test('対応できなかった要望: カードと記録に残し、代わりの
   assert.equal(t.items()[1].note, '並べた');
   // 記録の一覧
   click(buttonOf(t.panel, '対応できなかった要望'));
-  const dlg = await waitFor(() => t.d.querySelector('.cr-dialog'), { label: '一覧' });
+  const dlg = t.d.querySelector('.cr-dialog');
+  assert.match(dlg.textContent, /記録を読み込んでいます/, '押した時に、すぐ開く');
+  await waitFor(() => dlg.querySelector('li'), { label: '一覧' });
   assert.match(dlg.textContent, /操作の動画を入れる月次締め　2/);
   assert.equal(dlg.querySelectorAll('li').length, 1);
   click(buttonOf(dlg, 'すべて消す'));

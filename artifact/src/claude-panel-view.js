@@ -102,6 +102,8 @@
   .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
   .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }
   .ck-scroll { overflow: auto; min-height: 90px; border: 1px solid var(--border); border-radius: 8px; }
+  .ck-loading { padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }
+  .ck-loading > p { margin: 0; }
   .ck-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
   .ck-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; white-space: nowrap; padding: 7px 9px; }
   .ck-table td { padding: 6px 9px; border-top: 1px solid var(--border); vertical-align: middle; }
@@ -111,9 +113,16 @@
   .ck-table .btn { white-space: nowrap; }
   .ck-source { white-space: nowrap; color: var(--muted); }
   .ck-space { flex: 1; }
-  /* 処理中と回答を待つ間は、入力の部分を隠し、処理の状況と［止める］だけを残す（docs/design-ai-editing.md 15 章の 1） */
-  .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
-  .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
+  /* 処理中と回答を待つ間は、処理の状況・［止める］・［指示内容］の欄だけを残す。続けて打った文字を、次の指示の書きかけとして受け取るため、
+     欄は隠さず、作り直さない（docs/design-ai-editing.md 15 章の 1） */
+  .cp-panel.is-busy .cp-foot { display: grid; grid-template-columns: 1fr auto; align-items: end; flex: none; overflow: visible; }
+  .cp-panel.is-busy .cp-foot > .cp-status, .cp-panel.is-busy .cp-foot > .cp-msg { grid-column: 1 / -1; }
+  .cp-panel.is-busy .cp-status { padding-top: 8px; }
+  .cp-panel.is-busy .cp-form { padding: 5px 0 8px 14px; overflow: visible; }
+  .cp-panel.is-busy .cp-send { padding: 5px 14px 8px 8px; }
+  .cp-panel.is-busy .cp-form > :not(#cp-instr-row), .cp-panel.is-busy #cp-instr-row > :not(.cp-label):not(#cp-instr), .cp-panel.is-busy .cp-send .btn:not(.primary) { display: none; }
+  .cp-panel.is-busy #cp-instr-row > .cp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cp-panel.is-busy.is-busy #cp-instr { display: block; height: auto !important; min-height: 36px; max-height: 82px; padding-block: 6px; resize: none; field-sizing: content; }
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
   .cp-rejected li { white-space: pre-line; }
@@ -140,7 +149,7 @@
   .cc-option input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 5px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); }
   .cc-delete { color: var(--danger); font-weight: 700; }
   .cp-acts > .cp-errors { flex: 1 0 100%; margin: 0; }
-  .cc-option input[type=text] { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
+  .cc-option input[type=text], .cc-card > .cc-rest, .cc-card > div:not(.cp-acts, .cc-more) > .btn { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
   .cc-list { margin: 0; padding-left: 1.3em; font-size: 0.88rem; display: grid; gap: 3px; }
   .cc-rest { justify-self: start; }
   .cc-more { display: grid; gap: 10px; }
