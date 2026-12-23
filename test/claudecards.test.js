@@ -53,6 +53,8 @@ test('質問のカード: ほかの答えは、空なら送らない。おまか
   const c = await t.card('.cc-question');
   const free = c.querySelector('input[type="text"]');
   free.focus();
+  assert.equal(c.querySelector('input[value="0"]').checked, true, 'フォーカスだけでは、選んだ答えを変えない');
+  free.dispatchEvent(new t.w.Event('pointerdown', { bubbles: true }));
   assert.equal(c.querySelector('input[value="free"]').checked, true);
   click(buttonOf(c, '回答して編集を始める'));
   assert.equal(c.querySelector('.cp-errors').textContent, '答えを入力してください。');

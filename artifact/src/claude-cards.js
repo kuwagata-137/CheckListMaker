@@ -37,7 +37,8 @@
       el('span', null, label, detail ? el('small', { text: detail }) : null, extra || null));
     const rows = q.options.map((o, i) => row(String(i), o.label, o.detail)).concat(row('free', 'ほかの答えを書く', '', free));
     const radio = (v) => box.querySelector(`input[type="radio"][value="${v}"]`);
-    free.addEventListener('focus', () => { radio('free').checked = true; });
+    // Tab で通っただけでは、選んだ答えを変えない。入力欄を押した時と、文字を入力した時だけ、「ほかの答えを書く」にする
+    for (const type of ['pointerdown', 'input']) free.addEventListener(type, () => { radio('free').checked = true; });
     function submit() {
       const v = box.querySelector('input[type="radio"]:checked').value;
       if (v !== 'free') return done({ kind: 'option', index: Number(v) });

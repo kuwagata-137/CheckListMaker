@@ -119,7 +119,7 @@
   .cc-more[hidden] { display: none; }
   .cr-scroll { overflow: auto; min-height: 60px; }
   .cr-scroll p { margin: 0; }
-  .cr-dialog { max-width: 680px; }
+  .modal.cr-dialog { max-width: 680px; }
   .cr-confirm { flex: 1; margin: 0; align-self: center; }
   @media (max-width: 600px) { .cp-panel.is-over { width: 100vw; } }
   @media print { .cp-panel, .cp-tools, .tsb-changed { display: none !important; } body.cp-side { padding-right: 0; } }
@@ -260,7 +260,7 @@
     if (acts.childNodes.length) kids.push(acts);
     return kids;
   }
-    // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
+  // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
   const notesNode = (entry) => entry.notes.map((t) => el('p', { class: 'cp-note cp-extra', text: t }));
   // 対応できなかった要望のカード（結果の下に置く）
   const cannotNodes = (entry, act) => entry.cannot.map((x) => window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) }))
