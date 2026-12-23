@@ -197,6 +197,7 @@
   const NEW_SECTION = { title: 'text', ref: 'text', steps: [NEW_STEP] };
   const OPS = {
     updateStep: Object.assign({ stepId: '*id', done: 'bool' }, STEP),
+    replaceRange: { range: '*id', text: 'text', html: 'text', dropBlank: 'bool' }, // 選んだ範囲の文の書き換え。範囲がない指示では、下書きに入れる時に断る
     addStep: Object.assign({ sectionId: '*id', afterStepId: 'place' }, NEW_STEP),
     deleteStep: { stepId: '*id' },
     moveStep: { stepId: '*id', sectionId: '*id', afterStepId: 'place' },

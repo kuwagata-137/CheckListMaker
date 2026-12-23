@@ -266,7 +266,9 @@
   // 同じ手順への変更は、手順の名前を 1 回だけ書いてつなぐ（「手順 1「申請する」のメモを変更、画像を 1 枚削除」）
   function rowText({ changes, deleted }) {
     // 最後の手順の名前より後の文。材料が 2 つ以上に分かれていることもある（「の画像を編集（…」と「）」）
-    const tailOf = (c) => { const parts = (c.parts || []).map((p) => (p && p.screen ? p.screen : p)); const x = parts.slice(parts.findLastIndex((p) => typeof p !== 'string') + 1).join(''); return c.label.endsWith(x) ? x : ''; };
+    const endOfRow = (c) => { const parts = (c.parts || []).map((p) => (p && p.screen ? p.screen : p)); return parts.slice(parts.findLastIndex((p) => typeof p !== 'string') + 1).join(''); };
+    const namesOf = (c) => ((/^の(.+)を変更$/.exec(endOfRow(c)) || [])[1] || '').split('・').filter(Boolean);
+    const tailOf = (c) => { const x = endOfRow(c) + (c.time ? ops().timeNote(namesOf(c), c.time) : ''); return c.label.endsWith(x) ? x : ''; };
     if (deleted && deleted.emptied) {
       const at = changes.length ? changes[0].label.indexOf('」の画像を') : -1;
       return `${at < 0 ? `手順 ${deleted.no}「${ops().short(deleted.text)}」` : changes[0].label.slice(0, at + 1)}の画像を ${deleted.lost.images} 枚削除`;
@@ -282,11 +284,10 @@
       const again = !!mine && mine === head && /^[のを]/.test(tail);
       if (mine && !out.length) head = mine;
       const own = !!mine && mine === head;
-      const names = own && c.kind === 'updateStep' && /^の(.+)を変更$/.exec(tail);
-      if (names) {
-        const list = names[1].split('・');
-        if (fields) { fields.names = [...new Set(fields.names.concat(list))]; out[fields.at] = `${fields.before}${fields.names.join('・')}を変更`; continue; }
-        fields = { at: out.length, before: again ? '' : `${mine}の`, names: list };
+      const list = own && c.kind === 'updateStep' ? namesOf(c) : [];
+      if (list.length) {
+        if (fields) { fields.names = [...new Set(fields.names.concat(list))]; fields.time = c.time || fields.time; out[fields.at] = `${fields.before}${fields.names.join('・')}を変更${fields.time ? ops().timeNote(fields.names, fields.time) : ''}`; continue; }
+        fields = { at: out.length, before: again ? '' : `${mine}の`, names: list, time: c.time };
       }
       const key = own ? tail : c.label;
       const same = seen.get(key);

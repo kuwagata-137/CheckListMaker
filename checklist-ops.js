@@ -496,6 +496,8 @@
   }
   const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
   // 手順書の題とフェーズ名。切った結果が、others のほかの名前と同じになる時は、見分けられるよう切らない
+  // 所要時間を変えた時に、文の後ろに加える「（5 分 → 14 分）」。names は、同じ文に書く欄の名前（docs/spec-ai-panel.md 3 章）
+  const timeNote = (names, text) => `（${names.length > 1 ? '所要時間 ' : ''}${text}）`;
   function shortTitle(title, others) {
     const whole = (t) => str(t).replace(/\s+/g, ' ').trim();
     const cut = short(title);
@@ -1530,7 +1532,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, movedItems, stepNumbers, relabel, reasonText, short, plain, shortTitle, imageEditsParts, shapeFieldText,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, movedItems, stepNumbers, relabel, reasonText, short, timeNote, plain, shortTitle, imageEditsParts, shapeFieldText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, MADE, madeLabel, fingerprint, editedSince,

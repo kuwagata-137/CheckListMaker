@@ -61,7 +61,7 @@
     const warn = (plan) => {
       const preview = plan.draft.preview();
       const list = Flow.tools.losses(F, preview, preview.request.units.map((u) => u.id));
-      return !list.length ? '' : `選んだ文が${list.some((x) => x.now === '') ? '消えます' : '短くなります'}。${F.refused.some((x) => x.kind === 'outside') ? '範囲の外の変更は含みません。' : ''}`;
+      return !list.length ? '' : `選んだ文が${list.some((x) => x.now === '') ? '消えます' : '短くなります'}。${Flow.tools.kindOf(F) === 'outside' ? '範囲の外の変更は含みません。' : ''}`;
     };
     const made = () => (chosen ? 0 : plans.places().length);
     const countPlans = () => plans.places().reduce((n, p) => n + p.plans.length, 0);

@@ -771,9 +771,11 @@
 
   // 範囲の外の変更（結果の先頭に書く）のほかの、受け付けなかった理由
   const restOf = ({ reasons, outside }) => [...new Set(reasons)].filter((x) => !outside.some((y) => y.reason === x && !/、(?:描き|変更し|削除し|付け|行い)ませんでした$/.test(x)));
+  // 範囲の外の変更が必要な指示か（'outside'）、作れなかった物があるだけか（'loss'）
+  const kindOf = (F) => (F.refused.some((x) => x.kind === 'outside') || (!F.refused.length && needsOutside(F)) ? 'outside' : 'loss');
   // この指示で断った、範囲の外の変更のすべて（結果の outside の形）
   function refusedOf(F) {
-    return { kind: F.refused.some((x) => x.kind === 'outside') || (!F.refused.length && needsOutside(F)) ? 'outside' : 'loss', changes: F.refused.flatMap((x) => x.outside), plans: 0 };
+    return { kind: kindOf(F), changes: F.refused.flatMap((x) => x.outside), plans: 0 };
   }
   // 何も反映せず、範囲の外の変更が必要なことだけを書く（書き直した返事にも範囲の外の変更があった時と、確認で対象を変えて依頼した時）
   function refuseAll(F) {
@@ -832,5 +834,5 @@
     return result;
   }
 
-  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses }, LIMITS, TEXT };
+  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses, kindOf }, LIMITS, TEXT };
 });

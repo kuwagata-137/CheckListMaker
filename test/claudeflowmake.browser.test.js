@@ -338,7 +338,7 @@ browserTest('案の比較: 図と合成を、案として並べて選べる', as
   await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-compare').click(); });
   await t.send('手順 1 を分かりやすくして', row(plan(1, '流れ図を付ける', figure({ stepId: 'a' })), plan(2, 'ボタンを拡大', { op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w: 40 } }), DONE),
     row({ image: 'place1-1:a#1', ok: true }, { image: 'place1-2:a#1', ok: true }, { done: true }));
-  await t.page.waitForSelector('.cmp-dialog');
+  await t.window();
   await t.page.waitForTimeout(400);
   await shot(t, 'compare');
   assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cmp-dialog .cmp-title')].map((x) => x.textContent)), ['今の内容', '案 1　流れ図を付ける', '案 2　ボタンを拡大']);
@@ -429,10 +429,10 @@ browserTest('合成し直し: 前の指示で合成した画像の削除と合�
   assert.equal((await step(t, 'a')).images.length, 2);
   await realClick(t.page, () => [...[...document.querySelectorAll('.cp-entry')].pop().querySelectorAll('.cp-changes button')].find((x) => x.textContent === '元に戻す'));
   assert.equal(JSON.stringify((await step(t, 'a')).images), JSON.stringify(JSON.parse(one.json)[0].sections[0].items[0].images));
-  // 別の画像から合成した時は、対にならないため、2 つに書く
+  // 別の画像から合成した時は、対にならないため、追加と削除の両方を書く。手順 1 件の変更は 1 行（docs/spec-ai-panel.md 3.1）
   await t.send('余白を付けて', row({ op: 'compose', kind: 'pad', image: 'b#0', right: 20, stepId: 'a' }, { op: 'removeImage', imageId: 'a#1' }, DONE), ok('a#1'));
   await t.idle();
-  assert.deepEqual(await rows(), ['手順 1「申請する」に合成した画像を追加（余白を広げる）', '手順 1「申請する」の画像を 1 枚削除']);
+  assert.deepEqual(await rows(), ['手順 1「申請する」に合成した画像を追加（余白を広げる）、画像を 1 枚削除']);
   await t.undo();
   // 途中の画像
   await t.send('余白を付けてから拡大して', row({ op: 'compose', kind: 'pad', image: 'b#0', right: 30 }), row({ op: 'compose', kind: 'inset', image: 'b#1', from: { x: 30, y: 40, w: 20, h: 20 }, to: { x: 78, y: 20, w: 20 } }), row({ op: 'removeImage', imageId: 'b#1' }, DONE), ok('b#1'));
@@ -475,7 +475,7 @@ browserTest('案の比較: 図と合成の案でも［別の案を作る］で�
   const inset = (w) => ({ op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w } });
   await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-compare').click(); });
   await t.send('手順 1 を分かりやすくして', row(plan(1, '流れ図', figure({ stepId: 'a' })), plan(2, '拡大', inset(40)), DONE), row({ image: 'place1-1:a#1', ok: true }, { image: 'place1-2:a#1', ok: true }, { done: true }));
-  await t.page.waitForSelector('.cmp-dialog');
+  await t.window();
   const more = async (...answers) => { await t.run((list) => window.answers.push(...list), answers); await t.press('別の案を作る', '.cmp-dialog'); };
   await more(row(plan(1, '赤い流れ図', figure({ stepId: 'a', svg: FLOW('#c62828') })), plan(2, '大きく拡大', inset(45)), DONE), row({ image: 'place1-1:a#1', ok: true }, { image: 'place1-2:a#1', ok: true }, { done: true }));
   await t.page.waitForFunction(() => /赤い流れ図/.test(document.querySelector('.cmp-dialog').textContent) && [...document.querySelectorAll('.cmp-pics img')].every((x) => x.naturalWidth));

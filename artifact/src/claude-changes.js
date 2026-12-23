@@ -512,13 +512,15 @@
   }
   function withTime(c, text) {
     const names = (/^の(.+)を変更$/.exec(c.parts ? last(c.parts) : '') || ['', ''])[1].split('・');
-    return names.includes('所要時間') ? `${c.label}（${names.length > 1 ? '所要時間 ' : ''}${text}）` : c.label;
+    if (!names.includes('所要時間')) return;
+    c.time = text; // 一覧の行で、ほかの変更とつなぐ時に使う（claude-approval.js の rowText）
+    c.label += ops().timeNote(names, text);
   }
   function writeLabels(units, numbers) {
     for (const u of units) {
       u.numbers = numbers; // 変更箇所の見出しも、同じ番号にする（claude-change-rows.js）
       ops().relabel(u.changes, numbers);
-      for (const c of u.changes) if (u.times && c.kind === 'updateStep' && u.times.has(c.stepId)) c.label = withTime(c, u.times.get(c.stepId));
+      for (const c of u.changes) { delete c.time; if (u.times && c.kind === 'updateStep' && u.times.has(c.stepId)) withTime(c, u.times.get(c.stepId)); }
       u.labels = [...new Set(u.changes.map((c) => c.label))];
     }
   }
