@@ -6,6 +6,7 @@
   'use strict';
   const el = (...a) => window.CLMPanelView.el(...a);
   const UNSAVED = '変更を保存していません。［保存］か［キャンセル］を押してください。';
+  const MORE = '保存しました。保存している間に入力した内容は、まだ保存していません。';
   const FAILED = '保存できませんでした。もう一度［保存］を押してください。';
   const cell = (...kids) => el('td', null, ...kids);
   const input = (value, label, max) => { const x = el('input', { type: 'text', 'aria-label': label, maxlength: max }); x.value = value; return x; };
@@ -54,7 +55,7 @@
   function open({ kind, knowledge, item }) {
     const form = FORM[kind];
     const { SOURCE, LIMIT, keyOf } = form.rules();
-    const base = knowledge.list(kind).slice();
+    let base = knowledge.list(kind).slice();
     const back = document.activeElement;
     const rows = [];
     const body = el('tbody');
@@ -95,8 +96,15 @@
       saveBtn.disabled = true;
       saveBtn.setAttribute('aria-busy', 'true'); // 処理中のボタンは薄くしない（index.html の .btn[aria-busy]）
       try {
-        await knowledge.saveEdited(kind, base, rows.map(toEntry));
-        close();
+        const [sent, entries, saved] = [snapshot(), rows.map(toEntry), rows.slice()];
+        await knowledge.saveEdited(kind, base, entries);
+        if (snapshot() === sent) close();
+        else { // 保存の間に続けて入力した時は、閉じない
+          saved.forEach((r, i) => { r.entry = entries[i]; });
+          base = knowledge.list(kind).slice();
+          start = sent;
+          say(MORE);
+        }
       } catch (e) { say((e && e.text) || FAILED); }
       saveBtn.disabled = false;
       saveBtn.removeAttribute('aria-busy');
@@ -112,7 +120,7 @@
       el('div', { class: 'modal-actions' }, addBtn, el('span', { class: 'ck-space' }), saveBtn, cancelBtn)));
     base.forEach(addRow);
     if (!rows.length) addRow(form.blank());
-    const start = snapshot();
+    let start = snapshot();
     document.body.appendChild(overlay);
     window.CLMPanelView.keepInside(overlay, { home: () => cancelBtn, onKey: (e) => { if (e.key === 'Escape') { if (snapshot() === start) close(); else say(UNSAVED); } } });
     const first = (item && rows.find((r) => keyOf(r.entry) === keyOf(item))) || rows[0];

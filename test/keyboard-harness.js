@@ -41,6 +41,7 @@ function listen(handler) {
     res.writeHead(body == null ? 404 : 200, { 'content-type': at.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8' });
     res.end(body == null ? '' : body);
   });
+  server.unref(); // 画面を開けなかった時に、試験を終えられなくしない
   return new Promise((done) => server.listen(0, () => done({ server, port: server.address().port })));
 }
 // edit は、部品の中身を書き換える（壊したプログラムで不合格になることを確かめるため）
@@ -103,19 +104,31 @@ const inApp = (app, back = async () => {}) => ({
   idle: () => until(() => app.evaluate(() => document.querySelector('.cp-status').hidden && !!document.querySelector('.cp-entry')), '処理の終わり'),
   last: () => app.evaluate(() => [...document.querySelectorAll('.cp-entry')].pop().innerText),
 });
+const plan = (no, title, op) => ({ op: 'plan', place: 'p1', plan: no, title, operations: [op] });
+const PLANS = (id) => lines(plan(1, '短く', { op: 'updateStep', stepId: id, note: '短いメモ' }), plan(2, '例を付ける', { op: 'updateStep', stepId: id, note: '例のあるメモ' }), DONE);
 const FLOWS = {
   async 指示の結果({ x, ids }) { await x.go('メモを直して', lines({ op: 'updateStep', stepId: ids[1], note: '直した' }, DONE)); await x.idle(); },
   async 質問({ x, ids }) { await x.go('古い手順を消して', lines({ op: 'ask', question: 'どれですか。', options: [{ label: 'A' }, { label: 'B' }] }), lines({ op: 'updateStep', stepId: ids[1], note: '回答' }, DONE)); await wait(600); await x.press('.cc-question', '回答して編集を始める'); await x.idle(); },
   async 確認({ x, ids }) { await x.go('旧システムを消して', lines({ op: 'deleteStep', stepId: ids[2] }, DONE)); await wait(600); await x.press('.cc-approval', 'すべて反映する'); await x.idle(); },
   async 元に戻す({ x }) { await x.press('.cp-entry', '元に戻す'); await wait(200); },
+  async 案の比較({ x, ids, app }) {
+    await app.evaluate(() => { const c = document.getElementById('cp-compare'); if (c && !c.checked) c.click(); });
+    await x.go('メモの書き方を比べたい', PLANS(ids[1]));
+    // 自動で開かず、ボタンを押すと開く（ボタンのない前の版は、自動で開く）
+    await until(() => app.evaluate(() => { const b = document.querySelector('.cc-offer .btn'); if (b) b.click(); return !!document.querySelector('.cmp-dialog'); }), '編集案を比べる窓');
+    await wait(700);
+    await app.evaluate(() => { const b = [...document.querySelectorAll('.cmp-dialog .btn')].find((y) => y.textContent === '反映しない'); b.click(); });
+    await x.idle();
+    await app.evaluate(() => { const c = document.getElementById('cp-compare'); if (c.checked) c.click(); });
+  },
   async 失敗({ app, x }) { await app.evaluate(() => { window.__reply = [{ error: 'boom' }, { error: 'boom' }, { error: 'boom' }]; }); await x.go('直して'); await wait(900); await app.evaluate(() => { const b = [...document.querySelectorAll('.cc-card button')].filter((y) => y.textContent.trim() === '反映しない').pop(); if (b) b.click(); }); await until(() => app.evaluate(() => document.querySelector('.cp-status').hidden), '失敗の終わり', 20000); await app.evaluate(() => { window.__reply = []; }); },
   async 画像({ x, ids }) { await x.go('画像に枠を付けて', lines(frame(ids[0], 30), DONE), lines({ image: `${ids[0]}#0`, ok: true }, { done: true })); await x.idle(); },
   async 点検({ app, x }) { await wait(100); await app.evaluate(() => { window.__reply = Array.from({ length: 6 }, () => '{"done":true}'); }); await x.press('#cp-panel', '手順書点検'); await wait(300); await x.idle(); await app.evaluate(() => { window.__reply = []; }); },
   async 止める({ x, app }) { await x.go('直して', lines(DONE)); await wait(60); await x.press('.cp-status', '止める'); await x.idle(); await app.evaluate(() => { window.__reply = []; }); },
-  async 辞書({ app, x }) { await app.evaluate(() => { [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent.startsWith('名寄せ辞書')).click(); }); await until(() => app.evaluate(() => !!document.querySelector('.modal-overlay')), '辞書の窓'); await wait(150); await app.evaluate(() => { [...document.querySelectorAll('.modal-overlay button')].pop().click(); }); await wait(150); void x; },
+  async 辞書({ app, x }) { await app.evaluate(() => { [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent.startsWith('名寄せ辞書')).click(); }); await until(() => app.evaluate(() => { const b = document.querySelector('#toast-host .toast-action'); if (b && b.textContent === '開く') b.click(); return !!document.querySelector('.modal-overlay'); }), '辞書の窓'); await wait(150); await app.evaluate(() => { [...document.querySelectorAll('.modal-overlay button')].pop().click(); }); await wait(150); void x; },
   async 確認の窓({ app }) { await app.evaluate(() => { window.__clmApp.store.adapter.lastError = null; [...document.querySelectorAll('[data-action="reset"], [data-action="reset-checklist"]')].forEach((b) => b.click()); }); await wait(200); await app.evaluate(() => { document.querySelectorAll('.modal-overlay').forEach((m) => { const b = m.querySelector('[data-dlg="cancel"], [data-close]'); if (b) b.click(); }); }); await wait(100); },
 };
-const SENDS = ['指示の結果', '質問', '確認', '失敗', '画像', '止める'];
+const SENDS = ['指示の結果', '質問', '確認', '案の比較', '失敗', '画像', '止める'];
 // 会話欄で打ち続けながら、すべての流れを動かす。戻り値は、流れごとの { name, typed（打った字）, got（会話欄に入った字）, error }
 async function typeOutside({ page, app, ids }, names = Object.keys(FLOWS)) {
   const out = [];
@@ -132,7 +145,7 @@ async function typeOutside({ page, app, ids }, names = Object.keys(FLOWS)) {
   return out;
 }
 
-Object.assign(module.exports, { FLOWS, inApp, typeOutside, lines, DONE, frame });
+Object.assign(module.exports, { FLOWS, inApp, typeOutside, lines, DONE, frame, PLANS });
 // 失われる字数を測る: CLM_MEASURE=1 CLM_ROOT=<版のフォルダ> node test/keyboard-harness.js（npm test は test/ の全ファイルを動かすため、CLM_MEASURE がない時は何もしない）
 if (require.main === module && process.env.CLM_MEASURE) {
   (async () => {

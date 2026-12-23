@@ -128,7 +128,7 @@
 
   // ---- 入力欄 -----------------------------------------------------------------------
   // 履歴を、node の先頭が見える位置へ送る（docs/design-ai-editing.md 15 章の 2）
-  const toTop = (node) => { view.log.scrollTop += node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; };
+  const toTop = (node) => { view.log.scrollTop += node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; st.logTop = view.log.scrollTop; };
   const revising = () => !!st.last && !view.reviseRow.hidden && view.revise.checked;
   // ほかの AI のボタンを押せない理由（押せる時は空）
   const busyWhy = () => (st.busy ? (st.wait ? st.wait.off : TEXT.toolsBusy) : '');
@@ -236,6 +236,7 @@
     entry.node = window.CLMPanelView.entryNode(entry, act);
     view.log.append(entry.node);
     view.log.scrollTop = view.log.scrollHeight;
+    st.logTop = view.log.scrollTop;
     return entry;
   }
   // カードの中に入力先がある時は、カードを動かさず、まわりだけを書き直す（回答を打っている途中の文字と、日本語の変換を失わないため）
@@ -253,13 +254,22 @@
   }
   function redraw(entry) {
     const inCard = entry.card && entry.card.parentNode === entry.node && entry.card.contains(document.activeElement);
-    const at = [...entry.node.querySelectorAll('button')].indexOf(document.activeElement);
+    const from = entry.node.contains(document.activeElement) ? document.activeElement : null;
+    const same = (node) => [...node.querySelectorAll('button')].filter((b) => b.textContent === from.textContent);
+    const at = from ? same(entry.node).indexOf(from) : -1;
+    const labels = (node) => [...node.querySelectorAll('button')].map((b) => b.textContent);
+    const nth = from ? [...entry.node.querySelectorAll('button')].indexOf(from) : -1;
+    const before = labels(entry.node);
     if (inCard) { redrawAround(entry); return; }
     const node = window.CLMPanelView.entryNode(entry, act);
     entry.node.replaceWith(node);
     entry.node = node;
-    const buttons = node.querySelectorAll('button');
-    if (at >= 0 && buttons.length) buttons[Math.min(at, buttons.length - 1)].focus({ preventScroll: true });
+    // 同じ名前のボタンがなくなった時は、ほかのボタンへ移さない（続けて押した Enter で、別の操作をしないため）
+    // 押すと名前だけが変わるボタン（［無効化］と［有効化］など）は、同じボタンとみなす
+    if (!from) return;
+    const now = labels(node);
+    const renamed = nth >= 0 && now.length === before.length && now.every((x, i) => i === nth || x === before[i]) && node.querySelectorAll('button')[nth];
+    (same(node)[at] || renamed || view.log).focus({ preventScroll: true });
   }
   const unitsOf = (entry, undone) => (entry && entry.request ? entry.request.units.filter((u) => entry.undone.has(u.id) === undone) : []);
   const canUndo = (entry) => unitsOf(entry, false).some((u) => u.keys.length);
@@ -439,12 +449,14 @@
     showMsg(TEXT.opening);
     try { await knowledge.load(); } catch (_) { showMsg(TEXT.knowledgeFailed, true); return; }
     showMsg('');
+    await app().whenAsked(`${kind === 'memory' ? 'Claudeメモリ' : '名寄せ辞書'}を開けます。`, '開く');
     if (!app().overlayOpen()) window.CLMKnowledgeEditor.open({ kind, knowledge, item });
   }
   // ---- 利用者の回答を待つカード（質問・反映の前の確認・上限。docs/design-ai-editing.md 14.5） ---------------
-  function notifyWait() {
+  function notifyWait(action = { label: '表示', run: () => setOpen(true, { focus: true }) }) {
     const target = targetText(st.cardEntry);
-    st.toast = app().showToast(`${st.wait.toast}${target ? `（${target}）` : ''}`, { action: { label: '表示', run: () => setOpen(true, { focus: true }) } });
+    dropToast();
+    st.toast = app().showToast(`${st.wait.toast}${target ? `（${target}）` : ''}`, { action });
   }
   function dropToast() { if (st.toast) st.toast.remove(); st.toast = null; }
   function waitFor(card, wait) {
@@ -457,8 +469,16 @@
     view.time.textContent = wait ? '' : timeText();
     syncForm();
   }
+  // 利用者が、会話の履歴を操作しているか（中のボタンや欄に入力先がある、マウスのボタンを押している、ほかの結果を読むために動かした）。この間は、表示する位置も入力先も動かさない
+  function handling() {
+    const a = document.activeElement;
+    if (st.pressing || (a !== view.log && view.log.contains(a))) return true;
+    const { scrollTop, scrollHeight, clientHeight } = view.log;
+    return st.logTop != null && Math.abs(scrollTop - st.logTop) > 4 && scrollHeight - scrollTop - clientHeight > 4;
+  }
   // make(done) でカードを作り、答えを Promise で返す。待っている間は、処理の状況と［Claudeに指示する］に、待っていることを表示する（wait は WAIT の 1 つ）
-  function present(entry, wait, make) {
+  // direct: 窓を開くボタンのカード（hold）。指示欄を開いていても通知を出し、通知のボタンで、そのまま窓を開く。入力先は、カードへ移さない
+  function present(entry, wait, make, direct = false) {
     const { signal } = st.ctrl;
     return new Promise((resolve) => {
       const close = () => {
@@ -470,35 +490,36 @@
       };
       const stop = () => { if (entry.card) close(); };
       signal.addEventListener('abort', stop, { once: true });
-      const card = make((answer) => {
+      const answered = (answer) => {
+        if (!entry.card) return;
         signal.removeEventListener('abort', stop);
         close();
         view.statusText.textContent = st.busyText;
         resolve(answer);
-      });
-      const mine = view.root.contains(document.activeElement) || document.activeElement === document.body;
+      };
+      const card = make(answered);
+      const free = !handling();
+      const mine = !direct && free && !app().inField() && (view.root.contains(document.activeElement) || document.activeElement === document.body);
       entry.card = card;
       waitFor(card, wait);
       redraw(entry);
       view.statusText.textContent = wait.status;
-      toTop(card);
+      if (free) toTop(card);
       if (!st.open) notifyWait();
+      else if (direct) notifyWait({ label: wait.offer.label, run: () => answered() });
       else if (mine) card.focus({ preventScroll: true }); // 手順書を編集している時は、フォーカスを動かさない
     });
   }
   // 窓で利用者の答えを待つ。show(signal) は、窓を開いて答えを返す。
-  // 指示欄を閉じている時は、窓を急に出さず、通知と印で知らせ、指示欄を開いた時に出す。入力や画像の編集の途中には出さない
+  // 窓は、自動では開かない。会話の履歴に、窓を開くボタンのあるカード（wait.offer）を出し、利用者が押した時に開く。
+  // 利用者が打ち終えたのか、考えているのかを、手を止めた時間では区別できず、続けて打った文字と Enter を、窓が受け取ってしまうため
   async function hold(wait, show) {
     const { signal } = st.ctrl;
-    waitFor(null, wait);
-    view.statusText.textContent = wait.status;
-    if (!st.open) notifyWait();
+    const entry = st.cardEntry;
     try {
-      while (!st.open || occupied()) {
-        if (signal.aborted) throw window.CLMJob.cancelError();
-        await new Promise((done) => setTimeout(done, 150));
-      }
-      dropToast();
+      await Promise.race([present(entry, wait, (done) => targeted(entry, window.CLMCards.offer(wait.offer, done)), true), whenAborted(signal)]);
+      waitFor(null, wait);
+      view.statusText.textContent = wait.status;
       return await show(signal);
     } finally {
       if (st.ctrl && st.ctrl.signal === signal) { waitFor(null, null); view.statusText.textContent = st.busyText; }
@@ -576,6 +597,7 @@
     syncForm();
     if (typed) view.statusText.focus({ preventScroll: true }); // 入力の部分を隠すため
     view.log.scrollTop = view.log.scrollHeight;
+    st.logTop = view.log.scrollTop;
     const t0 = Date.now();
     Object.assign(st, { t0, waited: 0 });
     view.time.textContent = timeText();
@@ -585,6 +607,7 @@
       entry.message = errorOf(e);
     }
     clearInterval(tick);
+    const free = !handling();
     st.progress = null;
     entry.state = 'done';
     entry.elapsed = secondsText(Date.now() - t0 - (entry.waitedMs || 0)); // 利用者の回答を待った時間は、処理時間に含めない
@@ -597,8 +620,8 @@
     syncForm();
     recordCannot(entry);
     if (entry.afterShown) entry.afterShown();
-    if (typed && (view.root.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
-    toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
+    if (typed && (view.status.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
+    if (free) toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
     if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped, targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
@@ -660,6 +683,7 @@
     showMsg(TEXT.openingRequests);
     try { await requests.load(); } catch (_) { showMsg(TEXT.requestsUnread, true); return; }
     showMsg('');
+    await app().whenAsked('対応できなかった要望の記録を開けます。', '開く');
     if (!app().overlayOpen()) requests.open();
   }
 
@@ -882,6 +906,8 @@
     });
     const files = (dt) => [...(dt && dt.files) || []];
     const hasFiles = (e) => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+    p.addEventListener('pointerdown', () => { st.pressing = true; });
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { st.pressing = false; }, true);
     p.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); p.classList.add('is-drag'); });
     p.addEventListener('dragleave', (e) => { if (!p.contains(e.relatedTarget)) p.classList.remove('is-drag'); });
     p.addEventListener('drop', (e) => { p.classList.remove('is-drag'); const f = files(e.dataTransfer); if (!f.length) return; e.preventDefault(); e.stopPropagation(); attach.add(f); });
