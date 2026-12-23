@@ -181,3 +181,7 @@ test('本文の表の操作ボタンは、セルに重ならない位置に表�
 test('印刷の目次で、名前のないフェーズは手順一覧と同じ名前にする', () => {
   assert.doesNotMatch(read('index.html'), /（無題のセクション）/);
 });
+
+test('列の操作ボタンの場所（表の上の 26px）は、編集画面だけに空ける', () => {
+  assert.match(read('index.html'), /\n  \[data-rb-edit\] table \{ margin-top: 26px; \}/);
+});

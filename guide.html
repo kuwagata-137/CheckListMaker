@@ -178,7 +178,7 @@
       // ウィンドウの大きさもメイン側で変える（guide:resize）。
       function applySize() {
         if (!api) return;
-        if (mini) api.resize({ width: 480, height: 56 }); // 手順の内容が 10 文字以上読める幅
+        if (mini) api.resize({ width: 500, height: 56 }); // 手順の内容が 10 文字以上読める幅
         else if (zoomed) api.resize({ width: 420, height: 620 });
         else api.resize({ width: 320, height: 430 });
       }

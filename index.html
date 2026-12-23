@@ -1551,6 +1551,8 @@
   .rb-body p { margin: 0 0 6px; }
   .rb-body ul, .rb-body ol { margin: 4px 0 6px 1.4em; padding: 0; }
   .rb-body table { border-collapse: collapse; margin: 6px 0; font-size: 0.9rem; max-width: 100%; }
+  /* 列の操作ボタン（高さ 20px）が、表のすぐ上の文章に重ならないように空ける（v1.3.0） */
+  [data-rb-edit] table { margin-top: 26px; }
   .rb-body th, .rb-body td { border: 1px solid #c9ccd2; padding: 5px 9px; text-align: left; vertical-align: top; min-width: 48px; }
   .rb-body thead th { background: #eef4fb; font-weight: 700; }
   /* 暗い表示では、見出し行の背景を暗い色にする（明るい背景に明るい文字で読めなかった。v1.0.14・計画外） */
@@ -3892,7 +3894,6 @@
       if (!thumbsEl) {
         thumbsEl = document.createElement('aside');
         thumbsEl.id = 'thumbs';
-        thumbsEl.setAttribute('aria-label', '手順一覧');
         document.body.insertBefore(thumbsEl, document.getElementById('app'));
       }
       if (!thumbsEl.__keysWired) { thumbsEl.__keysWired = true; wireThumbsKeys(thumbsEl); }
@@ -3925,6 +3926,7 @@
       const keepTop = el.querySelector('.tsb-scroll')?.scrollTop || 0;
       el.innerHTML = renderThumbSidebar(checklist);
       el.classList.toggle('with-images', thumbsWithImages());
+      el.setAttribute('aria-label', `${stepWordOf(checklist)}一覧`);
       const scroll = el.querySelector('.tsb-scroll');
       if (scroll) scroll.scrollTop = keepTop;
       applyThumbsChrome();
