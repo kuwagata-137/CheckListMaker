@@ -7,6 +7,7 @@
 //
 // 関数一覧
 //   sampleText(before, after)   プログラムの前と後で変わった手順の見本（先頭・中央・末尾から LIMITS.samples 件まで）
+//   missedTexts(list)           作れなかった物の文（「図「○○」は追加していません。」と、理由と、次にする事）
 //   howText(spec)               合成の仕方を表す文（「画像 2 枚を横に並べる」など。変更の一覧に書く）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -17,7 +18,7 @@
   'use strict';
   const LIMITS = { samples: 20, value: 200, title: 60, svgText: 60000, reasons: 20 };
   const TEXT = {
-    run: 'プログラムで一括編集しています',
+    run: 'まとめて編集しています',
     figure: '図を作成しています',
     compose: '画像を合成しています',
     noRun: 'この画面ではプログラムを使えないことが分かりました。操作を 1 件ずつ書いてください。',
@@ -27,7 +28,39 @@
   const { clip } = Protocol;
   const idOf = (v) => (typeof v === 'string' ? v : '');
   const stepOf = (imageId) => imageId.replace(/#\d+$/, '');
-  const NAMES = { figure: '図', compose: '合成した画像', run: 'プログラム' };
+
+  // ---- 作れなかった理由（利用者に見せる文） ---------------------------------------------------
+  // どれも、理由と、次にする事を書く（一覧は docs/design-ai-editing.md 9.4）。{V} は「作れませんでした」か「直せませんでした」
+  const WHY = {
+    grow: '図の上に枠などが描いてあるため、図を広げられませんでした。画像編集で枠を消してから、もう一度指示してください。',
+    shrink: '図の上に枠などが描いてあるため、図を小さくできませんでした。画像編集で枠を消してから、もう一度指示してください。',
+    edited: 'モザイクかトリミングをした図は、指示で直せません。新しい図を作るように指示してください。',
+    other: '指定した画像は Claude が作った図ではないため、指示で直せません。新しい図を作るように指示してください。',
+    gone: '直す図が見つかりませんでした。図がある手順を選んで、もう一度指示してください。',
+    step: '図を入れる手順が分からないため、{V}。手順の番号を書いて、もう一度指示してください。',
+    unseen: '図の今の内容を読み込む前に終わったため、{V}。図がある手順を選んで、もう一度指示してください。',
+    format: 'Claude の書いた図に誤りがあるため、{V}。図に入れる内容を具体的に書いて、もう一度指示してください。',
+    size: '図の内容が多いか、図の大きさが範囲を超えているため、{V}。内容を減らすか、図を 2 つに分けて、もう一度指示してください。',
+    render: '図を画像に変換できないため、{V}。もう一度指示してください。',
+    layout: '並べ方か、拡大する範囲の指定に誤りがあるため、{V}。使う画像と範囲を具体的に書いて、もう一度指示してください。',
+    image: '使う画像を読み込めないため、{V}。画像が手順に表示されていることを確かめて、もう一度指示してください。',
+    old: '前の指示で合成した画像は、そのままでは直せません。元の画像から合成し直すように指示してください。',
+    edit: '使う画像を同時に編集したため、{V}。合成だけを、もう一度指示してください。',
+    off: '', // 使えない画面の文は、Protocol.unavailable が出す
+    run: '対象の手順を減らすか、条件を具体的に書いて、もう一度指示してください。',
+    byHand: 'Claude が 1 件ずつ書き換えた所がある時は、計算の結果を確かめてください。',
+  };
+  const NAMES = { figure: '図', compose: '合成した画像' };
+  // 「図「申請の流れ」は追加していません。」に、理由と次にする事を続ける。x: { kind, title, fix（直す指示か）, why }。同じ理由の物は、1 つの文にまとめる
+  function missedTexts(list) {
+    const by = new Map();
+    for (const x of list) {
+      const end = x.kind === 'run' ? 'は、まとめて編集できませんでした。' : x.fix ? 'は直していません。' : 'は追加していません。';
+      const tail = end + WHY[x.why].replace('{V}', x.fix ? '直せませんでした' : '作れませんでした');
+      by.set(tail, (by.get(tail) || new Set()).add(x.kind === 'run' ? `「${x.title}」` : `${NAMES[x.kind]}${x.title ? `「${x.title}」` : ''}`));
+    }
+    return [...by].map(([tail, names]) => [...names].join('と') + tail);
+  }
 
   // ---- 使える働き ------------------------------------------------------------------------
   // 前に確かめた結果がある時は、待たずに使う（返事のない画面で、指示のたびに待たせないため）。確かめ直しは裏で続ける
@@ -68,11 +101,13 @@
     op: 'compose',
     cap: 'compose',
     edit: true,
-    rule: () => ['- 画像の合成。手順書の画像から、新しい画像を 1 枚作って追加する。元の画像は残る（置き換えを頼まれた時だけ、removeImage も書く）',
+    rule: () => ['- 画像の合成。手順書の画像から、新しい画像を 1 枚作って追加する。元の画像は消さずに残す（置き換えを頼まれた時だけ、removeImage も書く）',
       '  {"op":"compose","kind":"join","images":["画像の ID","画像の ID"],"direction":"row"}  2〜4 枚を並べる。direction は row（横）か column（縦）。"gap"（間。0〜20）と "background"（"#RRGGBB"）は省略できる',
       '  {"op":"compose","kind":"inset","image":"画像の ID","from":{"x":..,"y":..,"w":..,"h":..},"to":{"x":..,"y":..,"w":..},"border":{"color":"#ff3b30","width":3}}  from の範囲を拡大して、to の場所に貼る。大事な所と from に重ならない場所に貼る',
       '  {"op":"compose","kind":"pad","image":"画像の ID","top":0,"right":30,"bottom":0,"left":0,"background":"#ffffff"}  余白を広げる',
-      '  位置と大きさは、元の画像の幅と高さを 100 とした割合。追加する場所は、元の画像のすぐ後ろ。変える時は "stepId" と "index" を書く。同じ返事で枠などを付けた画像は使えないため、付けた後の返事で合成する。'].join('\n'),
+      '  位置と大きさは、元の画像の幅と高さを 100 とした割合。追加する場所は、元の画像のすぐ後ろ。変える時は "stepId" と "index" を書く。同じ返事で枠などを付けた画像は使えないため、付けた後の返事で合成する。',
+      '  何回かに分けて合成した時は、途中で作った画像を removeImage で消す。残すのは、元の画像と、完成した画像だけ。',
+      '  前の指示で合成した画像を直す時は、元の画像から新しく合成し、前に合成した画像を removeImage で消す。'].join('\n'),
   });
 
   function howText(spec) {
@@ -118,8 +153,9 @@
     const seen = new Set(); // Claude に渡した図の元の SVG。見ていない図を、想像で書き直させないため
     const asked = new Set(); // look で求めた画像
     const done = []; // 実行して適用したプログラム { title, count }
-    let lost = []; // 直していない誤り { kind, key, title }
+    let lost = []; // 直していない誤り { kind, key, title, fix（直す指示か）, why（WHY の名前） }
     let runFails = 0;
+    let byHand = false; // まとめて編集できなかった後に、Claude が操作を 1 件ずつ書いた
     let hints = []; // 案の中で作れなかった理由。案の説明（利用者に見せる）には短く書くため、Claude には次の依頼で伝える
     // 手順別AI編集と指摘の修正は、使える操作が決まっているため、使わせない
     const limited = () => !!(F.job && F.job.only && F.job.only.ops);
@@ -136,28 +172,28 @@
     };
     const blockCap = (name) => { if (o.caps.block) o.caps.block(name); else Object.assign(o.caps[name], { ok: false, reason: 'blocked' }); F.wanted.add(name); };
 
-    const wrong = (text, more) => Object.assign(new Error(text), { make: true }, more);
+    const wrong = (why, text, more) => Object.assign(new Error(text), { make: true, why }, more);
     // 作った画像の参照。この指示で作った物だけ
     const refAt = (draft, imageId, kind) => { for (const [ref, x] of F.drawn) if (x.made && x.made.kind === kind && (x.draft || F.draft) === draft && draft.imageIdOf(ref) === imageId) return ref; return null; };
 
     async function figure(draft, op) {
       const imageId = idOf(op.imageId);
-      if (!imageId && !idOf(op.stepId)) throw wrong('stepId（追加する手順）か imageId（直す図）を書いてください');
+      if (!imageId && !idOf(op.stepId)) throw wrong('step', 'stepId（追加する手順）か imageId（直す図）を書いてください');
       let now = null;
       if (imageId) {
         now = draft.figureOf(imageId);
-        if (!now) throw wrong(`画像「${clip(imageId, 80)}」は、figure で作った図ではないため、直せません。新しい図を作る時は、stepId を書いてください`);
-        if (!seen.has(now.svg)) { asked.add(imageId); throw wrong('元の SVG を見ずに書いた図は使えません。下に付けた元の SVG を直して、もう一度書いてください', { later: true }); }
+        if (!now) throw wrong({ edited: 'edited', other: 'other' }[draft.imageState(imageId)] || 'gone', `画像「${clip(imageId, 80)}」は、figure で作った図ではないため、直せません。新しい図を作る時は、stepId を書いてください`);
+        if (!seen.has(now.svg)) { asked.add(imageId); throw wrong('unseen', '元の SVG を見ずに書いた図は使えません。下に付けた元の SVG を直して、もう一度書いてください', { later: true }); }
       }
-      if (typeof op.svg !== 'string' || !op.svg.trim()) throw wrong('svg に、図の全体を書いてください');
+      if (typeof op.svg !== 'string' || !op.svg.trim()) throw wrong('format', 'svg に、図の全体を書いてください');
       const r = await lib().figure.make(op.svg);
       if (!r.ok) {
-        if (r.error.kind === 'start') { blockCap('figure'); throw wrong('この画面では図を作れません。本文の箇条書きか表で表してください', { later: true }); }
-        throw wrong(r.error.message);
+        if (r.error.kind === 'start') { blockCap('figure'); throw wrong('off', 'この画面では図を作れません。本文の箇条書きか表で表してください', { later: true }); }
+        throw wrong({ size: 'size', render: 'render' }[r.error.kind] || 'format', r.error.message);
       }
       if (now && now.marked) {
         const old = lib().figure.clean(now.svg);
-        if (old.ok && (old.width !== r.width || old.height !== r.height)) throw wrong(`図の上に図形が描いてあるため、大きさを変えられません。${old.width}×${old.height} で書いてください`);
+        if (old.ok && (old.width !== r.width || old.height !== r.height)) throw wrong(r.width < old.width || r.height < old.height ? 'shrink' : 'grow', `図の上に図形が描いてあるため、大きさを変えられません。${old.width}×${old.height} で書いてください`);
       }
       const title = clip(op.title, LIMITS.title) || (now && now.title) || '図';
       const note = lib().figure.noteText(r);
@@ -176,13 +212,13 @@
       const refs = new Map();
       if (imageId) {
         const ref = refAt(draft, imageId, 'compose');
-        if (!ref) throw wrong('直せるのは、この指示で合成した画像だけです。新しい合成として書いてください');
+        if (!ref) throw wrong('old', '直せるのは、この指示で合成した画像だけです。新しい合成として書いてください');
         const old = F.drawn.get(ref).made;
         spec = Object.assign({}, old.spec, items);
         if (spec.kind === old.spec.kind) old.refs.forEach((v, k) => refs.set(k, v)); // 後の操作で画像の ID が変わっても、同じ画像を使う
       }
       const ids = Compose.imageIds(spec);
-      if (ids.some((x) => edited.has(x) && !refs.has(x))) throw wrong('同じ返事で変えた画像は、まだ使えません。変えた後の画像を使って、次の返事で合成してください', { later: true });
+      if (ids.some((x) => edited.has(x) && !refs.has(x))) throw wrong('edit', '同じ返事で変えた画像は、まだ使えません。変えた後の画像を使って、次の返事で合成してください', { later: true });
       const r = await Compose.make(spec, async (x) => {
         if (refs.has(x)) return draft.urlOf(refs.get(x));
         const full = await draft.fullImage(x);
@@ -190,8 +226,8 @@
         return full.url;
       });
       if (!r.ok) {
-        if (r.error.kind === 'start') { blockCap('compose'); throw wrong('この画面では画像を合成できません', { later: true }); }
-        throw wrong(r.error.message);
+        if (r.error.kind === 'start') { blockCap('compose'); throw wrong('off', 'この画面では画像を合成できません', { later: true }); }
+        throw wrong(r.error.kind === 'image' ? 'image' : 'layout', r.error.message);
       }
       const made = { kind: 'compose', title: '', svg: '', data: r.dataUrl, how: howText(spec), spec, refs, note: r.notes.join('\n') };
       if (imageId) return { operation: { op: 'remakeImage', imageId, [MADE]: made } };
@@ -220,11 +256,12 @@
           continue;
         }
         const key = idOf(op.imageId) || idOf(op.stepId) || lib().compose.imageIds(op)[0] || '';
-        const title = clip(op.title, LIMITS.title);
+        const fix = !!idOf(op.imageId);
+        const title = clip(op.title, LIMITS.title) || (fix && kind === 'figure' && (draft.figureOf(op.imageId) || {}).title) || '';
         const ref = idOf(op.imageId) ? refAt(draft, op.imageId, kind) : null;
         try {
           if (o.signal && o.signal.aborted) throw Job.cancelError();
-          if (!caps[kind].ok) { if (caps[kind].reason !== 'none') F.wanted.add(kind); throw wrong(`この画面では ${kind} を使えません`, { later: true, blocked: true }); }
+          if (!caps[kind].ok) { if (caps[kind].reason !== 'none') F.wanted.add(kind); throw wrong('off', `この画面では ${kind} を使えません`, { later: true, blocked: true }); }
           S.progress({ phase: 'edit', label: TEXT[kind] });
           const r = await (kind === 'figure' ? figure(draft, op) : compose(draft, op, edited));
           if (idOf(op.imageId)) edited.add(op.imageId);
@@ -234,10 +271,10 @@
           settled.push([kind, key, title]);
         } catch (e) {
           if (!e || !e.make) throw e;
-          out.failed.push({ text: `${kind}${title ? `「${title}」` : ''}: 誤り — ${e.message}`, later: !!e.later, ref, why: e.message, short: `${NAMES[kind]}${title ? `「${title}」` : ''}を${ref ? '直せませんでした' : '作れませんでした'}` });
+          out.failed.push({ text: `${kind}${title ? `「${title}」` : ''}: 誤り — ${e.message}`, later: !!e.later, ref, why: e.message, short: missedTexts([{ kind, title, fix, why: e.why }])[0] });
           // 前に作った画像を直せなかった時は、その画像が残る。案の時は、案の説明に理由を書く。使えない画面の時は、使えない働きの文を表示する
           if (o.compare) hints.push(out.failed[out.failed.length - 1].text);
-          if (!ref && !o.compare && !e.blocked) failed.push({ kind, key, title });
+          if (!ref && !o.compare && !e.blocked) failed.push({ kind, key, title, fix, why: e.why });
         }
       }
       settled.forEach((x) => settle(...x));
@@ -249,12 +286,12 @@
     const scopeIds = () => { const sc = F.job.scope || {}; return sc.target === 'all' ? undefined : sc.checklistIds || []; };
     const read = async () => { const r = await F.draft.getMany(scopeIds(), { stepIds: [] }); return (r && r.checklists) || []; };
     async function run(cmd, S, ctx) {
-      const title = clip(cmd.title, LIMITS.title) || '一括編集';
+      const title = clip(cmd.title, LIMITS.title) || '計算と書き換え';
       const name = `プログラム「${title}」`;
       const failed = (text) => {
         runFails += 1;
         settle('run', '', title);
-        lost.push({ kind: 'run', key: '', title });
+        lost.push({ kind: 'run', key: '', title, why: 'run' });
         return { stuck: true, again: true, feedback: `${name}: 誤り — ${text}\n手順書は、何も変わっていません。${runFails > limits.fixes ? 'この指示では、もう run を使えません。操作を 1 件ずつ書いてください。' : 'プログラムを直して、もう一度書いてください。'}` };
       };
       S.progress({ phase: 'edit', label: TEXT.run });
@@ -310,19 +347,18 @@
       caps, convert,
       reply(S, { edits, commands }) {
         for (const { cmd } of commands) if (cmd.op === 'look') for (const x of Array.isArray(cmd.images) ? cmd.images : [cmd.imageId || cmd.id]) asked.add(idOf(isObj(x) ? x.id : x));
+        if (edits.length && lost.some((x) => x.kind === 'run') && !commands.some((x) => x.cmd.op === 'run')) byHand = true;
         return { edits, commands };
       },
       rules: () => [sources(), hints.length ? ['# 作れなかった図と合成', ...hints.splice(0)].join('\n') : '', done.length ? ['# 実行したプログラム', '次のプログラムの結果は、下書きに入っています。同じプログラムを、もう一度書かないでください。', ...done.map((x) => `- 「${x.title}」: ${x.count} 件を変更`)].join('\n') : ''].filter(Boolean).join('\n\n'),
       drawing: () => (caps.figure.ok || caps.compose.ok ? `- ${[caps.figure.ok ? '図は「命令」の figure' : '', caps.compose.ok ? '画像の合成は「命令」の compose' : ''].filter(Boolean).join('、')} で作る。写真や、実際の画面の画像を、想像で作ることはできない。` : ''),
       finish() {
         if (!['applied', 'nothing'].includes(result.ended)) return;
-        for (const x of lost) {
-          const what = `${NAMES[x.kind]}${x.title ? `「${x.title}」` : ''}`;
-          result.rejected.push(x.kind === 'run' ? `${what}は、誤りを直せなかったため、反映していません。` : `${what}を作れませんでした。内容を短くするか、言い方を変えて、もう一度指示してください。`);
-        }
+        // まとめて編集できず、その後で Claude が書いた編集を反映した時は、その計算を確かめるように書く
+        result.missed.push(...missedTexts(lost.map((x) => (x.kind === 'run' && byHand && result.count ? Object.assign({}, x, { why: 'byHand' }) : x))));
       },
     };
   });
 
-  return { LIMITS, TEXT, sampleText, howText };
+  return { LIMITS, TEXT, WHY, sampleText, howText, missedTexts };
 });

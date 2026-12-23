@@ -230,7 +230,7 @@ test('進行: 削除と 20 件以上の変更は、反映の前に確認する�
   const cut = await run({ answers: [del], ui: { approve: 'withoutDeletion' } });
   assert.deepEqual(cut.result.excluded, { lists: 0, steps: 1, sections: 0, changes: 0 });
   // 手順書は「冊」で数え、「同じ内容が重なって…」は、手順の削除をやめた時だけ書く
-  const text = (excluded) => ResultText.notes(Object.assign({}, cut.result, { excluded: Object.assign({ lists: 0, steps: 0, sections: 0, changes: 0 }, excluded) }), () => null).join();
+  const text = (excluded) => ResultText.missed(Object.assign({}, cut.result, { excluded: Object.assign({ lists: 0, steps: 0, sections: 0, changes: 0 }, excluded) })).join();
   const same = '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。';
   assert.equal(text({ lists: 1 }), '削除 1 冊は反映していません。');
   assert.equal(text({ sections: 1 }), '削除 1 件は反映していません。');
@@ -316,11 +316,11 @@ test('進行: 画像を渡せない時は、画像を外して送り直し、画
   assert.equal(r.result.ended, 'applied');
   assert.equal(itemsOf(r.store)[0].note, 'メモ');
   assert.equal(itemsOf(r.store)[0].images[0], `${PX}p0-0`, '見えていない画像に枠を付けない');
-  assert.match(r.result.notices.join(), /この画面では画像を Claude に送れないため/);
+  assert.match(r.result.unable.join(), /この画面では画像を Claude に送れないため/);
   // 初めから画像を渡せない画面
   const no = await run({ items: pics(1), images: null, answers: [lines(note('p1'), Object.assign({ wanted: ['look'] }, DONE))] });
   assert.doesNotMatch(no.log.prompts[0], /"op":"look"/);
-  assert.match(no.result.notices.join(), /画像編集画面で描けます/);
+  assert.match(no.result.unable.join(), /画像編集画面で描けます/);
 });
 
 test('進行: 操作が 1 件も通らない時は、理由を付けて 1 回だけ送り直す。読めない返事が続く時は失敗にする', async () => {

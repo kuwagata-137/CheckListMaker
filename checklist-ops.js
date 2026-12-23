@@ -566,7 +566,7 @@
     // label は、文字か、手順の番号と手順書の題を後で書く parts
     const note = (change) => {
       if (Array.isArray(change.label)) { Object.defineProperty(change, 'parts', { value: change.label }); change.label = ''; }
-      // was: 変える前の名前。steps: 一括の操作で変えた手順の ID。image: 移動・コピーした画像と、元の手順。どれも claude-changes.js だけが使う（MCP の返事には出さない）
+      // was: 変える前の名前。steps: 一括の操作で変えた手順の ID。image: 移動・コピー・削除した画像と、元の手順。どれも claude-changes.js だけが使う（MCP の返事には出さない）
       for (const k of ['was', 'steps', 'image']) if (k in change) Object.defineProperty(change, k, { enumerable: false });
       changes.push(change);
     };
@@ -848,9 +848,9 @@
         case 'removeImage': {
           const f = findImage(str(op.imageId));
           if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
-          f.list.splice(f.index, 1);
+          const [gone] = f.list.splice(f.index, 1);
           const st = findStep(f.stepId);
-          add(st && st.checklist, { kind: 'removeImage', stepId: f.stepId, label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), 'の画像を 1 枚削除'] });
+          add(st && st.checklist, { kind: 'removeImage', stepId: f.stepId, image: { src: gone.src }, label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), 'の画像を 1 枚削除'] });
           return;
         }
         case 'moveImage':

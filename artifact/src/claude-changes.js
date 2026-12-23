@@ -11,7 +11,8 @@
 //   tidy(changes, before, after)    同じ指示の中で、後の変更で直した分をまとめた変更の並び（docs/spec-ai-panel.md 3.1）
 //   build(records)                  1 回分の記録を作る { layers, units, changes }。unit は { id, labels, stepIds, changes }
 //                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照。物か Map で渡す。戻り値の sources は Map
-//   programs(units, changes)        プログラムで編集した分 [{ title, n }]。変更の program（claude-flow-make.js が付ける題）から数える。changes を渡すと、その変更だけを数える
+//   remade(changes, pairs)          合成し直した画像の追加と、前の画像の削除を、1 つにまとめた変更の並び
+//   programs(units, changes)        まとめて編集した分 [{ title, n, mixed }]。変更の program（claude-flow-make.js が付ける題）から数える。changes を渡すと、その変更だけを数える
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
 //   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
@@ -278,6 +279,14 @@
     return out;
   }
 
+  // 合成し直した画像の追加と、前に合成した画像の削除を、「合成した画像を作り直し」の 1 つにする。pairs: 削除の変更 → 追加の変更
+  function remade(changes, pairs) {
+    const adds = new Set([...pairs].filter(([gone, add]) => changes.includes(gone) && changes.includes(add)).map(([, add]) => add));
+    if (!adds.size) return changes;
+    return changes.filter((c) => !adds.has(pairs.get(c))).map((c) => (!adds.has(c) ? c
+      : Object.defineProperty(Object.assign({}, c), 'parts', { value: [...c.parts.slice(0, -1), last(c.parts).replace('に合成した画像を追加', 'の合成した画像を作り直し')] })));
+  }
+
   // ---- 1 件にまとめる ----------------------------------------------------------------
   function makeGroups() {
     const parent = new Map();
@@ -410,13 +419,30 @@
     // 手順の番号。変更の前は 1 回分の最初、変更の後は最後の手順書で数える
     const numbers = { before: [ops().stepNumbers(list.length ? list[0].before : [])], after: [ops().stepNumbers(list.length ? list[list.length - 1].after : [])] };
     const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), sources, units: [...units.values()], changes: records.flatMap((r) => r.changes) };
+    for (const u of request.units) u.times = timesOf(layers, u);
     writeLabels(request.units, numbers);
     return request;
+  }
+  // 所要時間を変えた手順 → 「5 分 → 14 分」。値が短く、一覧の行だけで確かめられるため、文に加える
+  function timesOf(layers, u) {
+    const say = (v) => (String(v || '').trim() ? `${String(v).trim()} 分` : 'なし');
+    const out = new Map();
+    for (const key of u.keys.filter((k) => k.startsWith('step:'))) {
+      const es = layers.map((l) => l.touch.get(key)).filter(Boolean);
+      const [x, y] = [es[0].before, last(es).after];
+      if (x && y && (x.value.time || '') !== (y.value.time || '')) out.set(es[0].id, `${say(x.value.time)} → ${say(y.value.time)}`);
+    }
+    return out;
+  }
+  function withTime(c, text) {
+    const names = (/^の(.+)を変更$/.exec(c.parts ? last(c.parts) : '') || ['', ''])[1].split('・');
+    return names.includes('所要時間') ? `${c.label}（${names.length > 1 ? '所要時間 ' : ''}${text}）` : c.label;
   }
   function writeLabels(units, numbers) {
     for (const u of units) {
       u.numbers = numbers; // 変更箇所の見出しも、同じ番号にする（claude-change-rows.js）
       ops().relabel(u.changes, numbers);
+      for (const c of u.changes) if (u.times && c.kind === 'updateStep' && u.times.has(c.stepId)) c.label = withTime(c, u.times.get(c.stepId));
       u.labels = [...new Set(u.changes.map((c) => c.label))];
     }
   }
@@ -684,12 +710,21 @@
     }));
   }
 
-  // プログラムで編集した分 [{ title, n }]。n は変更の一覧の件数
+  // まとめて編集した分 [{ title, n, mixed }]。n は変更の一覧の件数。mixed は、削除とほかの変更の両方があるか（番号や時間が、削除した後の値になる）
+  const DELETES = ['deleteStep', 'clearCompleted', 'deleteSection', 'deleteChecklist', 'mergeSteps'];
   function programs(units, changes = null) {
     const out = new Map();
-    for (const u of units) for (const t of new Set(u.changes.filter((c) => c.program && (!changes || changes.includes(c))).map((c) => c.program))) out.set(t, (out.get(t) || 0) + 1);
-    return [...out].map(([title, n]) => ({ title, n }));
+    for (const u of units) {
+      const mine = u.changes.filter((c) => c.program && (!changes || changes.includes(c)));
+      for (const title of new Set(mine.map((c) => c.program))) {
+        const p = out.get(title) || { title, n: 0, deletes: false, edits: false };
+        p.n += 1;
+        for (const c of mine) if (c.program === title) p[DELETES.includes(c.kind) ? 'deletes' : 'edits'] = true;
+        out.set(title, p);
+      }
+    }
+    return [...out.values()].map(({ title, n, deletes, edits }) => ({ title, n, mixed: deletes && edits }));
   }
 
-  return { programs, tidy, build, undo, forward, carry, renumber, foresee, standing, TEXT, FORWARD_TEXT };
+  return { programs, tidy, remade, build, undo, forward, carry, renumber, foresee, standing, TEXT, FORWARD_TEXT };
 });

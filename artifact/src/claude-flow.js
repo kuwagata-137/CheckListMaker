@@ -159,11 +159,11 @@
     };
     const draft = openDraft();
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      dedupe: null, chosen: null, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], reasons };
+      dedupe: null, chosen: null, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], missed: [], unable: [], figuresGone: [], reasons };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
-    const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(), askAgain: false,
+    const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), figuresGone: new Map(), wanted: new Set(), askAgain: false,
       region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
@@ -443,6 +443,9 @@
   // 描いた画像の記録 F.drawn（描いた画像 → { stepId, area, kind（mark・figure・compose）, made（図・合成の内容）, edits, ok（画像で確かめたか）, fixes（位置を直した回数）, draft（画像がある下書き。省略時は F.draft）, tag・about（編集案の画像の時の、呼び名と説明）}）。
   // 同じ画像を続けて直した時は、引き継ぐ
   function noteDrawn(F, d, fixed = false, more = null) {
+    // モザイクかトリミングで、元の SVG がなくなった図。指示の前の画像から描き直した時（redo）は、その描き直しだけで決まる
+    const gone = d.figureGone ? { title: d.figureGone, stepId: d.stepId } : d.edit && d.edit.redo ? null : F.figuresGone.get(d.from);
+    if (gone) F.figuresGone.set(d.ref, gone);
     const old = F.drawn.get(d.from);
     const edits = fixed && old ? old.edits : (old && !(d.edit && d.edit.redo) ? old.edits : []).concat(d.edit || []); // 位置を直しただけの時は、付けた物の呼び方を変えない
     if (old) F.drawn.delete(d.from);
@@ -453,6 +456,8 @@
     F.drawn.set(d.ref, x);
     return x;
   }
+  // 作った画像だけの時は「作った図の見た目を」、枠などがある時は「付けた枠を画像で」
+  const wayOf = (noun) => (Object.values(MADE_NOUN).includes(noun) || noun === Object.values(MADE_NOUN).join('と、') ? 'の見た目を' : 'を画像で');
   const MADE_NOUN = { figure: '作った図', compose: '合成した画像' };
   // 確かめる物の呼び方（「付けた枠」「作った図」「作った図と、付けた枠」）
   function nounOf(list) {
@@ -510,7 +515,7 @@
       if (!items.length) return;
       const noun = nounOf([...F.drawn.values()].filter(pick));
       const last = fixes >= limits.verifyFixes || show === limits.shows;
-      F.progress({ phase: 'verify', label: `${noun}を画像で確かめています（${show} 回目）` });
+      F.progress({ phase: 'verify', label: `${noun}${wayOf(noun)}確かめています（${show} 回目）` });
       const wrong = await showAll(F, items, last);
       if (!wrong.length || last || !F.caps.images.ok) return;
       F.progress({ phase: 'verify', label: `${noun}${wrong.some((x) => x.operation.op !== 'editImage') ? '' : 'の位置'}を直しています` });
@@ -629,7 +634,7 @@
       if (r.ok) {
         F.dropped.push(...(r.unapplied || []));
         F.reflected = new Set(r.images || []);
-        for (const [ref, x] of F.drawn) x.stepId = (draft.imageIdOf(ref) || x.stepId).replace(/#\d+$/, ''); // 描いた後に、画像が別の手順へ移った時
+        for (const [ref, x] of [...F.drawn, ...F.figuresGone]) x.stepId = (draft.imageIdOf(ref) || x.stepId).replace(/#\d+$/, ''); // 描いた後に、画像が別の手順へ移った時
         if (!r.record) return;
         Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, count: Approval.total(Approval.measure(Object.assign({ request: r.request }, r.record))), created: r.created, deleted: r.deleted });
         return;
@@ -677,7 +682,8 @@
     result.dedupe = dedupeOf(F);
     result.rejected.push(...new Set(F.dropped.map((u) => unappliedText(F, u))));
     result.skipped = new Set(F.dropped.filter((u) => typeof u !== 'string').map((u) => unappliedText(F, u))).size;
-    if (result.ended !== 'cancelled') for (const name of F.wanted) { const t = Protocol.unavailable(name, F.caps[(Protocol.commandOf(name) || {}).cap], { part: result.changes.some((c) => c.kind === 'editImage') }); if (t && !result.notices.includes(t)) result.notices.push(t); }
+    if (result.ended !== 'cancelled') for (const name of F.wanted) { const t = Protocol.unavailable(name, F.caps[(Protocol.commandOf(name) || {}).cap], { part: result.changes.some((c) => c.kind === 'editImage'), none: !result.count }); const list = name === 'run' && result.count ? result.notices : result.unable; if (t && !list.includes(t)) list.push(t); }
+    result.figuresGone = [...F.figuresGone].filter(([ref]) => F.reflected.has(ref)).map(([, x]) => x);
     return result;
   }
 

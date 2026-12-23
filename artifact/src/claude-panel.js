@@ -212,7 +212,7 @@
   function addEntry(props) {
     const entry = Object.assign({ title: '', target: '', files: [], state: 'busy', notice: '', summary: '', elapsed: '', message: '', isError: false, request: null,
       undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null,
-      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', skipped: '', notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
+      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', missed: [], incomplete: false, failures: [], notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
     entry.node = window.CLMPanelView.entryNode(entry, act);
@@ -561,7 +561,7 @@
     if (entry.afterShown) entry.afterShown();
     if (typed && (view.root.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
     toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
-    if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped, targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
+    if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.missed[0] || '', entry.missed.length > 1 ? `ほかにも、反映していない物があります。` : '', targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.missed.length ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
@@ -589,9 +589,11 @@
     const n = r.count; // 確認のカードと同じ数え方の件数
     entry.notice = window.CLMResultText.notice(r);
     entry.summary = window.CLMResultText.summary(r);
-    entry.skipped = window.CLMResultText.skipped(r);
+    entry.missed = window.CLMResultText.missed(r);
+    entry.incomplete = window.CLMResultText.incomplete(r);
     if (r.partial) entry.alert = [r.error ? errorOf(r.error) : '', n ? TEXT.partial : ''].join('');
-    if (r.ended === 'nothing') return !r.rejected.length;
+    entry.failures = r.missed;
+    if (r.ended === 'nothing') return !r.rejected.length && !r.missed.length;
     entry.request = r.request;
     entry.created = r.created.slice();
     entry.listIds = [...new Set(entry.listIds.concat(r.created))];
@@ -703,7 +705,7 @@
       '前回の利用者の指示:', last.instruction,
       '前回の依頼で適用した変更（下の「手順書」は、適用した後の内容です）:', fence(mark, '前回の変更', labelsOf(false, 8) || '（なし）'),
       ...(unitsOf(last, true).length ? ['前回の依頼で適用した後に、利用者が元に戻した変更（修正指示にない限り、もう一度適用しないでください）:', fence(mark, '元に戻した変更', labelsOf(true, 16))] : []),
-      ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(last.rejected, Math.floor(maxPromptBytes / 16)))] : []),
+      ...(last.rejected.length || last.failures.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(last.failures.concat(last.rejected), Math.floor(maxPromptBytes / 16)))] : []),
     ].join('\n');
     const entry = addEntry({ title: text, target: targetAfter(last, scope), step: last.step, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, attachments: files, listIds: last.listIds });
     return submit(entry, async () => {
@@ -712,7 +714,7 @@
       const bad = entry.alert || (entry.isError || r.ended === 'discarded' ? entry.message : '');
       if (r.ended !== 'cancelled') {
         entry.report = D().claudeRevise.reportOf({ instruction: text, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: bad || undefined, rejected: [] });
-        if (bad) { entry.message = ''; entry.alert = ''; } else if ((r.excluded || r.skipped) && !entry.report.notice) entry.report.notice = TEXT.reportDraft;
+        if (bad) { entry.message = ''; entry.alert = ''; } else if (entry.incomplete && !entry.report.notice) entry.report.notice = TEXT.reportDraft;
       }
       entry.only = afterOnly(last.only);
       return ok;
@@ -857,7 +859,9 @@
     view = V.build(attach, knowledgeView.bar);
     view.dedupe.checked = true;
     features = FEATURES.map((name) => window[name].create({ view, hold }));
-    view.log.append(V.emptyNote());
+    const empty = V.emptyNote();
+    view.log.append(empty);
+    window.CLMFlow.capabilities({ imageLimits: limits, runtime: sample }).then((caps) => empty.show(caps), () => {}); // この画面で頼める事の例を加える
     document.body.appendChild(view.root);
     listenPanel();
     listenApp();

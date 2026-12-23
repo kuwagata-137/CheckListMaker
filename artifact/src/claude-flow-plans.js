@@ -82,7 +82,7 @@
         noteImages();
         if (r.failed.length) lost.set(round, r.failed); else lost.delete(round);
         const full = round < rounds && !r.failed.length && r.places >= Plans.LIMITS.places;
-        if (full && !result.notices.includes(TEXT.full)) result.notices.push(TEXT.full);
+        if (full && !result.unable.includes(TEXT.full)) result.unable.push(TEXT.full);
         return { ok: r.plans > before, stop: full, again: r.failed.length > 0,
           feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.join('\n')}` : '', received()].filter(Boolean).join('\n') };
       },

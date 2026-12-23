@@ -84,7 +84,7 @@ test('案の比較: 分けて送る時、案が 10 か所になったら残り�
   const r = await run({ size: 26, body, common: { maxPromptBytes: 90000 }, answers: [lines(...plans(10), DONE)], choose: all });
   assert.match(r.log.prompts[0], /これは 1 回目です/);
   assert.equal(r.log.prompts.length, 1);
-  assert.match(r.result.notices.join(), new RegExp(`編集案が ${Plans.LIMITS.places} か所になったため、残り`));
+  assert.match(r.result.unable.join(), new RegExp(`編集案が ${Plans.LIMITS.places} か所になったため、残り`));
   assert.equal(r.items[0].note, 'メモ'); // 偽の下書きは、1 つ目の案だけを反映する
 });
 

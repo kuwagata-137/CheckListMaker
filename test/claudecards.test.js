@@ -99,8 +99,8 @@ test('確認のカード: 削除の件数と一覧を示す。変更箇所を表
   const e = await t.idle(1);
   assert.equal(t.items().length, 3);
   assert.equal(t.items()[0].note, 'メモ');
-  assert.match(e.querySelector('.cp-extra').textContent, /削除 1 件は反映していません。/);
-  assert.match(e.querySelector('.cp-summary').textContent, /^編集案の要約（削除は反映していません）: 直しました。/);
+  assert.match(e.querySelector('.cp-missed').textContent, /削除 1 件は反映していません。/);
+  assert.match(e.querySelector('.cp-summary').textContent, /^編集案の要約: 直しました。/);
   assert.equal(t.A.store.undoStack.length, depth + 1, '1 つの指示は、Ctrl+Z の 1 回で戻る');
   t.A.store.undo();
   assert.equal(t.json(), before);
@@ -289,8 +289,8 @@ test('結果: 待つ間に利用者が変えた手順を反映しなかったこ
   t.A.store.commit((s) => { s.checklists.find((x) => x.id === t.A.currentChecklist().id).sections[0].items[0].note = '利用者'; });
   await t.press('.cc-approval', 'すべて反映する');
   const e = await t.idle(1);
-  assert.equal(e.querySelector('.cp-skipped').textContent, 'Claude に送った後に手順書が編集されたため、変更 1 件は反映していません。手順と理由は、下の「受け付けなかった操作」に表示しています。');
-  assert.ok(e.querySelector('.cp-skipped').compareDocumentPosition(e.querySelector('.cp-changes')) & t.w.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(e.querySelector('.cp-missed').textContent, 'Claude に送った後に手順書が編集されたため、変更 1 件は反映していません。手順と理由は、下の「受け付けなかった操作」に表示しています。');
+  assert.ok(e.querySelector('.cp-missed').compareDocumentPosition(e.querySelector('.cp-changes')) & t.w.Node.DOCUMENT_POSITION_FOLLOWING);
   assert.match(e.querySelector('.cp-notice').textContent, /2 件を変更/);
   t.app.close();
 });
@@ -385,7 +385,7 @@ test('画像を渡せない画面: 画像を外して送り直し、文章だけ
   assert.equal(t.fake.prompts[0].opts.images.length, 3);
   assert.equal(t.fake.prompts[1].opts.images, undefined);
   assert.equal(t.items()[0].note, 'メモ');
-  assert.match(e.querySelector('.cp-extra').textContent, /画像の編集は行いませんでした。[^]*画像編集画面で描けます。/);
+  assert.match(e.querySelector('.cp-notice + .cp-missed').textContent, /画像の編集は行いませんでした。[^]*画像編集画面で描けます。/);
   t.$('cp-revise-mode').checked = false;
   t.go('ボタンに赤い枠を付けて', row(note(t.ids[1]), DONE));
   await t.idle(2);
@@ -407,7 +407,7 @@ test('重複の整理: 待つ間に利用者が直して反映しなかった統
   const a = await t.idle(1);
   assert.deepEqual(items(), ['請求書を集める', '利用者が直した', '金額を確かめる']);
   assert.match(a.querySelector('.cp-summary').textContent, /手順を 0 件統合しました。このほかの 1 件は、反映していません。/);
-  assert.match(a.querySelector('.cp-skipped').textContent, /変更 1 件は反映していません。/);
+  assert.match(a.querySelector('.cp-missed').textContent, /変更 1 件は反映していません。/);
   assert.match(a.querySelector('.cp-rejected').textContent, /手順 2「.*」を手順 1「請求書を集める」へ統合.*: Claude に送った後に編集されたため、反映しませんでした。/);
   assert.match(a.querySelector('.cp-notice').textContent, /1 件を変更/);
   // 削除以外を反映する
@@ -416,7 +416,7 @@ test('重複の整理: 待つ間に利用者が直して反映しなかった統
   await t.press('.cc-approval', '削除以外を反映する');
   const b = await t.idle(2);
   assert.equal(items().length, 3);
-  assert.match(b.querySelector('.cp-summary').textContent, /手順を 0 件統合しました。このほかの 1 件は、反映していません。\n編集案の要約（削除は反映していません）: 直しました。/);
+  assert.match(b.querySelector('.cp-summary').textContent, /手順を 0 件統合しました。このほかの 1 件は、反映していません。\n編集案の要約: 直しました。/);
   // すべて反映する、反映しない
   t.A.store.commit((s) => { s.checklists = JSON.parse(was); });
   go('メモを書いて', SAME, row(note(t.ids[2]), DONE));
@@ -480,7 +480,7 @@ test('確認のカード: 統合先も今の番号で書く。手順書の題は
   t.$('cp-revise-mode').checked = false;
   t.go('消して', row({ op: 'deleteChecklist', checklistId: r.created[0] }, note(t.ids[1]), DONE));
   await t.press('.cc-approval', '削除以外を反映する');
-  assert.deepEqual([...(await t.idle(2)).querySelectorAll('.cp-extra')].map((x) => x.textContent), ['削除 1 冊は反映していません。']);
+  assert.deepEqual([...(await t.idle(2)).querySelectorAll('.cp-missed')].map((x) => x.textContent), ['削除 1 冊は反映していません。']);
   t.app.close();
 });
 

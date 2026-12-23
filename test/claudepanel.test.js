@@ -75,7 +75,8 @@ test('指示欄: 送る → 重複の整理 → 指示の処理 → 統合の確
   // 結果: 指示した文と、重複の整理・指示の処理の変更を合わせて表示する。同じ手順の変更は 1 件にまとめる
   assert.equal(e1.querySelector('.cp-ask-text').textContent, 'メモに締め日を書いてください。');
   assert.equal(e1.querySelector('.cp-notice').textContent, 'Claude が 2 件を変更しました。');
-  assert.equal(e1.querySelector('.cp-summary').textContent, '重複の整理: 候補 1 組を確かめ、画像を 0 枚削除し、手順を 1 件統合しました。\nメモに締め日を書きました。');
+  assert.equal(e1.querySelector('.cp-summary').textContent, '重複の整理: 候補 1 組を確かめ、画像を 0 枚削除し、手順を 1 件統合しました。\n編集案の要約: メモに締め日を書きました。');
+  assert.equal(e1.querySelector('.cp-missed').textContent, '受け付けなかった操作 1 件は、反映していません。理由は、下に表示しています。');
   assert.match(e1.querySelector('.cp-elapsed').textContent, ELAPSED);
   assert.equal(e1.querySelectorAll('.cp-changes > li').length, 1);
   assert.equal(e1.querySelectorAll('.cp-label-line').length, 2);

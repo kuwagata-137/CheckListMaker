@@ -41,6 +41,7 @@ function draftOf(store, log) {
     fullImage: async (id) => { const f = at(id); if (!f) throw new Error('ない'); log.read.push(f.it.images[f.i]); return { ref: f.it.images[f.i], url: f.it.images[f.i] }; },
     urlOf: async (ref) => { log.read.push(ref); return ref; },
     figureOf(id) { const f = at(id); const e = f && (f.it.imageEdits || [])[f.i]; return e && e.figure ? { title: e.figure.title, svg: e.figure.svg, marked: !!e.objects.length } : null; },
+    imageState(id) { const f = at(id); return !f ? '' : (f.it.imageEdits || [])[f.i] ? 'edited' : 'other'; },
     figuresIn(ids) { return all().filter((it) => ids.includes(it.id)).flatMap((it) => it.images.map((_, i) => { const f = this.figureOf(`${it.id}#${i}`); return f && { imageId: `${it.id}#${i}`, ...f }; }).filter(Boolean)); },
     async apply(operations, o) {
       log.applied.push(operations);
@@ -71,7 +72,7 @@ function fake(t, target, name, value) { const old = target[name]; target[name] =
 const okFigure = async (s) => ({ ok: true, svg: s, width: 400, height: 300, dataUrl: `${PX}AAAA`, imageWidth: 800, imageHeight: 600, dropped: [], recolored: false, problems: [], poor: [] });
 const okCompose = async (spec, load) => { for (const id of Compose.imageIds(spec)) await load(id); return { ok: true, dataUrl: `${PX}BBBB`, imageWidth: 10, imageHeight: 10, notes: [] }; };
 
-async function run({ answers, steps = [step(1), step(2), step(3)], caps = {}, images = null, job = {}, approve = 'all', limits, signal, ...more }) {
+async function run({ answers, steps = [step(1), step(2), step(3)], caps = {}, images = null, job = {}, approve = 'all', limits, signal, loose, ...more }) {
   const store = { state: { settings: {}, checklists: [{ id: 'c1', title: '見本', type: 'template', sections: [{ id: 'p1', title: '準備', items: steps }] }] } };
   const log = { prompts: [], progress: [], applied: [], approved: [], read: [] };
   const result = await Flow.run({
@@ -84,7 +85,7 @@ async function run({ answers, steps = [step(1), step(2), step(3)], caps = {}, im
     onProgress: (p) => log.progress.push(p.label || ''),
     common: { ops: Ops, attachmentSection: () => '', maxPromptBytes: 262144, today: '2026-12-23', editEdge: 1024, mark: 'M4RK' }, ...more,
   });
-  assert.equal(answers.length, 0, '用意した返事を使い切る');
+  if (!loose) assert.equal(answers.length, 0, '用意した返事を使い切る');
   return { result, log, items: store.state.checklists[0].sections[0].items, labels: result.changes.map((c) => c.label) };
 }
 const SEE = { ok: true, reason: null, maxCount: 4 };
@@ -103,8 +104,8 @@ test('プログラム: 対象の手順書の全体を渡し、返った操作を
   assert.match(r.log.prompts[1], /手順 1: 時間 「10」 → 「20」/);
   assert.match(r.log.prompts[1], /# 実行したプログラム\n/);
   assert.ok(r.result.changes.every((c) => c.program === '時間を 2 倍'));
-  assert.equal(ResultText.summary(r.result), 'プログラム「時間を 2 倍」で 3 件をまとめて編集しました。\n時間を直しました。');
-  assert.ok(r.log.progress.includes('プログラムで一括編集しています'));
+  assert.equal(ResultText.summary(r.result), '「時間を 2 倍」として、3 件をまとめて編集しました。\n時間を直しました。');
+  assert.ok(r.log.progress.includes('まとめて編集しています'));
 });
 test('プログラム: 1 件でも受け付けない操作があれば、何も適用せず、理由を渡して直させる', async (t) => {
   const replies = [[{ op: 'updateStep', stepId: 's1', note: 'A' }, { op: 'updateStep', stepId: 'ない', note: 'B' }], [{ op: 'updateStep', stepId: 's1', note: 'C' }]];
@@ -117,7 +118,8 @@ test('プログラム: 誤りは 2 回まで直させる。直らない時は、
   fake(t, Sandbox, 'run', async () => ({ ok: false, error: { kind: 'runtime', message: 'x is not defined', name: 'ReferenceError', line: 2, fixable: true } }));
   const r = await run({ answers: [lines(program()), (p) => { assert.match(p, /誤り — [^]*x is not defined/); return lines(program()); }, lines(program())] });
   assert.equal(r.log.prompts.length, 3);
-  assert.deepEqual(r.result.rejected, ['プログラム「時間を 2 倍」は、誤りを直せなかったため、反映していません。']);
+  assert.deepEqual(ResultText.missed(r.result), ['「時間を 2 倍」は、まとめて編集できませんでした。対象の手順を減らすか、条件を具体的に書いて、もう一度指示してください。']);
+  assert.equal(ResultText.notice(r.result), '手順書は変更していません。');
   assert.equal(r.result.ended, 'nothing');
 });
 test('プログラム: 同じ返事の操作を先に入れてから動かす。1 件も返らない時は知らせ、変える所がないと答えたら終わる', async (t) => {
@@ -172,9 +174,9 @@ test('図: 画像として追加し、元の SVG を残す。画像で確かめ�
   assert.equal(r.items[0].images.length, 1);
   assert.deepEqual(r.items[0].imageEdits[0].figure, { v: 1, title: '流れ', svg: svg('B') });
   assert.match(r.labels[0], /手順 1.*に図「流れ」を追加/);
-  assert.match(ResultText.summary(r.result), /作った図を画像で確かめ、1 回直しました。/);
+  assert.match(ResultText.summary(r.result), /作った図の見た目を確かめ、1 回直しました。/);
   assert.ok(r.log.progress.includes('図を作成しています'));
-  assert.ok(r.log.progress.some((x) => x.startsWith('作った図を画像で確かめています')));
+  assert.ok(r.log.progress.some((x) => x.startsWith('作った図の見た目を確かめています')));
 });
 test('図: 作れない時は、誤りを渡して直させる。直らない時は、作れなかったことを結果に書く', async (t) => {
   fake(t, Figure, 'make', async (s) => (/だめ/.test(s) ? { ok: false, error: { kind: 'format', message: 'SVG を読めません。' } } : okFigure(s)));
@@ -183,7 +185,8 @@ test('図: 作れない時は、誤りを渡して直させる。直らない時
   assert.equal(fixed.items[0].images.length, 1);
   assert.deepEqual(fixed.result.rejected, []);
   const not = await run({ answers: [lines({ op: 'updateStep', stepId: 's2', note: 'A' }, bad, DONE), lines(bad, DONE), lines(bad, DONE)] });
-  assert.deepEqual(not.result.rejected, ['図「流れ」を作れませんでした。内容を短くするか、言い方を変えて、もう一度指示してください。']);
+  assert.deepEqual(ResultText.missed(not.result), ['図「流れ」は追加していません。Claude の書いた図に誤りがあるため、作れませんでした。図に入れる内容を具体的に書いて、もう一度指示してください。']);
+  assert.equal(ResultText.summary(not.result), '編集案の要約: 要約');
   assert.equal(not.items[1].note, 'A', '図のほかの編集は残る');
 });
 test('図: 前に作った図は、元の SVG を渡してから直させる。見ていない図の書き直しは受け付けない', async (t) => {
@@ -219,7 +222,83 @@ test('図: 読みにくい文字が残った時は、結果に書く。画像を
 test('図: 途中で使えないと分かった時は、それを Claude に伝え、使えない働きとして表示する', async (t) => {
   fake(t, Figure, 'make', async () => ({ ok: false, error: { kind: 'start', message: 'x' } }));
   const r = await run({ answers: [lines({ op: 'figure', stepId: 's1', title: '流れ', svg: svg() }, DONE), (p) => { assert.match(p, /図（figure）を作れません/); return lines(DONE); }] });
-  assert.match(r.result.notices.join(), /この画面では図を作れません/);
+  assert.deepEqual(ResultText.missed(r.result).map((x) => x.slice(0, 15)), ['図「流れ」は追加していません。', 'この画面では図を作れません。W']);
+});
+
+test('できなかった事: 理由ごとに、理由と次にする事を書く。直す指示は「直せませんでした」、作る指示は「作れませんでした」', async (t) => {
+  for (const [name, text] of Object.entries(Make.WHY)) if (text) assert.match(text, /(指示して|確かめて)ください。$/, name);
+  const edit = (more) => Object.assign({ v: 1, base: '', strokes: '', objects: [], figure: { v: 1, title: '前の図', svg: svg('OLD') } }, more);
+  const picked = { scope: { target: 'current', checklistIds: ['c1'], checklistId: 'c1', selectedStepIds: ['s1'], label: '' } };
+  fake(t, Figure, 'clean', () => ({ ok: true, width: 400, height: 300 }));
+  const missed = async ({ image, op, make = okFigure, compose = null, images = null }) => {
+    fake(t, Figure, 'make', make);
+    if (compose) fake(t, Compose, 'make', compose);
+    const lineOf = lines({ op: 'updateStep', stepId: 's2', note: 'A' }, op, DONE);
+    const r = await run({ steps: [step(1, { images: [`${PX}f`], imageEdits: [image || null] }), step(2)], job: picked, images, limits: { fixes: 0 }, answers: [lineOf] });
+    assert.match(ResultText.summary(r.result), /^編集案の要約: 要約/);
+    return ResultText.missed(r.result);
+  };
+  const fix = { op: 'figure', imageId: 's1#0', svg: svg('NEW') };
+  const add = { op: 'figure', stepId: 's1', title: '流れ', svg: svg() };
+  const bad = (kind) => async () => ({ ok: false, error: { kind, message: 'x' } });
+  const size = (width, height) => async (s) => ({ ...(await okFigure(s)), width, height });
+  assert.deepEqual(await missed({ image: edit({ objects: [{ id: 'o' }] }), op: fix, make: size(800, 300) }), ['図「前の図」は直していません。図の上に枠などが描いてあるため、図を広げられませんでした。画像編集で枠を消してから、もう一度指示してください。']);
+  assert.match((await missed({ image: edit({ objects: [{ id: 'o' }] }), op: fix, make: size(300, 300) }))[0], /図を小さくできませんでした。/);
+  assert.deepEqual(await missed({ image: edit({ figure: undefined }), op: { ...fix, title: '前の図' } }), ['図「前の図」は直していません。モザイクかトリミングをした図は、指示で直せません。新しい図を作るように指示してください。']);
+  assert.match((await missed({ op: fix }))[0], /^図は直していません。指定した画像は Claude が作った図ではないため/);
+  assert.match((await missed({ op: { ...fix, imageId: 's1#7' } }))[0], /^図は直していません。直す図が見つかりませんでした。/);
+  assert.match((await missed({ image: edit(), op: fix, make: bad('size') }))[0], /範囲を超えているため、直せませんでした。/);
+  assert.match((await missed({ op: add, make: bad('size') }))[0], /範囲を超えているため、作れませんでした。/);
+  assert.match((await missed({ op: add, make: bad('render') }))[0], /画像に変換できないため、作れませんでした。/);
+  assert.match((await missed({ op: { ...add, stepId: undefined } }))[0], /手順が分からないため、作れませんでした。/);
+  const pad = { op: 'compose', kind: 'pad', image: 's1#0', right: 10 };
+  assert.match((await missed({ images: SEE, op: pad, compose: bad('image') }))[0], /^合成した画像は追加していません。使う画像を読み込めないため、作れませんでした。/);
+  assert.match((await missed({ images: SEE, op: pad, compose: bad('format') }))[0], /指定に誤りがあるため、作れませんでした。/);
+  assert.match((await missed({ images: SEE, op: { op: 'compose', imageId: 's1#0', right: 10 }, compose: okCompose }))[0], /^合成した画像は直していません。前の指示で合成した画像は/);
+  assert.deepEqual(Make.missedTexts([{ kind: 'figure', title: 'A', why: 'render' }, { kind: 'figure', title: 'B', why: 'render' }]), ['図「A」と図「B」は追加していません。図を画像に変換できないため、作れませんでした。もう一度指示してください。']);
+});
+test('まとめて編集できなかった後に、Claude が 1 件ずつ書いた時は、計算の結果を確かめるように書く', async (t) => {
+  fake(t, Sandbox, 'run', async () => ({ ok: false, error: { kind: 'runtime', message: 'x', name: 'E', line: 1, fixable: true } }));
+  const r = await run({ answers: [lines(program()), lines({ op: 'updateStep', stepId: 's1', time: '20' }, DONE)] });
+  assert.deepEqual(ResultText.missed(r.result), ['「時間を 2 倍」は、まとめて編集できませんでした。Claude が 1 件ずつ書き換えた所がある時は、計算の結果を確かめてください。']);
+  const none = await run({ caps: { run: { ok: false, reason: 'unsupported' } }, answers: [lines({ ...DONE, wanted: ['run'] })] });
+  assert.match(ResultText.missed(none.result).join(), /計算をまとめて行えません。対象の手順を減らして/);
+  assert.equal(ResultText.summary(none.result), '', '変更が 0 件で、できなかった事がある時は、要約を出さない');
+});
+test('まとめて編集: 何回かに分けて送る長い手順書でも、手順書の全体を 1 回で計算する。分けた残りの返事で、同じ計算を繰り返させない', async (t) => {
+  const given = [];
+  fake(t, Sandbox, 'run', async (o) => { const all = o.data.checklists.flatMap((c) => c.sections.flatMap((s) => s.steps)); given.push(all.length); return { ok: true, ms: 1, operations: all.map((x) => ({ op: 'updateStep', stepId: x.id, time: String(x.time * 2) })) }; });
+  const steps = Array.from({ length: 60 }, (_, i) => step(i, { body: `<p>${'長い説明の文です。'.repeat(150)}</p>` }));
+  const prompts = [];
+  let ran = false;
+  const answers = Array.from({ length: 40 }, () => (p) => { prompts.push(p); if (!ran) { ran = true; return lines(program()); } return lines(DONE); });
+  const r = await run({ steps, answers, common: { ops: Ops, attachmentSection: () => '', maxPromptBytes: 60000, today: '2026-12-23', editEdge: 1024, mark: 'M4RK' }, loose: true });
+  assert.ok(prompts.length > 2, `分けて送る（${prompts.length} 回）`);
+  assert.deepEqual(given, [60]);
+  assert.ok(prompts.every((p) => new TextEncoder().encode(p).length <= 60000));
+  assert.ok(prompts.slice(1).every((p) => /# 実行したプログラム[^]*「時間を 2 倍」: 60 件を変更/.test(p)));
+  assert.ok(r.items.every((x) => x.time === '20'));
+  assert.equal(r.result.count, 60);
+});
+test('要約: 変更が 0 件で、できなかった事もない時は、変更しなかった理由として、Claude の返事と分かるように出す', async () => {
+  const r = await run({ answers: [lines({ done: true, summary: 'すでに 60 分です。' })] });
+  assert.equal(ResultText.summary(r.result), 'Claude の返事: すでに 60 分です。');
+});
+test('要約: 受け付けなかった操作がある時は、件数を先に書き、要約を編集案の要約にする', async () => {
+  const r = await run({ answers: [lines({ op: 'updateStep', stepId: 's1', note: 'A' }, { op: 'updateStep', stepId: 'ない', note: 'B' }, DONE)] });
+  assert.deepEqual(ResultText.missed(r.result), ['受け付けなかった操作 1 件は、反映していません。理由は、下に表示しています。']);
+  assert.equal(ResultText.summary(r.result), '編集案の要約: 要約');
+});
+test('変更の一覧: 所要時間は、変更の前と後の値を書く。まとめて編集した分に削除とほかの変更があるかを数える', () => {
+  const list = (...items) => [{ id: 'c1', title: 't', sections: [{ id: 'p1', title: '準備', items }] }];
+  const build = (before, after, ops, title) => { const r = Ops.applyOperations({ checklists: before }, ops, { checklistId: 'c1' }); if (title) for (const c of r.changes) c.program = title; const layer = { before, after: r.state.checklists }; return Changes.build([{ ...layer, changes: Changes.tidy(r.changes, before, layer.after) }]); };
+  const before = () => list(step(1, { time: '5' }), step(2, { time: '' }), step(3));
+  const time = build(before(), null, [{ op: 'updateStep', stepId: 's1', time: '14' }, { op: 'updateStep', stepId: 's2', time: '14', note: 'x' }, { op: 'updateStep', stepId: 's3', time: '' }]);
+  assert.deepEqual(time.units.map((u) => u.labels[0]), ['手順 1「手順1」の所要時間を変更（5 分 → 14 分）', '手順 2「手順2」のメモ・所要時間を変更（所要時間 なし → 14 分）', '手順 3「手順3」の所要時間を変更（10 分 → なし）']);
+  Changes.renumber(time, before());
+  assert.match(time.units[0].labels[0], /変更（5 分 → 14 分）$/, '番号を書き直しても、値は 1 回だけ書く');
+  assert.deepEqual(Changes.programs(build(before(), null, [{ op: 'deleteStep', stepId: 's2' }, { op: 'updateStep', stepId: 's3', note: 'x' }], '整理').units), [{ title: '整理', n: 2, mixed: true }]);
+  assert.equal(Changes.programs(build(before(), null, [{ op: 'deleteStep', stepId: 's2' }], '整理').units)[0].mixed, false);
 });
 
 // ---- 合成（8-4・8-5） ------------------------------------------------------------
@@ -233,14 +312,14 @@ test('合成: 元の画像を残し、そのすぐ後ろに追加する。確認
   assert.deepEqual([spec.direction, spec.images], ['column', ['s1#0', 's1#1']]);
   assert.deepEqual(r.log.read, [`${PX}x`, `${PX}y`, `${PX}x`, `${PX}y`]);
   assert.match(r.labels[0], /に合成した画像を追加（画像 2 枚を/);
-  assert.match(ResultText.summary(r.result), /合成した画像を画像で確かめ、1 回直しました。/);
+  assert.match(ResultText.summary(r.result), /合成した画像の見た目を確かめ、1 回直しました。/);
 });
 test('合成: 画像を見せられない画面では使わせない。同じ返事で枠を付けた画像は、次の返事で合成させる', async (t) => {
   fake(t, Compose, 'make', okCompose);
   const steps = () => [step(1, { images: [`${PX}x`] })];
   const op = { op: 'compose', kind: 'pad', image: 's1#0', right: 30 };
   const no = await run({ steps: steps(), answers: [(p) => { assert.doesNotMatch(p, /"op":"compose"/); return lines({ ...DONE, wanted: ['compose'] }); }] });
-  assert.match(no.result.notices.join(), /合成できません/);
+  assert.match(ResultText.missed(no.result).join(), /合成できません/);
   const r = await run({ steps: steps(), images: SEE, answers: [lines({ op: 'editImage', imageId: 's1#0', add: [{ type: 'rect', x: 1, y: 1, w: 5, h: 5 }] }, op, DONE), (p) => { assert.match(p, /同じ返事で変えた画像は、まだ使えません/); return lines(op, DONE); }, (p) => lines({ image: 's1#1', ok: true })] });
   assert.equal(r.items[0].images.length, 2);
   assert.deepEqual(r.result.rejected, []);
@@ -268,7 +347,7 @@ test('案の比較: 作れない図だけの案は使わず、図の元の SVG �
   fake(t, Figure, 'make', async (s) => (/だめ/.test(s) ? { ok: false, error: { kind: 'format', message: 'SVG を読めません。' } } : okFigure(s)));
   const plan = (no, title, ...operations) => ({ op: 'plan', place: 'p1', plan: no, title, operations });
   const r = await run({ compare: true, answers: [lines(plan(1, '図を付ける', { op: 'updateStep', stepId: 's1', note: 'A' }, { op: 'figure', stepId: 's1', title: '流れ', svg: svg('だめ') }), plan(2, '短く', { op: 'updateStep', stepId: 's1', note: 'B' }), DONE)] });
-  assert.deepEqual(r.log.view[0].plans[0].notes, ['図「流れ」を作れませんでした']);
+  assert.deepEqual(r.log.view[0].plans[0].notes, ['図「流れ」は追加していません。Claude の書いた図に誤りがあるため、作れませんでした。図に入れる内容を具体的に書いて、もう一度指示してください。']);
   assert.equal(r.items[0].note, 'A');
   const only = (s) => lines(plan(1, '図だけ', { op: 'figure', stepId: 's1', title: '流れ', svg: svg(s) }), DONE);
   const retry = await run({ compare: true, answers: [only('だめ'), (p) => { assert.match(p, /# 作れなかった図と合成\nfigure「流れ」: 誤り — SVG を読めません。/); return only('よい'); }] });

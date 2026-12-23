@@ -24,8 +24,8 @@ browserTest('プログラム: 送信から反映まで進み、件数と題を�
   const before = await t.state();
   await t.send('手順の先頭に番号を付けて', row(run('let n = 0; const out = []; for (const c of data.checklists) for (const s of c.sections) for (const x of s.steps) { n += 1; out.push({ op: "updateStep", stepId: x.id, text: `${n}. ${x.text}` }); } return out;', '番号を付ける')), row({ done: true, whole: true, summary: '番号を付けました。' }));
   const text = await t.idle();
-  assert.match(text, /プログラム「番号を付ける」で 4 件をまとめて編集しました。/);
-  assert.match(text, /プログラム「番号を付ける」で編集/);
+  assert.match(text, /「番号を付ける」として、4 件をまとめて編集しました。/);
+  assert.doesNotMatch(text, /プログラム|としてまとめて編集/, '1 つのまとまりだけの時は、行ごとには書かない');
   assert.deepEqual((await t.items()).map((x) => x.text), ['1. 申請する', '2. 確認する', '3. 旧システムを開く', '4. 旧システムで印刷する']);
   assert.match((await t.sent())[1].prompt, /手順 4: 内容 「旧システムで印刷する」 → 「4. 旧システムで印刷する」/);
   await shot(t, 'run-result');
@@ -38,7 +38,7 @@ browserTest('プログラム: 削除を含む時は、反映の前に確認す�
   const before = await t.state();
   await t.send('旧システムの手順を消して', row(run('return data.checklists[0].sections[0].steps.filter((x) => x.text.includes("旧システム")).map((x) => ({ op: "deleteStep", stepId: x.id }));', '旧システムの手順を削除')), row({ done: true, whole: true, summary: '消しました。' }));
   await t.card('.cc-approval');
-  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /手順を 2 件削除[^]*プログラム「旧システムの手順を削除」でまとめて編集した 2 件を含みます。/);
+  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /手順を 2 件削除[^]*「旧システムの手順を削除」として、2 件をまとめて編集します。/);
   await shot(t, 'run-approval');
   await t.press('反映しない');
   await t.idle();
@@ -82,7 +82,7 @@ browserTest('図: 作って画像で確かめる。続けて直す時は、元�
   await t.send('手順 3 に流れ図を付けて', row(figure({ svg: FLOW('#fff3b0') }), DONE), row({ op: 'figure', imageId: 'c#0', svg: FLOW() }), ok('c#0'));
   const text = await t.idle();
   assert.match(text, /手順 3.*に図「申請の流れ」を追加/);
-  assert.match(text, /作った図を画像で確かめ、1 回直しました。/);
+  assert.match(text, /作った図の見た目を確かめ、1 回直しました。/);
   assert.deepEqual(await t.color('c', 8, 40), [11, 92, 173]);
   assert.equal((await t.state()).drafts, false);
   await shot(t, 'figure-result');
@@ -170,10 +170,10 @@ browserTest('図の元: 壊れた物・大きすぎる物は、読み込む時�
   assert.deepEqual(r, [[1, null], [1, null], [1, null], [1, null], [1, { v: 1, title: '', svg: '<svg></svg>' }]]);
 });
 
-browserTest('図の元: 画像編集画面で図形を描いて保存すると残り、モザイクを付けると外れる', async (s) => {
+browserTest('図の元: 画像編集画面で図形を描いて保存すると残る。モザイクとトリミングでは、外れることを確かめてから保存する', async (s) => {
   const t = await withFigure(s);
   await t.run(() => window.__clmApp.showStep('c1', 'c'));
-  const drag = async (tool, a, b) => {
+  const openEditor = async (tool, a, b) => {
     await realClick(t.page, () => [...document.querySelectorAll('[data-action="edit-image"]')].find((x) => x.closest('[data-item]').dataset.item === 'c' && x.getBoundingClientRect().width > 100));
     await t.page.waitForSelector('.ie-save');
     await t.page.waitForTimeout(300);
@@ -182,15 +182,40 @@ browserTest('図の元: 画像編集画面で図形を描いて保存すると�
     const at = ([x, y]) => [box[0] + box[2] * x, box[1] + box[3] * y];
     await t.page.mouse.move(...at(a)); await t.page.mouse.down(); await t.page.mouse.move(...at(b), { steps: 4 }); await t.page.mouse.up();
     await shot(t, `editor-${tool}`);
-    await realClick(t.page, () => document.querySelector('.ie-save'));
-    await t.page.waitForFunction(() => !document.querySelector('.ie-save'));
-    return (await step(t, 'c')).imageEdits[0];
   };
+  const save = () => realClick(t.page, () => document.querySelector('.ie-save'));
+  const closed = async () => { await t.page.waitForFunction(() => !document.querySelector('.ie-save')); return (await step(t, 'c')).imageEdits[0]; };
+  const drag = async (...a) => { await openEditor(...a); await save(); return closed(); };
+  const dialog = () => t.page.waitForFunction(() => [...document.querySelectorAll('.modal, [role="dialog"], [role="alertdialog"]')].some((x) => /この図は、保存した後は、Claude への指示で文字や形を直せません。直す所がある時は、先に直してください。/.test(x.textContent)));
+  const press = (label) => t.press(label, 'body');
   const drawn = await drag('rect', [0.1, 0.1], [0.4, 0.8]);
   assert.equal(drawn.objects.length, 1);
   assert.match(drawn.figure.svg, /申請/);
-  const hidden = await drag('mosaic', [0.6, 0.3], [0.9, 0.7]);
-  assert.equal(hidden.figure, undefined);
+  const kept = (await t.state()).json;
+  await openEditor('mosaic', [0.6, 0.3], [0.9, 0.7]);
+  await save();
+  await dialog();
+  await shot(t, 'editor-ask');
+  await press('編集に戻る');
+  assert.ok(await t.run(() => !!document.querySelector('.ie-save')));
+  assert.equal((await t.state()).json, kept, '［編集に戻る］では保存しない');
+  await save();
+  await dialog();
+  await press('保存する');
+  assert.equal((await closed()).figure, undefined);
+  await t.undo();
+  assert.match((await step(t, 'c')).imageEdits[0].figure.svg, /申請/);
+  // トリミング（適用してから、図の元を確かめる）
+  await openEditor('crop', [0.02, 0.05], [0.55, 0.95]);
+  await save();
+  await t.page.waitForFunction(() => /トリミングを適用しますか/.test(document.body.textContent));
+  await press('適用する');
+  await dialog();
+  await press('保存する');
+  const cut = await closed();
+  assert.equal(cut.figure, undefined);
+  // 図の元がない画像では、確かめない
+  await drag('mosaic', [0.1, 0.1], [0.3, 0.3]);
   assert.equal((await step(t, 'c')).images.length, 1);
 });
 
@@ -198,7 +223,7 @@ browserTest('図の元: Claude が図にモザイクを付けた時も外れる�
   const t = await withFigure(s);
   const before = await t.state();
   await t.send('承認を隠して', row({ op: 'editImage', imageId: 'c#0', mosaic: [{ x: 60, y: 25, w: 38, h: 50 }] }, DONE), row({ op: 'editImage', imageId: 'c#0', redo: true, mosaic: [{ x: 62, y: 28, w: 35, h: 44 }] }), ok('c#0'));
-  await t.idle();
+  assert.match(await t.idle(), /手順 3 の図「申請の流れ」は、モザイクかトリミングをしたため、この後は、Claude への指示で文字や形を直せません。/);
   const c = await step(t, 'c');
   assert.equal(c.imageEdits[0] && c.imageEdits[0].figure, undefined);
   assert.doesNotMatch((await t.state()).json, /<svg/);
@@ -213,7 +238,7 @@ browserTest('合成: 元の画像を残して追加し、確認で直し、画�
   const a = await step(t, 'a');
   await t.send('申請のボタンを拡大した図を付けて', row({ op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w: 30 } }, DONE), row({ op: 'compose', imageId: 'a#1', to: { x: 5, y: 20, w: 40 } }), ok('a#1'));
   assert.match(await t.idle(), /に合成した画像を追加（一部を拡大して貼る）[^]*/);
-  assert.match(await last(t), /合成した画像を画像で確かめ、1 回直しました。/);
+  assert.match(await last(t), /合成した画像の見た目を確かめ、1 回直しました。/);
   let now = await step(t, 'a');
   assert.deepEqual([now.images.length, now.images[0], now.imagesFull[0]], [2, a.images[0], a.imagesFull[0]]);
   const color = (x, y) => t.run(async ([px, py]) => { const it = window.__test__.store.state.checklists[0].sections[0].items[0]; const img = new Image(); img.src = await window.__clmApp.resolveImageAsync(it.imagesFull[1] || it.images[1]); await img.decode(); const g = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight }).getContext('2d'); g.drawImage(img, 0, 0); return [...g.getImageData(px * img.naturalWidth / 100, py * img.naturalHeight / 100, 1, 1).data].slice(0, 3); }, [x, y]);
@@ -244,7 +269,104 @@ browserTest('案の比較: 図と合成を、案として並べて選べる', as
   assert.equal((await step(t, 'a')).images.length, 1);
   await realClick(t.page, () => document.querySelector('.cmp-dialog input[value="1"]'));
   await realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
-  assert.match(await t.idle(), /作った図を画像で確かめました。/);
+  assert.match(await t.idle(), /作った図の見た目を確かめました。/);
   const a = await step(t, 'a');
   assert.deepEqual([a.images.length, a.imageEdits[1].figure.title], [2, '申請の流れ']);
+});
+
+browserTest('図: 作れなかった時は、件数のすぐ下に、できなかった事・理由・次にする事を書き、要約は編集案の要約にする', async (s) => {
+  const t = await begin(s);
+  const bad = figure({ svg: '<svg><text>' });
+  await t.send('メモを書いて、流れ図も付けて', row({ op: 'updateStep', stepId: 'c', note: 'メモ' }, bad, { done: true, summary: 'メモを書き、流れ図を追加しました。' }), row(bad, DONE), row(bad, DONE));
+  await t.idle();
+  const parts = await t.run(() => [...[...document.querySelectorAll('.cp-entry')].pop().querySelector('.cp-result').children].slice(0, 3).map((x) => [x.className, x.textContent]));
+  assert.deepEqual(parts.slice(0, 2), [['cp-notice', 'Claude が 1 件を変更しました。'], ['cp-msg is-error cp-missed', '図「申請の流れ」は追加していません。Claude の書いた図に誤りがあるため、作れませんでした。図に入れる内容を具体的に書いて、もう一度指示してください。']]);
+  assert.match(parts[2][1], /^編集案の要約: /);
+  await shot(t, 'figure-failed');
+});
+
+browserTest('図のトリミング: Claude が切り取ると図の元が外れ、結果に書く。その後の直す指示には、理由と次にする事を答える', async (s) => {
+  const t = await withFigure(s);
+  await t.send('左半分だけ残して', row({ op: 'editImage', imageId: 'c#0', crop: { x: 0, y: 0, w: 50, h: 100 } }, DONE), ok('c#0'));
+  assert.match(await t.idle(), /図「申請の流れ」は、モザイクかトリミングをしたため/);
+  assert.equal(((await step(t, 'c')).imageEdits[0] || {}).figure, undefined);
+  assert.deepEqual(await t.color('c', 16, 40), [11, 92, 173]);
+  const fix = row(figure({ stepId: undefined, imageId: 'c#0' }), DONE);
+  await t.send('申請を請求にして', fix, fix, fix);
+  assert.match(await t.idle(), /手順書は変更していません。図「申請の流れ」は直していません。モザイクかトリミングをした図は、指示で直せません。新しい図を作るように指示してください。/);
+});
+
+browserTest('合成し直し: 前の指示で合成した画像の削除と合わせて 1 つに書き、まとめて元に戻せる。途中の画像は、消せば一覧に書かない', async (s) => {
+  const t = await begin(s);
+  const inset = (w, image = 'a#0') => ({ op: 'compose', kind: 'inset', image, from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w } });
+  await t.send('ボタンを拡大して', row(inset(30), DONE), ok('a#1'));
+  await t.idle();
+  const one = await t.state();
+  await t.send('もっと大きくして', row(inset(40), { op: 'removeImage', imageId: 'a#1' }, DONE), ok('a#1'));
+  await t.idle();
+  const rows = () => t.run(() => [...[...document.querySelectorAll('.cp-entry')].pop().querySelectorAll('.cp-label-line')].map((x) => x.textContent));
+  assert.deepEqual(await rows(), ['手順 1「申請する」の合成した画像を作り直し（一部を拡大して貼る）']);
+  await shot(t, 'compose-again');
+  assert.equal((await step(t, 'a')).images.length, 2);
+  await realClick(t.page, () => [...[...document.querySelectorAll('.cp-entry')].pop().querySelectorAll('.cp-changes button')].find((x) => x.textContent === '元に戻す'));
+  assert.equal(JSON.stringify((await step(t, 'a')).images), JSON.stringify(JSON.parse(one.json)[0].sections[0].items[0].images));
+  // 別の画像から合成した時は、対にならないため、2 つに書く
+  await t.send('余白を付けて', row({ op: 'compose', kind: 'pad', image: 'b#0', right: 20, stepId: 'a' }, { op: 'removeImage', imageId: 'a#1' }, DONE), ok('a#1'));
+  await t.idle();
+  assert.deepEqual(await rows(), ['手順 1「申請する」に合成した画像を追加（余白を広げる）', '手順 1「申請する」の画像を 1 枚削除']);
+  await t.undo();
+  // 途中の画像
+  await t.send('余白を付けてから拡大して', row({ op: 'compose', kind: 'pad', image: 'b#0', right: 30 }), row({ op: 'compose', kind: 'inset', image: 'b#1', from: { x: 30, y: 40, w: 20, h: 20 }, to: { x: 78, y: 20, w: 20 } }), row({ op: 'removeImage', imageId: 'b#1' }, DONE), ok('b#1'));
+  await t.idle();
+  assert.deepEqual(await rows(), ['手順 2「確認する」に合成した画像を追加（一部を拡大して貼る）']);
+  assert.equal((await step(t, 'b')).images.length, 2);
+});
+
+browserTest('確認のカード: 1 つのまとまりに削除とほかの変更がある時だけ、番号や時間が削除した後の値になることを書く', async (s) => {
+  const t = await begin(s);
+  await t.send('旧システムの手順を消して、番号を付け直して', row(run('return [{ op: "deleteStep", stepId: "c" }, { op: "updateStep", stepId: "d", text: "3. 印刷する", time: "14" }];', '番号の付け直し')), row({ done: true, whole: true, summary: '直しました。' }));
+  await t.card('.cc-approval');
+  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /「番号の付け直し」として、2 件をまとめて編集します。番号や時間は、削除した後の値になります。/);
+  await shot(t, 'run-mixed');
+  await t.press('削除以外を反映する');
+  const text = await t.idle();
+  assert.match(text, /削除 1 件は反映していません。[^]*「番号の付け直し」として、1 件をまとめて編集しました。編?集?案?[^]*編集案の要約: 直しました。/);
+  assert.match(text, /手順の内容・所要時間を変更（所要時間 なし → 14 分）/);
+});
+
+browserTest('履歴が空の時の例: 4 つとも、スクロールせずに読める。使えない働きの例は出さない', async (s) => {
+  const t = await begin(s);
+  await t.page.setViewportSize({ width: 1366, height: 768 });
+  const shown = () => t.run(() => [...document.querySelectorAll('.cp-empty li')].filter((x) => !x.hidden).map((x) => x.textContent));
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 4);
+  assert.deepEqual(await shown(), ['例: 添付した議事メモの内容を、本文に反映してください。', '例: 手順 3 に、申請から承認までの流れ図を入れてください。', '例: 手順 2 の［申請する］ボタンを拡大して、画像に貼ってください。', '例: 合計 60 分になるように、所要時間を割り当ててください。']);
+  const fit = () => t.run(() => { const x = document.querySelector('.cp-log'); return [x.scrollHeight - x.clientHeight, x.scrollTop]; });
+  const [over, top] = await fit();
+  assert.ok(over <= 40 && top === 0, `はみ出し ${over}px`); // 試験の環境は文字の幅が広く、折り返しが増えるため、2 行分まで許す
+  await t.page.setViewportSize({ width: 1366, height: 560 });
+  assert.equal((await fit())[1], 0, '入りきらない時は、説明の先頭から読める');
+  await t.run(() => document.querySelector('.cp-empty').show({ images: { ok: false }, compose: { ok: true }, figure: { ok: true }, run: { ok: false } }));
+  assert.equal((await shown()).length, 2);
+});
+
+browserTest('案の比較: 図と合成の案でも［別の案を作る］で入れ替え、画像を確かめて反映できる', async (s) => {
+  const t = await begin(s);
+  await t.run(() => { window.CLMCompare.LIMITS.hold = 0; });
+  const plan = (no, title, ...operations) => ({ op: 'plan', place: 'p1', plan: no, title, operations });
+  const inset = (w) => ({ op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w } });
+  await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-compare').click(); });
+  await t.send('手順 1 を分かりやすくして', row(plan(1, '流れ図', figure({ stepId: 'a' })), plan(2, '拡大', inset(40)), DONE), row({ image: 'place1-1:a#1', ok: true }, { image: 'place1-2:a#1', ok: true }, { done: true }));
+  await t.page.waitForSelector('.cmp-dialog');
+  const more = async (...answers) => { await t.run((list) => window.answers.push(...list), answers); await t.press('別の案を作る', '.cmp-dialog'); };
+  await more(row(plan(1, '赤い流れ図', figure({ stepId: 'a', svg: FLOW('#c62828') })), plan(2, '大きく拡大', inset(45)), DONE), row({ image: 'place1-1:a#1', ok: true }, { image: 'place1-2:a#1', ok: true }, { done: true }));
+  await t.page.waitForFunction(() => /赤い流れ図/.test(document.querySelector('.cmp-dialog').textContent) && [...document.querySelectorAll('.cmp-pics img')].every((x) => x.naturalWidth));
+  assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cmp-dialog .cmp-title')].map((x) => x.textContent)), ['今の内容', '案 1　赤い流れ図', '案 2　大きく拡大']);
+  assert.equal((await step(t, 'a')).images.length, 1);
+  await realClick(t.page, () => document.querySelector('.cmp-dialog input[value="1"]'));
+  await realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
+  assert.match(await t.idle(), /作った図の見た目を確かめました。/);
+  const a = await step(t, 'a');
+  assert.match(a.imageEdits[1].figure.svg, /#c62828/);
+  assert.equal(a.images.length, 2);
+  assert.equal((await t.state()).drafts, false);
 });

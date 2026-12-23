@@ -155,15 +155,19 @@
   // ---- 使えない働きの表示（6-9） ---------------------------------------------------------
   const UNAVAILABLE = {
     look: 'この画面では画像を Claude に送れないため、画像の編集は行いませんでした。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
-    run: 'この画面ではプログラムを使えないため、Claude が 1 件ずつ書き換えました。計算の結果を確かめてください。',
+    run: '計算をまとめて行えないため、Claude が 1 件ずつ書き換えました。計算の結果を確かめてください。',
     figure: 'この画面では図を作れません。Word などで作った図は、画像として手順に貼れます。',
     compose: 'この画面では画像を合成できません。画像は、1 つの手順に何枚も貼れます。',
   };
   // 途中で使えなくなり、それまでの編集は反映した時の文
   const UNAVAILABLE_PART = {
-    look: '途中から画像を Claude に送れなくなったため、画像の編集の一部は行っていない場合があります。',
+    look: '途中から画像を Claude に送れなくなったため、画像の編集の一部は行っていない場合があります。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
   };
-  const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part && UNAVAILABLE_PART[name]) || UNAVAILABLE[name] || '' : '');
+  // 何も変更しなかった時の文
+  const UNAVAILABLE_NONE = {
+    run: 'この画面では、計算をまとめて行えません。対象の手順を減らして、もう一度指示してください。',
+  };
+  const unavailable = (name, cap, { part = false, none = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part && UNAVAILABLE_PART[name]) || (none && UNAVAILABLE_NONE[name]) || UNAVAILABLE[name] || '' : '');
 
   // ---- データを囲む（6-10） ------------------------------------------------------------
   function fence(mark, name, text) {
