@@ -814,3 +814,17 @@ test('2-5: Claude の番号と画面の番号を相互に変換する', async (t
   const s = plain(api.objToAiShape(Object.assign(o, { id: 'n1' }), 400, 300, 2));
   assert.deepEqual([s.type, s.n, s.x, s.y, s.fontSize], ['number', 5, 50, 50, 14]);
 });
+
+test('2-5: Claude が読み取った図形を、そのまま update に書いても断らない（文字の色が「なし」のデータも）', async (t) => {
+  const { api } = await boot(t);
+  const { normalizeImageEdit } = require('../checklist-ops');
+  for (const type of ['text', 'callout']) {
+    for (const [textColor, color, shown] of [[null, null, '#ff3b30'], [null, '#0070c0', '#0070c0'], ['#112233', '#0070c0', '#112233']]) {
+      const o = { id: 'a', type, x: 40, y: 30, w: 80, h: 40, text: '文字', fs: 16, textColor, color, fill: null, lw: 2, tip: { x: 20, y: 90 } };
+      const read = JSON.parse(JSON.stringify(api.objToAiShape(o, 400, 300, 1)));
+      assert.equal(read.textColor, shown, '画面に表示している色を返す');
+      const r = normalizeImageEdit({ update: [read] }, [{ id: 'a', type }]);
+      assert.equal(r.error, undefined, `${type}: ${r.error}`);
+    }
+  }
+});

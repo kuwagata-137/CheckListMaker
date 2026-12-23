@@ -12889,7 +12889,7 @@
         sh.text = String(o.text || '');
         sh.fontSize = Math.round((Number(o.fs) || 16) / k);
         if (o.type === 'callout' && o.tip) Object.assign(sh, { tipX: px(o.tip.x), tipY: py(o.tip.y) });
-        sh.textColor = o.textColor || null;
+        sh.textColor = o.textColor || o.color || '#ff3b30'; // 「なし」は表示できないため、画面に出ている色を返す
       }
       sh.color = o.color || null;
       if (o.fill) sh.fill = o.fill;
