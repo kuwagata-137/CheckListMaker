@@ -61,8 +61,10 @@
   /* 編集画面では、縦のスクロールバーを常に表示する。長い手順と短い手順で手順詳細の幅が変わると、
      画像の並べ方（右・下）が入れ替わるため（v1.3.0。docs/spec-split-view.md 2.5） */
   @media screen {
-    html:has(> body.has-thumbs) { scrollbar-gutter: stable; }
-    html:not(.ie-open):has(> body.has-thumbs) { overflow-y: scroll; }
+    html:not(.is-covered):has(> body.has-thumbs) { scrollbar-gutter: stable; }
+    html:not(.ie-open, .is-covered):has(> body.has-thumbs) { overflow-y: scroll; }
+    /* 画面全体を覆う表示の間は、裏のスクロールバーを隠し、その幅を余白で残す（裏の画面の幅を変えない。watchCovers） */
+    html.is-covered { overflow: hidden; padding-right: var(--bar-w, 0px); }
   }
   @media (prefers-color-scheme: dark) { /* 常に表示するスクロールバーが、暗い配色で白く目立たないようにする */
     :root:not([data-theme]), :root:not([data-theme]) #thumbs { scrollbar-color: #56657a var(--bg); }
@@ -1736,7 +1738,7 @@
      表の行列コントロールは body:hover 時に近接セルへフローティング表示する(#rb-tctl)。 */
   .rb { border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); margin: 0; }
   .rb:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent); }
-  .rb-toolbar { display: none; align-items: center; gap: 2px; flex-wrap: wrap; padding: 5px 6px; background: var(--surface-2); border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; }
+  .rb-toolbar { display: none; align-items: center; gap: 2px 0; flex-wrap: wrap; padding: 5px 4px; background: var(--surface-2); border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; }
   /* 開閉は setTools が行う（押している間は開かない）。長い本文を送っている間も、帯の下に残す（v1.3.0） */
   .rb.is-tools .rb-toolbar { display: flex; position: sticky; top: calc(var(--list-top, 100px) / var(--editor-zoom, 1)); z-index: 3; }
   .rb.is-tools.is-low .rb-toolbar { position: relative; top: var(--bar-low, 0px); box-shadow: 0 -1px 0 var(--border); }
@@ -1744,10 +1746,10 @@
   .rb-btn { min-width: 28px; height: 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; font-family: inherit; }
   .rb-btn:hover { background: var(--surface); border-color: var(--border); }
   /* 書式ボタンは、記号の下に名称を表示する（v1.2.0）。左右の余白は、幅 1920px で画像を右に並べた時も 1 段に収まる広さにする */
-  .rb-toolbar .rb-btn { flex-direction: column; height: 40px; padding: 0 3px; gap: 2px; line-height: 1; }
+  .rb-toolbar .rb-btn { flex-direction: column; height: 40px; padding: 0 2px; gap: 2px; line-height: 1; }
   .rb-ic { display: inline-flex; align-items: center; height: 18px; }
   .rb-lb { font-size: 0.66rem; color: var(--muted); font-weight: 400; white-space: nowrap; }
-  .rb-sep { width: 1px; height: 18px; background: var(--border); margin: 0 3px; }
+  .rb-sep { width: 1px; height: 18px; background: var(--border); margin: 0 1px; }
   /* 文字サイズコンボ（Word/Excel 風: 現在値入力＋▾一覧。本文編集と画像編集で共用） */
   .rb-sizebox { display: inline-flex; align-items: stretch; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); overflow: hidden; }
   .rb-sizebox .rb-size-in { width: 44px; border: none; background: transparent; color: var(--text); font: inherit; font-size: 0.85rem; text-align: center; padding: 0 2px; }
@@ -4237,8 +4239,8 @@
     // ---- 手順詳細の幅が変わった時（画像を右に並べる・下に並べるの切り替えなど）の表示位置（v1.3.0。docs/spec-split-view.md 2.5）----
     // 並べ方は CSS が決める。ここでは、入力中の欄（なければ、いちばん上に見えている欄か画像）を覚えておき、幅が変わった後も
     // 画面の同じ高さに残す。覚えるのは、送った後・カーソルが動いた後・描き直した後。
-    let detailSpot = null; // { el, at（本文の中の文字の位置）, top（画面の上からの距離）, y（ページの位置）, typing }
-    let lastCaret = null;  // 最後に本文で入力していた行 { el, at }。指示欄などへ移った後も、見えている間は基準にする
+    let detailSpot = null; // { el, at（欄の中の文字の位置）, top（画面の上からの距離）, y（ページの位置）, typing }
+    let lastCaret = null;  // 最後に本文かメモなどで入力していた行 { el, at }。指示欄などへ移った後も、見えている間は基準にする
     let detailWidth = 0;
     let detailUnit = [1, 1]; // [表示ズーム, getBoundingClientRect の 1 が画面の何 px か]
     let detailSizes = null;
@@ -4251,13 +4253,15 @@
       }
       return detailUnit[1];
     }
-    // 本文の中のカーソルの位置 { node, offset }。本文でない欄と、カーソルがない時は null
+    // カーソルの位置。本文は { node, offset }、複数行の欄（手順の内容・メモなど）は { offset }。ほかの欄と、カーソルがない時は null
     function caretAt(el) {
+      if (el.matches('textarea')) return { offset: el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd };
       const sel = window.getSelection();
       return el.matches('[data-rb-edit]') && sel.rangeCount && el.contains(sel.focusNode) ? { node: sel.focusNode, offset: sel.focusOffset } : null;
     }
     // 位置 at の行の四角。空の行は文字の四角がないため、改行か、その段落・セルの四角を使う
     function rowRect(el, { node, offset }) {
+      if (!node) return fieldRow(el, offset);
       const range = document.createRange();
       range.setStart(node, Math.min(offset, node.nodeType === 1 ? node.childNodes.length : node.data.length));
       const r = range.getClientRects()[0];
@@ -4267,12 +4271,28 @@
       const box = at.nodeType === 1 ? at : at.parentElement;
       return box === el ? null : box.getClientRects()[0] || (box.parentElement !== el && box.parentElement.getClientRects()[0]);
     }
+    // 複数行の欄の、文字の位置 offset の行の四角。欄の中の行は測れないため、同じ幅と書式の箱に文字を写して測る
+    function fieldRow(el, offset) {
+      const css = getComputedStyle(el);
+      const copy = document.createElement('div');
+      for (const k of ['font', 'letterSpacing', 'lineHeight', 'padding', 'border', 'tabSize']) copy.style[k] = css[k];
+      Object.assign(copy.style, { position: 'absolute', visibility: 'hidden', width: `${el.offsetWidth}px`, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' });
+      const mark = document.createElement('span');
+      mark.textContent = '\u200b';
+      copy.append(el.value.slice(0, offset), mark, el.value.slice(offset));
+      el.parentElement.appendChild(copy);
+      const box = el.getBoundingClientRect(), row = mark.getBoundingClientRect();
+      const top = box.top + row.top - copy.getBoundingClientRect().top;
+      copy.remove();
+      return { top, bottom: top + row.height };
+    }
     // el の画面での上下の位置。長い本文は、文字の位置 at のある行を測る（省くと、今のカーソルの行）
     function screenBox(el, at = caretAt(el)) {
       const unit = app.contains(el) ? screenUnit() : 1; // 窓の中の欄は拡大されない
-      const r = (at && el.contains(at.node) && rowRect(el, at)) || el.getBoundingClientRect();
+      const r = (at && caretKept(el, at) && rowRect(el, at)) || el.getBoundingClientRect();
       return { top: r.top * unit, bottom: r.bottom * unit };
     }
+    const caretKept = (el, at) => !at.node || el.contains(at.node); // 覚えた文字が、欄の中に残っているか
     const spotSeen = (box) => box.bottom > document.getElementById('topbar').getBoundingClientRect().bottom && box.top < window.innerHeight;
     function noteDetailSpot() {
       const open = app.querySelector('.item.is-open');
@@ -4289,7 +4309,7 @@
       if (field && open.contains(field) && field.matches('[data-rb-edit], textarea, input:not([type="checkbox"])')) {
         spots.unshift({ el: field, at: caretAt(field), typing: true });
         lastCaret = spots[0].at && spots[0];
-      } else if (lastCaret && open.contains(lastCaret.el) && lastCaret.el.contains(lastCaret.at.node)) spots.unshift(lastCaret);
+      } else if (lastCaret && open.contains(lastCaret.el) && caretKept(lastCaret.el, lastCaret.at)) spots.unshift(lastCaret);
       for (const spot of spots) {
         const box = screenBox(spot.el, spot.at);
         if (spotSeen(box)) { detailSpot = { typing: false, ...spot, top: box.top, y: window.scrollY }; return; }
@@ -4313,7 +4333,6 @@
         if (stay) window.scrollTo(0, 0);
         else holdAt(spot, spot.top);
       }
-      padScroll(); // 書式ボタンの段の数も変わる
       noteDetailSpot();
     }
     // 表示中の手順の、文章の欄と画像の欄の高さを測り続ける（CSS の --col-h。短い方の欄を画面に残すため）
@@ -4345,6 +4364,7 @@
     let heldEl = null;
     let pageRoom = null;   // ページを送るために足した高さ { el, height }。送った分が戻ったら消す
     let toolsTimer = 0;
+    let keyMoving = false; // キーで行を移っている間（マウスで押した・ページを送った後は false）
     const scrollerOf = (el) => el.closest('.ce-body') || document.scrollingElement || document.documentElement;
     function trimRoom() {
       if (!pageRoom) return;
@@ -4407,19 +4427,21 @@
         toolsRb = was;
         holdAt(spot, y, true);
       }
-      padScroll();
-    }
-    // 矢印キーなどで行を送る時に、帯と書式ボタンの裏へ入れない
-    function padScroll() {
-      const bar = toolsRb && app.contains(toolsRb) && toolsRb.querySelector('.rb-toolbar');
-      document.documentElement.style.scrollPaddingTop = bar
-        ? `${Math.ceil(document.getElementById('topbar').getBoundingClientRect().bottom + bar.offsetHeight * editorZoom + 6)}px` : '';
     }
     // カーソルのある行と、画面に残した書式ボタンの下端
     function toolsLine(rb) {
       const unit = app.contains(rb) ? screenUnit() : 1;
       const line = screenBox(rb.querySelector('[data-rb-edit]'));
       return { top: line.top, bottom: Math.min(line.bottom, line.top + 40), bar: rb.querySelector('.rb-toolbar').getBoundingClientRect().bottom * unit };
+    }
+    // 矢印キーなどで移った行が、帯か書式ボタンの裏に入った時は、見える所まで送る。
+    // html の scroll-padding は使わない（帯の中の検索欄などへ移った時にも、ブラウザがページを送るため）
+    function revealLine() {
+      if (!toolsRb || !toolsRb.isConnected || !toolsRb.contains(document.activeElement)) return;
+      const { top, bar } = toolsLine(toolsRb);
+      const low = toolsRb.classList.contains('is-low') && app.contains(toolsRb);
+      const limit = low ? document.getElementById('topbar').getBoundingClientRect().bottom : bar;
+      if (top < limit) scrollerOf(toolsRb).scrollTop -= limit - top + 6;
     }
     // ページを送った後・行を移った後。入力中の行に重ならなくなったら、画面の上に残す位置へ戻す
     function settleBar() {
@@ -4477,11 +4499,10 @@
     }
     // 表示する手順が変わった時。隠れた欄の書式ボタンを閉じる
     function dropTools() {
-      if (!toolsRb || !toolsRb.closest('.item') || toolsRb.closest('.item.is-open')) { if (toolsRb && !toolsRb.isConnected) { toolsRb = null; padScroll(); } return; }
+      if (!toolsRb || !toolsRb.closest('.item') || toolsRb.closest('.item.is-open')) { if (toolsRb && !toolsRb.isConnected) { toolsRb = null; } return; }
       toolsRb.classList.remove(...TOOLS_OPEN);
       toolsRb.closest('.detail-texts').style.removeProperty('--col-up');
       toolsRb = null;
-      padScroll();
       setTimeout(trimRoom);
     }
     function wireTools() {
@@ -4492,7 +4513,7 @@
         if (heldEl && heldEl.closest && heldEl.closest('[data-rb-edit], textarea, input')) setTimeout(() => { if (!mouseHeld) syncTools(); });
         else syncTools();
       };
-      document.addEventListener('pointerdown', (e) => { mouseHeld = true; dndActive = false; heldEl = e.target; }, true);
+      document.addEventListener('pointerdown', (e) => { keyMoving = false; mouseHeld = true; dndActive = false; heldEl = e.target; }, true);
       document.addEventListener('pointerup', release, true);
       document.addEventListener('dragstart', () => { dndActive = true; }, true);
       document.addEventListener('pointercancel', () => { if (!dndActive) release(); }, true);
@@ -4501,6 +4522,9 @@
       document.addEventListener('focusin', () => { if (!mouseHeld) syncTools({ key: true }); });
       document.addEventListener('focusout', (e) => { if (!mouseHeld && !e.relatedTarget) setTimeout(() => { if (!mouseHeld) syncTools({ key: true }); }); });
       document.addEventListener('keyup', settleBar);
+      document.addEventListener('keydown', () => { keyMoving = true; }, true);
+      document.addEventListener('wheel', () => { keyMoving = false; }, { capture: true, passive: true });
+      document.addEventListener('selectionchange', () => { if (keyMoving) revealLine(); });
       document.addEventListener('scroll', () => {
         clearTimeout(toolsTimer);
         toolsTimer = setTimeout(() => {
@@ -6411,6 +6435,7 @@
     function rbInit() {
       rbEnsureTctl();
       wireTools();
+      watchCovers();
       // ツールバー / 行列コントロール / パレット閉じ
       document.addEventListener('mousedown', (e) => {
         const cmdBtn = e.target.closest && e.target.closest('[data-rb-cmd]');
@@ -9642,6 +9667,18 @@
       return overlay;
     }
     function closeModal(overlay) { overlay.remove(); }
+    // 画面全体を覆う表示（作業中の画面・画像の拡大・画像編集画面・表紙の編集画面）の間は、裏のスクロールバーを隠す（v1.3.0。
+    // docs/spec-split-view.md 2.5）。後ろが見える普通の窓では、裏の幅が動かないように、そのままにする
+    const coversPage = (el) => el.matches('.player-overlay, .img-zoom, .ie-overlay') || (el.matches('.modal-overlay') && !!el.querySelector('.cover-editor'));
+    function watchCovers() {
+      const root = document.documentElement;
+      new MutationObserver(() => {
+        const on = [...document.body.children].some(coversPage);
+        if (on === root.classList.contains('is-covered')) return;
+        if (on) root.style.setProperty('--bar-w', `${window.innerWidth - root.getBoundingClientRect().width}px`); // 隠す前のスクロールバーの幅
+        root.classList.toggle('is-covered', on);
+      }).observe(document.body, { childList: true });
+    }
 
     // ---- 画面の中の確認の窓（v1.1.0。docs/spec-claude-edition-mcp.md 7 章）----
     // Artifact では alert・confirm・prompt が動かない（confirm は常に「いいえ」）ため、画面の中の窓にする。
