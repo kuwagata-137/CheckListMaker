@@ -27,8 +27,6 @@ async function start(s) {
       document.querySelector('.cp-send .btn.primary').click();
     }, [text, answers]);
   };
-  // 窓は自動では開かない。会話の履歴のカードのボタンを、マウスで押して開く
-  t.window = async () => { await t.card('.cc-offer'); assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false); await t.press('編集案を比べる'); return t.page.waitForSelector('.cmp-dialog'); };
   t.gone = () => t.page.waitForFunction(() => !document.querySelector('.cmp-dialog'));
   t.pick = (no) => realClick(t.page, (n) => document.querySelector(`.cmp-dialog input[value="${n}"]`), no);
   t.go = () => realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));

@@ -458,7 +458,7 @@ browserTest('履歴が空の時の例: 4 つとも、スクロールせずに読
   await t.page.setViewportSize({ width: 1366, height: 768 });
   const shown = () => t.run(() => [...document.querySelectorAll('.cp-empty li')].filter((x) => !x.hidden).map((x) => x.textContent));
   await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 4);
-  assert.deepEqual(await shown(), ['例: 添付した議事メモの内容を、本文に反映してください。', '例: 手順 3 に、申請から承認までの流れ図を入れてください。', '例: 手順 2 の［申請する］ボタンを拡大して、画像に貼ってください。', '例: 合計 60 分になるように、所要時間を割り当ててください。']);
+  assert.deepEqual(await shown(), ['例: 添付した議事メモの内容を、本文に反映してください。', '例: 手順 3 に、承認までの流れ図を入れてください。', '例: 手順 2 の画像の［申請する］を拡大してください。', '例: 所要時間を、合計 60 分に割り当ててください。']);
   const fit = () => t.run(() => { const x = document.querySelector('.cp-log'); return [x.scrollHeight - x.clientHeight, x.scrollTop]; });
   const [over, top] = await fit();
   assert.ok(over <= 40 && top === 0, `はみ出し ${over}px`); // 試験の環境は文字の幅が広く、折り返しが増えるため、2 行分まで許す

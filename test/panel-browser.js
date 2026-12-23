@@ -68,6 +68,13 @@ async function open({ url, browser }) {
       }, [text, answers]);
     },
     card: (sel) => page.waitForSelector(`.cp-log ${sel}`),
+    // 「編集案を比べる」の窓を開く。自動では開かないため、会話の履歴のカードのボタンを、マウスで押す
+    window: async () => {
+      await t.card('.cc-offer');
+      if (await run(() => !!document.querySelector('.cmp-dialog'))) throw new Error('窓が自動で開いた');
+      await t.press('編集案を比べる');
+      return page.waitForSelector('.cmp-dialog');
+    },
     idle: async () => { await page.waitForFunction(() => document.querySelector('.cp-status').hidden && document.querySelector('.cp-entry')); return run(() => [...document.querySelectorAll('.cp-entry')].pop().textContent); },
     // 手順書の JSON・元に戻す履歴の数・保存した画像の数
     state: () => run(async () => {

@@ -244,13 +244,13 @@
   // 履歴が空の時の説明と例。needs の働きをすべて使える画面だけに出す（使えるかを確かめ終わるまでは、出さない）
   const EXAMPLES = [
     { text: '添付した議事メモの内容を、本文に反映してください。' },
-    { text: '手順 3 に、申請から承認までの流れ図を入れてください。', needs: ['figure'] },
-    { text: '手順 2 の［申請する］ボタンを拡大して、画像に貼ってください。', needs: ['compose', 'images'] }, // 合成する範囲は、画像を見て決める
-    { text: '合計 60 分になるように、所要時間を割り当ててください。', needs: ['run'] },
+    { text: '手順 3 に、承認までの流れ図を入れてください。', needs: ['figure'] },
+    { text: '手順 2 の画像の［申請する］を拡大してください。', needs: ['compose', 'images'] }, // 合成する範囲は、画像を見て決める
+    { text: '所要時間を、合計 60 分に割り当ててください。', needs: ['run'] },
   ];
   function emptyNote() {
     const items = EXAMPLES.map((x) => el('li', { text: `例: ${x.text}`, hidden: !!x.needs }));
-    const note = el('div', { class: 'cp-empty' }, el('p', { text: '指示を送ると、Claude が手順書を変更します。手順を削除する時と、変更が 20 件以上の時は、反映の前に確認を表示します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
+    const note = el('div', { class: 'cp-empty' }, el('p', { text: '変更した所は、手順ごとに元に戻せます。削除がある時と、変更が 20 件以上の時は、反映の前に確認します。' }),
       el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }), el('ul', null, ...items));
     note.show = (caps) => EXAMPLES.forEach((x, i) => { items[i].hidden = !(x.needs || []).every((name) => caps[name] && caps[name].ok); });
     return note;
