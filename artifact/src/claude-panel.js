@@ -175,7 +175,7 @@
     view.selNote.textContent = view.target.value === 'current' ? pointedText() : '';
     view.selNote.hidden = !view.selNote.textContent;
     const key = lists().map((x) => itemsOf(x).map((it) => it.id).join()).join('/');
-    if (key !== st.stepsKey) { st.stepsKey = key; st.entries.forEach(redraw); } // 手順の番号と有無が変わった
+    if (key !== st.stepsKey) { st.stepsKey = key; st.entries.forEach((e) => { renumber(e); redraw(e); }); } // 手順の番号と有無が変わった
     syncForm();
   }
 
@@ -242,6 +242,11 @@
       redraw(entry);
     }
     if (st.marked) markChanged(st.marked);
+  }
+  // 会話の履歴の手順の番号を、今の手順書に合わせる（3.1）
+  function renumber(entry) {
+    if (entry.request) window.CLMChanges.renumber(entry.request, lists());
+    if (entry.result) entry.notes = notesOf(entry.result);
   }
   // 会話の履歴のボタンの処理（claude-panel-view.js から呼ぶ）
   const act = {
@@ -458,6 +463,7 @@
     if (r.noDuplicates && r.ended === 'nothing') { entry.message = window.CLMJob.TEXT.noDuplicates; return true; }
     entry.rejected = r.rejected;
     if (r.ended !== 'cancelled') entry.cannot = r.cannot.map((x) => Object.assign({ asked: false }, x));
+    entry.result = r;
     entry.notes = notesOf(r);
     if (r.ended === 'cancelled' || r.ended === 'failed') {
       entry.isError = true;

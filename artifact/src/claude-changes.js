@@ -12,12 +12,15 @@
 //                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
-//   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason }] を加える
+//   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
+//   renumber(request, checklists)   変更の文の手順の番号を、今の手順書に合わせて書き直す。文が変わった時は true（docs/spec-ai-panel.md 3.1）
 //   standing(checklists, request)   今の内容が、変更前と適用した後のどちらか（unit の id → 'before'・'after'・''）
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.CLMChanges = factory();
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  if (typeof module === 'object' && module.exports) {
+    const ops = require('../../checklist-ops.js');
+    module.exports = factory(() => ops);
+  } else root.CLMChanges = factory(() => root.CLMOps); // 読み込みの順序に左右されないよう、使う時に参照する
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (ops) {
   'use strict';
   const TEXT = {
     edited: '後で編集されているため、元に戻せません。',
@@ -194,10 +197,9 @@
     // 変更の一覧の順（適用した順）に並べる
     for (const c of list.flatMap((r) => r.changes)) {
       const key = keyOfChange(c, groups, inside);
-      if (!key) { units.set(`note:${units.size}`, { id: `note:${units.size}`, labels: [c.label], keys: [], stepIds: [], changes: [given.get(c)] }); continue; }
+      if (!key) { units.set(`note:${units.size}`, { id: `note:${units.size}`, labels: [], keys: [], stepIds: [], changes: [given.get(c)] }); continue; }
       const u = unitOf(key);
       u.changes.push(given.get(c));
-      if (!u.labels.includes(c.label)) u.labels.push(c.label);
     }
     for (const key of groups.keys()) {
       if (key.startsWith('ghost:')) continue;
@@ -208,7 +210,24 @@
     }
     const first = new Map(); // 1 回分のすべてを戻した時に、最終更新日も戻すため
     for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
-    return { layers, whole, first, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), units: [...units.values()], changes: records.flatMap((r) => r.changes) };
+    // 手順の番号。変更の前は 1 回分の最初、変更の後は最後の手順書で数える
+    const numbers = { before: [ops().stepNumbers(list.length ? list[0].before : [])], after: [ops().stepNumbers(list.length ? list[list.length - 1].after : [])] };
+    const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), units: [...units.values()], changes: records.flatMap((r) => r.changes) };
+    writeLabels(request.units, numbers);
+    return request;
+  }
+  function writeLabels(units, numbers) {
+    for (const u of units) {
+      ops().relabel(u.changes, numbers);
+      u.labels = [...new Set(u.changes.map((c) => c.label))];
+    }
+  }
+  // 追加・変更・移動した手順は今の番号、削除・統合した手順は指示の前の番号にする。今の手順書にない手順は、反映した時の番号のまま残す
+  const withNow = (request, before, after) => ({ before: [...before, ...request.numbers.before], after: [ops().stepNumbers(after), ...request.numbers.after] });
+  function renumber(request, checklists) {
+    const old = JSON.stringify(request.units.map((u) => u.labels));
+    writeLabels(request.units, withNow(request, [], checklists));
+    return JSON.stringify(request.units.map((u) => u.labels)) !== old;
   }
   // 並び（親の ID → 子の ID の並び。手順書の並びは ''）
   function orderOf(lists) {
@@ -405,8 +424,9 @@
     const r = forward(checklists, request, ids, opts);
     const unitOf = (id) => request.units.find((u) => u.id === id);
     const used = new Set(r.done.flatMap((id) => unitOf(id).changes));
+    writeLabels(r.failed.map((f) => unitOf(f.id)), withNow(request, [ops().stepNumbers(checklists)], r.checklists));
     return Object.assign(r, { changes: request.changes.filter((c) => used.has(c)),
-      unapplied: r.failed.map((f) => ({ id: f.id, labels: unitOf(f.id).labels.slice(), reason: f.reason })) });
+      unapplied: r.failed.map((f) => ({ id: f.id, labels: unitOf(f.id).labels.slice(), reason: f.reason, changes: unitOf(f.id).changes })) });
   }
 
   // ---- 今の内容が、変更前と適用した後のどちらか（Ctrl+Z・Ctrl+Y の後に使う） ------------------
@@ -437,5 +457,5 @@
     }));
   }
 
-  return { build, undo, forward, carry, standing, TEXT, FORWARD_TEXT };
+  return { build, undo, forward, carry, renumber, standing, TEXT, FORWARD_TEXT };
 });

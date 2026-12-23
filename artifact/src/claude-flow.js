@@ -349,9 +349,16 @@
     }
   }
   function noteDropped(F, r) {
-    for (const u of (r && r.dropped) || []) F.dropped.push(unappliedText(u));
+    F.dropped.push(...((r && r.dropped) || []));
   }
-  const unappliedText = (u) => `${(u.labels || []).join('、')}: ${u.reason}`;
+  // 反映しなかった変更の文。反映した後の手順書がある時は、変更の一覧と同じ数え方の番号にする
+  function unappliedText(F, u) {
+    if (typeof u === 'string') return u;
+    const { request } = F.result;
+    if (!request || !request.numbers || !u.changes) return `${(u.labels || []).join('、')}: ${u.reason}`;
+    F.o.common.ops.relabel(u.changes, request.numbers);
+    return `${[...new Set(u.changes.map((c) => c.label))].join('、')}: ${u.reason}`;
+  }
   // 画像がある手順の番号（小さい順。処理の状況に表示する）
   async function stepNumbers(F, job, imageIds) {
     const sc = job.scope || {};
@@ -457,7 +464,7 @@
       F.progress({ phase: 'commit' });
       const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal });
       if (r.ok) {
-        F.dropped.push(...(r.unapplied || []).map(unappliedText));
+        F.dropped.push(...(r.unapplied || []));
         if (!r.record) return;
         Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, created: r.created, deleted: r.deleted });
         return;
@@ -486,7 +493,7 @@
       if (isEnd(e)) result.ended = 'discarded';
       else if (isCancel(e) || (o.signal && o.signal.aborted)) { result.ended = 'cancelled'; result.error = Job.cancelError(); } else { result.ended = 'failed'; result.error = e; }
     } finally { F.draft.dispose(); }
-    result.rejected.push(...new Set(F.dropped));
+    result.rejected.push(...new Set(F.dropped.map((u) => unappliedText(F, u))));
     if (result.ended !== 'cancelled') for (const name of F.wanted) { const t = Protocol.unavailable(name, F.caps[(Protocol.commandOf(name) || {}).cap]); if (t && !result.notices.includes(t)) result.notices.push(t); }
     return result;
   }

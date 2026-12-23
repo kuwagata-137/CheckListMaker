@@ -487,7 +487,7 @@ type Applied = {
 };
 type Area = { x: number; y: number; w: number; h: number };        // 画像の幅・高さを 100 とした割合
 type Preview = { request; before: Checklist[]; after: Checklist[]; changes: Change[] };
-type Unapplied = { id: string; labels: string[]; reason: string };
+type Unapplied = { id: string; labels: string[]; reason: string; changes: Change[] };
 ```
 
 - `apply` は、`await` で 1 つずつ呼ぶ。途中で誤りが出た時、下書きは呼ぶ前のまま残る。1 枚の画像の失敗は、今と同じく `rejected` に入れて続ける。`draft_full` だけは投げる。

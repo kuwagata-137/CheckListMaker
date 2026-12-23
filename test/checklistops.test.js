@@ -568,3 +568,35 @@ test('editImage の redo: 描く前の画像の図形で確かめ、edit.redo �
   assert.equal(run({ redo: true }).rejected.length, 1);
   assert.equal(run({ redo: true, remove: ['new'] }).imageEdits[0].edit.redo, undefined);
 });
+
+// ---- 変更の文の手順の番号（docs/spec-ai-panel.md 3.1） ----
+const five = () => ({ checklists: [{ id: 'c1', title: '経費精算', type: 'template', sections: [
+  { id: 's1', title: '準備', items: ['a', 'b', 'c'].map((id) => ({ id, text: id, images: id === 'c' ? ['p'] : [], body: '' })) },
+  { id: 's2', title: '申請', items: ['d', 'e'].map((id) => ({ id, text: id, images: [], body: '' })) }] }] });
+const labels = (r) => r.changes.map((c) => c.label);
+
+test('手順の番号: 削除は変更の前、追加・変更・移動は変更の後の番号で書く', () => {
+  const r = O.applyOperations(five(), [
+    { op: 'updateStep', stepId: 'e', note: 'x' }, { op: 'deleteStep', stepId: 'a' }, { op: 'deleteStep', stepId: 'b' },
+    { op: 'addStep', sectionId: 's2', text: '新' }, { op: 'moveStep', stepId: 'd', sectionId: 's1' }, { op: 'copyImage', imageId: 'c#0', toStepId: 'e' },
+  ], opts());
+  assert.deepEqual(labels(r), ['手順 4「e」のメモを変更', '手順 1「a」を削除', '手順 2「b」を削除', '手順 3「新」を追加', '手順 1「d」を移動', '手順 2「c」の画像を手順 4「e」へコピー']);
+});
+
+test('手順の番号: 統合は両方とも変更の前の番号。変更した後に削除した手順は前の番号、追加して削除した手順は番号を書かない', () => {
+  const r = O.applyOperations(five(), [
+    { op: 'updateStep', stepId: 'e', note: 'x' }, { op: 'mergeSteps', stepId: 'a', intoStepId: 'b' }, { op: 'mergeSteps', stepId: 'c', intoStepId: 'd' }, { op: 'deleteStep', stepId: 'e' },
+    { op: 'addStep', sectionId: 's1', text: '新', ref: 'n' }, { op: 'deleteStep', stepId: 'n' }, { op: 'addStep', sectionId: 's2', text: '残', ref: 'k' }, { op: 'mergeSteps', stepId: 'd', intoStepId: 'k' },
+  ], opts());
+  assert.deepEqual(labels(r), ['手順 5「e」のメモを変更', '手順 1「a」を手順 2「b」へ統合', '手順 3「c」を手順 4「d」へ統合（画像 1 枚を移動）', '手順 5「e」を削除',
+    '手順「新」を追加', '手順「新」を削除', '手順 2「残」を追加', '手順 4「d」を手順 2「残」へ統合（画像 1 枚を移動）']);
+});
+
+test('手順の番号: 断った理由の番号も、変更の後の番号で書く。番号の材料は、JSON に出さない', () => {
+  const st = five();
+  const base = O.fingerprint(st);
+  st.checklists[0].sections[1].items[0].note = '利用者が直した';
+  const r = O.applyOperations(st, [{ op: 'updateStep', stepId: 'd', note: 'x' }, { op: 'deleteStep', stepId: 'a' }], opts({ guard: O.editedSince(base, st) }));
+  assert.deepEqual(r.rejected, ['1 件目（updateStep）: 手順 3「d」は、Claude に送った後に編集されたため、変更しませんでした']);
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(r.changes[0]))), ['kind', 'stepId', 'label']);
+});

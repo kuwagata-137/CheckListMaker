@@ -19,7 +19,7 @@
 //   hamming(a, b)                              2 つの dHash のハミング距離
 //   findDuplicateImages(entries, opts)         画像の重複の候補（3.4）
 //   findDuplicateTexts(checklist, opts)        説明の重複の候補（3.4）
-//   htmlToText(html)                           説明文（HTML）からタグを除いた文字
+//   htmlToText(html)                           本文（HTML）からタグを除いた文字
 //   editPrompt({ ... })                        ［Claudeに指示する］の依頼文
 //   normalizeAnswer(answer)                    Claude の返事から { operations, summary, reviseReport } を取り出す
 (function (root, factory) {
@@ -67,7 +67,7 @@
     return near ? `。使用中の分類「${near}」とは別の分類になりました（表記だけが違います）` : '';
   }
 
-  // ---- 説明文の文字 ----------------------------------------------------------
+  // ---- 本文の文字 ------------------------------------------------------------
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' };
   function htmlToText(html) {
     return str(html)
@@ -428,6 +428,27 @@
       date: str(today), version: '', docNumber: '', logo: '', revisions: [] };
   }
 
+  // ---- 変更の一覧に書く手順の番号（docs/spec-ai-panel.md 3.1） ------------------------------
+  // 手順の番号は、手順を削除・追加・移動するたびに変わる。1 つの指示の操作をすべて終えてから、文を作る。
+  // 変更には、文の材料 parts（文字と { id, text, at } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
+  // 'after' の手順（追加・変更・移動）は変更の後の番号で書く。どちらにもない手順（同じ指示の中で追加して削除した手順）は、番号を書かない
+  const stepNumbers = (checklists) => new Map((Array.isArray(checklists) ? checklists : []).flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it, i) => [it.id, i + 1])));
+  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）
+  function labelText(parts, { before = [], after = [] }) {
+    const steps = parts.filter(isObj);
+    const maps = steps.length && steps[0].at === 'before' ? [...before, ...after] : [...after, ...before];
+    const both = maps.find((m) => steps.every((p) => m.has(p.id))); // 1 つの文の中の番号は、できるだけ同じ時点の物にする
+    return parts.map((p) => {
+      if (!isObj(p)) return p;
+      const from = both || maps.find((m) => m.has(p.id));
+      return `手順${from ? ` ${from.get(p.id)}` : ''}「${p.text}」`;
+    }).join('');
+  }
+  // 変更の文を、渡した番号で書き直す。parts は JSON と画面の外（MCP の返事）には出さない
+  function relabel(changes, numbers) {
+    for (const c of changes) if (c.parts) c.label = labelText(c.parts, numbers);
+  }
+
   function applyOperations(sourceState, operations, opts = {}) {
     const sanitize = typeof opts.sanitizeBody === 'function' ? opts.sanitizeBody : (h) => h;
     const newId = typeof opts.newId === 'function' ? opts.newId : defaultId;
@@ -487,14 +508,19 @@
     const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
     // ほかの手順書の変更には、手順書の題を付ける（どの手順書の変更か分かるように）
     const where = (c) => (c && c.id !== opts.checklistId ? `「${short(c.title)}」の` : '');
-    function stepNo(c, id) {
-      let n = 0;
-      for (const s of c.sections) for (const it of s.items) { n += 1; if (it.id === id) return n; }
-      return 0;
-    }
-    const stepLabel = (c, it) => `${where(c)}手順 ${stepNo(c, it.id)}「${short(it.text)}」`;
-    const reject = (i, op, why) => rejected.push(`${i + 1} 件目（${(op && op.op) || '不明'}）: ${why}`);
-    const add = (c, change) => { if (c) touched.add(c.id); changes.push(change); };
+    const stepLabel = (c, it, at = 'after') => [where(c), { id: it.id, text: short(it.text), at }];
+    const unnumbered = []; // 手順の番号を、最後に書く理由 { index, parts }
+    const reject = (i, op, why) => {
+      const head = `${i + 1} 件目（${(op && op.op) || '不明'}）: `;
+      if (Array.isArray(why)) unnumbered.push({ index: rejected.length, parts: [head, ...why] });
+      rejected.push(head + (Array.isArray(why) ? '' : why));
+    };
+    // label は、文字か、手順の番号を後で書く parts
+    const note = (change) => {
+      if (Array.isArray(change.label)) { Object.defineProperty(change, 'parts', { value: change.label }); change.label = ''; }
+      changes.push(change);
+    };
+    const add = (c, change) => { if (c) touched.add(c.id); note(change); };
 
     // type は手順を入れる手順書の型。注意の欄は手順書型だけにある
     function stepFields(op, base, type) {
@@ -625,13 +651,13 @@
       const edited = ids.find((id) => g.steps.has(id));
       if (edited) {
         const f = findStep(edited);
-        return `${f ? stepLabel(f.checklist, f.item) : '手順'}は、Claude に送った後に編集されたため、変更しませんでした`;
+        return [...(f ? stepLabel(f.checklist, f.item) : ['手順']), 'は、Claude に送った後に編集されたため、変更しませんでした'];
       }
       const moved = op.op === 'moveStep' ? ids.find((id) => g.moved.has(id)) : null;
       const keep = op.op === 'removeImage' && op.keepStepId ? real(op.keepStepId) : null; // 重複の整理で、残す画像がある手順
       if (moved) {
         const f = findStep(moved);
-        return `${f ? stepLabel(f.checklist, f.item) : '手順'}は、Claude に送った後に移動されたため、移動しませんでした`;
+        return [...(f ? stepLabel(f.checklist, f.item) : ['手順']), 'は、Claude に送った後に移動されたため、移動しませんでした'];
       }
       if (keep && (g.steps.has(keep) || !findStep(keep))) return '同じ画像を残す手順が、Claude に送った後に編集されたため、画像を削除しませんでした';
       if (['renameSection', 'deleteSection'].includes(op.op) && g.sections.has(real(op.sectionId))) return 'フェーズ名が、Claude に送った後に編集されたため、変更しませんでした';
@@ -661,7 +687,7 @@
           if (!keys.length) return; // 変更なし
           Object.assign(f.item, r.fields);
           const names = keys.map((k) => (k === 'done' ? 'チェック' : FIELD_LABEL[k]));
-          add(f.checklist, { kind: 'updateStep', stepId: f.item.id, label: `${stepLabel(f.checklist, f.item)}の${names.join('・')}を変更` });
+          add(f.checklist, { kind: 'updateStep', stepId: f.item.id, label: [...stepLabel(f.checklist, f.item), `の${names.join('・')}を変更`] });
           return;
         }
         case 'addStep': {
@@ -674,17 +700,17 @@
           if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, item.id);
           recs.set(item.id, []);
           had.set(item.id, { edits: false, fulls: false });
-          add(f.checklist, { kind: 'addStep', stepId: item.id, label: `${stepLabel(f.checklist, item)}を追加` });
+          add(f.checklist, { kind: 'addStep', stepId: item.id, label: [...stepLabel(f.checklist, item), 'を追加'] });
           return;
         }
         case 'deleteStep': {
           const f = findStep(op.stepId);
           if (!f) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
-          const label = stepLabel(f.checklist, f.item);
+          const label = stepLabel(f.checklist, f.item, 'before');
           const n = (recs.get(f.item.id) || []).length;
           f.section.items.splice(f.index, 1);
           recs.delete(f.item.id);
-          add(f.checklist, { kind: 'deleteStep', stepId: f.item.id, label: `${label}を削除${n ? `（画像 ${n} 枚を含む）` : ''}` });
+          add(f.checklist, { kind: 'deleteStep', stepId: f.item.id, label: [...label, `を削除${n ? `（画像 ${n} 枚を含む）` : ''}`] });
           return;
         }
         case 'moveStep': {
@@ -700,7 +726,7 @@
             return;
           }
           touched.add(f.checklist.id);
-          add(s.checklist, { kind: 'moveStep', stepId: f.item.id, label: `${stepLabel(s.checklist, f.item)}を移動` });
+          add(s.checklist, { kind: 'moveStep', stepId: f.item.id, label: [...stepLabel(s.checklist, f.item), 'を移動'] });
           return;
         }
         case 'mergeSteps': {
@@ -708,7 +734,7 @@
           const b = findStep(op.intoStepId);
           if (!a || !b) { reject(i, op, '統合する手順が見つかりません'); return; }
           if (a.item.id === b.item.id) { reject(i, op, '同じ手順どうしは統合できません'); return; }
-          const label = `${stepLabel(a.checklist, a.item)}を${stepLabel(b.checklist, b.item)}へ統合`;
+          const label = [...stepLabel(a.checklist, a.item, 'before'), 'を', ...stepLabel(b.checklist, b.item, 'before'), 'へ統合'];
           const moved = recs.get(a.item.id) || [];
           // 注意は、消える手順と一緒に失われないように、残す手順へ足す（同じ文がある時は足さない）
           const [from, into] = [str(a.item.caution).trim(), str(b.item.caution)];
@@ -720,7 +746,7 @@
           a.section.items.splice(a.index, 1);
           recs.delete(a.item.id);
           touched.add(a.checklist.id);
-          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, fromStepId: a.item.id, label: label + (moved.length || carried ? `（${[moved.length ? `画像 ${moved.length} 枚` : '', carried ? '注意' : ''].filter(Boolean).join('と')}を移動）` : '') });
+          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, fromStepId: a.item.id, label: [...label, moved.length || carried ? `（${[moved.length ? `画像 ${moved.length} 枚` : '', carried ? '注意' : ''].filter(Boolean).join('と')}を移動）` : ''] });
           return;
         }
         // ---- 画像 ----
@@ -729,7 +755,7 @@
           if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
           f.list.splice(f.index, 1);
           const st = findStep(f.stepId);
-          add(st && st.checklist, { kind: 'removeImage', stepId: f.stepId, label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を 1 枚削除` });
+          add(st && st.checklist, { kind: 'removeImage', stepId: f.stepId, label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), 'の画像を 1 枚削除'] });
           return;
         }
         case 'moveImage':
@@ -750,8 +776,8 @@
           if (from) touched.add(from.checklist.id);
           const verb = copy ? 'コピー' : '移動';
           add(to.checklist, { kind: op.op, stepId: to.item.id, fromStepId: copy ? undefined : f.stepId, label: !copy && f.stepId === to.item.id
-            ? `${stepLabel(to.checklist, to.item)}の画像の順番を変更`
-            : `${from ? stepLabel(from.checklist, from.item) : '手順'}の画像を${stepLabel(to.checklist, to.item)}へ${verb}` });
+            ? [...stepLabel(to.checklist, to.item), 'の画像の順番を変更']
+            : [...(from ? stepLabel(from.checklist, from.item) : ['手順']), 'の画像を', ...stepLabel(to.checklist, to.item), `へ${verb}`] });
           return;
         }
         case 'editImage': {
@@ -769,7 +795,7 @@
           rec.aiEdit = r.edit;
           const st = findStep(f.stepId);
           add(st && st.checklist, { kind: 'editImage', stepId: f.stepId, imageId: rec.id,
-            label: `${st ? stepLabel(st.checklist, st.item) : '手順'}の画像を編集（${imageEditLabel(r.edit) || 'この指示の前の画像に戻す'}）` });
+            label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), `の画像を編集（${imageEditLabel(r.edit) || 'この指示の前の画像に戻す'}）`] });
           return;
         }
         case 'addImage': {
@@ -794,7 +820,7 @@
           const dest = recs.get(to.item.id);
           const idx = Number.isInteger(op.index) ? Math.max(0, Math.min(dest.length, op.index)) : dest.length;
           dest.splice(idx, 0, rec);
-          add(to.checklist, { kind: 'addImage', stepId: to.item.id, imageId: rec.id, label: `${stepLabel(to.checklist, to.item)}に画像を追加` });
+          add(to.checklist, { kind: 'addImage', stepId: to.item.id, imageId: rec.id, label: [...stepLabel(to.checklist, to.item), 'に画像を追加'] });
           return;
         }
         // ---- 作業 ----
@@ -1008,6 +1034,10 @@
           reject(i, op, `「${op.op}」という操作はありません`);
       }
     });
+
+    const numbers = { before: [stepNumbers(sourceState && sourceState.checklists)], after: [stepNumbers(state.checklists)] };
+    relabel(changes, numbers);
+    for (const x of unnumbered) rejected[x.index] = labelText(x.parts, numbers);
 
     // 画像の記録を並行配列へ戻す。画像の編集（editImage）は、最後の位置で imageEdits に集める（絵は画面の側で描く）
     // 画像の追加（addImage）は、最後の位置で imageAdds に集める（画像の保存は画面の側で行う。仮の画像の src は空）
@@ -1325,7 +1355,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

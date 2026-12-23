@@ -215,6 +215,14 @@ test('aiBridge: 画像の追加・更新の印・印刷の設定・添付した�
     assert.equal(r.updatedAt.c1, (await handleAiTool('list_checklists')).checklists[0].updatedAt);
   });
 
+  await t.test('edit_checklist: 続けて削除した手順の番号は、変更の前の番号で返す', async () => {
+    const all = store.state.checklists.find((c) => c.id === 'c1').sections.flatMap((x) => x.items);
+    const r = JSON.parse(JSON.stringify(await handleAiTool('edit_checklist', { checklistId: 'c1', operations: all.slice(0, 2).map((x) => ({ op: 'deleteStep', stepId: x.id })) })));
+    assert.deepEqual(r.changes.map((c) => /^手順 (\d+)/.exec(c.label)[1]), ['1', '2']);
+    assert.ok(r.changes.every((c) => !('parts' in c)));
+    store.undo();
+  });
+
   await t.test('addImage: 縮小した画像を保存して仮の画像と入れ替える。保存できない画像は外して理由を返す', async () => {
     const r = await aiBridge.apply([
       { op: 'addImage', stepId: 'b', data: PX_PNG, index: 0 },

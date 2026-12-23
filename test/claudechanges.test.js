@@ -426,3 +426,69 @@ test('claude-changes: コピーした画像に描いた後に元の画像を消�
   const r = Changes.carry(now, req, idsOf(req));
   assert.deepEqual(r.checklists, now, 'コピー先に入れられない時は、元の手順も消さない');
 });
+
+// ---- 変更の文の手順の番号（docs/spec-ai-panel.md 3.1） ----
+const labelsOf = (req) => req.units.flatMap((u) => u.labels);
+
+test('claude-changes: 手順の番号は、何回かに分けて適用しても、削除は最初の前、変更は最後の後の番号にする', () => {
+  const one = apply(sample(), [{ op: 'updateStep', stepId: 'e', note: 'x' }, { op: 'deleteStep', stepId: 'b' }]);
+  const two = apply(one.lists, [{ op: 'deleteStep', stepId: 'c' }, { op: 'addStep', sectionId: 's1', text: '新' }]);
+  const req = Changes.build([one.record, two.record]);
+  assert.deepEqual(labelsOf(req), ['手順 4「申請する」のメモを変更', '手順 2「画面を開く」を削除（画像 1 枚を含む）', '手順 3「番号を控える」を削除', '手順 1「新」を追加']);
+});
+
+test('claude-changes: renumber は、1 件ずつ戻した後の手順書に番号を合わせる。削除は指示の前の番号のまま、なくなった手順は反映した時の番号のままにする', () => {
+  const r = apply(sample(), [{ op: 'updateStep', stepId: 'e', note: 'x' }, { op: 'deleteStep', stepId: 'b' }, { op: 'deleteStep', stepId: 'c' }, { op: 'addStep', sectionId: 's2', text: '新' }]);
+  const req = Changes.build([r.record]);
+  const texts = (e, n) => [`手順 ${e}「申請する」のメモを変更`, '手順 2「画面を開く」を削除（画像 1 枚を含む）', '手順 3「番号を控える」を削除', `手順 ${n}「新」を追加`];
+  assert.deepEqual(labelsOf(req), texts(4, 2));
+  assert.equal(Changes.renumber(req, r.lists), false);
+  let lists = r.lists;
+  const undone = new Set();
+  const undo = (i) => { const u = Changes.undo(lists, req, [req.units[i].id], { undone }); assert.deepEqual(u.failed, []); undone.add(req.units[i].id); lists = u.checklists; return Changes.renumber(req, lists); };
+  assert.equal(undo(2), true);
+  assert.deepEqual(labelsOf(req), texts(5, 3));
+  undo(3);
+  assert.deepEqual(labelsOf(req), texts(4, 2), '追加を戻した手順は、反映した時の番号を残す');
+  undo(1);
+  assert.deepEqual(labelsOf(req), texts(5, 2));
+  assert.equal(stepIds(lists), 'abc|de');
+});
+
+test('claude-changes: 無作為に作った操作でも、残った手順の番号は今の手順書、消えた手順の番号は指示の前の手順書と一致する', () => {
+  let checked = 0;
+  for (let seed = 1; seed <= 400; seed++) {
+    const pick = rng(seed);
+    const before = sample();
+    let lists = before;
+    const records = [];
+    for (let k = 0; k < 3; k++) { const r = apply(lists, randomOps(lists, pick)); records.push(r.record); lists = r.lists; }
+    const req = Changes.build(records);
+    const check = (now) => {
+      const [old, cur] = [Ops.stepNumbers(before), Ops.stepNumbers(now)];
+      for (const c of req.changes) {
+        if (!['updateStep', 'addStep', 'moveStep', 'deleteStep'].includes(c.kind)) continue;
+        const no = Number((/手順 (\d+)「/.exec(c.label) || [])[1]) || undefined;
+        const want = c.kind === 'deleteStep' ? old.get(c.stepId) : cur.has(c.stepId) ? cur.get(c.stepId) : old.get(c.stepId);
+        if (c.kind !== 'deleteStep' && !cur.has(c.stepId) && now !== lists) continue; // 戻して消えた手順は、反映した時の番号
+        if (c.kind === 'deleteStep' && !old.has(c.stepId) && now !== lists) continue;
+        assert.equal(no, want, `種 ${seed} ${c.label}`);
+        checked += 1;
+      }
+    };
+    check(lists);
+    const u = Changes.undo(lists, req, req.units.slice(0, 1).map((x) => x.id));
+    Changes.renumber(req, u.checklists);
+    check(u.checklists);
+  }
+  assert.ok(checked > 1000, `確かめた数 ${checked}`);
+});
+
+test('claude-changes: 反映しなかった変更の番号も、反映した後の手順書に合わせる', () => {
+  const r = apply(sample(), [{ op: 'deleteStep', stepId: 'a' }, { op: 'updateStep', stepId: 'e', note: 'x' }]);
+  const req = Changes.build([r.record]);
+  const now = sample();
+  now[0].sections[1].items[1].note = '利用者';
+  const c = Changes.carry(now, req, req.units.map((u) => u.id));
+  assert.deepEqual(c.unapplied.map((u) => u.labels), [['手順 4「申請する」のメモを変更']]);
+});

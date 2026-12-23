@@ -41,8 +41,8 @@ test('artifact-boot: 大きな手順書を 256KiB 以内に分けて保存し、
   const t = await app.api();
   const w = app.window;
   assert.equal(w.__CLM_ARTIFACT__, true);
-  // 日本語の長い説明文の手順を 20 個（1 字 3 バイト。合わせて約 110 万バイト）
-  const long = '<p>' + '議事メモの内容を手順の説明文に反映する。'.repeat(900) + '</p>';
+  // 日本語の長い本文の手順を 20 個（1 字 3 バイト。合わせて約 110 万バイト）
+  const long = '<p>' + '議事メモの内容を手順の本文に反映する。'.repeat(900) + '</p>';
   const stepsSpec = Array.from({ length: 20 }, (_, i) => ({ text: `手順 ${i + 1}`, body: long }));
   const r = await w.__clmApp.aiBridge.apply([{ op: 'createChecklist', title: '大きな手順書', sections: [{ title: '準備', steps: stepsSpec }] }]);
   assert.deepEqual([...r.rejected], []);

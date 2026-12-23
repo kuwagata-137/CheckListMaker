@@ -21,7 +21,7 @@ const OUT = path.join(ROOT, 'artifact', 'dist');
 // Artifact を更新する時は、この題も渡す（版を上げた時に、Artifact の題が古い版のまま残らないように）
 const VERSION = require(path.join(ROOT, 'package.json')).version;
 const TITLE = `CheckListMaker（Claude 版）v${VERSION}`;
-const SEARCH = '手順書・チェックリストを作成・編集するアプリ。議事メモなどの資料を Claude に渡して、手順の説明文に反映できる。Word・Excel・html・JSON に出力できる。';
+const SEARCH = '手順書・チェックリストを作成・編集するアプリ。議事メモなどの資料を Claude に渡して、手順の本文に反映できる。Word・Excel・html・JSON に出力できる。';
 // アプリとしてインストールした画面で、パソコンのファイル（デスクトップ版と同じデータのフォルダ）を読み書きする許可（6.1）
 const MANIFEST = '<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>';
 // DX-TaskManager の部品は、この順で読み込む（後の部品が前の部品を使う）
