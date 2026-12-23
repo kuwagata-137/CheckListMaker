@@ -73,6 +73,80 @@ browserTest('図: path で描いた図形からの文字のはみ出し。つな
   assert.deepEqual((await make(page, '<svg viewBox="0 0 400 300"><path d="M50 50H70V250H250V270H50z" fill="#ccc"/><text x="150" y="150" font-size="16">形の外にある長い文字</text></svg>')).problems, []);
 });
 
+browserTest('図: 読めない文字は、読める色にして知らせる。どの書き方でも、文字と後ろの色に差がある', async ({ page }) => {
+  const T = (attrs = '') => `<text x="150" y="105" text-anchor="middle" font-size="20" ${attrs}>申請を承認</text>`;
+  const R = (attrs) => `<rect x="40" y="60" width="220" height="80" ${attrs}/>`;
+  const shades = '<defs><linearGradient id="g"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient></defs>';
+  for (const [name, inner, want] of [
+    ['濃い箱に、class の白い文字', `<style>.t{fill:#fff}</style>${R('fill="#1e3a8a"')}${T('class="t"')}`, /白に/],
+    ['class の濃い箱に、白い文字', `<style>.b{fill:#1e3a8a}</style>${R('class="b"')}${T('fill="#fff"')}`, /黒に/],
+    ['var() の箱に、白い文字', R('fill="var(--navy)"') + T('fill="white"'), /黒に/],
+    ['白い背景に、白い文字', T('fill="#fff"'), /黒に/],
+    ['薄い文字', T('opacity="0.1"'), /黒に/],
+    ['黒いままの箱', R('') + T(), /白に/],
+    ['箱の下に隠れた文字', T() + R('fill="#eff6ff"'), /手前に移しました/],
+    ['薄い g の中の文字', `<g opacity="0.1" transform="translate(0 10)">${T()}</g>`, /手前に移しました/],
+    ['明るい所と暗い所にまたがる文字', `<rect width="150" height="200" fill="#000"/>${T()}`, /縁取り/],
+    ['濃淡のグラデーション', shades + R('fill="url(#g)"') + T('fill="#fff"'), /./],
+    ['傾けた文字', `${R('fill="#111"')}<g transform="rotate(20 150 100)">${T()}</g>`, /白に/],
+    ['読める文字（灰色の説明）', T('fill="#94a3b8"'), null],
+    ['読める文字（緑に白）', R('fill="#16a34a"') + T('fill="#fff"'), null],
+    ['読める文字（線の上）', `<path d="M10 98H290" stroke="#333" stroke-width="3"/>${T()}`, null],
+  ]) {
+    const r = await make(page, `<svg viewBox="0 0 300 200">${inner}</svg>`);
+    assert.equal(r.ok, true, name);
+    if (want) assert.match(r.problems.join(), want, name); else assert.deepEqual(r.problems, [], name);
+    // 画像の文字の所に、明るさの大きく違う点がある（読めない図が残っていない）
+    const range = await page.evaluate(async (url) => {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const c = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }).getContext('2d');
+      c.drawImage(img, 0, 0);
+      const spans = [];
+      for (const x of [215, 340]) { const d = c.getImageData(x, 170, 45, 50).data; let lo = 255, hi = 0; for (let i = 0; i < d.length; i += 4) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); } spans.push(hi - lo); }
+      return Math.min(...spans);
+    }, r.dataUrl);
+    assert.ok(range > 90, `${name}: ${range}`);
+    const again = await make(page, r.svg); // 直した図をもう一度通しても、同じ図になる
+    assert.deepEqual([again.svg === r.svg, again.problems], [true, []], name);
+  }
+  // 縁取りを付けた、図の外に出る文字を、「まだ読めません」と誤って知らせない
+  const edged = await make(page, '<svg viewBox="0 0 300 200"><path d="M20 20H250V180" stroke="#333"/><text x="150" y="60">線の内側の長い説明の文字</text></svg>');
+  assert.match(edged.problems.join(), /縁取りを付けました/);
+  assert.doesNotMatch(edged.problems.join(), /まだ読めません/);
+  // 直して上限を超えた図は、保存した後に読めなくなるため、ここで断る
+  const long = await make(page, `<svg viewBox="0 0 2000 2000">${Array.from({ length: 900 }, (_, i) => `<text x="${i % 30 * 60 + 5}" y="${Math.floor(i / 30) * 60 + 30}" fill="#fff">字${'あ'.repeat(19)}</text>`).join('')}</svg>`);
+  assert.equal(long.error && long.error.kind, 'size');
+  const mixed = await make(page, '<svg viewBox="0 0 300 200"><rect width="300" height="100" fill="#1e3a8a"/><text x="20" y="50" fill="#fff" font-size="20">上の行<tspan x="20" y="150">下の行</tspan></text></svg>');
+  assert.match(mixed.svg, /fill="#fff"[^>]*>上の行<tspan x="20" y="150" fill="#111827"/);
+});
+
+browserTest('図: 上限いっぱいの入力でも、はみ出しの検査は 0.3 秒以内に終わる', async ({ page }) => {
+  const t = '<text x="20" y="20">字</text>';
+  const r = '<rect width="99" height="99"/>';
+  for (const [name, inner] of [
+    ['点の多い多角形', `<polygon points="${'0,0 9,99 99,9 '.repeat(4600)}"/>${t.repeat(900)}`],
+    ['四角', r.repeat(500) + t.repeat(490)],
+    ['丸', '<circle cx="20" cy="20" r="50"/>'.repeat(500) + t.repeat(490)],
+    ['円柱', '<path d="M0 9v50a60 18 0 0 0 120 0v-50a60 18 0 0 0 -120 0a60 18 0 0 0 120 0"/>'.repeat(500) + t.repeat(490)],
+    ['曲線の path', '<path d="M0 0c9 99 99 0 99 99a9 9 0 0 1 5 5S9 9 0 99T9 9Q0 9 0 0z"/>'.repeat(500) + t.repeat(490)],
+    ['長い円弧の path', `<path d="M10 10${'a9 9 0 1 1 5 5'.repeat(330)}z"/>`.repeat(20) + t.repeat(100)],
+    ['1 つの長い円弧の path', `<path d="M0 0${'a9 9 0 114 4'.repeat(5500)}z"/>${t.repeat(900)}`],
+    ['1 つの長い曲線の path', `<path d="M0 0c${'9 9 9 9 1 1 '.repeat(7000)}z"/>${t.repeat(500)}`],
+    ['大きさの違う文字', r + Array.from({ length: 900 }, (_, i) => `<text x="9" y="9" font-size="${1 + i / 9}">あ${i}</text>`).join('')],
+    ['長い文字', `${r}<text x="9" y="20">${'長い文字'.repeat(8000)}</text>`],
+  ]) {
+    const ms = await page.evaluate((s) => {
+      const c = window.CLMFigure.clean(s);
+      if (!c.ok) throw new Error(c.error.message);
+      const times = [1, 2, 3].map(() => { const at = performance.now(); window.CLMFigure.check(c.svg); return performance.now() - at; });
+      return Math.min(...times); // ほかの処理で遅れた回を除く
+    }, `<svg viewBox="0 0 300 200">${inner}</svg>`);
+    assert.ok(ms < 300, `${name}: ${Math.round(ms)} ms`);
+  }
+});
+
 browserTest('図: 日本語の文字が欠けない（どの字にも線があり、字のない時の記号や、ほかの字と違う）', async ({ page }, t) => {
   const chars = [...'申請書承認課長確認済あアー漢髙﨑①㈱～'];
   const cell = (c, i) => `<text x="${20 + (i % 10) * 40}" y="${40 + Math.floor(i / 10) * 40}" font-size="30">${c}</text>`;

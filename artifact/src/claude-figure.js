@@ -2,9 +2,10 @@
 //
 // 仕様: docs/design-ai-editing.md 9.1
 //   available()            この画面で図を画像にできるか（結果は、画面を閉じるまで覚える）
-//   make(source)           下の 3 つを順に行う。{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems } か { ok:false, error }
+//   make(source)           無害化・読めない文字の直し・はみ出しの検査・画像への変換を順に行う。{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems } か { ok:false, error }
 //   clean(source)          許した要素と属性だけで作り直す。{ ok:true, svg, width, height, dropped, recolored } か { ok:false, error }
 //                          recolored は、色を読み取れず、決めた色で描いた物がある時に true
+//   readable(svg, w, h)    後ろの色と似ていて読めない文字を、読める色に直す。{ svg, problems }
 //   check(svg, measure)    はみ出した文字の説明の一覧。svg は clean の結果。measure を省くと、canvas で文字の幅を測る
 //   toPng(svg, w, h)       { dataUrl, imageWidth, imageHeight }
 //   noteText(result)       落とした物、色を変えたこと、はみ出した文字を Claude に伝える文（ない時は空）
@@ -27,10 +28,10 @@
     'stroke-linecap': ['butt', 'round', 'square'], 'stroke-linejoin': ['miter', 'round', 'bevel'], 'fill-rule': ['nonzero', 'evenodd'],
     'font-size': 'font', 'font-weight': 'weight', 'font-style': ['normal', 'italic', 'oblique'],
     'text-anchor': ['start', 'middle', 'end'], 'dominant-baseline': ['auto', 'middle', 'central', 'hanging', 'text-before-edge', 'text-after-edge', 'alphabetic'],
-    'text-decoration': ['none', 'underline', 'line-through'], transform: 'transform',
+    'paint-order': ['normal', 'stroke', 'stroke fill'], 'text-decoration': ['none', 'underline', 'line-through'], transform: 'transform',
   };
   const ENDS = { 'marker-start': 'ref', 'marker-end': 'ref' };
-  const SHADE = { gradientUnits: ['objectBoundingBox', 'userSpaceOnUse'], gradientTransform: 'transform', spreadMethod: ['pad', 'reflect', 'repeat'], id: 'id' };
+  const SHADE = { gradientUnits: ['objectBoundingBox', 'userSpaceOnUse'], gradientTransform: 'transform', spreadMethod: ['pad', 'reflect', 'repeat'], id: 'shade' };
   const PLACE = { x: 'x', y: 'y', dx: 'x', dy: 'y' };
   const TAGS = {
     g: {}, defs: {}, text: PLACE, tspan: PLACE,
@@ -56,6 +57,18 @@
   const URL_REF = /^url\(\s*(["']?)#([^"')\s]+)\1\s*\)/;
   const COLOR = /^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|[a-zA-Z]{3,24}|(?:rgb|hsl)a?\((?:[\d.,%\s/-]|deg){5,60}\))$/;
   const isColor = (v) => /^context-(fill|stroke)$/.test(v) || (COLOR.test(v) && (typeof CSS === 'undefined' || !CSS.supports || CSS.supports('color', v) || v === 'none'));
+  // style の注釈（/* */）を除く
+  function stripComments(css) {
+    let out = '';
+    let i = 0;
+    for (let at = css.indexOf('/*'); at >= 0; at = css.indexOf('/*', i)) {
+      out += css.slice(i, at);
+      const end = css.indexOf('*/', at + 2);
+      if (end < 0) return out;
+      i = end + 2;
+    }
+    return out + css.slice(i);
+  }
   const round = (n) => Math.round(n * 1000) / 1000;
   const sane = (n) => Number.isFinite(n) && Math.abs(n) <= LIMITS.number;
   const numbers = (v) => (v.match(new RegExp(NUM, 'g')) || []).map(Number);
@@ -67,19 +80,32 @@
   }
   function transformList(v) {
     const out = [];
-    const rest = v.replace(/(translate|scale|rotate|skewX|skewY|matrix)\s*\(([^()]*)\)[\s,]*/g, (_, fn, args) => { out.push([fn, numberList(args)]); return ''; });
+    const rest = v.replace(/(translate|scale|rotate|skew|matrix)([XY]?)\s*\(([^()]*)\)[\s,]*/g, (_, fn, axis, args) => {
+      const a = numberList(args.replace(/(\d|\.)(px|deg)(?![\w%])/g, '$1')); // style の transform は、px と deg を付けて書く
+      if (!a || (axis && a.length !== 1)) out.push([fn, null]);
+      else if (axis && fn === 'translate') out.push([fn, axis === 'X' ? [a[0], 0] : [0, a[0]]]);
+      else if (axis && fn === 'scale') out.push([fn, axis === 'X' ? [a[0], 1] : [1, a[0]]]);
+      else out.push([fn + axis, a]);
+      return '';
+    });
     const count = { translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1], matrix: [6] };
-    return !rest.trim() && out.length && out.length <= 10 && out.every(([fn, a]) => a && count[fn].includes(a.length)) ? out : null;
+    return !rest.trim() && out.length && out.length <= 10 && out.every(([fn, a]) => a && has(count, fn) && count[fn].includes(a.length)) ? out : null;
   }
   // 属性の値を、決まった書き方に直す。許さない値は null
   function attrValue(type, raw, box) {
     const v = raw.trim();
     if (type !== 'path' && type !== 'points' && v.length > 500) return null;
     if (Array.isArray(type)) return type.includes(v) ? v : null;
+    if ((type === 'color' || type === 'paint') && /^(initial|unset|revert|revert-layer)$/i.test(v)) return null; // 黒になるため、読み取れない色とする
     if (type === 'color') return v !== 'none' && isColor(v) ? v : null;
-    if (type === 'paint') { const m = URL_REF.exec(v); return m ? (box.paints.has(m[2]) ? `url(#${m[2]})` : null) : isColor(v) ? v : null; }
+    if (type === 'paint') {
+      const m = URL_REF.exec(v);
+      if (m && box.paints.has(m[2])) return `url(#${box.paints.get(m[2])})`;
+      const c = v.replace(/^url\([^()]*\)/i, '').trim(); // 参照する物がない時は、後ろに書いた予備の色を使う
+      return isColor(c) ? c : null;
+    }
     if (type === 'weight') return { bolder: 'bold', lighter: 'normal' }[v] || (/^(normal|bold|[1-9]00)$/.test(v) ? v : null);
-    if (type === 'id') return ID.test(v) ? v : null;
+    if (type === 'id' || type === 'shade') return !ID.test(v) ? null : (type === 'shade' && box.paints.get(v)) || v;
     if (type === 'ref') { const m = URL_REF.exec(v); return v === 'none' ? v : m && m[0] === v && box.markers.has(m[2]) ? `url(#${m[2]})` : null; }
     if (type === 'points') { const l = numberList(v); return l && l.length % 2 === 0 ? l.join(' ') : null; }
     if (type === 'path') return /^\s*[Mm][MmLlHhVvCcSsQqTtAaZz\d\s,.eE+-]*$/.test(raw) && numbers(v).every(sane) ? v : null;
@@ -98,10 +124,12 @@
   }
 
   const bad = (kind, message) => ({ ok: false, error: { kind, message } });
+  const tooBig = (text) => new TextEncoder().encode(text).length > LIMITS.bytes;
+  const TOO_BIG = `SVG が ${LIMITS.bytes / 1024}KB を超えています。要素を減らしてください。`;
   function clean(source) {
     let text = typeof source === 'string' ? source.trim() : '';
     if (!text) return bad('format', 'svg がありません。<svg> から始まる文字で書いてください。');
-    if (new TextEncoder().encode(text).length > LIMITS.bytes) return bad('size', `SVG が ${LIMITS.bytes / 1024}KB を超えています。要素を減らしてください。`);
+    if (tooBig(text)) return bad('size', TOO_BIG);
     if (/<!\s*(doctype|entity)/i.test(text)) return bad('format', 'DOCTYPE と実体の宣言は使えません。<svg> から書いてください。');
     const head = text.search(/<svg[\s>]/);
     if (head >= 0 && !/\sxmlns\s*=/.test(text.slice(head, text.indexOf('>', head)))) text = `${text.slice(0, head + 4)} xmlns="${NS}"${text.slice(head + 4)}`;
@@ -135,13 +163,28 @@
     // 要素の属性。style 属性の中身は、見た目の属性に限って加える（同じ名前なら style が優先。ブラウザと同じ）
     function attrsOf(el, list) {
       const rows = [...el.attributes].filter((a) => a.name !== 'style' || a.namespaceURI).map((a) => ({ key: a.name, label: a.name, value: a.value, type: !a.namespaceURI && has(list, a.name) ? list[a.name] : null }));
-      for (const part of (el.getAttribute('style') || '').split(';')) {
+      for (const part of stripComments(el.getAttribute('style') || '').split(';')) {
         const at = part.indexOf(':');
         const key = part.slice(0, Math.max(0, at)).trim().toLowerCase();
-        if (key) rows.push({ key, label: `style の ${key}`, value: part.slice(at + 1).replace(/!\s*important\s*$/i, ''), type: has(list, key) && (has(PAINT, key) || has(ENDS, key) || key.startsWith('stop-')) ? list[key] : null });
+        const value = part.slice(at + 1).replace(/!\s*important\s*$/i, '').trim();
+        const font = key === 'font' && value.length <= 500 ? fontParts(value) : null;
+        if (font) for (const [k, v] of font) rows.push({ key: k, label: 'style の font', value: v, type: has(list, k) ? list[k] : null });
+        else if (key) rows.push({ key, label: `style の ${key}`, value, type: has(list, key) && (has(PAINT, key) || has(ENDS, key) || key.startsWith('stop-')) ? list[key] : null });
         else if (part.trim()) drop(`${el.localName} の style`);
       }
       return rows;
+    }
+    // font の一括指定（例: bold 16px sans-serif）を、太さ・傾き・大きさに分ける。大きさがない時は null
+    function fontParts(value) {
+      const parts = [];
+      for (const w of value.split(/\s+/)) {
+        const size = w.split('/')[0];
+        if (/^(italic|oblique)$/.test(w)) parts.push(['font-style', w]);
+        else if (/^(bold|bolder|lighter|[1-9]00)$/.test(w)) parts.push(['font-weight', w]);
+        else if (LENGTH.test(size)) return parts.concat([['font-size', size]]);
+        else if (w !== 'normal' && w !== 'small-caps') return null;
+      }
+      return null;
     }
     const styled = (el, key) => { const row = attrsOf(el, {}).filter((r) => r.key === key).pop(); return row ? row.value.trim() : ''; };
     const isHidden = (el) => styled(el, 'display') === 'none' || ['hidden', 'collapse'].includes(styled(el, 'visibility'));
@@ -154,24 +197,26 @@
     }).map((el) => el.getAttribute('id')));
     const tag = (el) => (el.namespaceURI === NS ? el.localName : '');
     // style 要素で決めた色は使えない。色を決めている時だけ、色を書いていない物を「読み取れなかった」とする（字体だけの style 要素で、線が増えないように）
-    const css = [...src.getElementsByTagNameNS(NS, 'style')].map((el) => el.textContent).join('\n');
+    const css = stripComments([...src.getElementsByTagNameNS(NS, 'style')].map((el) => el.textContent).join('\n'));
     const sheet = { fill: /(^|[\s;{])fill\s*:/.test(css), stroke: /(^|[\s;{])stroke\s*:/.test(css) };
     const out = document.implementation.createDocument(NS, 'svg', null);
     let drawn = 0;
     let tooDeep = false;
     let recolored = false;
     const fontOf = (el, box) => Number(attrValue('font', styled(el, 'font-size'), Object.assign({}, box, { parent: box.font }))) || box.font;
-    // 属性を写す。戻り値は、子に引き継ぐ色の状態（fill・stroke。set: 正しい色がある、lost: 色を読み取れなかった、空: 書いていない）
+    // 属性を写す。戻り値は、子に引き継ぐ色の状態（fill・stroke。set: 正しい色がある、lost: 色を読み取れなかった、class: class だけがある、空: 書いていない）と、線の色（line）
     function copyAttrs(from, to, list, box) {
-      const state = { fill: box.fill, stroke: box.stroke };
-      const lose = (k) => { if (has(state, k)) state[k] = 'lost'; };
+      const state = { fill: box.fill, stroke: box.stroke, line: box.line };
+      const lose = (k) => { if (k === 'fill' || k === 'stroke') state[k] = 'lost'; };
       const name = from.localName;
-      if (from.hasAttribute('class') && state.fill !== 'set') lose('fill');
+      if (from.hasAttribute('class') && !state.fill) state.fill = 'class'; // style 要素のない class。図形は黒のままにしない（文字は黒でよい）
       for (const r of attrsOf(from, list)) {
+        if (r.value.trim() === 'inherit' && ['paint', 'font', 'weight'].includes(r.type)) continue; // 書かない時と同じ
         const v = r.type ? attrValue(r.type, r.value, box) : null;
         if (v !== null) {
           to.setAttribute(r.key, v);
-          if (has(state, r.key)) state[r.key] = 'set';
+          if (r.key === 'fill' || r.key === 'stroke') state[r.key] = 'set';
+          if (r.key === 'stroke') state.line = v;
         } else {
           if (r.type && !to.hasAttribute(r.key)) lose(r.key);
           if (!QUIET_ATTR.test(r.key)) drop(`${name} の ${r.label}${r.type ? `="${r.value.trim().slice(0, 40)}"` : ''}`);
@@ -181,11 +226,11 @@
       if (SHAPES.includes(name)) {
         // 閉じていない線は塗らない（つなぎの線の内側が、塗りつぶされないように）
         const open = name === 'line' || name === 'polyline' || (name === 'path' && !/z\s*$/i.test(to.getAttribute('d') || ''));
-        if (state.fill === 'lost' && name !== 'line') put('fill', open ? 'none' : LOST.shape);
+        if ((state.fill === 'lost' || state.fill === 'class') && name !== 'line') put('fill', open ? 'none' : LOST.shape);
         if (state.stroke === 'lost') put('stroke', LOST.line);
       } else if (name === 'text' || name === 'tspan') {
         if (state.fill === 'lost' && (name === 'text' || box.fill !== 'lost')) put('fill', LOST.text);
-      } else if (name === 'stop' && !to.hasAttribute('stop-color') && (styled(from, 'stop-color') || from.hasAttribute('class'))) put('stop-color', LOST.shape);
+      } else if (name === 'stop') put('stop-color', LOST.shape);
       return state;
     }
     // from の中の許した要素を、作り直して to に入れる。at は今の場所 { text: 文字の中, marker: marker の中, shade: グラデーションの中, defs: 定義の中（そのままでは表示しない） }
@@ -215,6 +260,7 @@
         if (SHAPES.includes(t)) {
           for (const c of n.children) if (!QUIET_TAGS.includes(c.localName)) drop(`${c.nodeName} 要素`); // アニメーションなど
           if (!at.defs) drawn += 1;
+          if (/^url/.test(here.line || '') && isFlat(el)) flat.push([el, here.line.slice(5, -1)]);
         } else {
           walk(n, el, here, { text: t === 'text' || t === 'tspan', marker: at.marker || t === 'marker', shade: GRADIENTS.includes(t), defs: at.defs || DEFS.includes(t) }, depth + 1);
           if (t === 'text' && !at.defs && el.textContent.trim()) drawn += 1;
@@ -222,8 +268,31 @@
         to.appendChild(el);
       }
     }
+    // 水平・垂直の線に、図形に対する割合のグラデーションを付けると、線が消える。中ほどの色に置き換える
+    const flat = [];
+    function isFlat(el) {
+      if (el.localName === 'line') return num(el, 'x1') === num(el, 'x2') || num(el, 'y1') === num(el, 'y2');
+      const p = el.localName === 'path' ? flatten(el.getAttribute('d') || '') : el.localName === 'polyline' ? pairs(numberList(el.getAttribute('points') || '') || []) : [];
+      const b = p.length ? boundsOf(p) : null;
+      return !!b && (b[0] === b[2] || b[1] === b[3]);
+    }
+    function paintFlat() {
+      const shades = new Map(GRADIENTS.flatMap((t) => [...out.getElementsByTagNameNS(NS, t)]).map((g) => [g.getAttribute('id'), g]));
+      for (const [el, id] of flat) {
+        const g = shades.get(id);
+        if (g && g.children.length && g.getAttribute('gradientUnits') !== 'userSpaceOnUse') el.setAttribute('stroke', g.children[g.children.length >> 1].getAttribute('stop-color'));
+      }
+    }
+    // marker とグラデーションの id が同じ時は、グラデーションの id を変える
+    const markers = idsOf(['marker']);
+    const paints = new Map([...idsOf(GRADIENTS)].map((id) => [id, id]));
+    let no = 0;
+    for (const id of paints.keys()) if (markers.has(id)) { do no += 1; while (markers.has(`g${no}`) || paints.has(`g${no}`)); paints.set(id, `g${no}`); }
+    // 一番外の svg の背景の色（style の background・background-color）
+    const back = attrsOf(src, {}).filter((a) => /^style の background(-color)?$/.test(a.label)).map((a) => a.value.trim()).pop() || '';
+    const backColor = isColor(back) && !/^(none|transparent|inherit|initial|unset|revert)$/i.test(back) ? back : '';
     const root = out.documentElement;
-    const box = { w: vb ? vb[2] : width, h: vb ? vb[3] : height, parent: 16, font: 16, rem: 16, markers: idsOf(['marker']), paints: idsOf(GRADIENTS), fill: sheet.fill ? 'lost' : '', stroke: sheet.stroke ? 'lost' : '' };
+    const box = { w: vb ? vb[2] : width, h: vb ? vb[3] : height, parent: 16, font: 16, rem: 16, markers, paints, fill: sheet.fill ? 'lost' : '', stroke: sheet.stroke ? 'lost' : '' };
     box.font = box.rem = fontOf(src, box);
     const rootList = Object.assign({}, PAINT);
     delete rootList.transform;
@@ -233,7 +302,19 @@
     root.setAttribute('width', String(width));
     root.setAttribute('height', String(height));
     root.setAttribute('font-family', FONT);
+    if (backColor || /^(none|transparent)$/.test(back)) for (const k of ['background', 'background-color']) dropped.delete(`svg の style の ${k}`);
+    if (backColor) {
+      const [x, y] = vb || [0, 0];
+      const k = Math.min(width / box.w, height / box.h);
+      const w = width / k, h = height / k; // viewBox と図の縦横の比が違う時も、図の全体を塗る
+      const rect = out.createElementNS(NS, 'rect');
+      for (const [n, v] of [['x', x - (w - box.w) / 2], ['y', y - (h - box.h) / 2], ['width', w], ['height', h]]) rect.setAttribute(n, String(round(v)));
+      rect.setAttribute('fill', backColor);
+      rect.setAttribute('stroke', 'none');
+      root.appendChild(rect);
+    }
     walk(src, root, box, {}, 1);
+    paintFlat();
     if (tooDeep) return bad('size', `要素の入れ子が ${LIMITS.depth} 段を超えています。浅くしてください。`);
     if (!drawn) return bad('format', `図に描く物がありません。使える要素は ${Object.keys(TAGS).join('・')} です。${dropped.size ? `使えないため除いた物: ${[...dropped].join('、')}` : ''}`);
     return { ok: true, svg: new XMLSerializer().serializeToString(out), width, height, dropped: [...dropped], recolored };
@@ -254,34 +335,101 @@
     }
     return m;
   }
-  // path の形を、線の上の点の並びにする（画面には入れない。測れない画面では null）
-  function pathPoints(d) {
-    if (d.length > 5000) return null;
-    const p = document.createElementNS(NS, 'path');
-    if (typeof p.getTotalLength !== 'function') return null;
-    p.setAttribute('d', d);
-    const length = p.getTotalLength();
-    return length > 0 ? Array.from({ length: 64 }, (_, i) => { const q = p.getPointAtLength(length * i / 64); return [q.x, q.y]; }) : null;
+  // path の形を、線の上の点の並びにする。曲線は 6 点、円弧は 8 点に分ける（入力の長さに比例する時間で終わる）
+  function flatten(d) {
+    const out = [];
+    const NUMBER = new RegExp(`[\\s,]*(${NUM})`, 'y'), FLAG = /[\s,]*([01])/y, COMMAND = /[\s,]*([a-zA-Z])/y;
+    let i = 0;
+    const read = (re) => { re.lastIndex = i; const m = re.exec(d); if (m) i = re.lastIndex; return m ? m[1] : null; };
+    let cmd = '', x = 0, y = 0, sx = 0, sy = 0, cx = 0, cy = 0, before = '';
+    const go = (a, b) => { x = a; y = b; out.push([x, y]); };
+    const curve = (p) => { // p は制御点の並び（始点を含む）
+      for (let k = 1; k <= 6; k++) {
+        const t = k / 6;
+        let q = p;
+        while (q.length > 1) q = q.slice(1).map((b, n) => [q[n][0] + (b[0] - q[n][0]) * t, q[n][1] + (b[1] - q[n][1]) * t]);
+        out.push(q[0]);
+      }
+      [cx, cy] = p[p.length - 2];
+      [x, y] = p[p.length - 1];
+    };
+    for (;;) {
+      const next = read(COMMAND);
+      if (next) cmd = next;
+      else if (!cmd || /z/i.test(cmd)) break;
+      else if (cmd === 'M') cmd = 'L';
+      else if (cmd === 'm') cmd = 'l';
+      const up = cmd.toUpperCase();
+      if (up === 'Z') { go(sx, sy); before = up; continue; }
+      const count = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7 }[up];
+      const a = [];
+      while (a.length < count) { const v = read(up === 'A' && (a.length === 3 || a.length === 4) ? FLAG : NUMBER); if (v === null) return out; a.push(Number(v)); }
+      const rel = cmd !== up;
+      const pt = (k) => [a[k] + (rel ? x : 0), a[k + 1] + (rel ? y : 0)];
+      if (up === 'M') { go(...pt(0)); sx = x; sy = y; } else if (up === 'L') go(...pt(0));
+      else if (up === 'H') go(a[0] + (rel ? x : 0), y);
+      else if (up === 'V') go(x, a[0] + (rel ? y : 0));
+      else if (up === 'C') curve([[x, y], pt(0), pt(2), pt(4)]);
+      else if (up === 'S') curve([[x, y], /[CS]/.test(before) ? [2 * x - cx, 2 * y - cy] : [x, y], pt(0), pt(2)]);
+      else if (up === 'Q') curve([[x, y], pt(0), pt(2)]);
+      else if (up === 'T') curve([[x, y], /[QT]/.test(before) ? [2 * x - cx, 2 * y - cy] : [x, y], pt(0)]);
+      else arc(a, pt(5));
+      before = up;
+    }
+    // 円弧。両端の点から中心を求める（SVG の仕様の計算）
+    function arc([rx, ry, turn, large, sweep], [ex, ey]) {
+      rx = Math.abs(rx);
+      ry = Math.abs(ry);
+      if (!rx || !ry || (x === ex && y === ey)) { go(ex, ey); return; }
+      const c = Math.cos(turn * DEG), n = Math.sin(turn * DEG);
+      const dx = (x - ex) / 2, dy = (y - ey) / 2;
+      const px = c * dx + n * dy, py = c * dy - n * dx;
+      const grow = Math.max(1, Math.hypot(px / rx, py / ry));
+      rx *= grow;
+      ry *= grow;
+      const q = (rx * py) ** 2 + (ry * px) ** 2;
+      const f = Math.sqrt(Math.max(0, ((rx * ry) ** 2 - q) / q)) * (large === sweep ? -1 : 1);
+      const ox = f * rx * py / ry, oy = -f * ry * px / rx;
+      const mx = c * ox - n * oy + (x + ex) / 2, my = n * ox + c * oy + (y + ey) / 2;
+      const from = Math.atan2((py - oy) / ry, (px - ox) / rx);
+      let sum = Math.atan2((-py - oy) / ry, (-px - ox) / rx) - from;
+      if (sweep && sum < 0) sum += 2 * Math.PI;
+      if (!sweep && sum > 0) sum -= 2 * Math.PI;
+      for (let k = 1; k < 8; k++) { const t = from + sum * k / 8, u = rx * Math.cos(t), v = ry * Math.sin(t); out.push([mx + c * u - n * v, my + n * u + c * v]); }
+      go(ex, ey);
+    }
+    return out;
   }
+  function boundsOf(p) {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of p) { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; }
+    return b;
+  }
+  const pairs = (p) => Array.from({ length: p.length >> 1 }, (_, i) => [p[i * 2], p[i * 2 + 1]]);
   const num = (el, k) => Number(el.getAttribute(k)) || 0;
   // 囲む図形を、多角形の頂点にする（囲む図形でない時は null）
   function outlineOf(el, fill) {
     const tag = el.localName;
-    if (tag === 'path') { const d = el.getAttribute('d') || ''; return fill !== 'none' || /z\s*$/i.test(d) ? pathPoints(d) : null; } // 塗りがなく閉じていない path は、つなぎの線
+    if (tag === 'path') { const d = el.getAttribute('d') || ''; return fill !== 'none' || /z\s*$/i.test(d) ? flatten(d) : null; } // 塗りがなく閉じていない path は、つなぎの線
     if (tag === 'rect') { const x = num(el, 'x'), y = num(el, 'y'), w = num(el, 'width'), h = num(el, 'height'); return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]; }
     if (tag === 'circle' || tag === 'ellipse') {
       const rx = num(el, tag === 'circle' ? 'r' : 'rx'), ry = num(el, tag === 'circle' ? 'r' : 'ry');
       return Array.from({ length: 48 }, (_, i) => [num(el, 'cx') + rx * Math.cos(i * 7.5 * DEG), num(el, 'cy') + ry * Math.sin(i * 7.5 * DEG)]);
     }
     if (tag !== 'polygon') return null;
-    const p = numberList(el.getAttribute('points') || '') || [];
-    return Array.from({ length: p.length / 2 }, (_, i) => [p[i * 2], p[i * 2 + 1]]);
+    return pairs(numberList(el.getAttribute('points') || '') || []);
   }
   // 高さ y の所での、多角形の左端と右端（ない時は null）
   function spanAt(poly, y) {
-    const xs = [];
-    poly.forEach(([x1, y1], i) => { const [x2, y2] = poly[(i + 1) % poly.length]; if ((y1 <= y) !== (y2 <= y)) xs.push(x1 + (y - y1) / (y2 - y1) * (x2 - x1)); });
-    return xs.length ? [Math.min(...xs), Math.max(...xs)] : null;
+    let left = Infinity, right = -Infinity;
+    for (let i = 0, k = poly.length - 1; i < poly.length; k = i, i += 1) {
+      const a = poly[k], b = poly[i];
+      if ((a[1] <= y) === (b[1] <= y)) continue;
+      const x = a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+      if (x < left) left = x;
+      if (x > right) right = x;
+    }
+    return right >= left ? [left, right] : null;
   }
   const areaOf = (p) => Math.abs(p.reduce((a, [x, y], i) => { const [x2, y2] = p[(i + 1) % p.length]; return a + x * y2 - x2 * y; }, 0)) / 2;
   const HEIGHT = { middle: [0.5, 0.5], central: [0.5, 0.5], hanging: [0, 0.95], 'text-before-edge': [0, 1], 'text-after-edge': [1, 0] }; // 基準の線から上と下（字の大きさに対する割合）
@@ -290,7 +438,7 @@
     const lines = [];
     let cur = null;
     const pen = { x: 0, y: 0 };
-    const begin = (anchor) => { cur = { x: pen.x, text: '', width: 0, top: Infinity, bottom: -Infinity, anchor, size: 0 }; lines.push(cur); };
+    const begin = (anchor) => { cur = { x: pen.x, text: '', width: 0, runs: [], top: Infinity, bottom: -Infinity, anchor, size: 0 }; lines.push(cur); };
     (function walk(el, st, first) {
       const s = styleOf(el, st);
       if (first || el.hasAttribute('x') || el.hasAttribute('y')) {
@@ -307,8 +455,10 @@
         if (!cur.text || cur.text.endsWith(' ')) t = t.replace(/^ /, '');
         if (!t) continue;
         const [up, down] = HEIGHT[s.baseline] || [0.85, 0.12];
+        const w = measure(t, s);
+        if (t.trim()) cur.runs.push({ el, text: t, from: cur.width, width: w, top: pen.y - up * s.size, bottom: pen.y + down * s.size, style: s });
         cur.text += t;
-        cur.width += measure(t, s);
+        cur.width += w;
         cur.top = Math.min(cur.top, pen.y - up * s.size);
         cur.bottom = Math.max(cur.bottom, pen.y + down * s.size);
         cur.size = Math.max(cur.size, s.size);
@@ -318,16 +468,32 @@
   }
   function styleOf(el, st) {
     const g = (k, v) => el.getAttribute(k) || v;
-    return { size: Number(g('font-size', st.size)), weight: g('font-weight', st.weight), italic: g('font-style', st.italic), anchor: g('text-anchor', st.anchor), baseline: g('dominant-baseline', st.baseline), fill: g('fill', st.fill) };
+    return { size: Number(g('font-size', st.size)), weight: g('font-weight', st.weight), italic: g('font-style', st.italic), anchor: g('text-anchor', st.anchor), baseline: g('dominant-baseline', st.baseline), fill: g('fill', st.fill), stroke: g('stroke', st.stroke) };
   }
   let ruler = null;
   function measureText(t, s) {
     if (!ruler) ruler = document.createElement('canvas').getContext('2d');
-    ruler.font = `${s.italic} ${s.weight} ${s.size}px ${FONT}`;
-    return ruler.measureText(t).width;
+    // 字体の切り替えは遅いため、大きさは 100px で測り、割合で求める
+    const font = `${s.italic} ${s.weight} 100px ${FONT}`;
+    if (ruler.name !== font) { ruler.name = font; ruler.font = font; }
+    return ruler.measureText(t).width * s.size / 100;
+  }
+  const START = { size: 16, weight: 'normal', italic: 'normal', anchor: 'start', baseline: 'auto', fill: '', stroke: '' };
+  // 図の中の図形と文字の行を、描く順に渡す
+  function eachItem(root, onShape, onText) {
+    (function walk(el, m, st) {
+      for (const c of el.children) {
+        if (c.localName === 'defs' || c.localName === 'marker') continue;
+        const cm = matrixOf(c, m);
+        if (c.localName === 'g') walk(c, cm, styleOf(c, st));
+        else if (c.localName === 'text') onText(c, cm, st);
+        else if (onShape) onShape(c, cm, st);
+      }
+    })(root, [1, 0, 0, 1, 0, 0], styleOf(root, START));
   }
   function check(svg, measure = measureText) {
     const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+    if (!root.getElementsByTagName('text').length) return [];
     const [vx, vy, vw, vh] = numberList(root.getAttribute('viewBox'));
     const problems = [];
     const shapes = [];
@@ -345,7 +511,9 @@
       const inner = Math.min(line.width, line.size) / 2;
       const px = line.anchor === 'middle' ? line.x : line.anchor === 'end' ? line.x - inner : line.x + inner;
       const [gx, gy] = at(m, [px, (line.top + line.bottom) / 2]);
-      const around = shapes.filter((s) => { const w = spanAt(s.poly, gy); return w && w[0] < gx && gx < w[1]; }).sort((a, b) => a.area - b.area)[0];
+      const holds = (s) => { const w = spanAt(s.poly, gy); return w && w[0] < gx && gx < w[1]; };
+      let around = null;
+      for (const s of shapes) if (s.box[0] < gx && gx < s.box[2] && s.box[1] <= gy && gy <= s.box[3] && (!around || s.area < around.area) && holds(s)) around = s;
       if (!around) return;
       const spans = [0.2, 0.5, 0.8].map((k) => spanAt(around.edge, y1 + (y2 - y1) * k)).filter(Boolean);
       const wide = Math.max(Math.max(...spans.map((s) => s[0])) - x1, x2 - Math.min(...spans.map((s) => s[1])));
@@ -353,23 +521,18 @@
       if (wide > slack) say(line, `囲む図形から横に ${Math.ceil(wide)} はみ出しています。文字を短くするか、行を分けるか、図形を広げてください。`);
       else if (Math.max(top - y1, y2 - bottom) > slack) say(line, `囲む図形から縦に ${Math.ceil(Math.max(top - y1, y2 - bottom))} はみ出しています。`);
     }
-    (function walk(el, m, st) {
-      for (const c of el.children) {
-        if (c.localName === 'defs' || c.localName === 'marker') continue;
-        const cm = matrixOf(c, m);
-        if (c.localName === 'g') walk(c, cm, styleOf(c, st));
-        else if (c.localName === 'text') for (const line of linesOf(c, st, measure)) checkLine(line, cm);
-        else { 
-          const p = outlineOf(c, styleOf(c, st).fill);
-          if (!p || p.length < 3) continue;
-          const poly = p.map((q) => at(cm, q));
-          const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]);
-          const box = [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)], [Math.min(...xs), Math.max(...ys)]];
-          // path は、中にあるかを線の形で、はみ出しを外接する四角で調べる
-          shapes.push({ poly, edge: c.localName === 'path' ? box : poly, area: areaOf(c.localName === 'path' ? box : poly) });
-        }
-      }
-    })(root, [1, 0, 0, 1, 0, 0], styleOf(root, { size: 16, weight: 'normal', italic: 'normal', anchor: 'start', baseline: 'auto', fill: '' }));
+    eachItem(root, (c, m, st) => {
+      const p = outlineOf(c, styleOf(c, st).fill);
+      if (!p || p.length < 3) return;
+      const all = p.map((q) => at(m, q));
+      const box = boundsOf(all);
+      const step = Math.ceil(all.length / 200); // 点が多い図形は、間引いて調べる
+      const poly = step > 1 ? all.filter((_, i) => i % step === 0) : all;
+      const square = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]];
+      // 曲線のある path（円柱・角の丸い箱など）は、中にあるかを線の形で、はみ出しを外接する四角で調べる
+      const edge = c.localName === 'path' && /[csqta]/i.test(c.getAttribute('d')) ? square : poly;
+      shapes.push({ poly, box, edge, area: areaOf(edge) });
+    }, (c, m, st) => { for (const line of linesOf(c, st, measure)) checkLine(line, m); });
     return problems;
   }
 
@@ -383,12 +546,12 @@
       img.src = url;
     });
   }
-  async function draw(svg, width, height, k) {
+  async function draw(svg, width, height, k, options) {
     const img = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
     const cv = document.createElement('canvas');
     cv.width = Math.round(width * k);
     cv.height = Math.round(height * k);
-    const ctx = cv.getContext('2d');
+    const ctx = cv.getContext('2d', options);
     if (!ctx) throw new Error('canvas を使えません');
     ctx.fillStyle = '#ffffff'; // 塗りのない所は白にする（暗い配色と印刷で読めるように）
     ctx.fillRect(0, 0, cv.width, cv.height);
@@ -400,6 +563,124 @@
     const { cv } = await draw(svg, width, height, Math.min(2, LIMITS.outEdge / Math.max(width, height)));
     return { dataUrl: cv.toDataURL('image/png'), imageWidth: cv.width, imageHeight: cv.height };
   }
+  // ---- 読めない文字の直し ----------------------------------------------------
+  // どの書き方でも同じように確かめるため、実際に描いた画像で比べる。
+  //   shown: 図のまま、back: 文字を除いた図、ink: 文字だけを黒で描いた図（文字のある点と、その濃さが分かる）
+  const CONTRAST = 2.5; // 文字と後ろの色の明るさの比が、これより小さい時は読めないとする
+  const LINEAR = Array.from({ length: 256 }, (_, v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  const light = (r, g, b) => 0.2126 * LINEAR[r] + 0.7152 * LINEAR[g] + 0.0722 * LINEAR[b];
+  const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const DARK = light(0x11, 0x18, 0x27);
+  const middle = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+  async function readable(svg, width, height) {
+    const parse = (t) => new DOMParser().parseFromString(t, 'image/svg+xml').documentElement;
+    const text = (el) => new XMLSerializer().serializeToString(el);
+    const root = parse(svg);
+    if (!root.getElementsByTagName('text').length) return { svg, problems: [] };
+    const k = Math.min(2, 1280 / Math.max(width, height));
+    const paint = async (t) => { const { cv, ctx } = await draw(t, width, height, k, { willReadFrequently: true }); return ctx.getImageData(0, 0, cv.width, cv.height); };
+    const plain = parse(svg);
+    for (const el of [...plain.getElementsByTagName('text')]) el.remove();
+    const only = parse(svg);
+    for (const el of [...only.getElementsByTagName('*')]) {
+      if (!['g', 'text', 'tspan'].includes(el.localName)) { el.remove(); continue; }
+      for (const a of ['opacity', 'fill-opacity', 'stroke', 'fill']) el.removeAttribute(a);
+    }
+    for (const a of ['opacity', 'fill-opacity', 'stroke', 'fill']) only.removeAttribute(a);
+    const [first, back, ink] = await Promise.all([svg, text(plain), text(only)].map(paint));
+    const W = back.width, H = back.height;
+
+    // 文字の続き（同じ要素の中の、同じ行の文字）ごとに、1 字くらいの幅のます目に分ける
+    const [vx, vy, vw, vh] = numberList(root.getAttribute('viewBox'));
+    const s = Math.min(W / vw, H / vh);
+    const view = [s, 0, 0, s, (W - vw * s) / 2 - vx * s, (H - vh * s) / 2 - vy * s];
+    const runs = [];
+    eachItem(root, null, (el, m, st) => { for (const line of linesOf(el, st, measureText)) for (const r of line.runs) runs.push(Object.assign(r, { left: line.left + r.from, m: mul(view, m), textEl: el })); });
+    const most = Math.max(1, Math.min(40, Math.floor(4000 / runs.length)));
+    const cellsOf = (r) => Math.max(1, Math.min(most, Math.ceil(r.width / r.style.size)));
+    const points = Math.max(150, Math.min(900, 600000 / runs.reduce((n, r) => n + cellsOf(r), 1))); // 1 つのます目で調べる点の数
+    // 1 つの続きの、いちばん読みにくいます目での、明るさの比（now: 今の色、dark: 黒にした時、white: 白にした時）。文字が見つからない時は null
+    function measure(r, shown) {
+      const n = cellsOf(r);
+      // 縁取りを付けた文字は、後ろの色ではなく縁取りと比べる。文字の色がそのまま見えていれば読める
+      const el = r.el, fill = el.getAttribute('fill');
+      const edged = el.getAttribute('paint-order') === 'stroke' && el.hasAttribute('stroke') && [LOST.text, '#ffffff'].includes(fill) ? (fill === '#ffffff' ? 1 : DARK) : null;
+      const under = edged === null ? null : edged === 1 ? [0x11, 0x18, 0x27] : [255, 255, 255]; // 縁取りの色
+      const worst = { now: Infinity, dark: Infinity, white: Infinity };
+      for (let c = 0; c < n; c++) {
+        const x1 = r.left + r.width * c / n, x2 = r.left + r.width * (c + 1) / n;
+        const b = boundsOf([[x1, r.top], [x2, r.top], [x2, r.bottom], [x1, r.bottom]].map((p) => at(r.m, p)));
+        const l = Math.max(0, Math.floor(b[0])), t = Math.max(0, Math.floor(b[1])), e = Math.min(W, Math.ceil(b[2])), d = Math.min(H, Math.ceil(b[3]));
+        if (!(e > l && d > t)) continue;
+        const step = Math.max(1, Math.floor(Math.sqrt((e - l) * (d - t) / points)));
+        const now = [], dark = [], white = [];
+        for (let y = t; y < d; y += step) {
+          for (let x = l; x < e; x += step) {
+            const i = (y * W + x) * 4;
+            const full = Math.max(ink.data[i], ink.data[i + 1], ink.data[i + 2]);
+            if (full > 153) continue; // 文字が 4 割より薄い点は使わない
+            // 線の端の、後ろの色と混ざった点から、文字の色を求める
+            const c = [0, 1, 2].map((q) => { const B = under ? under[q] : back.data[i + q]; return Math.max(0, Math.min(255, Math.round(B + (shown.data[i + q] - B) * 255 / (255 - ink.data[i + q])))); });
+            const B = light(back.data[i], back.data[i + 1], back.data[i + 2]);
+            now.push(edged === null ? ratio(light(...c), B) : ratio(light(...c), edged) < 1.3 ? 21 : 1);
+            dark.push(ratio(DARK, B));
+            white.push(ratio(1, B));
+          }
+        }
+        if (now.length < 3) continue;
+        worst.now = Math.min(worst.now, middle(now));
+        worst.dark = Math.min(worst.dark, middle(dark));
+        worst.white = Math.min(worst.white, middle(white));
+      }
+      return worst.now === Infinity ? null : worst;
+    }
+    // 同じ色を引き継ぐ中の tspan の色は変えずに、この要素の文字だけを変える
+    function recolor(r, w) {
+      const el = r.el;
+      for (const c of el.children) if (!c.hasAttribute('fill')) c.setAttribute('fill', r.style.fill || '#000000');
+      const dark = w.dark >= w.white;
+      el.setAttribute('fill', dark ? LOST.text : '#ffffff');
+      el.setAttribute('fill-opacity', '1');
+      el.removeAttribute('opacity');
+      if (Math.max(w.dark, w.white) >= CONTRAST) {
+        if (r.style.stroke && r.style.stroke !== 'none') el.setAttribute('stroke', 'none');
+        return `文字の色を${dark ? '黒' : '白'}にしました`;
+      }
+      // 明るい所と暗い所にまたがる文字は、縁取りを付ける
+      for (const [a, v] of [['stroke', dark ? '#ffffff' : LOST.text], ['stroke-width', String(round(r.style.size / 5))], ['stroke-linejoin', 'round'], ['stroke-opacity', '1'], ['paint-order', 'stroke']]) el.setAttribute(a, v);
+      return `文字の色を${dark ? '黒' : '白'}にし、縁取りを付けました`;
+    }
+    // ほかの図形の下に隠れた文字と、親の要素が薄い文字は、図の一番手前に移す
+    function raise(el) {
+      let node = el;
+      let count = 0;
+      const chain = [];
+      for (let p = el.parentNode; p !== root; p = p.parentNode) { chain.push(p); count += 1; }
+      if (root.getElementsByTagName('*').length + count > LIMITS.elements) return;
+      for (const p of chain) {
+        const g = p.cloneNode(false);
+        g.removeAttribute('opacity');
+        g.appendChild(node);
+        node = g;
+      }
+      root.appendChild(node);
+    }
+    const poor = (list, shown) => list.map((r) => [r, measure(r, shown)]).filter(([, w]) => w && w.now < CONTRAST);
+    const found = poor(runs, first);
+    if (!found.length) return { svg, problems: [] };
+    const done = new Map(found.map(([r, w]) => [r, `後ろの色と似ていて読めないため、${recolor(r, w)}。`]));
+    // 引き継いだ色の影響がないかも含めて、すべての文字を確かめ直す
+    let left = poor(runs, await paint(text(root)));
+    if (left.length) {
+      for (const el of new Set(left.map(([r]) => r.textEl))) raise(el);
+      for (const [r, w] of left) { recolor(r, w); done.set(r, 'ほかの図形に隠れていたか、薄くて読めないため、図の一番手前に移しました。'); }
+      left = poor(runs, await paint(text(root)));
+      for (const [r] of left) done.set(r, 'まだ読めません。文字の場所を変えるか、重なる図形を減らしてください。');
+    }
+    const all = [...done].map(([r, why]) => `文字「${r.text.trim().slice(0, 30)}」が、${why}`);
+    return { svg: text(root), problems: all.length > 6 ? all.slice(0, 5).concat(`ほかに ${all.length - 5} か所の文字も、同じように直しました。`) : all };
+  }
+
   let checking = null;
   function available() {
     if (!checking) {
@@ -417,7 +698,9 @@
     const c = clean(source);
     if (!c.ok) return c;
     try {
-      return Object.assign(c, await toPng(c.svg, c.width, c.height), { problems: check(c.svg) });
+      const fixed = await readable(c.svg, c.width, c.height);
+      if (tooBig(fixed.svg)) return bad('size', TOO_BIG); // 直して長くなった図は、次に読む時に断られる
+      return Object.assign(c, await toPng(fixed.svg, c.width, c.height), { svg: fixed.svg, problems: check(fixed.svg).concat(fixed.problems) });
     } catch (e) { return bad('render', `図を画像にできませんでした: ${e.message}`); }
   }
   function noteText(r) {
@@ -428,5 +711,5 @@
     return out.join('\n');
   }
 
-  return { LIMITS, FONT, available, make, clean, check, toPng, noteText };
+  return { LIMITS, FONT, available, make, clean, readable, check, toPng, noteText };
 });

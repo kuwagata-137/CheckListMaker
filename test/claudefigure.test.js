@@ -31,7 +31,7 @@ test('無害化: 許した要素と属性だけが残り、落とした物の名
     ['<line x2="9" stroke-dasharray="0.0001"/>', 'line の stroke-dasharray="0.0001"'], ['<g transform="scale(1e30)"/>', 'g の transform="scale(1e30)"'], ['<text font-size="9000">x</text>', 'text の font-size="9000"'],
     ['<g fill="&#x6a;avascript:1"/>', 'g の fill="javascript:1"'],
     ['<g style="fill:url(http://x/#a)"/>', 'g の style の fill="url(http://x/#a)"'], ['<g style="fill:u\\72l(http://x/)"/>', 'g の style の fill="u\\72l(http://x/)"'], ['<g style="@import url(http://x/)"/>', 'g の style の @import url(http'],
-    ['<g style="fill:red;behavior:url(http://x/)"/>', 'g の style の behavior'], ['<g style="fill:/**/url(http://x/#a)"/>', 'g の style の fill="/**/url(http://x/#a)"'], ['<g style="fill:var(--a, url(http://x/))"/>', 'g の style の fill="var(--a, url(http://x/))"'],
+    ['<g style="fill:red;behavior:url(http://x/)"/>', 'g の style の behavior'], ['<g style="fill:/**/url(http://x/#a)"/>', 'g の style の fill="url(http://x/#a)"'], ['<g style="fill:var(--a, url(http://x/))"/>', 'g の style の fill="var(--a, url(http://x/))"'],
     ['<g style="fill:image-set(\'http://x/a\' 1x)"/>', 'g の style の fill="image-set(\'http://x/a\' 1x)"'], ['<g style="fill:url(#a);marker-mid:url(http://x/#a)"/>', 'g の style の marker-mid'], ['<circle r="5" style="d:path(\'M0 0\')"/>', 'circle の style の d'],
     ['<linearGradient id="a" href="http://x/#b"><stop offset="0"/></linearGradient>', 'linearGradient の href'], ['<linearGradient id="a" xmlns:l="http://www.w3.org/1999/xlink" l:href="http://x/#b"><stop offset="0"/></linearGradient>', 'linearGradient の l:href'],
     ['<radialGradient id="a"><stop offset="0" stop-color="url(http://x/#a)"/></radialGradient>', 'stop の stop-color="url(http://x/#a)"'], ['<radialGradient id="a"><stop offset="0" style="stop-color:url(http://x/#a)" onload="x"/></radialGradient>', 'stop の onload'],
@@ -85,6 +85,25 @@ test('色: 読み取れない時は黒にせず、図形は薄い灰色、線と
   const keep = ok(svg('<style>text{font-family:x}</style><g fill="red"><rect class="a" width="9" height="9"/></g><rect width="9" height="9"/>'));
   assert.equal(keep.recolored, false);
   assert.doesNotMatch(keep.svg, /e5e7eb|stroke/);
+});
+
+test('よくある書き方: 注釈・背景・予備の色・font の一括指定・px と deg・id の重なり・色のない stop', () => {
+  const has = (r, ...parts) => { for (const p of parts) assert.ok(r.svg.includes(p), `${p}\n${r.svg}`); assert.deepEqual([...r.dropped], []); assert.equal(ok(r.svg).svg, r.svg); };
+  has(ok(svg('<rect width="9" height="9" style="/* 箱; */ fill:#eff6ff /* 青 */; stroke:/**/red"/>')), 'fill="#eff6ff" stroke="red"');
+  has(ok(svg(RECT, 'viewBox="10 20 400 400" width="800" height="400" style="background:#0f172a; font-family:x"')), '<rect x="-190" y="20" width="800" height="400" fill="#0f172a" stroke="none"/><rect x="0"');
+  has(ok(svg(RECT, 'width="300" height="300" style="background:red;background-color:#f1f5f9"')), 'fill="#f1f5f9"');
+  assert.doesNotMatch(ok(svg(RECT, 'width="300" height="300" style="background:none"')).svg, /stroke="none"/);
+  assert.deepEqual([...ok(svg(RECT, 'width="300" height="300" style="background:url(http://x/)"')).dropped], ['svg の style の background']);
+  has(ok(svg('<rect width="9" height="9" fill="url(#none) #dcfce7" stroke="url(http://x/#a) blue"/>')), 'fill="#dcfce7" stroke="blue"');
+  has(ok(svg('<text style="font:italic bold 20px/1.5 \'Yu Gothic\', sans-serif">字</text><text style="font:small-caps 700 1.5em serif">字</text>')), '<text font-style="italic" font-weight="bold" font-size="20">', '<text font-weight="700" font-size="24">');
+  has(ok(svg('<g style="transform:translate(20px, 30px) rotate(45deg) scaleX(2)"><rect width="9" height="9"/></g>')), 'transform="translate(20 30) rotate(45) scale(2 1)"');
+  has(ok(svg('<defs><marker id="a"><path d="M0 0L9 4L0 9z"/></marker><linearGradient id="a"><stop offset="0" stop-color="red"/></linearGradient><linearGradient id="g1"><stop offset="0" stop-color="blue"/></linearGradient></defs><line x1="0" y1="0" x2="9" y2="9" stroke="url(#a)" marker-end="url(#a)"/>')), '<marker id="a">', '<linearGradient id="g2">', 'stroke="url(#g2)" marker-end="url(#a)"');
+  assert.match(ok(svg(`${RECT}<linearGradient id="g"><stop offset="0"/></linearGradient>`)).svg, /stop-color="#e5e7eb"/);
+  for (const v of ['initial', 'unset', 'revert']) assert.match(ok(svg(`<rect width="9" height="9" style="fill:${v}"/>`)).svg, /#e5e7eb/);
+  assert.equal(ok(svg('<g fill="red"><rect width="9" height="9" fill="inherit"/></g>')).recolored, false);
+  // 水平・垂直の線のグラデーションは、消えないように 1 つの色にする
+  const line = ok(svg('<g stroke="url(#g)"><line x1="0" y1="50" x2="90" y2="50"/><path d="M5 5V90"/><line x2="90" y2="50"/></g><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>')).svg;
+  assert.ok(line.includes('y2="50" stroke="blue"/><path d="M5 5V90" stroke="blue"/><line x2="90" y2="50"/>'), line);
 });
 
 test('隠した物は描かない。定義の中だけの図と、すべて隠した図は、描く物がないとする', () => {
@@ -154,6 +173,16 @@ test('はみ出し: 囲む図形（四角・ひし形・丸）より広い文字
   assert.match(problems(`${diamond}<text x="200" y="157" text-anchor="middle" font-size="20">金額は十万円以上です</text>`)[0], /横に/);
   assert.deepEqual(problems(`${diamond}<text x="200" y="157" text-anchor="middle" font-size="20">十万円以上</text>`), []);
   assert.match(problems('<circle cx="200" cy="200" r="50"/><text x="200" y="205" text-anchor="middle" font-size="20">あいうえおか</text>')[0], /横に/);
+});
+
+test('はみ出し: path で描いた図形（円弧・曲線・直線）を、画面に入れずに調べる', () => {
+  const can = (text, attrs = '') => problems(`<path d="M100 80v120a60 18 0 00120 0v-120a60 18 0 00-120 0a60 18 0 00120 0" fill="#fff" ${attrs}/><text x="160" y="150" text-anchor="middle" font-size="16">${text}</text>`);
+  assert.match(can('とても長い台帳の名前')[0], /囲む図形から横に 20 /);
+  assert.deepEqual(can('台帳の名前'), []);
+  assert.deepEqual(can('とても長い台帳の名前', 'style="fill:none"'), []);
+  const diamond = '<path d="M150 20l100 80L150 180 50 100Z" fill="#eee"/>';
+  assert.match(problems(`${diamond}<text x="150" y="60" text-anchor="middle" font-size="14">ひし形からはみ出す</text>`)[0], /横に/);
+  assert.deepEqual(problems('<path d="M50 20q0-10 10-10H240Q250 10 250 20C250 50 250 50 240 50s-190 0-190-10T50 20z" fill="#eee"/><text x="60" y="35" font-size="10">収まる文字</text>'), []);
 });
 
 test('Claude に伝える文: 落とした物と、はみ出しを書く。何もない時は空', () => {
