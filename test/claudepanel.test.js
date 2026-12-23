@@ -3,38 +3,10 @@
 // 偽の Claude は呼ばれた順に答える。重複の整理で Claude に聞く時（説明文の組がある時）は、その呼び出しが指示の処理より先に来る。
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { waitFor, PX_PNG } = require('./harness');
+const { waitFor } = require('./harness');
 const { fakeClaude, bootArtifact, click, setValue, outlineOf, dedupeGroupsOf, ELAPSED, idsOf } = require('./artifact-harness');
+const { start, pause, buttonOf } = require('./panel-harness');
 
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const buttonOf = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent === text);
-// Claude 版を起動し、手順書を 1 冊作って開き、指示欄を表示する
-async function start({ claude, steps, title = '月次締め', images = false, show = true } = {}) {
-  const fake = fakeClaude(claude);
-  const app = bootArtifact(fake);
-  await app.api();
-  const d = app.document;
-  const A = app.window.__clmApp;
-  const btn = await waitFor(() => { const b = d.getElementById('tb-claude'); return b && !b.hidden && b; }, { label: 'ボタン' });
-  if (steps) {
-    const r = await A.aiBridge.apply([{ op: 'createChecklist', title, sections: [{ title: '準備', steps }] }]);
-    if (images) A.store.commit((s) => { s.checklists.find((x) => x.id === r.created[0]).sections[0].items.forEach((it) => { it.images = [PX_PNG]; }); });
-    A.goEditor(r.created[0]);
-    await waitFor(() => d.querySelector('.item.is-open'), { label: '編集画面' }); // 画面の切り替わりは hashchange の後
-  }
-  if (show) click(btn);
-  const $ = (id) => d.getElementById(id);
-  const panel = $('cp-panel');
-  const entries = () => [...panel.querySelectorAll('.cp-entry')];
-  const send = () => click(panel.querySelector('.btn.primary'));
-  const idle = async (n) => { // n 件目の結果が表示されるまで待つ
-    await waitFor(() => entries().length === n && !entries()[n - 1].querySelector('.cp-result').hidden, { label: `${n} 件目の結果` });
-    return entries()[n - 1];
-  };
-  const ask = async (text, answer, n) => { if (answer) fake.answers.push(answer); setValue($('cp-instr'), text); send(); return idle(n); };
-  const items = () => A.currentChecklist().sections[0].items;
-  return { fake, app, w: app.window, d, A, btn, panel, $, entries, send, idle, ask, items, ids: steps ? idsOf(A) : [] };
-}
 const TWO = [{ text: '請求書を集める' }, { text: '金額を確かめる' }];
 const update = (stepId, fields) => ({ summary: '直しました。', operations: [Object.assign({ op: 'updateStep', stepId }, fields)] });
 
@@ -63,7 +35,7 @@ test('指示欄: ボタン・［閉じる］・Ctrl+Shift+K で表示と非表�
   app2.close();
 });
 
-test('指示欄: 送る → 重複の整理 → 指示の処理 → 確認画面なしで保存 → 結果 → 修正指示 → 1 回分ごとに元に戻す', async () => {
+test('指示欄: 送る → 重複の整理 → 指示の処理 → 統合の確認 → 反映 → 結果 → 修正指示 → 1 回分ごとに元に戻す', async () => {
   const t = await start({ steps: [{ text: '請求書を集める' }, { text: '請求書を集める' }] });
   const { fake, panel, ids, $ } = t;
   assert.equal($('cp-target').value, 'current');
@@ -75,7 +47,17 @@ test('指示欄: 送る → 重複の整理 → 指示の処理 → 確認画面
   $('cp-dedupe').checked = true;
 
   fake.answers.push('{"g":1,"same":true}\n{"done":true}');
-  const e1 = await t.ask('メモに締め日を書いてください。', { summary: 'メモに締め日を書きました。', operations: [{ op: 'updateStep', stepId: ids[0], note: '毎月5日まで' }, { op: 'unknownOp' }] }, 1);
+  fake.answers.push({ summary: 'メモに締め日を書きました。', operations: [{ op: 'updateStep', stepId: ids[0], note: '毎月5日まで' }, { op: 'unknownOp' }] });
+  setValue($('cp-instr'), 'メモに締め日を書いてください。');
+  t.send();
+  // 文章のある手順がなくなるため、反映の前に確認する。答えるまで、手順書は変わらない
+  const ok = await t.card('.cc-approval');
+  assert.match(ok.textContent, /手順を 1 件削除/);
+  assert.match(ok.querySelector('.cc-list').textContent, /手順 2　請求書を集める（手順 1 へ統合）/);
+  assert.equal(t.items().length, 2);
+  assert.match(panel.querySelector('.cp-status').textContent, /確認を待っています/);
+  click(buttonOf(ok, 'すべて反映する'));
+  const e1 = await t.idle(1);
   assert.equal(fake.prompts.length, 2);
   // 重複の整理: 続いて並び、文章が重なる手順の組だけを、標準のモデルで聞く。画像は添付せず、手順書全体も送らない
   const dd = fake.prompts[0];
@@ -116,7 +98,7 @@ test('指示欄: 送る → 重複の整理 → 指示の処理 → 確認画面
   assert.equal(fake.prompts.length, 3);
   const p3 = fake.prompts[2].prompt;
   assert.match(p3, /# 前回の依頼\n[^]*メモに締め日を書いてください。/);
-  assert.match(p3, /アプリが受け付けなかった操作と理由:\n- 2 件目（unknownOp）/, '前回受け付けなかった操作も伝える');
+  assert.match(p3, /アプリが受け付けなかった操作と理由:\n-----.*-----\n- 2 件目（unknownOp）/, '前回受け付けなかった操作も伝える');
   assert.match(p3, /# 利用者の指示\nメモに土日の扱いを入れてください。/);
   assert.match(p3, /reviseReport/);
   assert.match(e2.querySelector('.cp-report').textContent, /対応済み/);
@@ -193,7 +175,7 @@ test('指示欄: 処理中に編集した手順には適用せず、ほかの手
   assert.match(t.panel.querySelector('.cp-status').textContent, /入力が終わるのを待ってから/);
   const e = await t.idle(1);
   assert.deepEqual([...t.items()].map((x) => [x.note || '', x.done]), [['', false], ['B', true]]);
-  assert.match(e.querySelector('.cp-rejected').textContent, /手順 1「請求書を受け取る」は、Claude に送った後に編集されたため、変更しませんでした/);
+  assert.match(e.querySelector('.cp-rejected').textContent, /手順 1「請求書を集める」のメモを変更: Claude に送った後に編集されたため、反映しませんでした/);
   assert.equal(t.$('cp-instr').value, '次の指示', '入力中の指示は消さない');
   assert.equal(t.$('cp-revise-mode').checked, false, '入力中の指示を修正指示に変えない');
   t.app.close();
@@ -217,6 +199,7 @@ test('指示欄: 重複の整理にチェックがあれば、指示内容が空
   assert.equal(t.$('cp-dedupe').checked, true);
   fake.answers.push('{"g":1,"same":true}\n{"done":true}');
   t.send();
+  await t.press('.cc-approval', 'すべて反映する');
   const e = await t.idle(1);
   assert.equal(fake.prompts.length, 1, '重複の整理の 1 回だけ（指示は送らない）');
   const p = fake.prompts[0];
@@ -280,10 +263,12 @@ test('指示欄: 新しい手順書を作り、［開く］で開いた後も会
   t.app.close();
 });
 
-test('指示欄: 長い手順書は分けて送り、途中で止めても適用した変更を元に戻せる（12 章）', async () => {
+test('指示欄: 長い手順書は分けて送る。途中で止めた時は、それまでの編集も反映しない（12 章）', async () => {
   const t = await start({ claude: { maxPromptBytes: 40000 }, title: '長い手順書', steps: Array.from({ length: 60 }, (_, i) => ({ text: `手順${i + 1}`, body: '説明'.repeat(100) })) });
   const { fake, panel } = t;
-  const before = JSON.stringify(t.A.currentChecklist().sections);
+  const all = () => JSON.stringify(t.A.store.state.checklists);
+  const before = all();
+  const undoBefore = t.A.store.undoStack.length;
   t.$('cp-dedupe').checked = false;
   assert.equal(t.$('cp-instr').hasAttribute('maxlength'), false, '指示内容の字数の上限はない');
   const firstStep = (prompt) => outlineOf(prompt).checklists[0].sections[0].steps[0].id;
@@ -293,31 +278,70 @@ test('指示欄: 長い手順書は分けて送り、途中で止めても適用
     (p) => ({ text: `{"op":"updateStep","stepId":"${firstStep(p)}","note":"1回目"}\n{"op":"upd`, truncated: true }),
     (p) => { status = panel.querySelector('.cp-status').textContent; return { text: `{"op":"updateStep","stepId":"${firstStep(p)}","time":"5"}\n{"done":true,"summary":"1 つ目の区切りを直しました。"}` }; },
     Object.assign(new Error('stop'), { code: 'cancelled' }));
-  setValue(t.$('cp-instr'), '説明文を見直してください。'.repeat(200));
+  setValue(t.$('cp-instr'), '本文を見直してください。'.repeat(200));
   t.send();
   const e = await t.idle(1);
   assert.equal(fake.prompts.length, 3);
   assert.match(fake.prompts[0].prompt, /# 分けて送っていること\n手順書が長いため、依頼を \d+ 回に分けて送っています。これは 1 回目です。/);
   assert.match(fake.prompts[1].prompt, /# 前の返事で適用した変更/);
   assert.match(fake.prompts[2].prompt, /これは 2 回目です。/);
-  assert.match(status, /Claude が手順書を編集しています…（1\/\d+ 回目。ここまでに 1 件を変更）/);
-  assert.equal(e.querySelector('.cp-notice').textContent, 'Claude が 2 件を変更しました。');
-  assert.equal(e.querySelector('.cp-msg').textContent, '止めました。ここまでに適用した変更は、［元に戻す］で戻せます。');
-  assert.equal(t.items()[0].note, '1回目');
-  click(buttonOf(e.querySelector('.cp-result-actions'), '元に戻す'));
-  assert.equal(JSON.stringify(t.A.currentChecklist().sections), before, '2 回分の変更を、まとめて戻す');
+  assert.match(status, /Claude が手順書を編集しています…（1\/\d+ 回目。ここまでに 1 件を編集）/);
+  assert.equal(e.querySelector('.cp-notice'), null);
+  assert.equal(e.querySelector('.cp-msg').textContent, '止めました。手順書は変更していません。');
+  assert.equal(all(), before);
+  assert.equal(t.A.store.undoStack.length, undoBefore);
+  assert.match(t.$('cp-instr').value, /^本文を見直してください。/, '指示を入力欄に戻す');
   t.app.close();
 });
 
-test('指示欄: 1 件も適用せずに止めた時は、手順書を変更していないことを表示する', async () => {
+test('指示欄: 途中で失敗した時は、できた所までを反映するかを選ぶ。反映した分は、まとめて元に戻せる', async () => {
+  const run = async (press) => {
+    const t = await start({ claude: { maxPromptBytes: 40000 }, title: '長い手順書', steps: Array.from({ length: 60 }, (_, i) => ({ text: `手順${i + 1}`, body: '説明'.repeat(100) })) });
+    t.$('cp-dedupe').checked = false;
+    const before = JSON.stringify(t.A.store.state.checklists);
+    const undoBefore = t.A.store.undoStack.length;
+    t.fake.answers.push({ summary: '1 つ目', operations: [{ op: 'updateStep', stepId: t.ids[0], note: '1回目' }] }, Object.assign(new Error('x'), { code: 'rate_limited' }));
+    setValue(t.$('cp-instr'), '本文を見直してください。'.repeat(200));
+    t.send();
+    const c = await t.card('.cc-limit');
+    assert.match(c.textContent, /使用量の上限[^]*ここまでに 1 件を編集しました。手順書には、まだ反映していません。/);
+    assert.equal(JSON.stringify(t.A.store.state.checklists), before);
+    if (press === '続ける') t.fake.answers.push(...Array.from({ length: 8 }, () => ({ summary: '', operations: [] })));
+    await t.press('.cc-limit', press);
+    return { t, e: await t.idle(1), before, undoBefore };
+  };
+  const a = await run('できた所までを反映する');
+  assert.match(a.e.querySelector('.cp-msg.is-error').textContent, /できた所までを反映しました。/);
+  assert.equal(a.t.items()[0].note, '1回目');
+  assert.equal(a.t.A.store.undoStack.length, a.undoBefore + 1);
+  click(buttonOf(a.e.querySelector('.cp-result-actions'), '元に戻す'));
+  assert.equal(a.t.items()[0].note, '');
+  a.t.app.close();
+  const b = await run('反映しない');
+  assert.equal(JSON.stringify(b.t.A.store.state.checklists), b.before);
+  assert.equal(b.t.A.store.undoStack.length, b.undoBefore);
+  assert.match(b.t.$('cp-instr').value, /^本文を見直してください。/);
+  b.t.app.close();
+  const c = await run('続ける');
+  assert.equal(c.t.items()[0].note, '1回目');
+  assert.equal(c.e.querySelector('.cp-msg.is-error'), null);
+  c.t.app.close();
+});
+
+test('指示欄: 返事を受け取れなかった時と止めた時は、理由と、手順書を変更していないことを表示する', async () => {
   const t = await start();
   t.$('cp-dedupe').checked = false;
-  const e = await t.ask('手順書を作ってください。', { text: '{"op":"upd', truncated: true }, 1);
-  assert.equal(e.querySelector('.cp-msg').textContent, 'Claude の返事が途中で切れ、続きを受け取れませんでした。');
+  const cut = { text: '{"op":"upd', truncated: true };
+  t.fake.answers.push(cut);
+  const e = await t.ask('手順書を作ってください。', cut, 1);
+  assert.equal(e.querySelector('.cp-msg').textContent, 'Claude の返事が途中で切れ、続きを受け取れませんでした。手順書は変更していません。');
   assert.equal(e.querySelector('.cp-notice'), null);
   t.fake.answers.push(Object.assign(new Error('stop'), { code: 'cancelled' }));
   t.send();
   assert.equal((await t.idle(2)).querySelector('.cp-msg').textContent, '止めました。手順書は変更していません。');
+  t.fake.answers.push('申し訳ありません。', '申し訳ありません。');
+  t.send();
+  assert.match((await t.idle(3)).querySelector('.cp-msg').textContent, /^Claude の返事を読み取れませんでした。指示を短く分けて、もう一度お試しください。手順書は変更していません。$/);
   t.app.close();
 });
 
@@ -353,13 +377,13 @@ test('手順別AI編集: 表示中の手順だけを送り、ほかの手順と�
   const t = await start({ steps: TWO, show: false });
   const row = () => t.d.querySelector(`.item[data-item="${t.ids[0]}"]`);
   const tool = (label) => buttonOf(row().querySelector('.cp-tools'), label);
-  assert.deepEqual([...row().querySelectorAll('[data-claude-tool]')].map((b) => [b.textContent, b.disabled]), [['文章校正', false], ['説明文作成', false], ['枠・矢印追加', true], ['モザイク追加', true]]);
+  assert.deepEqual([...row().querySelectorAll('[data-claude-tool]')].map((b) => [b.textContent, b.disabled]), [['文章校正', false], ['本文作成', false], ['枠・矢印追加', true], ['モザイク追加', true]]);
   t.fake.answers.push({ summary: '', operations: [{ op: 'updateStep', stepId: t.ids[0], text: '請求書を集めます' }, { op: 'updateStep', stepId: t.ids[1], text: 'x' }, { op: 'deleteStep', stepId: t.ids[0] }] });
   click(tool('文章校正'));
   assert.equal(t.panel.hidden, false, '結果を表示するため、指示欄を表示する');
-  assert.equal(tool('説明文作成').disabled, true, '処理中は押せない');
+  assert.equal(tool('本文作成').disabled, true, '処理中は押せない');
   const e = await t.idle(1);
-  assert.equal(tool('説明文作成').disabled, false);
+  assert.equal(tool('本文作成').disabled, false);
   assert.equal(tool('モザイク追加').disabled, true, '画像がない手順では、処理の後も押せない');
   assert.deepEqual([...t.items()].map((x) => x.text), ['請求書を集めます', '金額を確かめる']);
   assert.equal(e.querySelectorAll('.cp-rejected li').length, 2);
@@ -368,7 +392,7 @@ test('手順別AI編集: 表示中の手順だけを送り、ほかの手順と�
   assert.deepEqual(outlineOf(p).checklists[0].sections[0].steps.map((s) => s.id), [t.ids[0]]);
   assert.match(p, /全体の目次:\n[^]*2\. 金額を確かめる/);
   t.app.close();
-  // ToDo 型には本文がないため、［説明文作成］を置かない
+  // ToDo 型には本文がないため、［本文作成］を置かない
   const t2 = await start();
   const r = await t2.A.aiBridge.apply([{ op: 'createChecklist', title: '買い物', type: 'todo', sections: [{ title: '', steps: [{ text: '牛乳' }] }] }]);
   t2.A.goEditor(r.created[0]);
@@ -475,7 +499,9 @@ test('指示欄: 手順別AI編集の後の指示は、ほかの手順も変更�
 test('指示欄: すべての操作を受け付けなかった時は、指示を入力欄に戻す。次の指示を入力している時は、添付資料も戻さない', async () => {
   const t = await start({ steps: TWO });
   t.$('cp-dedupe').checked = false;
+  t.fake.answers.push({ summary: '', operations: [{ op: 'unknownOp' }] });
   await t.ask('直してください。', { summary: '', operations: [{ op: 'unknownOp' }] }, 1);
+  assert.equal(t.fake.prompts.length, 2, '理由を付けて、1 回だけ送り直す');
   assert.equal(t.$('cp-instr').value, '直してください。');
   // 添付して送り、処理中に次の指示を入力した時
   const input = t.panel.querySelector('input[type="file"]');
@@ -489,7 +515,7 @@ test('指示欄: すべての操作を受け付けなかった時は、指示を
   t.send();
   await t.idle(2);
   assert.equal(t.$('cp-instr').value, '別の指示');
-  assert.match(t.fake.prompts[1].prompt, /締め日は5日/);
+  assert.match(t.fake.prompts[t.fake.prompts.length - 1].prompt, /締め日は5日/);
   assert.equal(t.panel.querySelectorAll('.cp-att-list li').length, 0);
   t.app.close();
 });

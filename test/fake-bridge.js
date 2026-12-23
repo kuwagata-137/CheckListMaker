@@ -1,7 +1,7 @@
 // Claude 版の画面の中で動かす、偽の下書きと偽の承認（docs/design-ai-editing.md 14.1・14.2・14.6 の約束どおりの形）。
 // aiBridge.openDraft と CLMApproval がまだない時だけ入れる。本物がある時は、何もしない。
 // 画像は、本物の aiBridge.apply で描く（描いている間だけ、画面の手順書を下書きに入れ替える）。
-// 使い方: 画面では、スクリプトとして、アプリの起動（clm:ready）より前に読み込む。Node では require して、approval と forward を使う。
+// 使い方: 画面では、指示欄の部品の後に、スクリプトとして読み込む。Node では require して、approval と forward を使う。
 (function () {
   'use strict';
   const node = typeof module === 'object' && !!module.exports;
@@ -141,10 +141,12 @@
   }
 
   if (node) { module.exports = { approval, forward }; return; }
-  document.addEventListener('clm:ready', () => {
+  const install = () => {
     const app = window.__clmApp;
     window.__fakeDrafts = { disposed: 0 };
     if (!app.aiBridge.openDraft) app.aiBridge.openDraft = () => openDraft(app);
     if (!window.CLMApproval.measure) Object.assign(window.CLMApproval, approval);
-  });
+  };
+  if (window.__clmApp) install();
+  else document.addEventListener('clm:ready', install, { once: true });
 })();

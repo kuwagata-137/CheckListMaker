@@ -10,6 +10,7 @@
 //   rules(caps, { canAsk, answer })   使える命令の説明（依頼文に加える節）
 //   readAsk(cmd)        質問を読む { question, options } か { error }
 //   readArea(area)      画像の範囲を読む（% の x・y・w・h）。ない時は null、正しくない時は undefined
+//   areaText(area)      範囲を依頼文に書く形（横 40〜95、縦 50〜95）
 //   errorLine(no, op, text)   誤りの通知文の 1 行
 //   fence(mark, name, text)   データを、依頼ごとに変わる区切り記号の行で囲む（6-10）
 //   unavailable(name, cap)    使えない働きの、利用者への表示文。表示しない時は空
@@ -87,6 +88,8 @@
     const h = inside(area.y + area.h) - y;
     return w < LIMITS.minArea || h < LIMITS.minArea ? undefined : { x, y, w, h };
   }
+  const num = (v) => Math.round(v * 10) / 10;
+  const areaText = (a) => `横 ${num(a.x)}〜${num(a.x + a.w)}、縦 ${num(a.y)}〜${num(a.y + a.h)}`;
   const lookList = (cmd) => (Array.isArray(cmd.images) ? cmd.images : [cmd.imageId || cmd.id].filter(Boolean)).map((x) => (typeof x === 'string' ? { id: x } : x));
   register({
     op: 'look',
@@ -153,5 +156,5 @@
     return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
   }
 
-  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
+  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });

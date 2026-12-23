@@ -66,7 +66,7 @@
 
   // ---- 使える働き（14.8） --------------------------------------------------------------
   async function capabilities({ imageLimits = null, runtime = null } = {}) {
-    const key = runtime && typeof runtime === 'object' ? runtime : null;
+    const key = runtime && (typeof runtime === 'object' || typeof runtime === 'function') ? runtime : null; // sample は関数
     const known = (key && blocked.get(key)) || new Set();
     const images = !imageLimits || !(imageLimits.maxCount > 0) ? { ok: false, reason: 'unsupported' } : known.has('images') ? { ok: false, reason: 'blocked' } : { ok: true, reason: null };
     const caps = {
@@ -94,7 +94,7 @@
     let extraTime = 0;
     const images = typeof o.images.on === 'function' ? o.images.on(draft) : o.images; // 画像は、下書きから読む
     const F = { o, limits, draft, images, caps: o.caps, result, toVerify: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], edited: [], wanted: new Set(),
-      region: null, regions: 1, retracted: [] };
+      region: null, viewing: '', regions: 1, retracted: [] };
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
     F.progress = progress;
@@ -191,12 +191,12 @@
       const now = queue.slice(0, room);
       queue = queue.slice(room);
       const nos = await F.stepNos(now.map((x) => x.id));
-      F.progress({ phase: 'look', label: nos.length ? `画像を確認しています（手順 ${nos.slice(0, 5).join('・')}${nos.length > 5 ? ' ほか' : ''}）` : '画像を確認しています' });
+      F.viewing = nos.length ? `画像を確認しています（手順 ${nos.slice(0, 5).join('・')}${nos.length > 5 ? ' ほか' : ''}）` : '画像を確認しています'; // 次の送信の間、表示する
       const got = await F.images.prepare(now, room, limits.edge);
       const items = got.items || got.ids.map((id) => ({ id, area: null }));
       const notes = [];
       if (items.length) {
-        notes.push(`求められた画像を、この順に添付しています: ${items.map((x) => (x.area ? `${x.id}（横 ${x.area.x}〜${x.area.x + x.area.w}、縦 ${x.area.y}〜${x.area.y + x.area.h} の範囲を拡大。目盛りの数字は、画像全体の割合）` : x.id)).join(', ')}`);
+        notes.push(`求められた画像を、この順に添付しています: ${items.map((x) => (x.area ? `${x.id}（${Protocol.areaText(x.area)} の範囲を拡大。目盛りの数字は、画像全体の割合）` : x.id)).join(', ')}`);
       }
       const missing = now.filter((x) => !items.some((y) => y.id === x.id)).map((x) => x.id);
       const lines = [];
@@ -331,7 +331,7 @@
         ask: (prompt, blobs, opts) => F.ask(prompt, blobs, opts), bridge, ready: null, commands: createCommands(F), signal: o.signal,
         prepareImages: F.images.prepare, loadPixels: F.images.pixels, encodeSheet: F.images.encodeSheet, sheetMax: F.caps.images.ok ? F.caps.images.maxCount : 0,
         imageRoom: F.caps.images.ok ? Math.max(0, F.caps.images.maxCount - attached) : 0,
-        onProgress: (p) => F.progress(Object.assign({ phase: 'edit' }, p)),
+        onProgress: (p) => { const label = F.viewing; F.viewing = ''; F.progress(Object.assign({ phase: 'edit' }, p, label ? { phase: 'look', label } : null)); },
       }));
       for (const text of F.retracted) { const at = r.rejected.indexOf(text); if (at >= 0) r.rejected.splice(at, 1); }
       F.retracted = [];

@@ -42,7 +42,7 @@
 
   function prompt({ items, instruction, mark, last = false }) {
     let n = 0;
-    const shot = (x) => { n += 1; return `${n} 枚目: 画像 ${x.id}${x.area ? ` の一部を拡大した物（横 ${x.area.x}〜${x.area.x + x.area.w}、縦 ${x.area.y}〜${x.area.y + x.area.h}。目盛りの数字は、画像全体の割合）` : ' の全体'}`; };
+    const shot = (x) => { n += 1; return `${n} 枚目: 画像 ${x.id}${x.area ? ` の一部を拡大した物（${Protocol.areaText(x.area)}。目盛りの数字は、画像全体の割合）` : ' の全体'}`; };
     const used = [...new Set(items.map((x) => x.kind || 'mark'))].map((k) => kinds[k]).filter(Boolean);
     return [
       'あなたは、手順書作成アプリ CheckListMaker の画像に付けた物の位置を確かめる担当者です。',

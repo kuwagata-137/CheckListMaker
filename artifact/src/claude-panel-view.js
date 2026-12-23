@@ -5,6 +5,7 @@
 //   injectCss()                    指示欄の CSS を入れる（書き出した HTML には含まれない）
 //   build(attachments)             指示欄の要素を作り、{ root, 名前: 要素 } を返す
 //   entryNode(entry, act)          会話の履歴の 1 回分
+//   diffNode(entry, unit, act)     変更の 1 件の、変更前と変更後（entry は { request } だけでもよい）
 (function () {
   'use strict';
   const CSS = `
@@ -52,7 +53,7 @@
   .cp-kind { font-weight: 700; margin-top: 4px; }
   .cp-status { display: flex; align-items: center; gap: 10px; font-size: 0.88rem; padding: 8px 14px 0; }
   .cp-foot > .cp-msg { padding: 6px 14px 0; font-size: 0.88rem; }
-  .cp-status > span { flex: 1; }
+  .cp-status > span { flex: 1; outline: none; }
   .cp-foot { border-top: 1px solid var(--border-strong); background: var(--surface-2); display: flex; flex-direction: column; min-height: 0; max-height: 60%; }
   .cp-form { padding: 10px 14px 4px; display: grid; gap: 6px; overflow-y: auto; }
   .cp-form > * { min-width: 0; }
@@ -94,6 +95,32 @@
   .ck-table .btn { white-space: nowrap; }
   .ck-source { white-space: nowrap; color: var(--muted); }
   .ck-space { flex: 1; }
+  /* 処理中と回答を待つ間は、入力の部分を隠し、処理の状況と［止める］だけを残す（docs/design-ai-editing.md 15 章の 1） */
+  .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
+  .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
+  .cp-panel.is-revise .cp-target-row { display: none; }
+  .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
+  .cp-panel.is-empty .cp-log { min-height: 0; }
+  .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
+  .cc-card > * { min-width: 0; }
+  .cc-card:focus { outline: none; }
+  .cc-card.is-delete { border-left-color: var(--danger); }
+  .cc-card.cc-cannot, .cc-card.cc-limit { border-left-color: #d97706; }
+  .cc-card h3 { margin: 0; font-size: 0.95rem; }
+  .cc-text { white-space: pre-line; }
+  .cc-option { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 5px 9px; cursor: pointer; }
+  .cc-option:has(:checked) { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 9%, transparent); }
+  .cc-option > span { flex: 1; min-width: 0; }
+  .cc-option small { display: block; color: var(--muted); }
+  .cc-option input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 5px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); }
+  .cc-delete { color: var(--danger); font-weight: 700; }
+  .cc-list { margin: 0; padding-left: 1.3em; font-size: 0.88rem; display: grid; gap: 3px; max-height: 11em; overflow-y: auto; }
+  .cc-more { display: grid; gap: 10px; }
+  .cc-more[hidden] { display: none; }
+  .cr-scroll { overflow: auto; min-height: 60px; }
+  .cr-scroll p { margin: 0; }
+  .cr-dialog { max-width: 680px; }
+  .cr-confirm { flex: 1; margin: 0; align-self: center; }
   @media (max-width: 600px) { .cp-panel.is-over { width: 100vw; } }
   @media print { .cp-panel, .cp-tools, .tsb-changed { display: none !important; } body.cp-side { padding-right: 0; } }
   `;
@@ -133,7 +160,7 @@
       dedupe: el('input', { type: 'checkbox', id: 'cp-dedupe' }),
       sendBtn: button('Claudeに送る', null, { class: 'btn primary', title: 'Ctrl+Enter でも送れます' }),
       stopBtn: button('止める'),
-      statusText: el('span'),
+      statusText: el('span', { tabindex: '-1' }),
       msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
     };
     u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
@@ -149,7 +176,7 @@
     return u;
   }
   const emptyNote = () => el('div', { class: 'cp-empty' },
-    el('p', { text: '指示を送ると、Claude が手順書を変更します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
+    el('p', { text: '指示を送ると、Claude が手順書を変更します。手順を削除する時と、変更が 20 件以上の時は、反映の前に確認を表示します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
     el('p', { text: '例: 添付した議事メモの内容を、各手順の本文に反映してください。' }),
     el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }));
 
@@ -233,18 +260,25 @@
     if (acts.childNodes.length) kids.push(acts);
     return kids;
   }
-  // entry: { title, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings } と、CLMKnowledgeView の項目
+    // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
+  const notesNode = (entry) => entry.notes.map((t) => el('p', { class: 'cp-note cp-extra', text: t }));
+  // 対応できなかった要望のカード（結果の下に置く）
+  const cannotNodes = (entry, act) => entry.cannot.map((x) => window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) }))
+    .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
+  // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
+  //   notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
       entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
     if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
+    result.append(...notesNode(entry));
     if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));
     result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)), ...act.knowledgeNodes(entry));
     if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
-    return el('div', { class: 'cp-entry' }, ask, result);
+    return el('div', { class: 'cp-entry' }, ask, entry.question ? el('p', { class: 'cp-note cp-answer', text: window.CLMCards.answerText(entry.question) }) : null, entry.card || null, result, ...cannotNodes(entry, act));
   }
 
-  window.CLMPanelView = { el, injectCss, build, emptyNote, entryNode };
+  window.CLMPanelView = { el, injectCss, build, emptyNote, entryNode, diffNode };
 })();
