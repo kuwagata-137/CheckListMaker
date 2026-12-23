@@ -492,3 +492,24 @@ test('claude-changes: 反映しなかった変更の番号も、反映した後�
   const c = Changes.carry(now, req, req.units.map((u) => u.id));
   assert.deepEqual(c.unapplied.map((u) => u.labels), [['手順 4「申請する」のメモを変更']]);
 });
+
+test('claude-changes: 同じ指示の中で Claude が自分で直した分は、1 件にまとめる（tidy）', () => {
+  // refs で前の操作の手順・フェーズを指す
+  const run = (operations) => {
+    const r = apply(sample(), operations).record;
+    const changes = Changes.tidy(r.changes, r.before, r.after);
+    return Changes.build([Object.assign({}, r, { changes })]).units.map((u) => u.labels);
+  };
+  const add = { op: 'addStep', ref: '@x', sectionId: 's1', text: '仮の名前' };
+  assert.deepEqual(run([add, { op: 'updateStep', stepId: '@x', text: '押印する', note: 'メモ' }, { op: 'moveStep', stepId: '@x', sectionId: 's1', afterStepId: 'a' }]), [['手順 2「押印する」を追加']]);
+  assert.deepEqual(run([add, { op: 'deleteStep', stepId: '@x' }, { op: 'updateStep', stepId: 'b', note: '社外も可' }]), [['手順 2「画面を開く」のメモを変更']]);
+  assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', text: '画面', note: '1' }, { op: 'updateStep', stepId: 'b', note: '2', body: '<p>本文</p>' }]), [['手順 2「画面」の手順の内容・メモ・本文を変更']]);
+  assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', note: '1', time: '5' }, { op: 'updateStep', stepId: 'b', note: '社内のみ' }]), [['手順 2「画面を開く」の所要時間を変更']], '元に戻した欄は書かない');
+  assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', text: '別の名前' }, { op: 'deleteStep', stepId: 'b' }]), [['手順 2「画面を開く」を削除（画像 1 枚を含む）']]);
+  assert.deepEqual(run([{ op: 'moveStep', stepId: 'b', sectionId: 's2' }, { op: 'moveStep', stepId: 'b', sectionId: 's2', afterStepId: 'd' }]), [['手順 4「画面を開く」を移動']]);
+  assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '事前の準備' }]), [['フェーズ名「準備」を「事前の準備」に変更']]);
+  assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '準備' }]), []);
+  assert.deepEqual(run([{ op: 'updateChecklist', checklistId: 'c1', title: '精算 1' }, { op: 'updateChecklist', checklistId: 'c1', title: '経費の精算' }]), [['手順書の題「経費精算」を「経費の精算」に変更']]);
+  // 統合は、内容が移るため、まとめない
+  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+});

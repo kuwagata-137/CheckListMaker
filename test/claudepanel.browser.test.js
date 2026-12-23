@@ -17,6 +17,9 @@ browserTest('指示欄と本物の下書き: 枠を付け、確かめて位置�
     row({ op: 'editImage', imageId: 'a#0', update: [Object.assign({ id: '__SHAPE__' }, GOOD)] }, { done: true }), row({ image: 'a#0', ok: true }, { done: true }));
   const text = await t.idle();
   assert.match(text, /付けた枠を画像で確かめ、位置を 1 回直しました。/);
+  assert.match(text, /Claude が 1 件を変更しました。/);
+  assert.match(text, /手順 1「申請する」の画像を編集（四角 1 つを追加）/);
+  assert.doesNotMatch(text, /図形 1 つを変更/, '自分で付けた枠を動かした分は、追加に含める');
   assert.deepEqual(await t.run(() => window.sent.map((x) => x.images)), [1, 2, 2]);
   const after = await t.state();
   assert.equal(after.depth, before.depth + 1);
@@ -119,5 +122,19 @@ browserTest('指示欄と本物の下書き: 保存に失敗した時は、手�
   await t.idle();
   assert.ok(isRed(await t.color('a', GOOD.x, 55)));
   assert.equal((await t.state()).depth, before.depth + 1);
+  await t.page.close();
+});
+
+browserTest('指示欄と本物の下書き: 確認のカードと結果の件数が合う。同じ手順を何度直しても 1 件と数える', async (s) => {
+  const t = await open(s);
+  const shape = (x) => ({ op: 'editImage', imageId: 'a#0', update: [Object.assign({ id: '__SHAPE__' }, GOOD, x)] });
+  await t.send('画像のボタンに枠を付け、手順 3 を消して', row(frame({ x: 20, y: 20, w: 12, h: 12 }), note('b', '仮'), { op: 'addStep', ref: '@x', sectionId: 's1', afterStepId: 'd', text: '仮の手順' }, { op: 'updateStep', stepId: '@x', text: '控えを残す' },
+    { op: 'updateStep', stepId: 'b', note: 'メモ' }, { op: 'deleteStep', stepId: 'c' }, DONE), row(shape(), { done: true }), row({ image: 'a#0', ok: true }, { done: true }));
+  await t.card('.cc-approval');
+  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /手順を 1 件削除・メモを 1 件変更・画像を 1 件変更・手順を 1 件追加します。[^]*3 件の変更を表示/);
+  await t.press('すべて反映する', '.cc-approval');
+  assert.match(await t.idle(), /Claude が 4 件を変更しました。/);
+  assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cp-changes .cp-label-line')].map((x) => x.textContent).sort()),
+    ['手順 1「申請する」の画像を編集（四角 1 つを追加）', '手順 2「確認する」のメモを変更', '手順 3「旧システムを開く」を削除', '手順 4「控えを残す」を追加']);
   await t.page.close();
 });

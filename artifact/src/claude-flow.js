@@ -87,7 +87,7 @@
     const clock = o.clock || realClock;
     const signal = o.signal || null;
     const draft = o.bridge.openDraft({ lists: o.lists === undefined ? null : o.lists });
-    const result = { ended: 'nothing', changes: [], rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
+    const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
       noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { fixes: 0, images: 0, unsure: [], noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
@@ -98,7 +98,7 @@
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
     F.progress = progress;
-    F.changed = () => { const m = Approval.measure(draft.preview()); return m.changed + m.deletes.length + m.deletedLists.length; };
+    F.changed = () => Approval.total(Approval.measure(draft.preview()));
     F.wait = async (promise) => {
       const from = clock.now();
       try { return await untilAbort(promise, signal); } finally { result.waitedMs += clock.now() - from; }
@@ -331,7 +331,7 @@
         ask: (prompt, blobs, opts) => F.ask(prompt, blobs, opts), bridge, ready: null, commands: createCommands(F), signal: o.signal,
         prepareImages: F.images.prepare, loadPixels: F.images.pixels, encodeSheet: F.images.encodeSheet, sheetMax: F.caps.images.ok ? F.caps.images.maxCount : 0,
         imageRoom: F.caps.images.ok ? Math.max(0, F.caps.images.maxCount - attached) : 0,
-        onProgress: (p) => { const label = F.viewing; F.viewing = ''; F.progress(Object.assign({ phase: 'edit' }, p, label ? { phase: 'look', label } : null)); },
+        onProgress: (p) => { const label = F.viewing; F.viewing = ''; F.progress(Object.assign({ phase: 'edit' }, p, p.changed ? { changed: F.changed() } : null, label ? { phase: 'look', label } : null)); },
       }));
       for (const text of F.retracted) { const at = r.rejected.indexOf(text); if (at >= 0) r.rejected.splice(at, 1); }
       F.retracted = [];
@@ -466,7 +466,7 @@
       if (r.ok) {
         F.dropped.push(...(r.unapplied || []));
         if (!r.record) return;
-        Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, created: r.created, deleted: r.deleted });
+        Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, count: Approval.total(Approval.measure(Object.assign({ request: r.request }, r.record))), created: r.created, deleted: r.deleted });
         return;
       }
       F.decision = null; // 反映に失敗した時は、もう一度選べるようにする
@@ -494,6 +494,7 @@
       else if (isCancel(e) || (o.signal && o.signal.aborted)) { result.ended = 'cancelled'; result.error = Job.cancelError(); } else { result.ended = 'failed'; result.error = e; }
     } finally { F.draft.dispose(); }
     result.rejected.push(...new Set(F.dropped.map((u) => unappliedText(F, u))));
+    result.skipped = new Set(F.dropped.filter((u) => typeof u !== 'string').map((u) => unappliedText(F, u))).size;
     if (result.ended !== 'cancelled') for (const name of F.wanted) { const t = Protocol.unavailable(name, F.caps[(Protocol.commandOf(name) || {}).cap]); if (t && !result.notices.includes(t)) result.notices.push(t); }
     return result;
   }

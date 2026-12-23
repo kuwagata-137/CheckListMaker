@@ -449,6 +449,20 @@
     for (const c of changes) if (c.parts) c.label = labelText(c.parts, numbers);
   }
 
+  // 変更の一覧に書く名前（30 字まで）
+  const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
+  // 下書きで同じ画像を何度か編集した時の、まとめた文。edits は editImage の編集（適用した順）、before・after は最初と最後の図形。
+  // 追加した図形を後で動かした時は「追加」だけ、追加して削除した図形は何も書かない
+  function imageEditsLabel(edits, before, after) {
+    const [was, is] = [before, after].map((list) => new Set(list.map((o) => o.id)));
+    const typeOf = (o) => (o.type === 'freeform' ? 'polygon' : o.type);
+    const cleared = edits.some((e) => e.clear);
+    return imageEditLabel({ clear: cleared, add: after.filter((o) => !was.has(o.id)).map((o) => ({ type: typeOf(o) })),
+      update: [...new Set(edits.flatMap((e) => e.update.map((u) => u.id)))].filter((id) => was.has(id) && is.has(id)),
+      remove: cleared ? [] : before.filter((o) => !is.has(o.id)), mosaic: edits.flatMap((e) => e.mosaic), crop: edits.some((e) => e.crop),
+      ignored: Object.assign({}, ...edits.map((e) => e.ignored)) });
+  }
+
   function applyOperations(sourceState, operations, opts = {}) {
     const sanitize = typeof opts.sanitizeBody === 'function' ? opts.sanitizeBody : (h) => h;
     const newId = typeof opts.newId === 'function' ? opts.newId : defaultId;
@@ -505,7 +519,6 @@
       return null;
     }
     const target = (op) => findChecklist(op.checklistId != null && op.checklistId !== '' ? op.checklistId : opts.checklistId);
-    const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
     // ほかの手順書の変更には、手順書の題を付ける（どの手順書の変更か分かるように）
     const where = (c) => (c && c.id !== opts.checklistId ? `「${short(c.title)}」の` : '');
     const stepLabel = (c, it, at = 'after') => [where(c), { id: it.id, text: short(it.text), at }];
@@ -518,6 +531,7 @@
     // label は、文字か、手順の番号を後で書く parts
     const note = (change) => {
       if (Array.isArray(change.label)) { Object.defineProperty(change, 'parts', { value: change.label }); change.label = ''; }
+      if ('was' in change) Object.defineProperty(change, 'was', { enumerable: false }); // 変える前の名前（claude-changes.js の tidy が使う）
       changes.push(change);
     };
     const add = (c, change) => { if (c) touched.add(c.id); note(change); };
@@ -873,7 +887,7 @@
           if (f.section.title === op.title) return;
           const before = f.section.title;
           f.section.title = op.title;
-          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ名「${short(before)}」を「${short(op.title)}」に変更` });
+          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, was: before, label: `${where(f.checklist)}フェーズ名「${short(before)}」を「${short(op.title)}」に変更` });
           return;
         }
         case 'moveSection': {
@@ -975,7 +989,7 @@
           if (has('title') && c.title !== op.title) {
             const before = c.title;
             c.title = op.title;
-            add(c, { kind: 'updateChecklist', checklistId: c.id, label: `手順書の題「${short(before)}」を「${short(op.title)}」に変更` });
+            add(c, { kind: 'updateChecklist', checklistId: c.id, was: before, label: `手順書の題「${short(before)}」を「${short(op.title)}」に変更` });
           }
           const category = cleanCategory(op.category);
           if (has('category') && cleanCategory(c.category) !== category) {
@@ -1116,8 +1130,9 @@
     return null;
   }
 
+  // changes は、変更の並びか件数
   function summaryText(changes) {
-    const n = Array.isArray(changes) ? changes.length : 0;
+    const n = Array.isArray(changes) ? changes.length : Number(changes) || 0;
     return n ? `Claude が ${n} 件を変更しました。` : 'Claude の返事に、適用できる変更はありませんでした。';
   }
 
@@ -1355,7 +1370,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, short, imageEditsLabel,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

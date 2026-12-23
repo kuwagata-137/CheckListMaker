@@ -14767,7 +14767,7 @@
           const first = e.edit.restore ? ctx.originOf(from) : null;
           const out = first ? { thumb: first.src, full: first.full, edit: clone(first.edit), area: null } : await renderAiImageEdit(it, e.index, e.edit, ctx);
           M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
-          drawn.push({ from, ref: out.thumb, stepId: e.stepId, area: out.area, redo: !!e.edit.redo, restored: !!first,
+          drawn.push({ from, ref: out.thumb, stepId: e.stepId, area: out.area, redo: !!e.edit.redo, restored: !!first, edit: e.edit, objects: (out.edit && out.edit.objects) || [],
             change: r.changes.find((x) => x.kind === 'editImage' && x.imageId === e.imageId) || null });
         } catch (err) {
           if (err && err.stop) throw err;
@@ -15068,10 +15068,20 @@
           const replaced = new Set(); // 描き直して、使わなくなった変更
           for (const d of drawn) {
             const old = trails.get(d.from) || [];
-            if (d.redo && !left.has(d.from)) old.forEach((c) => replaced.add(c));
+            const gone = !left.has(d.from); // 描く前の画像が、ほかの手順に残っていない
+            if (d.redo && gone) old.forEach((x) => replaced.add(x.change));
             if (d.restored) { if (d.change) replaced.add(d.change); continue; }
-            origins.set(d.ref, originOf(d.from) || imageOf(d.from));
-            trails.set(d.ref, (d.redo ? [] : old).concat(d.change || []));
+            const first = originOf(d.from) || imageOf(d.from);
+            origins.set(d.ref, first);
+            const trail = (d.redo ? [] : old).concat(d.change ? { change: d.change, edit: d.edit } : []);
+            // 同じ画像を続けて直した時は、変更を 1 件にまとめる（追加した枠を動かした時は、追加だけを書く）
+            if (d.change && trail.length > 1 && gone && trail.every((x) => x.change.stepId === d.stepId)) {
+              const objectsOf = (edit) => (edit && edit.v === 1 && Array.isArray(edit.objects) ? edit.objects : []);
+              const text = ops.imageEditsLabel(trail.map((x) => x.edit), objectsOf(first && first.edit), d.objects);
+              d.change.parts.splice(-1, 1, `の画像を編集（${text || 'この指示の前の画像に戻す'}）`);
+              trail.slice(0, -1).forEach((x) => replaced.add(x.change));
+            }
+            trails.set(d.ref, trail);
           }
           ctx.state = { checklists: r.state.checklists };
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
@@ -15089,7 +15099,7 @@
       function preview() {
         if (!shown) {
           const after = clone(ctx.state.checklists);
-          const given = changes.slice();
+          const given = Changes.tidy(changes, base, after);
           shown = { request: Changes.build([{ before: base, after, changes: given, sources: sourcesOf((ref) => ref) }]), before: base, after, changes: given };
         }
         return shown;
@@ -15413,7 +15423,7 @@
     window.__clmApp = {
       aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
       currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
-      overlayOpen, settleFocus,
+      overlayOpen, settleFocus, openImageZoom,
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
       shownStepId: () => detailTarget(currentChecklist()).item || null,
       showStep(checklistId, stepId) {

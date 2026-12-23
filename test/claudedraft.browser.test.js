@@ -157,7 +157,7 @@ browserTest('下書きの画像: モザイクとトリミングは redo で描�
   assert.ok(a.x > 11 && a.x < 15 && a.y > 10 && a.y < 15, JSON.stringify(a));
   assert.equal(r.blur, 1, '縞が消える');
   assert.deepEqual([r.crop[0].w, r.crop[0].h, r.crop[1]], [960, 1080, null], '図形を足していない時は、範囲を返さない');
-  assert.equal(r.labels2[0].length, 2);
+  assert.deepEqual(r.labels2, [['手順 1「' + r.labels2[0][0].slice(5).split('」')[0] + '」の画像を編集（番号 1 つを追加・モザイク 2 か所・トリミング）']], '同じ画像を続けて直した時は、1 件にまとめる');
   assert.ok(r.after[0] > 1, '最初のモザイクは残らない');
   assert.deepEqual([r.after[1].w, r.after[2], r.after[3]], [1920, 0, []]);
   assert.equal(r.labels3.length, 1);

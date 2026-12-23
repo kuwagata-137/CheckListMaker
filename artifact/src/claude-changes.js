@@ -8,6 +8,7 @@
 //   - 戻す時は、後の層から順に、今の内容が適用した後と同じことを確かめて、変更前の内容にする。
 //
 // 関数一覧
+//   tidy(changes, before, after)    同じ指示の中で、後の変更で直した分をまとめた変更の並び（docs/spec-ai-panel.md 3.1）
 //   build(records)                  1 回分の記録を作る { layers, units, changes }。unit は { id, labels, stepIds, changes }
 //                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
@@ -76,6 +77,75 @@
         const move = !!x && !!y && (moved.has(key) || (type === 'step' && x.sid !== y.sid));
         if (move || differs(type, x, y)) out.set(key, { type, id, before: clone(x), after: clone(y), moved: move });
       }
+    }
+    return out;
+  }
+
+  // ---- 同じ指示の中で、Claude が自分で直した分をまとめる（3.1） ------------------------------
+  //   - 追加した手順への変更は、手順の追加に含める。追加して消した手順とフェーズは、書かない
+  //   - 同じ手順の文字を何度か変えた時は 1 つにする。元の文字に戻した欄は書かない。何度か移動した時は、最後の移動だけにする
+  //   - 消した手順への変更は、削除だけにする。フェーズ名と題は、最初の名前から最後の名前への変更にする
+  // 同じ画像の編集は、下書き（index.html の openDraft）がまとめる。手順を統合した変更は、内容が移るため、まとめない
+  const FIELD_OF = { 手順の内容: 'text', 注意: 'caution', メモ: 'note', 所要時間: 'time', 本文: 'body', チェック: 'done' };
+  const OWN = ['addStep', 'updateStep', 'moveStep', 'deleteStep', 'editImage', 'addImage', 'removeImage'];
+  const OWN_SECTION = ['addSection', 'renameSection', 'moveSection', 'deleteSection'];
+  function tidy(changes, before, after) {
+    const none = new Set();
+    const [a, b] = [indexOf(before, none), indexOf(after, none)];
+    const shared = new Set(changes.flatMap((c) => (c.fromStepId ? [c.stepId, c.fromStepId] : c.kind === 'copyImage' ? [c.stepId] : [])));
+    const lastOf = (kind, key) => new Map(changes.filter((c) => c.kind === kind).map((c) => [c[key], c]));
+    const lastMove = { moveStep: lastOf('moveStep', 'stepId'), moveSection: lastOf('moveSection', 'sectionId') };
+    const textOf = (e, name) => (FIELD_OF[name] === 'done' ? !!e.value.done : String(e.value[FIELD_OF[name]] || ''));
+    const updates = new Map(); // 手順の ID → 文字の変更
+    for (const c of changes) if (c.kind === 'updateStep') updates.set(c.stepId, (updates.get(c.stepId) || []).concat(c));
+    function keep(c) {
+      if (OWN_SECTION.includes(c.kind)) {
+        const [x, y] = [a.section.has(c.sectionId), b.section.has(c.sectionId)];
+        if (!x) return y && c.kind === 'addSection';
+        return c.kind !== 'moveSection' || lastMove.moveSection.get(c.sectionId) === c;
+      }
+      if (!OWN.includes(c.kind)) return true;
+      const [x, y] = [a.step.has(c.stepId), b.step.has(c.stepId)];
+      if (shared.has(c.stepId) && !(x && y)) return true;
+      if (!x) return y && c.kind === 'addStep';
+      if (!y) return c.kind === 'deleteStep' || !changes.some((d) => d.kind === 'deleteStep' && d.stepId === c.stepId);
+      return c.kind !== 'moveStep' || lastMove.moveStep.get(c.stepId) === c;
+    }
+    // 同じ手順の文字の変更を 1 つにする。変わった欄がなければ null
+    function joined(list) {
+      if (list.length < 2) return list[0];
+      const [x, y] = [a.step.get(list[0].stepId), b.step.get(list[0].stepId)];
+      const names = Object.keys(FIELD_OF).filter((name) => list.some((c) => /^の(.+)を変更$/.exec(c.parts[c.parts.length - 1])[1].split('・').includes(name)) && textOf(x, name) !== textOf(y, name));
+      if (!names.length) return null;
+      const c = Object.assign({}, list[0]);
+      return Object.defineProperty(c, 'parts', { value: [...list[0].parts.slice(0, -1), `の${names.join('・')}を変更`] });
+    }
+    const out = [];
+    const renamed = new Set();
+    for (const c of changes.filter(keep)) {
+      if (c.kind === 'updateStep' && a.step.has(c.stepId) && b.step.has(c.stepId)) {
+        const list = updates.get(c.stepId);
+        const one = list[0] === c && joined(list);
+        if (one) out.push(one);
+      } else if (c.kind === 'addSection') { // 追加した後に名前を変えた時は、最後の名前で書く
+        out.push(Object.assign({}, c, { label: c.label.replace(/フェーズ「.*」を追加$/, `フェーズ「${ops().short(b.section.get(c.sectionId).value.title)}」を追加`) }));
+      } else if (c.was === undefined) out.push(c);
+      else {
+        const key = `${c.kind}:${c.sectionId || c.checklistId}`;
+        if (renamed.has(key)) continue;
+        renamed.add(key);
+        const list = changes.filter((d) => d.was !== undefined && d.kind === c.kind && d.sectionId === c.sectionId && d.checklistId === c.checklistId);
+        const end = list[list.length - 1];
+        const now = c.sectionId ? b.section.get(c.sectionId) : b.meta.get(c.checklistId);
+        if (now && now.value.title === c.was) continue; // 元の名前に戻した
+        const { short } = ops();
+        out.push(Object.defineProperty(Object.assign({}, end, { label: end.label.replace(`「${short(end.was)}」を「`, `「${short(c.was)}」を「`) }), 'was', { value: c.was }));
+      }
+    }
+    // 手順の名前は、消した手順は指示の前、ほかは反映した後の名前にそろえる
+    for (const p of out.flatMap((c) => c.parts || []).filter((x) => x && x.id)) {
+      const e = (p.at === 'before' ? [a, b] : [b, a]).map((ix) => ix.step.get(p.id)).find(Boolean);
+      if (e) p.text = ops().short(e.value.text);
     }
     return out;
   }
@@ -218,6 +288,7 @@
   }
   function writeLabels(units, numbers) {
     for (const u of units) {
+      u.numbers = numbers; // 変更箇所の見出しも、同じ番号にする（claude-change-rows.js）
       ops().relabel(u.changes, numbers);
       u.labels = [...new Set(u.changes.map((c) => c.label))];
     }
@@ -457,5 +528,5 @@
     }));
   }
 
-  return { build, undo, forward, carry, renumber, standing, TEXT, FORWARD_TEXT };
+  return { tidy, build, undo, forward, carry, renumber, standing, TEXT, FORWARD_TEXT };
 });
