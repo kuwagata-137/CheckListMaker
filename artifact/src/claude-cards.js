@@ -80,7 +80,8 @@
       return `${name}（${[lostText(d), `${gone}がすべて消え、空の手順が残ります`, d.lost.moved ? '画像はほかの手順に残ります' : ''].filter(Boolean).join('。')}）`;
     }
     const to = d.into && now(d.into.id);
-    const note = `${d.merged ? (d.into ? `${d.into.listId === d.listId ? '' : `「${d.into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
+    const into = to || d.into; // 待つ間に別の手順書へ移した手順は、今の手順書の題で書く
+    const note = `${d.merged ? (d.into ? `${into.listId === (x || d).listId ? '' : `「${into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
     return `${name}${note ? `（${note}）` : ''}`;
   }
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
@@ -127,7 +128,7 @@
     if (deletedLists.length) lists.push(el('b', { text: '削除する手順書' }), ...longList(deletedLists.map(listText)));
     if (deletes.length) {
       lists.push(el('b', { text: goneSections.length ? '削除する手順とフェーズ' : '削除する手順' }), ...longList(goneSections.map((s) => [where(s.listId, s.listTitle), `フェーズ「${s.title.trim() || '無題'}」`])
-        .concat(deletes.map((d) => [where(d.listId, d.listTitle), live(el('span'), () => stepText(d, now))]))));
+        .concat(deletes.map((d) => [where(d.listId, d.listTitle, d.stepId), live(el('span'), () => stepText(d, now))]))));
     }
     if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
     const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];

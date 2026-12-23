@@ -461,8 +461,11 @@
       see();
       const { el, diffNode } = window.CLMPanelView;
       const card = window.CLMCards.approval(Object.assign({ live, toTop,
-        where: (cid, title) => live(el('span', { class: 'cp-where' }), () => (whereText(entry, cid, title) ? `「${(act.lists([cid])[0] || {}).title || title || '無題'}」の` : '')),
-        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim() }; } }, info),
+        where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
+          const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
+          return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
+        }),
+        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info),
       (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
       const { renew } = card;
       card.renew = () => { see(); renew(); };
@@ -544,7 +547,8 @@
   // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時は、この文のまま使う
   function rejectedOf(entry, { rejected, reasons, request }) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
-    const now = { before, after: [window.CLMOps.stepNumbers(lists()), ...after], say: (p) => (p.id ? null : whereText(entry, p.list, p.title)) };
+    const numbers = window.CLMOps.stepNumbers(lists());
+    const now = { before, after: [numbers, ...after], say: window.CLMChanges.sayNow(numbers, lists(), (cid, title) => whereText(entry, cid, title)) };
     return rejected.map((text) => (reasons && reasons.has(text) ? window.CLMOps.reasonText(reasons.get(text), now) : text));
   }
   // 結果を entry に入れる。手順書を変更していない時（失敗・中止・反映しない・すべての操作を受け付けなかった時）は、false を返す（もう一度依頼できるようにする）

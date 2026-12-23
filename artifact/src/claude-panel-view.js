@@ -215,7 +215,7 @@
   function diffNode(entry, unit, act, gone) {
     const rows = window.CLMChangeRows.describe(entry.request, unit.id).filter((r) => !(gone && r.removed && gone.has(r.stepId || r.sectionId)));
     return el('div', { class: 'cp-diff' }, ...rows.map((r) => {
-      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, r.list) : null, r.field ? `${r.title}の${r.field}` : r.title));
+      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, ((gone || !r.removed) && act.listIdOf(r.stepId)) || r.list) : null, r.field ? `${r.title}の${r.field}` : r.title));
       if (!r.field) return row; // 見出しだけで分かる変更（フェーズの追加・削除）
       if (r.note) row.append(el('p', { class: 'cp-note', text: r.note }));
       else if (r.images) {

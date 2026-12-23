@@ -743,6 +743,17 @@ test('claude-changes: 待つ間の利用者の編集は、手順書の作成・�
   // Claude もチェックを変えた手順は、利用者が触っていなければ Claude の結果にする
   const both = carry([...moves.作った手順書へ, { op: 'updateStep', stepId: 'p', done: true }], () => {});
   assert.equal(find(both.r.checklists, 'p').done, true);
+  // 反映した後に、利用者が移した手順は、［元に戻す］で黙って元の場所へ戻さない。手順書の削除を伴わない時と、同じ理由で断る
+  for (const [name, ops] of Object.entries(Object.assign({ 削除なし: [{ op: 'moveStep', stepId: 'p', sectionId: 's1' }] }, moves))) {
+    const x = tidied(R.twoBooks(), [ops]);
+    const later = R.clone(x.after);
+    const from = later.flatMap((c) => c.sections).find((s) => s.items.some((it) => it.id === 'p'));
+    later.find((c) => c.id === 'c1').sections[1].items.push(from.items.splice(from.items.findIndex((it) => it.id === 'p'), 1)[0]);
+    const back = Changes.undo(later, x.req, idsOf(x.req));
+    assert.deepEqual(back.failed.filter((f) => x.req.units.find((u) => u.id === f.id).changes.some((c) => c.stepId === 'p')).map((f) => f.reason), [Changes.TEXT.edited], name);
+    assert.equal(back.checklists.find((c) => c.id === 'c1').sections[1].items.at(-1).id, 'p', `${name} 利用者の移した先を残す`);
+    assert.equal(R.stepsIn(back.checklists).filter((it) => it.id === 'p').length, 1, name);
+  }
   // 利用者も同じ手順を移した時は、利用者の移した先を残す
   const moved = carry(moves.作った手順書へ, (now) => { now[0].sections[0].items.push(now[1].sections[0].items.shift()); }).r;
   assert.equal(homeOf(moved.checklists, 'p'), '経費精算');

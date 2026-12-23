@@ -282,6 +282,31 @@ test('手順書の題: 1 冊を対象にした時は、別の手順書を開い�
   t.app.close();
 });
 
+test('手順書の題: 利用者が別の手順書へ移した手順には、移った先の題を付ける（確認のカード・変更の一覧・変更箇所・受け付けなかった操作）', async () => {
+  const t = await twoLists();
+  const move = (id) => { t.A.store.commit((s) => { const [from, to] = [t.first, t.other].map((x) => s.checklists.find((c) => c.id === x).sections[0].items); to.push(from.splice(from.findIndex((x) => x.id === id), 1)[0]); }); t.d.dispatchEvent(new t.w.CustomEvent('clm:view')); };
+  const at = (id) => { const { items } = t.A.store.state.checklists.find((c) => c.id === t.other).sections[0]; return `「${t.A.store.state.checklists.find((c) => c.id === t.other).title}」の手順 ${items.findIndex((x) => x.id === id) + 1}`; };
+  t.go('直して', row(note(t.ids[0]), note(t.ids[1]), { op: 'deleteStep', stepId: t.ids[2] }, DONE));
+  const c = await t.card('.cc-approval');
+  move(t.ids[2]);
+  assert.equal(c.querySelector('.cc-list').textContent, `${at(t.ids[2])}　旧システムを開く`, '確認のカード');
+  click(buttonOf(c, '2 件の変更を表示'));
+  move(t.ids[1]);
+  assert.deepEqual(heads(c), ['手順 1「請求書を集める」のメモ', `${at(t.ids[1])}「金額を確かめる」のメモ`]);
+  t.A.store.commit((s) => { s.checklists.find((x) => x.id === t.other).sections[0].items.find((x) => x.id === t.ids[1]).note = '利用者'; });
+  await t.press('.cc-approval', 'すべて反映する');
+  await t.idle(1);
+  assert.match(t.panel.querySelector('.cp-rejected').textContent, new RegExp(`${at(t.ids[1])}「金額を確かめる」のメモを変更: Claude に送った後に編集された`));
+  move(t.ids[0]);
+  const rows = () => [...t.panel.querySelectorAll('.cp-label-line')].map((x) => x.textContent);
+  assert.ok(rows().includes(`${at(t.ids[0])}「請求書を集める」のメモを変更`), rows().join(' / '));
+  click([...t.panel.querySelectorAll('.cp-changes > li')].find((x) => /請求書を集める/.test(x.textContent)).querySelector('button'));
+  assert.ok(heads(t.panel).includes(`${at(t.ids[0])}「請求書を集める」のメモ`), heads(t.panel).join(' / '));
+  await t.show(t.other);
+  assert.ok(rows().some((x) => /^手順 \d+「請求書を集める」のメモを変更$/.test(x)), '移った先の手順書を開いている間は、題を書かない');
+  t.app.close();
+});
+
 test('結果: 待つ間に利用者が変えた手順を反映しなかったことを、結果の上に書く', async () => {
   const t = await open();
   t.go('消して', row({ op: 'deleteStep', stepId: t.ids[2] }, note(t.ids[0]), note(t.ids[1]), DONE));
