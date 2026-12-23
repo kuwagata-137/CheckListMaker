@@ -31,23 +31,23 @@
   };
   const MIN = 1; // 囲む範囲の最小（画像の幅・高さの %）
   const STYLE = `
-  .cr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; grid-column: 1 / -1; max-height: max(132px, calc(100vh - 860px)); overflow-y: auto; } /* 3 件までは、すべて見える。多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
-  .cr-list[hidden] { display: none; }
-  .cr-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
-  .cr-list > li.is-bad { border-color: var(--danger); }
-  .cr-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .cr-bad { display: block; color: var(--danger); }
-  .cr-list canvas { flex: none; width: 54px; height: 34px; border: 1px solid var(--border); border-radius: 4px; }
+  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; grid-column: 1 / -1; max-height: max(132px, calc(100vh - 860px)); overflow-y: auto; } /* 3 件までは、すべて見える。多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
+  .crv-list[hidden] { display: none; }
+  .crv-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
+  .crv-list > li.is-bad { border-color: var(--danger); }
+  .crv-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .crv-bad { display: block; color: var(--danger); }
+  .crv-list canvas { flex: none; width: 54px; height: 34px; border: 1px solid var(--border); border-radius: 4px; }
   .btn[data-range-image][hidden] { display: none; }
-  .btn.cr-add { position: fixed; z-index: 40; box-shadow: var(--shadow-hover); }
-  .modal.cr-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); }
-  .cr-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
-  .cr-dialog p { margin: 0; font-size: 0.9rem; }
-  .cr-stage { margin: 12px 0; padding: 0; border: 1px solid var(--border); text-align: center; line-height: 0; user-select: none; cursor: crosshair; touch-action: none; }
-  .cr-stage > span { position: relative; display: inline-block; max-width: 100%; }
-  .cr-stage img { display: block; max-width: 100%; max-height: calc(100vh - 290px); -webkit-user-drag: none; }
-  .cr-stage i { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, .12); pointer-events: none; }
-  @media print { .cr-add { display: none !important; } }
+  .btn.crv-add { position: fixed; z-index: 40; box-shadow: var(--shadow-hover); }
+  .modal.crv-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); }
+  .crv-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
+  .crv-dialog p { margin: 0; font-size: 0.9rem; }
+  .crv-stage { margin: 12px 0; padding: 0; border: 1px solid var(--border); text-align: center; line-height: 0; user-select: none; cursor: crosshair; touch-action: none; }
+  .crv-stage > span { position: relative; display: inline-block; max-width: 100%; }
+  .crv-stage img { display: block; max-width: 100%; max-height: calc(100vh - 290px); -webkit-user-drag: none; }
+  .crv-stage i { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, .12); pointer-events: none; }
+  @media print { .crv-add { display: none !important; } }
   `;
   const el = (...a) => window.CLMPanelView.el(...a);
   const app = () => window.__clmApp;
@@ -56,12 +56,12 @@
   let seq = 0;
 
   function create({ onAdd = () => {}, onChange = () => {}, narrow = () => false } = {}) {
-    if (!document.getElementById('cr-style')) document.head.append(el('style', { id: 'cr-style', text: STYLE }));
+    if (!document.getElementById('crv-style')) document.head.append(el('style', { id: 'crv-style', text: STYLE }));
     let ranges = [];
     let shown = ''; // 表示中の一覧の控え（変わっていない時は作り直さない）
     let enabled = true;
     const pics = new Map(); // 画像の範囲の ID → 一覧に出す小さい画像
-    const box = el('ul', { class: 'cr-list', 'aria-label': '指示の対象に加えた範囲', hidden: true });
+    const box = el('ul', { class: 'crv-list', 'aria-label': '指示の対象に加えた範囲', hidden: true });
     // 一覧の中で、範囲 id の行を見せる
     function reveal(id) {
       const row = [...box.children][ranges.findIndex((x) => x.id === id)];
@@ -77,7 +77,7 @@
         shown = key;
         const at = [...box.querySelectorAll('button')].indexOf(document.activeElement);
         box.replaceChildren(...rows.map((x) => el('li', { class: x.ok ? null : 'is-bad' }, pics.get(x.range.id) || null,
-          el('span', { class: 'cr-text' }, x.label, x.ok ? null : el('span', { class: 'cr-bad', text: x.reason })),
+          el('span', { class: 'crv-text' }, x.label, x.ok ? null : el('span', { class: 'crv-bad', text: x.reason })),
           el('button', { class: 'cp-x', type: 'button', text: TEXT.remove, 'aria-label': `${x.label}を外す`, onclick: () => remove(x.range.id) }))));
         box.hidden = !rows.length;
         const left = box.querySelectorAll('button');
@@ -129,7 +129,7 @@
     }
 
     // ---- 文字列を選ぶ -------------------------------------------------------------------
-    const addBtn = el('button', { class: 'btn primary cr-add', type: 'button', text: TEXT.addText, 'data-tip': TEXT.addTip, 'aria-keyshortcuts': 'Control+Shift+Enter', hidden: true });
+    const addBtn = el('button', { class: 'btn primary crv-add', type: 'button', text: TEXT.addText, 'data-tip': TEXT.addTip, 'aria-keyshortcuts': 'Control+Shift+Enter', hidden: true });
     let picked = null;
     let held = false; // マウスを押している間は出さない
     let timer = 0;
@@ -207,7 +207,7 @@
       let from = null;
       const img = el('img', { src: got.url, alt: `画像 ${got.range.index + 1}`, draggable: 'false' });
       const mark = el('i', { hidden: true });
-      const stage = el('div', { class: 'cr-stage' }, el('span', null, img, mark));
+      const stage = el('div', { class: 'crv-stage' }, el('span', null, img, mark));
       const ok = el('button', { class: 'btn primary', type: 'button', text: TEXT.ok, disabled: true });
       const shut = () => { document.removeEventListener('keydown', keys, true); overlay.remove(); };
       const close = () => { shut(); back(); };
@@ -223,7 +223,7 @@
         const at = list.indexOf(document.activeElement);
         list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
       }
-      const modal = el('div', { class: 'modal cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title', tabindex: '-1' }, el('h2', { id: 'cr-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), stage,
+      const modal = el('div', { class: 'modal crv-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), stage,
         el('div', { class: 'modal-actions' }, el('button', { class: 'btn', type: 'button', text: TEXT.cancel, onclick: close }), ok));
       const overlay = el('div', { class: 'modal-overlay' }, modal);
       // 画像の幅・高さを 100 とした位置（画像の外は、端に寄せる）

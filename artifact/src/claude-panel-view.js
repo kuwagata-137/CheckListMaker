@@ -113,7 +113,7 @@
   .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
-  .cp-panel.is-range:not(.is-empty) .cr-list { max-height: max(96px, calc(100vh - 860px)); }
+  .cp-panel.is-range:not(.is-empty) .crv-list { max-height: max(96px, calc(100vh - 860px)); }
   .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
   .cp-panel.is-empty .cp-log { min-height: 0; }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }

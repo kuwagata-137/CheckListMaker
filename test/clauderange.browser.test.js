@@ -46,7 +46,7 @@ for (let x = 0; x < 1200; x += 8) { const v = 120 + Math.round(x / 10); g.fillSt
   await page.waitForSelector('.item.is-open [data-range-image]');
   return page;
 }
-const chips = (page) => page.locator('.cr-list > li .cr-text').allTextContents();
+const chips = (page) => page.locator('.crv-list > li .crv-text').allTextContents();
 const target = (page) => page.evaluate(() => { const s = document.getElementById('cp-target'); return [s.value, [...s.options].map((o) => o.textContent)]; });
 const ranges = (page) => page.evaluate(() => window.rv.list().map(({ field, quote, value, start, end }) => ({ field, quote, same: (field === 'body' ? window.__clmApp.rangeTools.text(value) : value).slice(start, end) === quote })));
 
@@ -61,10 +61,10 @@ const chipsAre = async (page, want) => {
 browserTest('範囲を選ぶ: 本文・手順の内容・注意・メモで選ぶと、ボタンを文字の下に出し、対象に加えて［✕ 外す］で外せる（7-1）', async (s) => {
   const page = await open(s);
   assert.equal(await drag(page, '.rb-body', '金額', '払った'), 0, 'マウスを押している間は、ボタンを出さない');
-  const near = await page.evaluate(() => { const [b, r] = [document.querySelector('.cr-add').getBoundingClientRect(), getSelection().getRangeAt(0).getBoundingClientRect()]; return [b.top - r.bottom, Math.abs(b.left - r.left)]; });
+  const near = await page.evaluate(() => { const [b, r] = [document.querySelector('.crv-add').getBoundingClientRect(), getSelection().getRangeAt(0).getBoundingClientRect()]; return [b.top - r.bottom, Math.abs(b.left - r.left)]; });
   assert.ok(near[0] >= 0 && near[0] < 12 && near[1] < 2, `選んだ文字のすぐ下: ${near}`);
-  await page.click('.cr-add');
-  assert.deepEqual(await page.evaluate(() => [getSelection().toString(), document.querySelectorAll('.cr-add').length, document.activeElement.matches('[contenteditable]')]), ['', 0, false], '選択を解除し、ボタンを消す（15 章の 5）');
+  await page.click('.crv-add');
+  assert.deepEqual(await page.evaluate(() => [getSelection().toString(), document.querySelectorAll('.crv-add').length, document.activeElement.matches('[contenteditable]')]), ['', 0, false], '選択を解除し、ボタンを消す（15 章の 5）');
   assert.deepEqual(await chips(page), ['手順 1 の本文「金額は片道ではなく、実際に払った」']);
   assert.equal((await target(page))[0], 'range');
   await page.evaluate(() => window.__test__.store.commit((st) => { st.checklists.find((c) => c.id === 'c1').title = '交通費の申請'; }));
@@ -74,18 +74,18 @@ browserTest('範囲を選ぶ: 本文・手順の内容・注意・メモで選�
     await page.click(`.item.is-open ${cls}`);
     await page.keyboard.press('Control+Home');
     for (let i = 0; i < keys; i++) await page.keyboard.press('Shift+ArrowRight');
-    await page.waitForSelector('.cr-add');
-    const at = await page.evaluate((cls) => { const [b, f] = [document.querySelector('.cr-add').getBoundingClientRect(), document.querySelector(`.item.is-open ${cls}`).getBoundingClientRect()]; return b.top > f.top && b.top < f.bottom + 12 && b.left < f.left + 40; }, cls);
+    await page.waitForSelector('.crv-add');
+    const at = await page.evaluate((cls) => { const [b, f] = [document.querySelector('.crv-add').getBoundingClientRect(), document.querySelector(`.item.is-open ${cls}`).getBoundingClientRect()]; return b.top > f.top && b.top < f.bottom + 12 && b.left < f.left + 40; }, cls);
     assert.ok(at, `${cls} の近くに出す`);
-    await page.click('.cr-add');
+    await page.click('.crv-add');
   }
   const all = await ranges(page);
   assert.deepEqual(all.map((r) => [r.field, r.quote, r.same]), [['body', '金額は片道ではなく、実際に払った', true], ['text', '金額', true], ['caution', '税込み', true], ['note', 'わからない時は、上長に聞く。\n総務課にも聞ける。', true]]);
-  await page.locator('.cr-list .cp-x').first().click();
+  await page.locator('.crv-list .cp-x').first().click();
   assert.equal((await chips(page)).length, 3);
-  for (let i = 0; i < 3; i++) await page.locator('.cr-list .cp-x').first().click();
+  for (let i = 0; i < 3; i++) await page.locator('.crv-list .cp-x').first().click();
   assert.deepEqual(await target(page).then(([v, o]) => [v !== 'range', o.includes('選んだ範囲')]), [true, false], '範囲がなくなったら、対象の選択肢も外す');
-  assert.equal(await page.locator('.cr-list').isVisible(), false);
+  assert.equal(await page.locator('.crv-list').isVisible(), false);
   assert.deepEqual(s.errors, []);
   await page.close();
 });
@@ -97,21 +97,21 @@ browserTest('範囲を選ぶ: 入力中の文・表のセル・複数の段落�
   await page.keyboard.press('End');
   await page.keyboard.type('。入力中の文');
   await drag(page, '.rb-body', '入力中', '入力中');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   assert.ok((await page.evaluate(() => window.step('a').body)).includes('付ける。入力中の文'), '入力中の欄を先に保存する');
   await drag(page, '.rb-body', '往復', '合計');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   assert.deepEqual((await ranges(page)).map((r) => [r.quote, r.same]), [['往復のときは「往復」にチェックを付ける。入力中の文\n金額は片道ではなく、実際に払った合計', true]], '重なる範囲は 1 つにする');
   await page.evaluate(() => { window.rv.clear(); window.show('b'); });
   await drag(page, '.rb-body', '2,640', '640');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   await drag(page, '.rb-body', '項目', '金額');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   await drag(page, '.rb-body', '段落', '金額');
-  assert.equal(await page.locator('.cr-add').isVisible(), true);
+  assert.equal(await page.locator('.crv-add').isVisible(), true);
   await page.keyboard.press('Escape');
   await page.mouse.click(5, 400);
-  await page.waitForSelector('.cr-add', { state: 'detached' });
+  await page.waitForSelector('.crv-add', { state: 'detached' });
   assert.deepEqual((await ranges(page)).map((r) => [r.quote, r.same]), [['2,640', true], ['項目\n値\n金額', true]]);
   assert.deepEqual(s.errors, []);
   await page.close();
@@ -120,7 +120,7 @@ browserTest('範囲を選ぶ: 入力中の文・表のセル・複数の段落�
 browserTest('元の文が変わった範囲は、選び直すように表示し、選び直すと入れ替わる。元に戻すと、また使える（7-3）', async (s) => {
   const page = await open(s);
   await drag(page, '.rb-body', '片道', '片道');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   await page.click('.item.is-open .rb-body li >> nth=0');
   await page.keyboard.type('追加');
   await page.click('.item.is-open .step-note-input');
@@ -130,7 +130,7 @@ browserTest('元の文が変わった範囲は、選び直すように表示し�
   assert.deepEqual(await chips(page), ['手順 1 の本文「片道」']);
   await page.evaluate(() => window.__test__.store.redo());
   await drag(page, '.rb-body', '片道', '片道');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   assert.deepEqual(await chips(page), ['手順 1 の本文「片道」'], '無効な範囲と入れ替える');
   assert.deepEqual(s.errors, []);
   await page.close();
@@ -143,25 +143,25 @@ browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録�
   const place = await page.evaluate(() => { const w = document.querySelectorAll('.item.is-open .thumb-wrap')[1]; const [a, d, i] = ['[data-range-image]', '.thumb-del', '.thumb'].map((q) => w.querySelector(q).getBoundingClientRect()); return [Math.abs(a.left - i.left) < 2, Math.abs(d.right - i.right) < 2, a.bottom <= i.top && d.bottom <= i.top, Math.abs(a.top - d.top) < 6]; });
   assert.deepEqual(place, [true, true, true, true], '画像の上の行の左に［範囲を指示に加える］、右に［画像を削除］');
   await btn.click();
-  await page.waitForFunction(() => { const i = document.querySelector('.cr-stage img'); return i && i.complete && i.naturalWidth; });
-  assert.equal(await page.locator('.cr-dialog .btn.primary').isDisabled(), true);
-  const b = await page.locator('.cr-stage img').boundingBox();
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  assert.equal(await page.locator('.crv-dialog .btn.primary').isDisabled(), true);
+  const b = await page.locator('.crv-stage img').boundingBox();
   const at = (x, y) => [b.x + b.width * x / 100, b.y + b.height * y / 100];
   const box = async (p, q) => { await page.mouse.move(...at(...p)); await page.mouse.down(); await page.mouse.move(...at(...q), { steps: 5 }); await page.mouse.up(); };
   await box([10, 10], [10.2, 10.2]);
-  assert.equal(await page.locator('.cr-dialog .btn.primary').isDisabled(), true, '小さすぎる範囲は加えられない');
+  assert.equal(await page.locator('.crv-dialog .btn.primary').isDisabled(), true, '小さすぎる範囲は加えられない');
   await box([72, 72], [58, 58]); // 右下から左上へ
-  await page.click('.cr-dialog .btn.primary');
+  await page.click('.crv-dialog .btn.primary');
   const r = await page.evaluate(() => window.rv.list()[0]);
   for (const [k, v] of [['x', 58], ['y', 58], ['w', 14], ['h', 14]]) assert.ok(Math.abs(r.rect[k] - v) < 0.4, `${k}: ${r.rect[k]}`);
   assert.deepEqual([r.stepId, r.index], ['a', 1]);
   assert.deepEqual(await chips(page), ['手順 1 の画像 2 で囲んだ範囲']);
-  assert.equal(await page.locator('.cr-list canvas').count(), 1);
+  assert.equal(await page.locator('.crv-list canvas').count(), 1);
   // Esc で閉じると、加えない
   await page.locator('.item.is-open [data-range-image]').first().click();
-  await page.waitForSelector('.cr-dialog');
+  await page.waitForSelector('.crv-dialog');
   await page.keyboard.press('Escape');
-  assert.equal(await page.locator('.cr-dialog').count(), 0);
+  assert.equal(await page.locator('.crv-dialog').count(), 0);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0', '元のボタンにフォーカスを戻す');
   assert.equal((await chips(page)).length, 1);
   // 画像を編集すると、無効になる
@@ -178,7 +178,7 @@ browserTest('範囲の部品をつなぐまでは、範囲のボタンを表示�
   const page = await browser.newPage();
   await page.goto(url + '/');
   await page.waitForFunction(() => window.__clmApp);
-  assert.deepEqual(await page.evaluate(() => [typeof window.CLMRangeView.create, document.querySelectorAll('[data-range-image], .cr-add').length]), ['function', 0]);
+  assert.deepEqual(await page.evaluate(() => [typeof window.CLMRangeView.create, document.querySelectorAll('[data-range-image], .crv-add').length]), ['function', 0]);
   await page.close();
 });
 
@@ -302,9 +302,9 @@ browserTest('キーボードだけで加える: 選んで Ctrl+Shift+Enter を�
   await page.focus('.item.is-open .rb-body');
   await page.keyboard.press('Control+Home');
   for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
-  await page.waitForSelector('.cr-add');
+  await page.waitForSelector('.crv-add');
   await page.keyboard.press('Control+Shift+Enter');
-  assert.deepEqual(await page.evaluate(() => [document.activeElement.className.includes('rb-body'), getSelection().isCollapsed, document.querySelectorAll('.cr-add').length]), [true, true, 0]);
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.className.includes('rb-body'), getSelection().isCollapsed, document.querySelectorAll('.crv-add').length]), [true, true, 0]);
   for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
   await page.keyboard.press('Control+Shift+Enter');
   await page.click('.item.is-open .step-note-input');
@@ -320,7 +320,7 @@ browserTest('キーボードだけで加える: 選んで Ctrl+Shift+Enter を�
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: 'にほんご', selectionStart: 0, selectionEnd: 4 });
   await frames(page); // 表示しないことの確かめなので、待つ物がない
-  assert.equal(await page.locator('.cr-add').count(), 0, '変換中は表示しない');
+  assert.equal(await page.locator('.crv-add').count(), 0, '変換中は表示しない');
   await page.keyboard.press('Control+Shift+Enter');
   assert.equal((await chips(page)).length, 3);
   await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
@@ -332,7 +332,7 @@ browserTest('キーボードだけで加える: 選んで Ctrl+Shift+Enter を�
 browserTest('別の手順書を開くと、表示名に手順書の題が付き、対象は「選んだ範囲」のまま', async (s) => {
   const page = await open(s);
   await drag(page, '.rb-body', '片道', '片道');
-  await page.click('.cr-add');
+  await page.click('.crv-add');
   await page.evaluate(() => { window.__clmApp.goEditor('c2'); window.__clmApp.showStep('c2', 'z'); });
   await chipsAre(page, ['「交通費」の手順 1 の本文「片道」']);
   assert.equal((await target(page))[0], 'range', '指示欄が選択肢を作り直しても、制限のある対象のまま');
@@ -355,13 +355,13 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
   await page.evaluate(() => { window.isNarrow = true; window.__clmClaudePanel.setOpen(false); });
   for (const [i, word] of ['片道', '往復'].entries()) {
     await drag(page, '.rb-body', word, word);
-    await page.click('.cr-add');
+    await page.click('.crv-add');
     assert.ok((await page.locator('body').innerText()).includes(`指示の対象に加えました（${i + 1} か所）`));
     assert.equal(await page.locator('#cp-panel').isVisible(), false);
   }
   await page.click('.item.is-open [data-range-image]');
-  await page.waitForFunction(() => { const i = document.querySelector('.cr-stage img'); return i && i.complete && i.naturalWidth; });
-  const b = await page.locator('.cr-dialog').boundingBox();
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  const b = await page.locator('.crv-dialog').boundingBox();
   assert.ok(b.x >= 0 && b.x + b.width <= 800, `窓が画面に収まる: ${JSON.stringify(b)}`);
   // 窓の中だけを Tab で移り、フォーカスが外れても Esc で閉じる
   const focused = async () => page.evaluate(() => document.activeElement.textContent.slice(0, 12));
@@ -374,7 +374,7 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
   assert.equal(await focused(), 'キャンセル');
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press('Escape');
-  assert.equal(await page.locator('.cr-dialog').count(), 0);
+  assert.equal(await page.locator('.crv-dialog').count(), 0);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0');
   assert.deepEqual(s.errors, []);
   await page.close();
@@ -386,13 +386,13 @@ browserTest('表示を拡大・縮小した時も、選んだ文字のすぐ下�
     await page.evaluate((z) => document.documentElement.style.setProperty('--editor-zoom', z), zoom);
     await frames(page); // 大きさが変わった後の、位置の合わせ直しを待つ
     await drag(page, '.rb-body', '片道', '片道');
-    const near = await page.evaluate(() => { const [b, r] = [document.querySelector('.cr-add').getBoundingClientRect(), getSelection().getRangeAt(0).getBoundingClientRect()]; return [b.top - r.bottom, b.left - r.left]; });
+    const near = await page.evaluate(() => { const [b, r] = [document.querySelector('.crv-add').getBoundingClientRect(), getSelection().getRangeAt(0).getBoundingClientRect()]; return [b.top - r.bottom, b.left - r.left]; });
     assert.ok(near[0] >= 0 && near[0] < 12 && Math.abs(near[1]) < 2, `本文 ${zoom}: ${near}`);
     await page.click('.item.is-open .item-text');
     await page.keyboard.press('Control+Home');
     for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
-    await page.waitForSelector('.cr-add');
-    const at = await page.evaluate(() => { const [b, f] = [document.querySelector('.cr-add').getBoundingClientRect(), document.querySelector('.item.is-open .item-text').getBoundingClientRect()]; return [b.top - f.top, f.height, b.left - f.left]; });
+    await page.waitForSelector('.crv-add');
+    const at = await page.evaluate(() => { const [b, f] = [document.querySelector('.crv-add').getBoundingClientRect(), document.querySelector('.item.is-open .item-text').getBoundingClientRect()]; return [b.top - f.top, f.height, b.left - f.left]; });
     assert.ok(at[0] > 0 && at[0] < at[1] + 12 && at[2] >= 0 && at[2] < 40, `手順の内容 ${zoom}: ${at}`);
   }
   await page.close();

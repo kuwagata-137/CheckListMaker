@@ -24,23 +24,23 @@ async function drag(page, selector, from, to = null) {
   await page.mouse.down();
   await page.mouse.move((p[0] + p[2]) / 2, (p[1] + p[3]) / 2, { steps: 4 });
   await page.mouse.move(p[2], p[3], { steps: 4 });
-  const held = await page.locator('.cr-add').count();
+  const held = await page.locator('.crv-add').count();
   await page.mouse.up();
-  await page.waitForSelector('.cr-add');
+  await page.waitForSelector('.crv-add');
   return held;
 }
 // 画像の上で、割合の位置 box（%）を囲む
 async function circle(page, stepId, index, box) {
   await realClick(page, ([id, i]) => document.querySelector(`.item.is-open [data-range-image="${id}"][data-index="${i}"]`), [stepId, index]);
-  await page.waitForFunction(() => { const i = document.querySelector('.cr-stage img'); return i && i.complete && i.naturalWidth; });
-  const r = await page.evaluate(() => { const b = document.querySelector('.cr-stage img').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  const r = await page.evaluate(() => { const b = document.querySelector('.crv-stage img').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
   const at = (x, y) => [r[0] + r[2] * x / 100, r[1] + r[3] * y / 100];
   await page.mouse.move(...at(box.x, box.y));
   await page.mouse.down();
   await page.mouse.move(...at(box.x + box.w, box.y + box.h), { steps: 5 });
   await page.mouse.up();
-  await realClick(page, () => document.querySelector('.cr-dialog .btn.primary'));
-  await page.waitForFunction(() => !document.querySelector('.cr-dialog'));
+  await realClick(page, () => document.querySelector('.crv-dialog .btn.primary'));
+  await page.waitForFunction(() => !document.querySelector('.crv-dialog'));
 }
 
 const BODY = '<p>往復の時はチェックを付ける。</p><p>金額は<b>片道</b>ではなく、払った合計を入れる。</p>';
@@ -63,15 +63,15 @@ async function start(s) {
   }, BODY);
   Object.assign(t, {
     show: async (id, cid = 'c1') => { await t.run(([c, i]) => { window.__clmApp.showStep(c, i); }, [cid, id]); await t.page.waitForFunction((i) => { const x = document.querySelector('#app .item.is-open'); return x && x.dataset.item === i; }, id); },
-    async pick(selector, from, to) { await drag(t.page, selector, from, to); await realClick(t.page, () => document.querySelector('.cr-add')); },
+    async pick(selector, from, to) { await drag(t.page, selector, from, to); await realClick(t.page, () => document.querySelector('.crv-add')); },
     // 1 行の欄（手順の内容・注意・メモ）の文字を選ぶ
     async pickField(action, text) {
       await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); x.focus(); x.scrollIntoView({ block: 'center' }); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
-      await t.page.waitForSelector('.cr-add');
-      await realClick(t.page, () => document.querySelector('.cr-add'));
+      await t.page.waitForSelector('.crv-add');
+      await realClick(t.page, () => document.querySelector('.crv-add'));
     },
     circle: (id, index, box) => circle(t.page, id, index, box),
-    chips: () => t.run(() => [...document.querySelectorAll('#cp-panel .cr-list > li .cr-text')].map((x) => x.textContent)),
+    chips: () => t.run(() => [...document.querySelectorAll('#cp-panel .crv-list > li .crv-text')].map((x) => x.textContent)),
     target: () => t.run(() => document.getElementById('cp-target').value),
     dedupe: () => t.run(() => { const [x, y] = [document.getElementById('cp-dedupe'), document.getElementById('cp-dedupe-why')]; return [x.checked, x.disabled, y.hidden ? '' : y.textContent]; }),
     message: () => t.run(() => { const m = document.querySelector('.cp-foot > .cp-msg'); return m.hidden ? '' : m.textContent; }),

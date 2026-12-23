@@ -306,19 +306,19 @@ browserTest('範囲の行の配置: 1366×768 で、一覧・整理・比較の�
   const inside = () => t.run(() => {
     const f = document.querySelector('.cp-form').getBoundingClientRect();
     const box = (q) => document.querySelector(q).getBoundingClientRect();
-    return [...['#cp-target', '.cr-list', '#cp-instr', '#cp-dedupe', '#cp-dedupe-why', '#cp-compare'].map((q) => box(q).top >= f.top - 1 && box(q).bottom <= f.bottom + 1), box('.cp-send').bottom <= window.innerHeight, document.querySelector('.cp-form').scrollHeight <= document.querySelector('.cp-form').clientHeight + 1];
+    return [...['#cp-target', '.crv-list', '#cp-instr', '#cp-dedupe', '#cp-dedupe-why', '#cp-compare'].map((q) => box(q).top >= f.top - 1 && box(q).bottom <= f.bottom + 1), box('.cp-send').bottom <= window.innerHeight, document.querySelector('.cp-form').scrollHeight <= document.querySelector('.cp-form').clientHeight + 1];
   });
   for (const w of ['往復', '付ける', '片道', '払った', '合計']) await t.pick('.rb-body', w);
   assert.equal((await t.chips()).length, 5);
   assert.deepEqual(await inside(), Array(8).fill(true), '履歴が空の時');
-  const list = await t.run(() => { const b = document.querySelector('.cr-list'); const r = [...b.children].pop().getBoundingClientRect(); return [b.scrollHeight > b.clientHeight, r.bottom <= b.getBoundingClientRect().bottom + 1]; });
+  const list = await t.run(() => { const b = document.querySelector('.crv-list'); const r = [...b.children].pop().getBoundingClientRect(); return [b.scrollHeight > b.clientHeight, r.bottom <= b.getBoundingClientRect().bottom + 1]; });
   assert.deepEqual(list, [true, true], '一覧の中で送り、加えた範囲を見せる');
   await t.order('直して', row(put('r1', '行き帰り'), DONE));
   await t.idle();
   for (const w of ['付ける', '片道', '払った', '合計']) await t.pick('.rb-body', w);
   assert.deepEqual(await inside(), Array(8).fill(true), '履歴がある時');
   assert.ok(await t.run(() => document.querySelector('.cp-log').clientHeight) >= 80);
-  await realClick(t.page, () => document.querySelector('.cr-list .cp-x'));
+  await realClick(t.page, () => document.querySelector('.crv-list .cp-x'));
   assert.equal((await t.chips()).length, 3);
   await t.page.close();
 });
