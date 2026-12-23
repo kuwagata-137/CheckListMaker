@@ -644,6 +644,7 @@
     waitFor(null, null);
     st.busy = false;
     st.ctrl = null;
+    window.CLMInput.shield(view.stopBtn);
     view.status.hidden = true;
     if (view.msg.textContent === TEXT.later) showMsg('');
     redraw(entry);
@@ -975,7 +976,7 @@
     p.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       const enter = e.key === 'Enter' && (e.ctrlKey || e.metaKey);
-      if (enter) { e.preventDefault(); send(); }
+      if (enter) { e.preventDefault(); if (!e.repeat) send(); } // 押し続けても 1 回だけ
       if (enter || e.altKey) e.stopPropagation(); // 手順の追加・移動のキー操作を働かせない
     });
     const files = (dt) => [...(dt && dt.files) || []];
@@ -993,7 +994,7 @@
     if (btn) { btn.hidden = false; btn.setAttribute('aria-controls', 'cp-panel'); btn.addEventListener('click', toggle); }
     if (sep) sep.hidden = false;
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && String(e.key).toLowerCase() === 'k') { e.preventDefault(); toggle(); }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && String(e.key).toLowerCase() === 'k') { e.preventDefault(); if (!e.repeat) toggle(); }
     });
     document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-claude-tool]'); if (b && !b.disabled) runTool(b); });
     document.addEventListener('clm:view', syncView);

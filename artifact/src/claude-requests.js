@@ -79,7 +79,7 @@
     const msg = el('p', { class: 'cp-errors', role: 'alert', hidden: true });
     const acts = el('div', { class: 'modal-actions' });
     const say = (t) => { msg.textContent = t; msg.hidden = !t; };
-    const change = (work) => async () => {
+    const change = (work, at = -1) => async () => {
       if (busy) return;
       busy = true;
       say('');
@@ -87,13 +87,19 @@
       busy = false;
       asking = false;
       draw();
-      if (!overlay.contains(document.activeElement)) closeBtn.focus();
+      toRow(at);
     };
+    // 描き直しで入力先がなくなった時は、消した所の次の記録か、窓の見出しへ移す。ボタンへ移すと、続けて押した Enter で、窓が閉じるか、次の記録も消える
+    function toRow(at) {
+      if (overlay.contains(document.activeElement)) return;
+      const rows = box.querySelectorAll('li');
+      (rows[Math.min(at, rows.length - 1)] || title).focus();
+    }
     const closeBtn = button('閉じる', close, { class: 'btn primary' });
-    function rowNode(r) {
-      return el('li', null, el('b', { text: r.request }), el('p', { class: 'cp-note', text: [r.title, dateText(r.at)].filter(Boolean).join('　') }),
+    function rowNode(r, i) {
+      return el('li', { tabindex: '-1' }, el('b', { text: r.request }), el('p', { class: 'cp-note', text: [r.title, dateText(r.at)].filter(Boolean).join('　') }),
         el('p', { text: `理由: ${r.reason || '（記載なし）'}` }), r.alternative ? el('p', { text: `代わりの方法: ${r.alternative}` }) : null,
-        el('div', { class: 'cp-acts' }, button('この記録を消す', change(() => api.remove(r.id)))));
+        el('div', { class: 'cp-acts' }, button('この記録を消す', change(() => api.remove(r.id), i))));
     }
     function draw() {
       const rows = state === 'ready' ? api.list().slice().reverse() : []; // 新しい順
@@ -106,7 +112,7 @@
       box.replaceChildren(rows.length ? el('ul', { class: 'cp-changes' }, ...rows.map(rowNode)) : el('p', { class: 'cp-note', text: '記録はありません。' }));
       if (asking) {
         acts.replaceChildren(el('p', { class: 'cr-confirm', text: `記録 ${rows.length} 件をすべて消します。元に戻せません。` }),
-          button('消さない', () => { asking = false; draw(); closeBtn.focus(); }), button('すべての記録を消す', change(() => api.clear()), { class: 'btn danger' }));
+          button('消さない', () => { asking = false; draw(); title.focus(); }), button('すべての記録を消す', change(() => api.clear()), { class: 'btn danger' }));
         return;
       }
       acts.replaceChildren(button('すべて消す', () => { asking = true; draw(); acts.querySelector('button').focus(); }, { disabled: !rows.length }), closeBtn);
@@ -115,9 +121,10 @@
       overlay.remove();
       if (back && back.isConnected) back.focus();
     }
+    const title = el('h3', { id: 'cr-title', tabindex: '-1', text: '対応できなかった要望' });
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title' },
-      el('h3', { id: 'cr-title', text: '対応できなかった要望' }), el('p', { text: `Claude が対応できなかった要望の記録です。新しい順に ${LIMIT.entries} 件まで残します。` }), box, msg, acts));
-    // 入力先は、押した時に［閉じる］へ移すだけにし、読み込んだ後には移さない
+      title, el('p', { text: `Claude が対応できなかった要望の記録です。新しい順に ${LIMIT.entries} 件まで残します。` }), box, msg, acts));
+    // 入力先は、押した時に窓の見出しへ移すだけにし、読み込んだ後には移さない
     async function load() {
       state = 'loading';
       draw();
@@ -125,12 +132,12 @@
       if (!overlay.isConnected) return;
       const mine = overlay.contains(document.activeElement);
       draw();
-      if (mine) closeBtn.focus(); // 描き直しで、窓の中の入力先を失わないように
+      if (mine && !overlay.contains(document.activeElement)) title.focus(); // 描き直しで、窓の中の入力先を失わないように
     }
     document.body.appendChild(overlay);
-    window.CLMPanelView.keepInside(overlay, { home: () => closeBtn, onKey: (e) => { if (e.key === 'Escape') close(); } });
+    window.CLMPanelView.keepInside(overlay, { home: () => title, onKey: (e) => { if (e.key === 'Escape') close(); } });
     load();
-    closeBtn.focus();
+    title.focus();
   }
 
   return { create, clean, trim, dateText, RECORD, LIMIT };

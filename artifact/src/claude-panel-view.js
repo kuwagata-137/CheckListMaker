@@ -100,6 +100,9 @@
   .ck-names td:nth-child(2), .ck-names td:nth-child(3) { width: 50%; }
   .ck-rules > summary { cursor: pointer; margin-bottom: 8px; }
   .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
+  #cp-title:focus, #cr-title:focus, .cr-dialog li:focus { outline: none; }
+  .cr-dialog li:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .modal .ck-saved { color: var(--text); font-weight: 600; margin: 8px 0 0; }
   .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }
   .ck-scroll { overflow: auto; min-height: 90px; border: 1px solid var(--border); border-radius: 8px; }
   .ck-loading { padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }

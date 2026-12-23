@@ -51,7 +51,7 @@
       error.hidden = false;
       return free.focus();
     }
-    free.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
+    free.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (!e.repeat) submit(); } });
     const box = card('cc-question', '編集の前に確認したいことがあります', el('p', { class: 'cc-text', text: q.question }), ...rows,
       el('div', { class: 'cp-acts' }, error, button('回答して編集を始める', submit, { class: 'btn primary' }), button('おまかせで編集する', () => done({ kind: 'auto' }))));
     radio('0').checked = true;
