@@ -311,6 +311,26 @@ browserTest('合成: 元の画像を残して追加し、確認で直し、画�
   assert.equal((await t.state()).json, before.json);
 });
 
+browserTest('入力中の利用者: 図・合成・まとめて編集を反映しても、入力中の欄に続けて入力でき、ほかの欄へ入力先が移らない', async (s) => {
+  const t = await begin(s);
+  await t.run(() => window.__clmApp.showStep('c1', 'd'));
+  await t.page.waitForFunction(() => document.querySelector('#app .item.is-open').dataset.item === 'd');
+  const wait = (text) => t.run((x) => { window.answers.push({ replace: () => x }); }, text);
+  // 返事を待つ間に、メモの欄に入力し始め、反映の後も続ける
+  await t.run(() => { const box = document.getElementById('cp-dedupe'); if (box.checked) box.click(); });
+  await wait(row(figure(), { op: 'compose', kind: 'pad', image: 'a#0', right: 20 }, run('return [{ op: "updateStep", stepId: "b", note: "x" }];', 'メモを書く')));
+  await wait(row(DONE));
+  await wait(row({ image: 'c#0', ok: true }, { image: 'a#1', ok: true }, { done: true }));
+  await t.run(() => { document.getElementById('cp-instr').value = '図と合成とメモ'; document.getElementById('cp-instr').dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.cp-send .btn.primary').click(); });
+  await t.run(() => { const m = document.querySelector('#app .item.is-open [data-action="edit-note"]'); m.focus(); window.memo = m; window.moved = []; document.addEventListener('focusin', (e) => window.moved.push(e.target.id || e.target.className)); });
+  await t.page.keyboard.type('memo', { delay: 60 });
+  await t.idle();
+  await t.page.keyboard.type('ran', { delay: 10 });
+  const now = await t.run(() => { const m = document.activeElement; return [m.dataset.action, m.closest('[data-item]').dataset.item, m.value, window.moved.filter((x) => x !== m.className)]; });
+  assert.deepEqual(now, ['edit-note', 'd', 'memoran', []]);
+  assert.match(await last(t), /Claude が 3 件を変更しました。/);
+});
+
 browserTest('案の比較: 図と合成を、案として並べて選べる', async (s) => {
   const t = await begin(s);
   await t.run(() => { window.CLMCompare.LIMITS.hold = 0; });
