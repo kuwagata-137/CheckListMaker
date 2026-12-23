@@ -309,12 +309,47 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     for (let i = 3; i >= 0; i -= 1) {
       await app.evaluate(() => [...document.querySelectorAll('#toast-host .is-kept')].pop().querySelectorAll('button')[1].click());
       await wait(50);
-      assert.equal(await app.evaluate(() => document.querySelector('.toast-more')?.textContent || ''), i > 2 ? `ほか ${i - 2} 件を表示` : '', '隠れている時も、件数を誤らない');
+      const [text, shown] = await app.evaluate(() => [document.querySelector('.toast-more')?.textContent || '', [...document.querySelectorAll('#toast-host > .is-kept')].filter((x) => x.offsetWidth).length]);
+      assert.equal(text, i && !shown ? `通知 ${i} 件を表示` : i > 2 ? `ほか ${i - 2} 件を表示` : '', '隠れている時も、件数を誤らない');
     }
     await wait(50);
     assert.deepEqual(await app.evaluate(() => [document.querySelectorAll('#toast-host > *').length, window.__ran.sort()]), [0, ['0:false', '1:false', '2:false', '3:false']]);
   }
 });
+// 画面のボタンに重なる時は、［通知 N 件を表示］の形にする。2 件でも同じ
+for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1366, 768], [1920, 1080]]) {
+  winTest(`消えない通知は、画面のボタンに重ならない（${width}×${height}）`, {}, async ({ app, page }) => {
+    await page.setViewportSize({ width, height });
+    await app.click('#app [data-action="edit-note"]');
+    for (const open of [true, false]) {
+      await app.evaluate((o) => { window.__clmClaudePanel.setOpen(o); document.activeElement.blur(); }, open);
+      for (const n of [1, 2, 3]) {
+        await app.evaluate((i) => window.__clmApp.showToast(`知らせ ${i}。録画の画像を取り込めます。続きは、ボタンを押すと表示します。`, { keep: true, action: { label: '開く', run() {} } }), n);
+        await wait(120);
+        const got = await app.evaluate(() => {
+          const h = document.getElementById('toast-host');
+          const seen = [...h.children].filter((x) => x.offsetWidth).map((x) => x.getBoundingClientRect());
+          const hit = (r) => seen.some((a) => a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top);
+          const visible = (x, r) => { const e = document.elementsFromPoint(Math.min(r.right - 1, Math.max(r.left, r.left + r.width / 2)), r.top + r.height / 2).find((y) => !h.contains(y)); return e && (x === e || x.contains(e)); };
+          return { covered: [...document.querySelectorAll('button')].filter((x) => !h.contains(x)).filter((x) => { const r = x.getBoundingClientRect(); return r.width && hit(r) && visible(x, r); }).map((x) => x.textContent.trim()), text: [...h.children].filter((x) => x.offsetWidth).map((x) => x.textContent.slice(0, 12)), inside: seen.every((r) => r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight) };
+        });
+        if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/toast-${width}-${open ? 'open' : 'closed'}-${n}.png` });
+        assert.deepEqual([got.covered, got.inside], [[], true], `指示欄 ${open} ${n} 件: ${JSON.stringify(got)}`);
+        if (got.text.length === 1 && got.text[0].startsWith('通知')) {
+          assert.equal(got.text[0], `通知 ${n} 件を表示`);
+          await app.click('.toast-more');
+          assert.equal(await app.evaluate(() => [...document.querySelectorAll('#toast-host > .is-kept')].filter((x) => x.offsetWidth).length), n, '押すと、すべて表示する');
+          assert.equal(await app.evaluate(() => document.querySelector('.toast-more').textContent), 'まとめて表示');
+          await app.click('.toast-more');
+          await app.evaluate(() => document.activeElement.blur());
+          await page.mouse.move(2, 2);
+        }
+      }
+      await app.evaluate(() => document.querySelectorAll('#toast-host > .is-kept').forEach((x) => x.remove()));
+      await wait(60);
+    }
+  });
+}
 winTest('置換の窓を開いても、消えない通知は消えない', {}, async ({ app }) => {
   await app.evaluate(() => { window.__clmApp.whenAsked('知らせ', '保存する'); window.__clmApp.showToast('すぐ消える'); });
   await app.evaluate(() => { document.activeElement.blur(); });

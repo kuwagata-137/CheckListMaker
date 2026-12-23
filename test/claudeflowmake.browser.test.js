@@ -333,7 +333,6 @@ browserTest('入力中の利用者: 図・合成・まとめて編集を反映�
 
 browserTest('案の比較: 図と合成を、案として並べて選べる', async (s) => {
   const t = await begin(s);
-  await t.run(() => { window.CLMCompare.LIMITS.hold = 0; });
   const plan = (no, title, ...operations) => ({ op: 'plan', place: 'p1', plan: no, title, operations });
   await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-compare').click(); });
   await t.send('手順 1 を分かりやすくして', row(plan(1, '流れ図を付ける', figure({ stepId: 'a' })), plan(2, 'ボタンを拡大', { op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w: 40 } }), DONE),
@@ -481,7 +480,6 @@ browserTest('履歴が空の時の例: 上の案内を表示している間も�
 
 browserTest('案の比較: 図と合成の案でも［別の案を作る］で入れ替え、画像を確かめて反映できる', async (s) => {
   const t = await begin(s);
-  await t.run(() => { window.CLMCompare.LIMITS.hold = 0; });
   const plan = (no, title, ...operations) => ({ op: 'plan', place: 'p1', plan: no, title, operations });
   const inset = (w) => ({ op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w } });
   await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-compare').click(); });

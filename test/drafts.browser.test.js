@@ -71,6 +71,17 @@ for (const field of ['メモ', '手順の内容', '注意', '所要時間', '本
     assert.deepEqual([/123/.test(await s.lists()), await s.notes()], [false, []], '2 回は戻さない');
   });
 }
+draftTest('控え: 保存できないまま閉じる時の確認の窓に、控えがあるかを渡す。保存が終わると、ないと答える', {}, async (s) => {
+  const kept = () => s.app.evaluate(() => { const u = window.clmUnsaved(); return u && u.kept; });
+  await s.app.evaluate(() => { const real = window.storageAPI.save; window.storageAPI.save = (...a) => new Promise((done) => { window.__go = () => { window.storageAPI.save = real; done(real(...a)); }; }); });
+  await s.app.evaluate(() => window.__clmApp.store.commit((x) => { x.checklists[0].category = '試験'; }));
+  await until(async () => (await kept()) === false, '打った字がない時');
+  await s.type('メモ', '続き');
+  await s.app.evaluate(() => { window.clmFlushBeforeUnload(); });
+  assert.equal(await kept(), true);
+  await s.app.evaluate(() => window.__go());
+  await until(async () => (await kept()) === null, '保存の終わり');
+});
 draftTest('控え: 離れた欄の保存が終わる前と、打っている途中の、両方の字が戻る。まとめて 1 回で元に戻る', {}, async (s) => {
   await s.hold();
   await s.type('メモ', 'かきくけこ');

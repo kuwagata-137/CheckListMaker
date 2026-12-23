@@ -131,7 +131,7 @@ function stuck(state, answers) {
     if (state.dead) return new Promise(() => {});
     if (/clmFlushBeforeUnload/.test(code)) return state.flush ? state.flush() : Promise.resolve(state.saved);
     if (/clmSaving/.test(code)) return Promise.resolve(!!state.saving);
-    if (/clmUnsaved/.test(code)) return Promise.resolve(state.saved ? null : { conflict: !!state.conflict, why: state.why || '' });
+    if (/clmUnsaved/.test(code)) return Promise.resolve(state.saved ? null : { conflict: !!state.conflict, why: state.why || '', kept: !!state.kept });
     if (/clmExportAll/.test(code)) return Promise.resolve(!!state.exported);
     return Promise.resolve(true);
   };
@@ -157,6 +157,18 @@ test('保存できない時は、閉じずに確認の窓を出す。初めに�
   const [o] = s.asked;
   assert.deepEqual([o.message, o.detail, o.buttons, o.defaultId, o.buttons[o.cancelId]], [TEXT, '理由: 空き容量', ['もう一度保存する', 'JSON で出力する', '保存せずに閉じる'], 0, undefined]);
   assert.equal(s.flushes(), 3);
+});
+
+test('確認の窓: 打っている途中の欄の文字が控えに残っている時だけ、戻せることを補足に書く', async () => {
+  const s = stuck({ saved: false, why: '理由: 空き容量', kept: true }, [2]);
+  guardCloseUntilSaved(s.win, { ask: s.ask });
+  s.win.close();
+  await waitFor(() => s.win.isDestroyed(), { label: '閉じる' });
+  assert.equal(s.asked[0].detail, '理由: 空き容量\n打っている途中の欄の文字は、次に開いた時に戻せます。');
+  const r = stuck({ saved: false, kept: true }, [2]);
+  r.win.webContents.reload = () => {};
+  await reloadAfterSave(r.win, false, { ask: r.ask });
+  assert.equal(r.asked[0].detail, '打っている途中の欄の文字は、再読み込みの後に戻せます。');
 });
 
 test('確認の窓: ［保存せずに閉じる］で閉じる。Esc では画面に戻り、もう一度✕を押すと、また確かめる', async () => {
