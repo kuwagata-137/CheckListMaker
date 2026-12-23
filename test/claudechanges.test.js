@@ -661,6 +661,12 @@ test('手順書の題とフェーズ名: 30 字で切ると同じになる時は
   const labels = Changes.build([{ before, after: r.lists, changes: Changes.tidy(r.changes, before, r.lists) }]).units.flatMap((u) => u.labels);
   assert.ok(labels.includes(`手順書の題「${long}（東京支店）」を「${long}（大阪支店）」に変更`), labels.join('／'));
   assert.equal(labels.length, 2, labels.join('／'));
+  // MCP連携の返事の文は、今までどおり 30 字で切る。指示欄の下書き（fullTitles）だけが切らない
+  const both = R.twoBooks();
+  both.forEach((c, i) => { c.title = `${long}（${i ? '大阪' : '東京'}支店）`; });
+  const note = (opts) => R.applyOps(both, [{ op: 'updateStep', stepId: 'p', note: 'x' }], opts).changes[0].label;
+  assert.equal(note({}), `「${Ops.short(both[1].title)}」の手順 1「P」のメモを変更`);
+  assert.equal(note({ fullTitles: true }), `「${both[1].title}」の手順 1「P」のメモを変更`);
 });
 
 // ---- 一覧の行を、実際の結果に合わせる（docs/spec-v1.3.0.md 6 章） ----
