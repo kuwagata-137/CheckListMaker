@@ -115,7 +115,7 @@ test('同時の保存（データベース）: 2 つの窓で同じ記録へ登�
   const [A, B] = apps.map((a) => tableOf(a.window));
   for (let i = 0; i < 12; i++) await Promise.all([A.put('memory', { scope: '共通', text: `A${i}` }), B.put('memory', { scope: '共通', text: `B${i}` })]);
   assert.equal(db.docs.get('meta/claude_memory').entries.length, 24);
-  assert.equal([...db.docs.keys()].filter((k) => k.startsWith('locks/')).length, 0, '鍵の印を残さない');
+  await waitFor(() => ![...db.docs.keys()].some((k) => k.startsWith('locks/')), { label: '鍵の印を残さない' });
   apps.forEach((a) => a.close());
 });
 
@@ -138,12 +138,13 @@ test('同時の保存（ファイル）: 3 か所から同じファイルへ書�
 
 test('鍵: 閉じた窓が残した印は、時間で外す。鍵を失った時は書かない', async () => {
   const tokens = new Set(['x~old']);
-  const lock = () => D.createLock({ put: async (t) => { tokens.add(t); }, list: async () => [...tokens], drop: async (t) => { tokens.delete(t); }, wait: 1500, stale: 200, keep: 20 });
+  const lock = (beat = 40) => D.createLock({ put: async (t) => { tokens.add(t); }, list: async () => [...tokens], drop: async (t) => { tokens.delete(t); }, wait: 1500, stale: 200, beat });
   const t0 = Date.now();
   assert.equal(await lock().run('x', async () => 'ok'), 'ok');
   assert.ok(Date.now() - t0 >= 200);
-  assert.equal(await lock().run('x', async (hold) => { await pause(30); await hold(); assert.equal(tokens.size, 1); await hold(); return 1; }), 1, '長い処理の間は、印を替えて持ち続ける');
-  await assert.rejects(lock().run('x', async (hold) => { tokens.clear(); await hold(); }), { code: 'lock_lost' });
+  assert.equal(await lock().run('x', async (hold) => { const t = [...tokens]; await pause(300); await hold(); assert.ok(!t.some((x) => x.startsWith('x~') && tokens.has(x))); return 1; }), 1, '長い処理の間は、印を替えて持ち続ける');
+  await assert.rejects(lock(5000).run('x', async (hold) => { tokens.clear(); await pause(150); await hold(); }), { code: 'lock_lost' });
+  tokens.clear();
   const none = D.createLock({ put: async () => {}, list: async () => null, drop: async () => {}, wait: 100 });
   await assert.rejects(none.run('x', async () => 1), { code: 'locked' }, '保存先の答えを確かめられない時は、書かない');
   assert.equal(tokens.size, 0);

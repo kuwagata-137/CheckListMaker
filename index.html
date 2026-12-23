@@ -2803,52 +2803,117 @@
 
     // Electron 版のファイル保存アダプタ（ロードマップ 1-1）。
     // load() は起動時に await 済みの初期 state を返す（Store の同期IFを変えない）。
-    // save() は JSON を直列キューで storage:save へ流し、楽観的に true を返す。
-    // 失敗は console＋トースト＋ローカルログ（1-3）。
+    // save() は最新の内容を覚えて true を返し、書き込みは flush() が 1 つずつ行う。書き終えた時に、書いている間に変わっていれば、
+    // 続けて書く（最新の内容が保存されるまで、保存できたとはしない）。
+    // 失敗した時は、間を空けて自動で保存し直し、できるまで画面の上に表示する（v1.3.0。docs/spec-file-storage-migration.md「保存の失敗と、保存し直し」）。
     // 読み込んだ後に、ほかのアプリ（デスクトップ版と Claude 版は同じファイルを使う）が保存していた時は、
     // storageAPI.save が { conflict: true } を返す。その時は保存を止め、使う人が［読み込み直す］か
     //［この画面の内容で上書きする］を選ぶまで書かない（v1.1.0・計画外。docs/spec-claude-edition-mcp.md 6.3）。
+    const BROKEN_KEPT_TEXT = '壊れたファイルは、名前を変えて残しています。消すまでは、その中の手順書の画像も残します。不要になったら消してください: ';
+    const SAVE_RETRY_MS = [1000, 2000, 5000, 10000, 20000, 30000];
     class FileAdapter {
       constructor(initialState) {
         this.initialState = initialState || null;
-        this.queue = Promise.resolve();
+        this.queue = Promise.resolve(); // 今の書き込み
         this.lastError = null;
         this.conflict = false; // 保存を止めている
-        this.latestJson = null; // 止めている間の最新の内容（上書きする時に使う）
+        this.latestJson = null; // 最新の内容
+        this.asked = 0; // 保存を頼まれた回数
+        this.saved = 0; // このうち、書き終えた回
+        this.running = false;
+        this.failures = 0;
+        this.timer = null;
+        this.onRetried = null; // 自動の保存し直しで保存できた時に呼ぶ
+        this.onFailed = null; // 保存できなかった時と、保存を止めた時に呼ぶ
       }
       load() {
         return this.initialState;
       }
       save(state) {
-        const json = JSON.stringify(state);
-        this.latestJson = json;
-        this.queue = this.queue
-          .then(() => {
-            if (this.conflict) return { ok: false, conflict: true };
-            return json === this.latestJson ? window.storageAPI.save(json) : { skipped: true }; // 待つ間に新しい内容の保存を頼まれた時は、そちらだけを書く
-          })
-          .then((res) => {
-            if (res && res.skipped) return;
-            if (res && res.conflict) {
-              this.lastError = new Error(SAVE_CONFLICT_TEXT);
-              if (!this.conflict) {
-                this.conflict = true;
-                showSaveConflict(this);
-              }
-              return;
-            }
-            if (!res || !res.ok) throw new Error((res && res.error) || '不明なエラー');
-            this.lastError = null;
-          })
-          .catch((e) => {
-            this.lastError = e;
-            console.error('ファイルへの保存に失敗しました:', e);
-            notifySaveError('データのファイル保存に失敗しました: ' + (e.message || e) +
-              '\nディスク容量・アクセス権を確認してください。アプリを閉じる前に JSON エクスポートでの退避を推奨します。');
-          });
+        this.latestJson = JSON.stringify(state);
+        this.asked += 1;
+        this.flush();
         return true;
       }
+      unsaved() { return this.saved !== this.asked; }
+      // 最新の内容を書く。書いている途中の時は、それが終わるのを待つ（続けて最新の内容も書く）
+      flush(force = false) {
+        if (!this.running) {
+          clearTimeout(this.timer);
+          this.running = true;
+          this.queue = this.write(force).catch((e) => { console.error('保存の後の処理に失敗しました:', e); });
+        }
+        return this.queue;
+      }
+      async write(force) {
+        await null; // 続けて頼まれた保存は、1 回にまとめる
+        try {
+          while (force || (!this.conflict && this.unsaved())) {
+            const at = this.asked;
+            const json = this.latestJson;
+            const res = await (force ? window.storageAPI.save(json, { force: true }) : window.storageAPI.save(json)).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
+            if (res && res.ok) {
+              const retried = this.failures > 0;
+              if (retried) hideSaveRetry();
+              Object.assign(this, { saved: at, lastError: null, conflict: false, failures: 0 });
+              force = false;
+              if (res.kept) showDataNotice(`手順書のデータのファイルが壊れていたため、この画面の内容で保存しました。\n${BROKEN_KEPT_TEXT}${res.kept}`);
+              if (retried && !this.unsaved() && this.onRetried) this.onRetried();
+              continue;
+            }
+            if (res && res.conflict) {
+              this.lastError = new Error(SAVE_CONFLICT_TEXT);
+              if (this.failures) hideSaveRetry();
+              this.failures = 0;
+              if (this.onFailed) this.onFailed();
+              if (!this.conflict) { this.conflict = true; showSaveConflict(this); }
+              return;
+            }
+            this.lastError = new Error((res && res.error) || '不明なエラー');
+            console.error('手順書を保存できませんでした:', this.lastError.message);
+            if (this.onFailed) this.onFailed();
+            if (force) return; // 保存を止めたまま、もう一度選んでもらう
+            this.failures += 1;
+            if (this.failures === 1) logError('save-failure', this.lastError.message);
+            showSaveRetry(res || {});
+            // 鍵を取れなかった時は、取れるまで待った後のため、すぐに待ち直す
+            this.timer = setTimeout(() => this.flush(), res && res.code === 'locked' ? 200 : SAVE_RETRY_MS[Math.min(this.failures, SAVE_RETRY_MS.length) - 1]);
+            return;
+          }
+        } finally { this.running = false; }
+      }
+      // この保存先を使うのをやめる（読み込みに失敗して、localStorage で続ける時）
+      stop() {
+        clearTimeout(this.timer);
+        this.saved = this.asked;
+        hideSaveRetry();
+      }
     }
+
+    // 保存に失敗し、自動で保存し直している間の通知。できたら消す。入力の位置は変えない
+    function saveFailureHelp({ code, error }) {
+      const e = `${code || ''} ${error || ''}`;
+      if (code === 'locked') return 'ほかの窓で開いている CheckListMaker が、手順書を保存しています。その保存が終わると、この画面の変更も保存します。';
+      const why = `理由: ${error || '不明なエラー'}`;
+      if (/ENOSPC|EDQUOT/.test(e)) return `ディスクの空き容量が足りません。不要なファイルを消してください。\n${why}`;
+      if (/EACCES|EPERM|EROFS/.test(e)) return `データのフォルダに書き込めません。フォルダのアクセス権を確認してください。\n${why}`;
+      return why;
+    }
+    function showSaveRetry(res) {
+      const text = `保存できていません。もう一度保存しています。\n${saveFailureHelp(res)}\nこの通知が消えるまで、画面を閉じないでください。`;
+      let bar = document.querySelector('.save-retry-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'app-notice-bar warn save-retry-bar';
+        bar.setAttribute('role', 'status');
+        const msg = document.createElement('span');
+        msg.className = 'app-notice-text';
+        bar.append(msg);
+        document.body.insertBefore(bar, document.body.firstChild);
+      }
+      if (bar.firstChild.textContent !== text) bar.firstChild.textContent = text;
+    }
+    function hideSaveRetry() { document.querySelector('.save-retry-bar')?.remove(); }
 
     const SAVE_CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリ（CheckListMaker のデスクトップ版または Claude 版）が手順書のデータを保存したため、保存を止めました。';
     // 保存を止めたことを画面の上に表示し、［読み込み直す］か［この画面の内容で上書きする］を選んでもらう
@@ -2862,7 +2927,8 @@
       msg.className = 'app-notice-text';
       msg.textContent = SAVE_CONFLICT_TEXT +
         '［読み込み直す］を押すと、ほかのアプリが保存した内容を表示し、この画面で保存していない変更は消えます。' +
-        '［この画面の内容で上書きする］を押すと、ほかのアプリで保存した変更が消えます。';
+        '［この画面の内容で上書きする］を押すと、ほかのアプリで保存した変更が消えます。' +
+        '\nJSON で出力しておくと、後で取り込めます。';
       const reload = document.createElement('button');
       reload.className = 'btn';
       reload.textContent = '読み込み直す';
@@ -2873,16 +2939,14 @@
       over.addEventListener('click', async () => {
         setBusy(over, true);
         reload.disabled = true;
-        const res = await window.storageAPI.save(adapter.latestJson, { force: true }).catch((e) => ({ ok: false, error: e.message || String(e) }));
-        if (res && res.ok) {
-          adapter.conflict = false;
-          adapter.lastError = null;
+        await adapter.flush(true); // 上書きの間に変えた内容も、続けて保存する
+        if (!adapter.conflict) {
           bar.remove();
-          showToast('この画面の内容で保存しました。');
-        } else {
+          if (!adapter.lastError) showToast('この画面の内容で保存しました。');
+        } else if (bar.isConnected) {
           setBusy(over, false);
           reload.disabled = false;
-          notifySaveError('データのファイル保存に失敗しました: ' + ((res && res.error) || '不明なエラー'), { force: true });
+          notifySaveError('保存できませんでした。もう一度、［この画面の内容で上書きする］を押してください。\n' + saveFailureHelp({ error: adapter.lastError && adapter.lastError.message }), { force: true });
         }
       });
       bar.append(msg, reload, over);
@@ -2943,6 +3007,10 @@
       insteadPictures.set(text, url);
       return url;
     }
+    // HTML の出力では、代わりの絵の後ろに、元の参照を付ける（data: の「#」より後は、表示に使われない）。取り込む時に、元の参照へ戻す。
+    // 付けないと、代わりの絵が、手順書の画像として取り込まれる
+    const markInstead = (url, ref) => `${url}#${ref}`;
+    const refOfInstead = (src) => { const m = typeof src === 'string' && /^data:image\/[^#]*#(img:[0-9a-fA-F-]{36}\.(?:jpg|png))$/.exec(src); return m ? m[1] : null; };
     const missingImages = new Set(); // 保存先にないと分かった画像の参照
     const imageCache = new Map(); // ref -> dataURL（セッション中キャッシュ）
     const imageFetching = new Set();
@@ -3050,8 +3118,8 @@
     }
     // 参照 → dataURL（視覚出力用の deep clone。印刷/PDF/Word/Excel/単体HTMLの前段）。
     // 原寸(imagesFull)があればそれを使い、無ければサムネ(images)にフォールバックする。
-    // 読めない画像は、代わりの絵にする。原寸だけがない時は、サムネを使う。
-    async function materializeChecklist(checklist) {
+    // 読めない画像は、代わりの絵にする。原寸だけがない時は、サムネを使う。forHtml は、HTML の出力の時（代わりの絵に、元の参照を付ける）
+    async function materializeChecklist(checklist, { forHtml = false } = {}) {
       const copy = clone(checklist);
       if (!HAS_FILE_IMAGES) return swapToFullRes(copy);
       for (const it of (copy.sections || []).flatMap((s) => s.items || [])) {
@@ -3062,7 +3130,7 @@
           for (const k of ['base', 'strokes']) if (ed && typeof ed === 'object' && ed[k]) ed[k] = await resolveImageAsync(ed[k]);
         }
       }
-      return mapChecklistImages(swapToFullRes(copy), resolveForOutput);
+      return mapChecklistImages(swapToFullRes(copy), !forHtml ? resolveForOutput : async (src) => (await resolveImageAsync(src)) || (isImgRef(src) ? markInstead(await resolveForOutput(src), src) : ''));
     }
     // JSON の出力用。読めない画像は、参照のまま残す（代わりの絵を、手順書の画像として取り込まないように）
     const resolveForJson = async (src) => (await resolveImageAsync(src)) || src;
@@ -3075,7 +3143,7 @@
     // dataURL → 参照（インポート/マイグレーション時。渡されたオブジェクトを直接書き換える）
     async function absorbChecklistImages(checklist) {
       if (!HAS_FILE_IMAGES) return checklist;
-      return mapChecklistImages(checklist, storeImage);
+      return mapChecklistImages(checklist, (src) => refOfInstead(src) || storeImage(src));
     }
 
     // 折りたたんだフェーズの id（settings.foldedSections。v1.3.0）から、なくなったフェーズの id を除く。
@@ -3107,6 +3175,7 @@
         this.listeners = new Set();
         this.version = 0; // 内容が変わるたびに増える（通知の［元に戻す］が、後の変更を戻さないための印。v1.2.0）
         this.onSaved = null; // 保存に成功した時に呼ぶ（保存時刻の表示。v1.2.0）
+        if ('onRetried' in adapter) adapter.onRetried = () => { if (this.onSaved) this.onSaved(); };
       }
       subscribe(fn) {
         this.listeners.add(fn);
@@ -3172,10 +3241,10 @@
         }
         return this.lastSaveOk;
       }
-      // 書き込みの途中の保存（FileAdapter の非同期の保存）が終わるのを待つ。同期で保存する adapter はすぐ終わる。
+      // 書き込みの途中の保存（FileAdapter の非同期の保存）が終わるのを待つ。失敗して保存し直すのを待っている時は、すぐに保存し直す。同期で保存する adapter はすぐ終わる。
       //（窓を閉じる前・再読み込みの前の確定で使う。v1.0.14・計画外）
       flushPending() {
-        return (this.adapter && this.adapter.queue) || Promise.resolve();
+        return this.adapter && this.adapter.flush ? this.adapter.flush() : Promise.resolve();
       }
     }
 
@@ -3265,7 +3334,7 @@
     async function saveAsHtml(checklist) {
       const def = sanitizeFilename(checklist.title || 'checklist');
       // 画像参照を dataURL に戻してから埋め込む（単体HTMLは自己完結が仕様）
-      const html = buildStandaloneHtml(await materializeChecklist(checklist));
+      const html = buildStandaloneHtml(await materializeChecklist(checklist, { forHtml: true }));
       // Electron 版: window.prompt() が使えない（例外になる）ため、
       // ファイル名の入力ごとネイティブの保存ダイアログに任せる。
       if (window.fileAPI && window.fileAPI.saveHtml) {
@@ -8279,7 +8348,7 @@
         if (res.broken) {
           const { count, kept } = res.broken;
           dataNotices.push(`手順書のデータのファイルが壊れていたため、${count ? `読めた手順書 ${count} 件を戻しました。最後に保存した変更が、戻っていないことがあります。` : '1 つ前に保存した内容を開いたか、新しいデータで始めました。'}` +
-            `\n壊れたファイルは、名前を変えて残しています: ${kept.join('、')}`);
+            `\n${BROKEN_KEPT_TEXT}${kept.join('、')}`);
         }
         if (res.json != null) return new Store(new FileAdapter(JSON.parse(res.json)));
         // ファイル未作成（初回）。localStorage に旧データがあれば一括移行する。
@@ -8292,8 +8361,8 @@
           for (const c of state.checklists || []) await absorbChecklistImages(c);
           const adapter = new FileAdapter(state);
           adapter.save(state);
-          await adapter.queue; // 書き込み完了を待って成否を確認
-          if (adapter.lastError) throw adapter.lastError;
+          await adapter.flush(); // 書き込み完了を待って成否を確認
+          if (adapter.lastError) { adapter.stop(); throw adapter.lastError; }
           // 完了マーカーを書く。元の localStorage データは切り戻し用に消さない。
           try { localStorage.setItem(MIGRATED_KEY, new Date().toISOString()); } catch (_) { /* noop */ }
           return new Store(adapter);
@@ -8311,21 +8380,20 @@
     }
     // 保存先のデータの知らせ（壊れていた・読めなかった）。画面ができてから、上に表示する
     const dataNotices = [];
-    function showDataNotices() {
-      for (const text of dataNotices.splice(0)) {
-        const bar = document.createElement('div');
-        bar.className = 'app-notice-bar warn data-notice-bar';
-        bar.setAttribute('role', 'alert');
-        const msg = document.createElement('span');
-        msg.className = 'app-notice-text';
-        msg.textContent = text;
-        const x = document.createElement('button');
-        x.className = 'btn';
-        x.textContent = '閉じる';
-        x.addEventListener('click', () => bar.remove());
-        bar.append(msg, x);
-        document.body.insertBefore(bar, document.body.firstChild);
-      }
+    function showDataNotices() { dataNotices.splice(0).forEach(showDataNotice); }
+    function showDataNotice(text) {
+      const bar = document.createElement('div');
+      bar.className = 'app-notice-bar warn data-notice-bar';
+      bar.setAttribute('role', 'alert');
+      const msg = document.createElement('span');
+      msg.className = 'app-notice-text';
+      msg.textContent = text;
+      const x = document.createElement('button');
+      x.className = 'btn';
+      x.textContent = '閉じる';
+      x.addEventListener('click', () => bar.remove());
+      bar.append(msg, x);
+      document.body.insertBefore(bar, document.body.firstChild);
     }
     const store = await createAppStore();
     store.onPush = rememberView;
@@ -8338,9 +8406,14 @@
     }
     window.clmFlushBeforeUnload = async () => {
       blurActiveField();
+      const { adapter } = store;
+      const left = () => !!(adapter.unsaved && adapter.unsaved() && !adapter.conflict);
       await store.flushPending();
-      return true;
+      if (left()) await store.flushPending(); // 待っていた保存が失敗した時は、もう一度書く
+      return !left();
     };
+    // 保存の途中か、保存し直している時に true（save-before-close.js が、閉じるのを待つ長さを決める）
+    window.clmSaving = () => !!(store.adapter.unsaved && store.adapter.unsaved() && !store.adapter.conflict);
     // ブラウザ版・単体 HTML は localStorage へ同期で保存するので、閉じる直前にフォーカスを外すだけで保存できる
     window.addEventListener('beforeunload', blurActiveField);
     const app = document.getElementById('app');
@@ -15567,13 +15640,15 @@
       store.onSaved = () => {
         const now = new Date();
         savedText = `保存済み ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
-        if (el) el.textContent = savedText;
+        show();
       };
+      const show = () => { if (el) el.textContent = store.adapter.lastError ? '保存できていません' : savedText; };
+      if ('onFailed' in store.adapter) store.adapter.onFailed = show;
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
       app.addEventListener('input', (e) => {
         if (el && e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) el.textContent = '入力中';
       });
-      app.addEventListener('focusout', () => { if (el) el.textContent = savedText; }); // 変更がなければ保存も通知もないので、元の表示に戻す
+      app.addEventListener('focusout', show); // 変更がなければ保存も通知もないので、元の表示に戻す
     }
 
     // ---- ツールバーのドロップダウン（実行／出力） ----
@@ -17099,7 +17174,7 @@
       async exportPayload(checklistId, format) {
         const src = checklistOrThrow(checklistId);
         const title = sanitizeFilename(src.title || 'checklist');
-        const c = format === 'json' ? await mapChecklistImages(swapToFullRes(clone(src)), HAS_FILE_IMAGES ? resolveForJson : (x) => x) : await materializeChecklist(src);
+        const c = format === 'json' ? await mapChecklistImages(swapToFullRes(clone(src)), HAS_FILE_IMAGES ? resolveForJson : (x) => x) : await materializeChecklist(src, { forHtml: format === 'html' });
         switch (format) {
           case 'json':
             return { title, text: JSON.stringify({ checklists: [c], settings: clone(store.state.settings || { theme: 'auto' }) }, null, 2) };

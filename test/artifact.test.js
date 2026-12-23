@@ -518,7 +518,7 @@ test('artifact-boot: 名寄せ辞書と Claudeメモリは、手順書と同じ�
   const kept = fs.readdirSync(path.dirname(file)).filter((n) => n.startsWith('claude-knowledge.json.broken-'));
   assert.equal(kept.length, 1);
   assert.equal(fs.readFileSync(path.join(path.dirname(file), kept[0]), 'utf8'), '{ 壊れた内容');
-  assert.match(app.document.querySelector('.artifact-damaged-notice').textContent, /壊れていたため、読める登録がありませんでした.*壊れたファイルは、名前を変えて残しています: .*claude-knowledge\.json\.broken-/s);
+  assert.match(app.document.querySelector('.artifact-damaged-notice').textContent, /壊れていたため、読める登録がありませんでした.*壊れたファイルは、名前を変えて残しています。.*消してください: .*claude-knowledge\.json\.broken-/s);
   app.close();
   fs.rmSync(root, { recursive: true, force: true });
 });

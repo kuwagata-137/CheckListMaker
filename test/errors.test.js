@@ -44,7 +44,7 @@ test('errors — ログは1セッション最大50件で打ち切る', async (t)
   assert.ok(logs.length <= 50, `記録は50件以下（実際: ${logs.length}）`);
 });
 
-test('errors — ファイル保存の失敗でトーストが出る（表示はスロットル）', async (t) => {
+test('errors — ファイル保存に失敗した時は、画面の上に理由を表示する。通知のトーストは、同じ物を続けて出さない', async (t) => {
   // storage:save だけ失敗する Electron モードのスタブ
   const seed = JSON.stringify({ checklists: [], settings: { theme: 'auto' } });
   const failingStorage = {
@@ -59,16 +59,16 @@ test('errors — ファイル保存の失敗でトーストが出る（表示は
   const api = await app.api();
 
   api.store.commit((s) => { s.settings.theme = 'dark'; });
-  const toast = await waitFor(
-    () => app.document.querySelector('.toast.error'),
-    { label: '保存失敗トースト' }
-  );
-  assert.match(toast.textContent, /ファイル保存に失敗/);
-  assert.match(toast.textContent, /ディスク書き込み拒否/);
-
-  // 30秒スロットル: 続けて失敗してもトーストは増えない
+  const bar = await waitFor(() => app.document.querySelector('.save-retry-bar'), { label: '保存できていない事の表示' });
+  assert.match(bar.textContent, /保存できていません。もう一度保存しています。\n理由: ディスク書き込み拒否/);
   api.store.commit((s) => { s.settings.theme = 'auto'; });
   await new Promise((r) => setTimeout(r, 150));
+  assert.equal(app.document.querySelectorAll('.save-retry-bar').length, 1, '表示を増やさない');
+  api.notifySaveError('失敗 1');
+  const toast = app.document.querySelector('.toast.error');
+
+  // 30秒スロットル: 続けて失敗してもトーストは増えない
+  api.notifySaveError('失敗 2');
   assert.equal(app.document.querySelectorAll('.toast.error').length, 1, '連打されない');
 
   // force は必ず表示される
