@@ -1,11 +1,141 @@
 // claude-approval.js — 反映の前に、削除と変更の件数を数え、反映する変更を選ぶ（CLMApproval。画面に依存しない処理）
 //
 // 仕様: docs/design-ai-editing.md 5 章・14.6。
-// 今は名前を公開するだけの空の部品（docs/design-ai-editing.md 14.0）。
+//   - Claude の書いた操作の数ではなく、下書きの前後の手順書を比べて数える。
+//   - 統合で消える手順は、文字がある時だけ削除に数える（統合では画像と注意だけが移り、ほかの文字は残らないため）。
+//
+// 関数一覧
+//   measure(preview)                 件数を数える。preview は draft.preview() の戻り値。戻り値の形は 14.6 と、下の measure のとおり
+//   withoutDeletion(request, m)      ［削除以外を反映する］の unit { unitIds, excluded: { deletes, changes } }。m は measure の戻り値
+//   allUnits(request)                ［すべて反映する］の unit の ID
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.CLMApproval = factory();
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  if (typeof module === 'object' && module.exports) {
+    const ops = require('../../checklist-ops.js');
+    module.exports = factory(() => ops);
+  } else root.CLMApproval = factory(() => root.CLMOps); // 読み込みの順序に左右されないよう、使う時に参照する
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (ops) {
   'use strict';
-  return {};
+  const MANY = 20; // この件数以上の変更は、反映の前に確認する（docs/spec-v1.3.0.md 6-5）
+  const STEP_FIELDS = [['text', '手順の内容'], ['caution', '注意'], ['time', '所要時間'], ['note', 'メモ'], ['body', '本文']];
+  const FIELD = { image: '画像', move: '手順の移動', check: 'チェック', add: '手順の追加', emptyMerge: '文字のない手順の統合',
+    section: 'フェーズ名', sectionAdd: 'フェーズの追加', sectionMove: 'フェーズの移動', sectionDelete: 'フェーズの削除',
+    title: '題', category: '分類', cover: '表紙', create: '手順書の作成' };
+  const FIELD_ORDER = STEP_FIELDS.map(([, label]) => label).concat(Object.values(FIELD));
+  const text = (v) => String(v == null ? '' : v);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const itemsOf = (s) => (Array.isArray(s.items) ? s.items : []);
+  const sectionsOf = (c) => (Array.isArray(c.sections) ? c.sections : []);
+  // 統合で消えた手順を、削除に数えるか（それ以外の方法で消えた手順は、文字がなくても数える）
+  const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => text(it[k]).trim()) || !!ops().htmlToText(it.body || '').trim();
+
+  // 手順とフェーズの場所。no は、手順書の先頭から数えた番号
+  function indexOf(lists) {
+    const ix = { lists: new Map(), sections: new Map(), steps: new Map(), order: new Map() };
+    for (const c of lists) {
+      let no = 0;
+      ix.lists.set(c.id, c);
+      ix.order.set(c.id, sectionsOf(c).map((s) => s.id));
+      for (const s of sectionsOf(c)) {
+        ix.sections.set(s.id, { c, s, home: c.id });
+        ix.order.set(s.id, itemsOf(s).map((it) => it.id));
+        for (const it of itemsOf(s)) ix.steps.set(it.id, { c, it, home: s.id, no: ++no });
+      }
+    }
+    return ix;
+  }
+  // 位置が変わったか。別のフェーズへ移ったか、移動の操作（flagged）で、前後の両方にある物の並びの中の位置が変わった時
+  function movedIn(a, b, id, x, y, flagged) {
+    if (x.home !== y.home) return true;
+    if (!flagged.has(id)) return false;
+    const [was, is] = [a.order.get(x.home), b.order.get(y.home)];
+    const near = (list, other) => { const both = list.filter((v) => other.includes(v)); return both[both.indexOf(id) - 1]; };
+    return near(was, is) !== near(is, was);
+  }
+
+  // 戻り値: { needs, deletes, deletedLists, changed, fields, deletingUnitIds, byUnit }。
+  // byUnit は、unit の ID → その unit の、削除を除いた変更の件数（withoutDeletion が使う）
+  function measure(preview) {
+    const { request, changes } = preview;
+    const [a, b] = [indexOf(preview.before), indexOf(preview.after)];
+    const units = new Map(request.units.flatMap((u) => u.keys.map((k) => [k, u.id])));
+    const unitOf = (type, id, ...lists) => units.get(`${type}:${id}`) || lists.map((cid) => units.get(`list:${cid}`)).find(Boolean) || null;
+    const idsOf = (kind, key) => new Set(changes.filter((c) => c.kind === kind).map((c) => c[key]));
+    const m = { needs: false, deletes: [], deletedLists: [], changed: 0, fields: [], deletingUnitIds: [], byUnit: {} };
+    const fields = new Map();
+    const count = (unitId, labels) => {
+      m.changed += 1;
+      if (unitId) m.byUnit[unitId] = (m.byUnit[unitId] || 0) + 1;
+      for (const label of labels) fields.set(label, (fields.get(label) || 0) + 1);
+    };
+
+    // 手順書
+    for (const [id, c] of a.lists) if (!b.lists.has(id)) m.deletedLists.push({ unitId: unitOf('list', id), id, title: text(c.title) });
+    for (const [id, c] of b.lists) {
+      const old = a.lists.get(id);
+      if (!old) { count(unitOf('list', id), [FIELD.create]); continue; }
+      const unitId = unitOf('meta', id, id);
+      if (text(old.title) !== text(c.title)) count(unitId, [FIELD.title]);
+      if (text(old.category) !== text(c.category)) count(unitId, [FIELD.category]);
+      if (!same(old.coverPage, c.coverPage)) count(unitId, [FIELD.cover]);
+    }
+
+    // フェーズ。作成・削除した手順書の中のフェーズは、手順書の 1 件に含める
+    const movedSections = idsOf('moveSection', 'sectionId');
+    for (const [id, x] of a.sections) if (!b.sections.has(id) && b.lists.has(x.c.id)) count(unitOf('section', id), [FIELD.sectionDelete]);
+    for (const [id, y] of b.sections) {
+      const x = a.sections.get(id);
+      if (!x) { if (a.lists.has(y.c.id)) count(unitOf('section', id), [FIELD.sectionAdd]); continue; }
+      const labels = [];
+      if (text(x.s.title) !== text(y.s.title)) labels.push(FIELD.section);
+      if (movedIn(a, b, id, x, y, movedSections)) labels.push(FIELD.sectionMove);
+      if (labels.length) count(unitOf('section', id), labels);
+    }
+
+    // 消えた手順
+    const into = new Map(changes.filter((c) => c.kind === 'mergeSteps').map((c) => [c.fromStepId, c.stepId]));
+    for (const [id, x] of a.steps) {
+      if (b.steps.has(id)) continue;
+      const unitId = unitOf('step', id, x.c.id);
+      let to = into.get(id);
+      while (into.has(to)) to = into.get(to);
+      const merged = !!to && b.steps.has(to); // 統合先も消えた時は、移した画像も失われるため、削除とする
+      if (merged && !hasText(x.it)) { count(unitId, [FIELD.emptyMerge]); continue; }
+      const target = merged ? a.steps.get(to) : null;
+      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listTitle: text(x.c.title), merged, into: target ? { no: target.no, text: text(target.it.text) } : null });
+    }
+
+    // 残った手順と、追加した手順
+    const movedSteps = idsOf('moveStep', 'stepId');
+    const resets = idsOf('resetChecks', 'checklistId');
+    const bulk = new Map(); // チェックだけの一括変更: 手順書の ID → unit の ID
+    for (const [id, y] of b.steps) {
+      const x = a.steps.get(id);
+      const unitId = unitOf('step', id, y.c.id, x && x.c.id);
+      if (!x) { if (a.lists.has(y.c.id)) count(unitId, [FIELD.add]); continue; }
+      const labels = STEP_FIELDS.filter(([k]) => text(x.it[k]) !== text(y.it[k])).map(([, label]) => label);
+      if (!same(x.it.images || [], y.it.images || [])) labels.push(FIELD.image);
+      if (movedIn(a, b, id, x, y, movedSteps)) labels.push(FIELD.move);
+      if (!!x.it.done !== !!y.it.done) {
+        if (!labels.length && x.it.done && resets.has(x.c.id)) { bulk.set(x.c.id, unitId); continue; }
+        labels.push(FIELD.check);
+      }
+      if (labels.length) count(unitId, labels);
+    }
+    for (const unitId of bulk.values()) count(unitId, [FIELD.check]);
+
+    m.fields = FIELD_ORDER.filter((label) => fields.has(label)).map((label) => ({ label, n: fields.get(label) }));
+    m.deletingUnitIds = [...new Set(m.deletes.concat(m.deletedLists).map((d) => d.unitId).filter(Boolean))];
+    m.needs = m.deletes.length > 0 || m.deletedLists.length > 0 || m.changed >= MANY;
+    return m;
+  }
+
+  const allUnits = (request) => request.units.filter((u) => u.keys.length).map((u) => u.id);
+  // 削除を含む unit を、丸ごと除く。unit は、分けると内容が失われる物を 1 件にまとめてある（claude-changes.js）
+  function withoutDeletion(request, m) {
+    const out = new Set(m.deletingUnitIds);
+    return { unitIds: allUnits(request).filter((id) => !out.has(id)),
+      excluded: { deletes: m.deletes.length, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) } };
+  }
+
+  return { measure, withoutDeletion, allUnits, MANY };
 });
