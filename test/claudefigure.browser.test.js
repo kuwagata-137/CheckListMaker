@@ -135,7 +135,7 @@ browserTest('図: 色分け・透かし・背景の番号・影の文字は変�
     assert.deepEqual(r.problems.filter((p) => !/はみ出し/.test(p)), [], name);
   }
   assert.equal(good.length, 12);
-  for (const [name, want] of [['fills', /6 か所は、後ろの色との明るさの差が小さく/], ['water', /「社外秘」は、薄くて大きい文字/], ['bignum', /^文字「1」は、薄くて大きい文字/], ['shadow', /^$/]]) {
+  for (const [name, want] of [['fills', /6 か所は、後ろの色との明るさの差が小さく/], ['water', /「社外秘」は、大きい文字で/], ['bignum', /^文字「1」は、大きい文字で/], ['shadow', /^$/]]) {
     const r = await run(told[name]);
     assert.equal(r.same, true, name);
     assert.match(r.problems.join('\n'), want, name);
@@ -156,7 +156,30 @@ browserTest('図: 色分け・透かし・背景の番号・影の文字は変�
   const part = await box('<text x="20" y="60" font-size="16" fill="#f3f4f6">薄い</text><text x="20" y="110" font-size="46" fill="#fdfdfd">背景</text><text x="30" y="100" font-size="16">申請書</text>');
   assert.match(part.problems.join('\n'), /「薄い」が、[^\n]*黒に[^\n]*\n文字「背景」は、/);
   assert.ok(part.svg.includes('#fdfdfd') && !part.svg.includes('#f3f4f6'));
-  assert.match((await box('<text x="20" y="110" font-size="60" opacity="0.1">社外秘</text><text x="20" y="180" font-size="30">題の文字</text>')).problems.join(), /「社外秘」は、薄くて大きい/);
+  assert.match((await box('<text x="20" y="110" font-size="60" opacity="0.1">社外秘</text><text x="20" y="180" font-size="30">題の文字</text>')).problems.join(), /「社外秘」は、大きい文字で/);
+  // 読めない大きい題は、透かしとみなさず直す
+  const small = '<text x="30" y="150" font-size="14">本文の説明です</text><text x="30" y="175" font-size="14">二つ目の説明です</text>';
+  const title = (fill, y = 80) => `<text x="30" y="${y}" font-size="48" fill="${fill}">申請の流れ</text>`;
+  const panel = (fill) => `<rect x="20" y="20" width="360" height="90" fill="${fill}"/>`;
+  for (const [name, inner, want] of [
+    ['class の色が失われた帯の白い題', `<style>.h{fill:#1e3a8a}</style><rect class="h" width="400" height="90"/>${title('#fff', 65)}${small}`, /黒に/],
+    ['背景の画像が失われた白い題', title('#fff') + small, /黒に/],
+    ['図形の下に隠れた題', title('#111') + panel('#eff6ff') + small, /一番手前に移しました/],
+    ['濃い箱の黒い題', panel('#1e3a8a') + title('#111827') + small, /白に/],
+  ]) {
+    const r = await box(inner);
+    assert.match(r.problems.join('\n'), new RegExp(`^文字「申請の流れ」が、[^\\n]*${want.source}[^\\n]*$`), name);
+    assert.equal((await run(r.svg)).problems.length, 0, `${name}: 直した後は読める`);
+  }
+  // 一部が図形に隠れた透かしと、暗い配色の背景の番号は、変えない
+  for (const [name, inner] of [
+    ['一部が隠れた透かし', `<text x="20" y="130" font-size="90" opacity="0.1">社外秘</text><rect x="20" y="40" width="120" height="90" fill="#eff6ff"/>${small}`],
+    ['暗い配色の番号', `<rect width="400" height="200" fill="#0f172a"/><text x="20" y="130" font-size="120" fill="#1e293b" font-weight="bold">1</text>${small.replace(/<text/g, '<text fill="#fff"')}`],
+  ]) {
+    const r = await box(inner);
+    assert.deepEqual([r.same, r.problems.length], [true, 1], `${name}: ${r.problems}`);
+    assert.match(r.problems[0], /は、大きい文字で/, name);
+  }
   assert.match((await box('<text x="20" y="110" font-size="50" fill="#fff">大きい題</text><text x="20" y="180" font-size="30">説明</text>')).problems.join(), /「大きい題」が、[^\n]*黒に/);
 });
 

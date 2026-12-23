@@ -570,16 +570,18 @@
   const HIDDEN = 1.5; // これより小さい時は、ほとんど見えないとする
   const NEAR_BLACK = 0.03; // 明るさがこれより小さい文字は、色分けではないため、CONTRAST より小さければ直す
   const BIG = 48; // 透かしとみなす、文字の大きさの下限
+  const INVISIBLE = 1.03; // 文字のどこを見てもこれより小さい時は、まったく見えないとする
   const LAYERS = 3; // 重なる文字を分けて調べる層の数の上限
   const NOTE = { // 変えずに知らせる文字の説明
     pale: '後ろの色との明るさの差が小さく、読みにくい可能性があります。必要な時は、文字か後ろの色を変えてください。',
-    big: '薄くて大きい文字です。透かしや背景の番号の時は、このままで構いません。読ませる文字の時は、色を濃くしてください。',
+    big: '大きい文字で、後ろの色と似ているか、図形に隠れています。透かしや背景の番号の時は、このままで構いません。読ませる文字の時は、場所か色を変えてください。',
     kept: 'ほかの図形に隠れているか、後ろの色と似ていて読めませんが、直すと重なるほかの文字が読みにくくなるため、変えていません。文字の場所を変えてください。',
   };
   const LINEAR = Array.from({ length: 256 }, (_, v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
   const light = (r, g, b) => 0.2126 * LINEAR[r] + 0.7152 * LINEAR[g] + 0.0722 * LINEAR[b];
   const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   const DARK = light(0x11, 0x18, 0x27);
+  const LOST_SHAPE = light(...[1, 3, 5].map((i) => parseInt(LOST.shape.slice(i, i + 2), 16)));
   const pickAt = (list, part = 0.5) => list.sort((a, b) => a - b)[Math.floor(list.length * part)];
   const textsIn = (root) => [...root.getElementsByTagName('text')];
   const parseSvg = (t) => new DOMParser().parseFromString(t, 'image/svg+xml').documentElement;
@@ -599,7 +601,7 @@
     return x;
   }
   // 1 つの文字の続き（同じ要素の中の、同じ行の文字）を、1 字くらいの幅のます目に分け、いちばん読みにくいます目の明るさの比を返す。
-  //   now: 今の色、dark: 黒にした時、white: 白にした時、color: 文字の明るさ。文字が見つからない時は null
+  //   now: 今の色、dark: 黒にした時、white: 白にした時、color: 文字の明るさ、back: 後ろの色の明るさ、best: いちばん読みやすいます目の比。文字が見つからない時は null
   //   shown: 文字のある図、behind: その文字がない図、mask: その文字だけを黒で描いた図。part: 点を比の小さい順に並べた時に、どの位置の点で比べるか
   function contrastOf(r, { shown, behind, mask, cells, points, part = 0.5 }) {
     const W = shown.width, H = shown.height;
@@ -607,13 +609,13 @@
     const fill = r.el.getAttribute('fill');
     const edge = r.el.getAttribute('paint-order') === 'stroke' && r.el.hasAttribute('stroke') && [LOST.text, '#ffffff'].includes(fill)
       ? (fill === '#ffffff' ? { text: 1, line: [0x11, 0x18, 0x27] } : { text: DARK, line: [255, 255, 255] }) : null;
-    const worst = { now: Infinity, dark: Infinity, white: Infinity, color: 0 };
+    const worst = { now: Infinity, dark: Infinity, white: Infinity, color: 0, back: 0, best: 0 };
     for (let c = 0; c < cells; c++) {
       const b = boxIn(r, c / cells, (c + 1) / cells);
       const l = Math.max(0, Math.floor(b[0])), t = Math.max(0, Math.floor(b[1])), e = Math.min(W, Math.ceil(b[2])), d = Math.min(H, Math.ceil(b[3]));
       if (!(e > l && d > t)) continue;
       const step = Math.max(1, Math.floor(Math.sqrt((e - l) * (d - t) / points)));
-      const now = [], dark = [], white = [], colors = [];
+      const now = [], dark = [], white = [], colors = [], backs = [];
       for (let y = t; y < d; y += step) {
         for (let x = l; x < e; x += step) {
           const i = (y * W + x) * 4;
@@ -626,11 +628,13 @@
           dark.push(ratio(DARK, B));
           white.push(ratio(1, B));
           colors.push(color);
+          backs.push(B);
         }
       }
       if (now.length < 3) continue;
       const value = pickAt(now, part);
-      if (value < worst.now) Object.assign(worst, { now: value, color: pickAt(colors) });
+      if (value < worst.now) Object.assign(worst, { now: value, color: pickAt(colors), back: pickAt(backs) });
+      worst.best = Math.max(worst.best, value);
       worst.dark = Math.min(worst.dark, pickAt(dark));
       worst.white = Math.min(worst.white, pickAt(white));
     }
@@ -660,15 +664,22 @@
     });
     return { runs, layers };
   }
-  // 透かしや背景の番号のように、わざと薄くした大きい文字か
-  function isBackdrop(r, runs) {
-    if (r.size < BIG) return false;
-    const others = runs.map((x) => x.size).filter((x) => Math.abs(x - r.size) > r.size * 0.1).sort((a, b) => a - b);
-    if (others.length && r.size >= others[others.length >> 1] * 3) return true;
+  // 文字の不透明度（親の要素の分も掛ける）
+  function opacityOf(r) {
     let opacity = 1;
     for (let el = r.el; el && el.getAttribute; el = el.parentNode) opacity *= Number(el.getAttribute('opacity') || 1);
     const fill = r.el.closest('[fill-opacity]');
-    return runs.every((x) => x.size <= r.size * 1.01) && opacity * Number((fill && fill.getAttribute('fill-opacity')) || 1) < 0.5;
+    return opacity * Number((fill && fill.getAttribute('fill-opacity')) || 1);
+  }
+  // 透かしや背景の番号のように、わざと薄くした大きい文字か
+  function isBackdrop(r, runs, w) {
+    if (r.size < BIG || w.best < INVISIBLE) return false;
+    const opacity = opacityOf(r);
+    // 後ろの色より黒い、濃い色の題と、色を読み取れなかった図形の上の題は、わざと薄くした物ではない
+    if (opacity >= 0.5 && ((w.color < NEAR_BLACK && w.color < w.back) || Math.abs(w.back - LOST_SHAPE) < 0.002)) return false;
+    const others = runs.map((x) => x.size).filter((x) => Math.abs(x - r.size) > r.size * 0.1).sort((a, b) => a - b);
+    if (others.length && r.size >= others[others.length >> 1] * 3) return true;
+    return runs.every((x) => x.size <= r.size * 1.01) && opacity < 0.5;
   }
   // 影や縁取りのために、同じ文字を少しだけずらして重ねた時の、下の文字か
   const isShadow = (r, runs) => runs.some((o) => o.textNo > r.textNo && o.text.trim() === r.text.trim() && [0, 1, 2, 3].every((i) => Math.abs(o.box[i] - r.box[i]) < (r.box[3] - r.box[1]) / 2));
@@ -723,7 +734,7 @@
     for (const r of found) {
       const w = measure(r, upTo[r.layer]);
       if (!w || w.now >= CONTRAST || isShadow(r, found)) continue;
-      if (isBackdrop(r, found)) told.big.push(r);
+      if (isBackdrop(r, found, w)) told.big.push(r);
       else if (w.now >= HIDDEN && w.color >= NEAR_BLACK) told.pale.push(r);
       else bad.push([r.no, w]);
     }
