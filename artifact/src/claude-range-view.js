@@ -1,0 +1,239 @@
+// claude-range-view.js — 指示の対象に加えた範囲の画面（CLMRangeView。Claude 版だけ）
+//
+// 仕様: docs/design-ai-editing.md 6 章・15 章の場面 4。範囲の記録と判定は claude-range.js、文字の位置と画像の読み取りは index.html（readSelection など）。
+//   create({ onAdd, onChange })   画面の部品を作り、手順詳細に［指示の対象に加える］［範囲を指示に加える］を出す。呼ぶまでは、何も表示しない
+//     onAdd(range)                範囲を加えた後（指示欄を開くため）
+//     onChange()                  範囲の数か、有効・無効が変わった後
+//   戻り値:
+//     box                         「対象」の下に置く、加えた範囲の一覧の要素。範囲がない時は隠れる
+//     list()・add(range)・remove(id)・clear()
+//     refresh()                   元の内容が変わったかを調べ直して表示する。戻り値は、無効な範囲の数
+//     syncTarget(select)          「対象」の選択欄に「選んだ範囲」を加えるか外す。範囲を加えた時に選び、なくなった時は先頭の対象に戻す。
+//                                 指示欄が選択肢を作り直した後にも呼ぶ
+//     setEnabled(on)              ボタンの表示と非表示（処理中は隠す）
+(function () {
+  'use strict';
+  const TEXT = {
+    addText: '指示の対象に加える',
+    addImage: '範囲を指示に加える',
+    target: '選んだ範囲',
+    remove: '✕ 外す',
+    unread: '選んだ文字の位置を確かめられませんでした。もう一度選んでください。',
+    noImage: '画像を読み込めませんでした。',
+    dialog: '範囲を囲む',
+    help: '画像の上をドラッグして、Claude に直してほしい範囲を囲んでください。',
+    ok: 'この範囲を加える',
+    cancel: 'キャンセル',
+  };
+  const MIN = 1; // 囲む範囲の最小（画像の幅・高さの %）
+  const STYLE = `
+  .cr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; grid-column: 1 / -1; }
+  .cr-list[hidden] { display: none; }
+  .cr-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
+  .cr-list > li.is-bad { border-color: var(--danger); }
+  .cr-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .cr-bad { display: block; color: var(--danger); }
+  .cr-list canvas { flex: none; width: 54px; height: 34px; border: 1px solid var(--border); border-radius: 4px; }
+  .btn[data-range-image][hidden] { display: none; }
+  .btn.cr-add { position: fixed; z-index: 40; box-shadow: var(--shadow-hover); }
+  .modal.cr-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); }
+  .cr-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
+  .cr-dialog p { margin: 0; font-size: 0.9rem; }
+  .cr-stage { margin: 12px 0; padding: 0; border: 1px solid var(--border); text-align: center; line-height: 0; user-select: none; cursor: crosshair; touch-action: none; }
+  .cr-stage > span { position: relative; display: inline-block; max-width: 100%; }
+  .cr-stage img { display: block; max-width: 100%; max-height: calc(100vh - 290px); -webkit-user-drag: none; }
+  .cr-stage i { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, .12); pointer-events: none; }
+  @media print { .cr-add { display: none !important; } }
+  `;
+  const el = (...a) => window.CLMPanelView.el(...a);
+  const app = () => window.__clmApp;
+  const R = () => window.CLMRange;
+  const lists = () => app().store.state.checklists;
+  let seq = 0;
+
+  function create({ onAdd = () => {}, onChange = () => {} } = {}) {
+    if (!document.getElementById('cr-style')) document.head.append(el('style', { id: 'cr-style', text: STYLE }));
+    let ranges = [];
+    let shown = ''; // 表示中の一覧の控え（変わっていない時は作り直さない）
+    let enabled = true;
+    const pics = new Map(); // 画像の範囲の ID → 一覧に出す小さい画像
+    const box = el('ul', { class: 'cr-list', 'aria-label': '指示の対象に加えた範囲', hidden: true });
+
+    // ---- 加えた範囲の一覧 -------------------------------------------------------------
+    function refresh() {
+      const c = app().currentChecklist();
+      const rows = R().check(ranges, lists(), c && c.id);
+      const key = JSON.stringify(rows.map((x) => [x.range.id, x.label, x.ok]));
+      if (key !== shown) {
+        shown = key;
+        const at = [...box.querySelectorAll('button')].indexOf(document.activeElement);
+        box.replaceChildren(...rows.map((x) => el('li', { class: x.ok ? null : 'is-bad' }, pics.get(x.range.id) || null,
+          el('span', { class: 'cr-text' }, x.label, x.ok ? null : el('span', { class: 'cr-bad', text: x.reason })),
+          el('button', { class: 'cp-x', type: 'button', text: TEXT.remove, 'aria-label': `${x.label}を外す`, onclick: () => remove(x.range.id) }))));
+        box.hidden = !rows.length;
+        const left = box.querySelectorAll('button');
+        if (at >= 0 && left.length) left[Math.min(at, left.length - 1)].focus({ preventScroll: true });
+        onChange();
+      }
+      return rows.filter((x) => !x.ok).length;
+    }
+    function add(range, pic = null) {
+      const r = Object.assign({ id: `r${++seq}` }, range);
+      ranges = R().addTo(ranges, r, lists());
+      if (pic) pics.set(r.id, pic);
+      refresh();
+      onAdd(r);
+    }
+    function remove(id) { ranges = ranges.filter((x) => x.id !== id); pics.delete(id); refresh(); }
+    function clear() { ranges = []; pics.clear(); refresh(); }
+    let had = 0; // 前に合わせた時の範囲の数
+    let chosen = false; // 「選んだ範囲」を選んでいるか。指示欄が選択肢を作り直した後に、選び直すため
+    function syncTarget(select) {
+      let o = select.querySelector('option[value="range"]');
+      if (o) chosen = o.selected;
+      if (ranges.length > had) chosen = true;
+      had = ranges.length;
+      if (!ranges.length) {
+        if (o) o.remove();
+        if (chosen) select.selectedIndex = 0;
+        chosen = false;
+        return;
+      }
+      if (!o) { const now = select.value; o = el('option', { value: 'range', text: TEXT.target }); select.append(o); select.value = now; } // 末尾に加える（指示欄は、先頭の選択肢で今の手順書を見分ける）
+      if (chosen) select.value = 'range';
+    }
+
+    // ---- 文字列を選ぶ -------------------------------------------------------------------
+    const addBtn = el('button', { class: 'btn primary cr-add', type: 'button', text: TEXT.addText, hidden: true });
+    let picked = null;
+    let held = false; // マウスを押している間は出さない
+    let timer = 0;
+    addBtn.addEventListener('mousedown', (e) => e.preventDefault()); // 選択とフォーカスを、欄に残す
+    addBtn.addEventListener('click', () => {
+      const range = picked && app().takeSelection(picked);
+      hide();
+      if (range) add(range); else app().showToast(TEXT.unread);
+    });
+    function hide() { picked = null; addBtn.hidden = true; addBtn.remove(); if (watch) watch.disconnect(); }
+    // 選んだ文字のすぐ下に置く。下に場所がない時は上、文字が画面の外にある時は隠す
+    function place() {
+      if (!picked) return;
+      if (!picked.el.isConnected) { hide(); return; }
+      const r = picked.rect();
+      const top = document.getElementById('topbar') ? document.getElementById('topbar').getBoundingClientRect().bottom : 0;
+      const [w, h] = [addBtn.offsetWidth, addBtn.offsetHeight];
+      const under = r.bottom + 6 + h <= window.innerHeight;
+      addBtn.style.visibility = r.bottom < top || r.top > window.innerHeight ? 'hidden' : '';
+      addBtn.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+      addBtn.style.top = `${under ? r.bottom + 6 : r.top - h - 6 > top ? r.top - h - 6 : window.innerHeight - h - 8}px`;
+    }
+    const watch = window.ResizeObserver ? new ResizeObserver(place) : null; // 書式のボタンの開閉で、文字の位置が動くため
+    function update() {
+      if (held) return;
+      const sel = enabled && !app().overlayOpen() ? app().readSelection() : null;
+      if (!sel) { if (picked) hide(); return; }
+      picked = sel;
+      addBtn.hidden = false;
+      if (!addBtn.isConnected) document.body.append(addBtn);
+      if (watch) { watch.disconnect(); watch.observe(sel.el.closest('.item')); }
+      place();
+    }
+    const soon = () => { clearTimeout(timer); timer = setTimeout(update, 0); };
+    document.addEventListener('pointerdown', (e) => { if (!addBtn.contains(e.target)) { held = true; if (picked) hide(); } }, true);
+    for (const type of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(type, () => { held = false; soon(); }, true);
+    document.addEventListener('pointermove', (e) => { if (held && !e.buttons) { held = false; soon(); } }, true); // 画面の外で離した時
+    for (const type of ['selectionchange', 'select', 'keyup', 'focusin', 'focusout']) document.addEventListener(type, soon, true);
+    document.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+
+    // ---- 画像の範囲を囲む ------------------------------------------------------------------
+    const imageTools = (item, index) => `<button type="button" class="btn"${enabled ? '' : ' hidden'} data-range-image="${app().escapeHtml(item.id)}" data-index="${index}" title="画像の一部を囲んで、Claude への指示の対象に加えます">${TEXT.addImage}</button>`;
+    app().setImageTools(imageTools);
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest && e.target.closest('[data-range-image]');
+      if (b) openImage(b.dataset.rangeImage, Number(b.dataset.index));
+    });
+    async function openImage(stepId, index) {
+      const c = app().currentChecklist();
+      if (!c || app().overlayOpen()) return;
+      app().settleFocus(); // 入力中の欄を先に保存する
+      const got = await app().takeImage(c.id, stepId, index);
+      if (!got || !got.url) { app().showToast(TEXT.noImage); return; }
+      if (app().overlayOpen()) return;
+      dialog(got, (rect, pic) => add(Object.assign(got.range, { rect }), pic),
+        () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); if (b) b.focus({ preventScroll: true }); });
+    }
+    function dialog(got, done, back) {
+      let rect = null;
+      let from = null;
+      const img = el('img', { src: got.url, alt: `画像 ${got.range.index + 1}`, draggable: 'false' });
+      const mark = el('i', { hidden: true });
+      const stage = el('div', { class: 'cr-stage' }, el('span', null, img, mark));
+      const ok = el('button', { class: 'btn primary', type: 'button', text: TEXT.ok, disabled: true });
+      const close = () => { overlay.remove(); back(); };
+      const modal = el('div', { class: 'modal cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title', tabindex: '-1' }, el('h2', { id: 'cr-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), stage,
+        el('div', { class: 'modal-actions' }, el('button', { class: 'btn', type: 'button', text: TEXT.cancel, onclick: close }), ok));
+      const overlay = el('div', { class: 'modal-overlay' }, modal);
+      // 画像の幅・高さを 100 とした位置（画像の外は、端に寄せる）
+      const at = (e) => {
+        const b = img.getBoundingClientRect();
+        const pct = (v, lo, size) => Math.round(Math.max(0, Math.min(100, (v - lo) / size * 100)) * 10) / 10;
+        return { x: pct(e.clientX, b.left, b.width), y: pct(e.clientY, b.top, b.height) };
+      };
+      stage.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        from = at(e);
+        rect = null;
+        mark.hidden = ok.disabled = true;
+        if (stage.setPointerCapture) stage.setPointerCapture(e.pointerId);
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!from) return;
+        const to = at(e);
+        const r1 = (v) => Math.round(v * 10) / 10;
+        rect = { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), w: r1(Math.abs(to.x - from.x)), h: r1(Math.abs(to.y - from.y)) };
+        for (const [k, v] of [['left', rect.x], ['top', rect.y], ['width', rect.w], ['height', rect.h]]) mark.style[k] = `${v}%`;
+        mark.hidden = false;
+      });
+      for (const type of ['pointerup', 'pointercancel']) {
+        stage.addEventListener(type, () => {
+          if (!from) return;
+          from = null;
+          ok.disabled = !(rect && rect.w >= MIN && rect.h >= MIN);
+          if (ok.disabled) { rect = null; mark.hidden = true; }
+        });
+      }
+      ok.addEventListener('click', () => { const r = rect; overlay.remove(); done(r, thumb(img, r)); });
+      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); close(); } });
+      document.body.append(overlay);
+      modal.focus({ preventScroll: true });
+    }
+    // 一覧に出す小さい画像。囲んだ範囲を点線で示す
+    function thumb(img, r) {
+      const cv = el('canvas', { width: 108, height: 68, 'aria-hidden': 'true' });
+      const g = cv.getContext && cv.getContext('2d');
+      if (!g) return null;
+      const k = Math.min(108 / img.naturalWidth, 68 / img.naturalHeight);
+      const [w, h] = [img.naturalWidth * k, img.naturalHeight * k];
+      const [x, y] = [(108 - w) / 2, (68 - h) / 2];
+      g.drawImage(img, x, y, w, h);
+      Object.assign(g, { strokeStyle: '#2563eb', lineWidth: 3 });
+      g.setLineDash([6, 3]);
+      g.strokeRect(x + r.x / 100 * w, y + r.y / 100 * h, r.w / 100 * w, r.h / 100 * h);
+      return cv;
+    }
+
+    // 描き直さずに切り替える（入力中の欄を作り直さないため）
+    function setEnabled(on) {
+      if (enabled === !!on) return;
+      enabled = !!on;
+      document.querySelectorAll('[data-range-image]').forEach((b) => { b.hidden = !enabled; });
+      update();
+    }
+    app().store.subscribe(() => { if (ranges.length) refresh(); });
+    return { box, list: () => ranges.slice(), add, remove, clear, refresh, syncTarget, setEnabled };
+  }
+
+  window.CLMRangeView = { create, TEXT };
+})();

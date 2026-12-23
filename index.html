@@ -619,6 +619,11 @@
     border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); border-radius: 7px;
   }
   .item-images.is-large .add-image { align-self: flex-start; }
+  /* Claude 版の［範囲を指示に加える］がある時は、画像の上の行の左に置く（v1.3.0） */
+  .item-images.is-large .thumb-wrap:has(> [data-range-image]) { display: grid; grid-template-columns: auto auto; justify-content: space-between; }
+  .thumb-wrap > [data-range-image] { order: -2; justify-self: start; padding: 3px 10px; font-size: 0.8rem; font-weight: 400; }
+  .item-images.is-large .thumb-wrap:has(> [data-range-image]) > .thumb-del { order: -1; justify-self: end; }
+  .item-images.is-large .thumb-wrap:has(> [data-range-image]) > .thumb { grid-column: 1 / -1; }
 
   /* ---- 画像ペイントエディタ ---- */
   /* 画像編集はできるだけ広い面積で行いたいので、モーダルは画面いっぱい近くまで広げる。
@@ -3723,6 +3728,217 @@
       }
       return root.textContent.trim() || root.querySelector('table') ? root.innerHTML : '';
     }
+    // ---- 選んだ範囲の置き換え（v1.3.0。docs/design-ai-editing.md 6 章）----
+    // Claude 版の「範囲の外の変更を外す」処理（artifact/src/claude-range.js）が、__clmApp.rangeTools から使う。位置は richTextMap の文字の位置
+    const RANGE_BLOCKS = 'p, div, ul, ol, li, table';
+    const RANGE_TABLE_TEXT = '範囲が表の複数のセルにまたがっています。updateStep の body に本文の全体を書き、範囲の外は変えないでください';
+    // 範囲の中の文字がある、テキストノード（空白だけの物は除く）
+    const rangeNodes = (nodes, start, end) => nodes.filter((x) => x.start < end && x.start + x.node.data.length > start && x.node.data.slice(Math.max(0, start - x.start), end - x.start).trim());
+    const cellOf = (node, root) => { const c = node.parentElement.closest('td, th'); return c && root.contains(c) ? c : null; };
+    // 範囲と、段落・箇条書きの項目・表の全体が重なる時の、その要素（並んだ兄弟）。重ならない時は null
+    function wholeBlocks(root, hit, start, end) {
+      const nodes = richTextMap(root).nodes.filter((x) => x.node.data.trim());
+      const whole = (el) => nodes.every((x) => !el.contains(x.node) || hit.some((h) => h.node === x.node
+        && !x.node.data.slice(0, Math.max(0, start - x.start)).trim() && !x.node.data.slice(Math.max(0, end - x.start)).trim()));
+      let box = hit[0].node.parentElement;
+      while (!hit.every((x) => box.contains(x.node))) box = box.parentElement;
+      while (box !== root && !/^T[DH]$/.test(box.tagName) && whole(box)) box = box.parentElement;
+      if (/^(TABLE|THEAD|TBODY|TR)$/.test(box.tagName)) return null;
+      const kids = [...box.childNodes].filter((n) => n.nodeType === 1 || n.data.trim());
+      const at = kids.map((n, i) => (hit.some((x) => n === x.node || n.contains(x.node)) ? i : -1)).filter((i) => i >= 0);
+      const list = kids.slice(at[0], at[at.length - 1] + 1);
+      const isBlock = (n) => n.nodeType === 1 && n.matches(RANGE_BLOCKS);
+      // 段落などの中の一部の文字（太字の部分など）は、全体と重なっていない。セルと本文の直下の文字は、その全体と重なる時だけ段落として扱う
+      if (!list.every((n) => (n.nodeType === 1 ? whole(n) : whole(box)))) return null;
+      return list.every(isBlock) || whole(box) ? list : null;
+    }
+    // 本文の start〜end を、to = { text } か { html } に置き換える。戻り値 { html } か { error }
+    function replaceBodyRange(html, start, end, to) {
+      const root = richRoot(html);
+      const { nodes } = richTextMap(root);
+      const hit = rangeNodes(nodes, start, end);
+      if (!hit.length) return { error: '範囲の文字が見つかりません' };
+      const blocks = wholeBlocks(root, hit, start, end);
+      if (!blocks && new Set(hit.map((x) => cellOf(x.node, root))).size > 1) return { error: RANGE_TABLE_TEXT };
+      const lists = blocks && blocks.some((n) => n.nodeType === 1 && /^(UL|OL|LI)$/.test(n.tagName));
+      const tag = lists && /^(UL|OL)$/.test(blocks[0].tagName) ? blocks[0].tagName : 'UL';
+      const put = to.html !== undefined ? richRoot(to.html) : document.createElement('div');
+      if (to.html === undefined) {
+        // 続く空白は、そのままでは画面で 1 つになる
+        String(to.text).replace(/\r\n?/g, '\n').split('\n').forEach((line, i) => put.append(...(i ? [document.createElement('br')] : []), line.replace(/ {2,}/g, (m) => '\u00a0'.repeat(m.length - 1) + ' ')));
+        // 複数の段落・項目を文字だけで書き換える時は、1 行を 1 つの段落・項目にする
+        if (blocks && new Set(hit.map((x) => x.node.parentElement.closest('p, div, li, td, th'))).size > 1) {
+          put.replaceChildren(...String(to.text).split(/\r?\n/).filter((t) => t.trim()).map((t) => { const p = document.createElement(lists ? 'li' : 'p'); p.textContent = t; return p; }));
+        }
+      }
+      // 箇条書きの外に、項目だけを書いた時は、箇条書きのタグで囲む
+      if (blocks && !/^(UL|OL)$/.test(blocks[0].parentNode.tagName) && [...put.children].some((n) => n.tagName === 'LI')) {
+        const box = document.createElement(tag);
+        box.append(...put.childNodes);
+        put.append(box);
+      }
+      const empty = !put.textContent.trim() && !put.querySelector('table');
+      if (!empty && put.querySelector(RANGE_BLOCKS) && !blocks) return { error: '範囲が段落・箇条書きの項目・表の全体ではないため、段落・箇条書き・表のタグは使えません。text か、文字の書式だけの html で書いてください' };
+      if (put.querySelector('table') && cellOf(hit[0].node, root) && blocks[0].parentNode !== root) return { error: '表のセルの中に、表は入れられません' };
+      if (blocks && (empty || put.querySelector(RANGE_BLOCKS))) {
+        const box = blocks[0].parentNode;
+        const list = /^(UL|OL)$/.test(box.tagName);
+        // 箇条書きの中には、項目を入れる。箇条書きのタグは外し、段落は 1 つを 1 項目にする
+        const add = !list || empty ? [...put.childNodes] : [...put.childNodes].flatMap((n) => {
+          if (n.nodeType === 1 && /^(UL|OL)$/.test(n.tagName)) return [...n.children];
+          if (n.nodeType === 1 && n.tagName === 'LI') return [n];
+          if (!n.textContent.trim()) return [];
+          const li = document.createElement('li');
+          li.append(...(n.nodeType === 1 && /^(P|DIV)$/.test(n.tagName) ? n.childNodes : [n]));
+          return [li];
+        });
+        blocks[0].before(...(empty ? [] : add));
+        const last = blocks[blocks.length - 1];
+        for (let n = blocks[0]; n;) { const next = n === last ? null : n.nextSibling; n.remove(); n = next; }
+        if (list && !box.children.length) box.remove();
+        else if (/^T[DH]$/.test(box.tagName) && !box.childNodes.length) box.append(document.createElement('br'));
+      } else {
+        const inner = nodes.filter((x) => x.start < end && x.start + x.node.data.length > start);
+        const boxes = new Set();
+        const last = hit[hit.length - 1].node;
+        for (const br of root.querySelectorAll('br')) { // 範囲の中の改行
+          if (!(hit[0].node.compareDocumentPosition(br) & 4) || !(last.compareDocumentPosition(br) & 2)) continue;
+          boxes.add(br.parentElement);
+          br.remove();
+        }
+        inner.forEach((x) => {
+          const a = Math.max(0, start - x.start), b = Math.min(x.node.data.length, end - x.start);
+          if (x === hit[0]) { // 置き換えた後の文字は、先頭の文字の装飾に合わせる
+            const rest = x.node.data.slice(b);
+            x.node.data = x.node.data.slice(0, a);
+            x.node.after(...put.childNodes, ...(rest ? [rest] : []));
+          } else x.node.data = x.node.data.slice(0, a) + x.node.data.slice(b);
+          boxes.add(x.node.parentElement);
+          if (!x.node.data) x.node.remove();
+        });
+        // 文字がなくなった段落・項目・装飾の要素を取り除く。セルは残す
+        for (let box of boxes) {
+          while (box && box !== root && root.contains(box) && !box.textContent && !box.querySelector('br, table')) {
+            const up = box.parentElement;
+            if (/^T[DH]$/.test(box.tagName)) { box.append(document.createElement('br')); break; }
+            box.remove();
+            box = up;
+          }
+        }
+      }
+      return { html: sanitizeBodyHtml(root.textContent.trim() || root.querySelector('table') ? root.innerHTML : '') };
+    }
+    // 本文 before の start〜end の外が、文字も書式も after と同じか。
+    // 1 文字ずつ、囲む要素の並びと、前の文字と同じ段落・項目・セルにあるかを比べる（範囲だけを囲む要素は、変えてよい）
+    function sameOutsideRange(before, start, end, after) {
+      const attrs = (n) => `${n.tagName}${[...n.attributes].map((x) => ` ${x.name}=${x.value}`).sort().join('')}`;
+      const read = (html) => {
+        const root = richRoot(html);
+        const at = new Map(richTextMap(root).nodes.map((x) => [x.node, x.start]));
+        const list = [];
+        (function walk(n, up) {
+          if (n.nodeType === 3) {
+            if (!n.data.trim() && [...n.parentNode.children].some((k) => /^(P|DIV|UL|OL|LI|TABLE|THEAD|TBODY|TR|TD|TH)$/.test(k.tagName))) return; // タグの間の空白
+            [...n.data].reduce((i, ch) => { list.push({ key: ch, up, at: at.get(n) + i }); return i + ch.length; }, 0);
+          } else if (!n.childNodes.length && n !== root) list.push({ key: attrs(n), up, at: -1 }); // 改行と、空のセル
+          else { const own = n === root ? up : up.concat(n); n.childNodes.forEach((k) => walk(k, own)); }
+        })(root, []);
+        return { root, list };
+      };
+      const [x, y] = [read(before), read(after)];
+      const inside = x.list.map((k, i) => (k.at >= start && k.at < end ? i : -1)).filter((i) => i >= 0);
+      if (!inside.length) return false;
+      const [h, t] = [inside[0], x.list.length - 1 - inside[inside.length - 1]];
+      if (y.list.length < h + t) return false;
+      const pick = (d) => [d.list.slice(0, h), t ? d.list.slice(-t) : []];
+      const isBlock = (n) => RICH_BLOCKS.test(n.tagName);
+      const shared = (p, q) => (p && q ? p.up.filter((n) => isBlock(n) && q.up.includes(n)).length : 0);
+      const sign = ([head, tail]) => JSON.stringify([head, tail].map((part) => part.map((k, i) => [k.key, k.up.map(attrs), shared(part[i - 1], k)])).concat(shared(head[head.length - 1], tail[0])));
+      const [px, py] = [pick(x), pick(y)];
+      if (sign(px) !== sign(py)) return false;
+      // 新しい文字を、範囲の外の段落・項目に続けて入れない
+      const joined = (d, i, j) => shared(d.list[i], d.list[j]);
+      const end1 = (d) => d.list.length - t;
+      if (y.list.length > h + t && ((h && joined(y, h - 1, h) > joined(x, h - 1, h)) || (t && joined(y, end1(y) - 1, end1(y)) > joined(x, end1(x) - 1, end1(x))))) return false;
+      // 範囲の外の文字がある表は、行とセルの並びを変えない。表のセルの中に、表を入れない
+      const tables = (d, parts) => JSON.stringify([...d.root.querySelectorAll('table')].filter((n) => parts.flat().some((k) => k.up.includes(n))).map((n) => [...n.rows].map((r) => [...r.cells].map(attrs))));
+      if (tables(x, px) !== tables(y, py)) return false;
+      const count = (d, q) => d.root.querySelectorAll(q).length;
+      if (count(y, 'td table, th table') > count(x, 'td table, th table')) return false;
+      // 段落・項目の途中だけの範囲には、段落・箇条書き・表を加えない
+      const block = (k) => k && k.up.filter(isBlock).pop();
+      const cut = (h && block(px[0][h - 1]) === block(x.list[h])) || (t && block(px[1][0]) === block(x.list[x.list.length - 1 - t]));
+      const many = new Set(inside.map((i) => block(x.list[i]))).size > 1;
+      return !cut || many || count(y, RANGE_BLOCKS) <= count(x, RANGE_BLOCKS);
+    }
+    const rangeTools = {
+      canon: (html) => richRoot(html).innerHTML, text: (html) => richTextMap(richRoot(html)).text,
+      replace: replaceBodyRange, sameOutside: sameOutsideRange, boxes: aiEditBoxes,
+    };
+    // 編集画面で選んでいる文字列。戻り値 { field, el（欄）, checklistId, sectionId, stepId, start, end, quote, rect()（画面の位置） }。対象の欄で選んでいない時は null
+    const RANGE_FIELDS = { 'edit-item': 'text', 'edit-caution': 'caution', 'edit-note': 'note' };
+    function readSelection() {
+      const c = currentChecklist();
+      const a = document.activeElement;
+      if (!c || !a || !a.closest || !a.closest('#app .item')) return null;
+      let field, text, start, end, rect;
+      if (a.matches('[data-rb-edit]')) {
+        const sel = window.getSelection();
+        if (!sel.rangeCount || sel.isCollapsed) return null;
+        const r = sel.getRangeAt(0);
+        if (!a.contains(r.commonAncestorContainer)) return null;
+        const map = richTextMap(a);
+        const parts = map.nodes.filter((x) => r.intersectsNode(x.node)).map((x) => [x.start + (x.node === r.startContainer ? r.startOffset : 0), x.start + (x.node === r.endContainer ? r.endOffset : x.node.data.length)]).filter(([p, q]) => p < q);
+        if (!parts.length) return null;
+        [field, text, start, end] = ['body', map.text, parts[0][0], parts[parts.length - 1][1]];
+        rect = () => r.getBoundingClientRect();
+      } else {
+        field = RANGE_FIELDS[a.dataset.action];
+        if (!field || !(a.selectionEnd > a.selectionStart)) return null;
+        [text, start, end] = [a.value, a.selectionStart, a.selectionEnd];
+        rect = () => textareaRect(a, start, end);
+      }
+      while (start < end && /\s/.test(text[start])) start += 1;
+      while (end > start && /\s/.test(text[end - 1])) end -= 1;
+      if (start >= end) return null;
+      return { field, el: a, checklistId: c.id, sectionId: a.dataset.section, stepId: a.dataset.item, start, end, quote: text.slice(start, end), rect };
+    }
+    // 入力欄（textarea）の中の文字の位置。同じ大きさの見えない写しを作って測る
+    function textareaRect(el, start, end) {
+      const cs = getComputedStyle(el);
+      const copy = document.createElement('div');
+      for (const k of ['font', 'letterSpacing', 'lineHeight', 'padding', 'border', 'boxSizing', 'textIndent', 'wordBreak', 'overflowWrap', 'tabSize']) copy.style[k] = cs[k];
+      Object.assign(copy.style, { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre-wrap', width: `${el.offsetWidth}px`, left: `${el.offsetLeft}px`, top: `${el.offsetTop}px`, margin: 0 });
+      const mark = document.createElement('span');
+      mark.textContent = el.value.slice(start, end);
+      copy.append(el.value.slice(0, start), mark, el.value.slice(end));
+      el.after(copy);
+      const r = mark.getBoundingClientRect();
+      copy.remove();
+      return r;
+    }
+    // 選んだ文字列を、手順書の内容の位置として確定する。入力中の欄を先に保存し、保存した内容の同じ位置に同じ文字があることを確かめる。
+    // 戻り値は claude-range.js の範囲（id を除く）。確かめられない時は null
+    function takeSelection(sel) {
+      blurActiveField();
+      window.getSelection().removeAllRanges();
+      const f = findStepById(sel.checklistId, sel.stepId);
+      if (!f) return null;
+      const value = String(f[sel.field] || '');
+      const text = sel.field === 'body' ? rangeTools.text(value) : value;
+      if (text.slice(sel.start, sel.end) !== sel.quote) return null;
+      return { kind: 'text', checklistId: sel.checklistId, stepId: sel.stepId, field: sel.field, start: sel.start, end: sel.end, quote: sel.quote, value };
+    }
+    const findStepById = (checklistId, stepId) => ((M.findChecklist(store.state, checklistId) || {}).sections || []).flatMap((s) => s.items || []).find((it) => it.id === stepId) || null;
+    // 手順の index 枚目の画像。戻り値は claude-range.js の範囲（id と rect を除く）と、表示する画像の url
+    async function takeImage(checklistId, stepId, index) {
+      const it = findStepById(checklistId, stepId);
+      const src = it && (it.images || [])[index];
+      if (!src) return null;
+      const full = (it.imagesFull || [])[index] || null;
+      const range = { kind: 'image', checklistId, stepId, index, src, full, edit: JSON.stringify((it.imageEdits || [])[index] || null), images: it.images.slice() };
+      return { range, url: await resolveImageAsync(full || src) };
+    }
     // 全角・半角の違いだけをそろえた文字列と、その各文字の元の位置（searchFold と違い、大文字と小文字や「①」などは変えない）
     function widthFold(text) {
       const src = plainSpace(text);
@@ -4160,6 +4376,8 @@
       const mins = isTemplate ? sumMinutes(section.items) : 0;
       return `${prog.done} / ${prog.total} 完了${mins ? ` ・ 約${mins}分` : ''}`;
     }
+    // 手順詳細の画像の左上のボタン。Claude 版の claude-range-view.js が入れる（docs/design-ai-editing.md 6 章）。ほかの版では何も表示しない
+    let imageToolsHtml = () => '';
     // 項目に添付された画像のサムネイル列 ＋「画像を追加」ボタン。
     // サムネイルのクリックでペイント編集を開く。複数枚に対応。
     function renderImages(sectionId, item, large) {
@@ -4168,6 +4386,7 @@
         .map(
           (src, idx) => `
           <span class="thumb-wrap">
+            ${imageToolsHtml(item, idx)}
             <img class="thumb" src="${resolveImageSync(src)}"${isImgRef(src) ? ` data-img-ref="${src}"` : ''}
                  alt="添付画像 ${idx + 1}" draggable="true"
                  data-action="edit-image" data-section="${sectionId}"
@@ -14688,6 +14907,43 @@
       const [x, w] = side((b) => b.x, (b) => b.x + b.w, W), [y, h] = side((b) => b.y, (b) => b.y + b.h, H);
       return w > 0 && h > 0 ? { x, y, w, h } : null;
     }
+    // 図形を描いた後の外接の四角（元画像の px）。線の太さ・矢印の先・吹き出しの尻尾を含む
+    function drawnBox(R, o) {
+      if (o.type === 'callout') { const c = R.calloutBox(o.text, o.fs, o); o.w = c.w; o.h = c.h; } // まだ描いていない吹き出しは、回転の中心を決める大きさがないため
+      const b = R.objAabb(o);
+      const half = R.hasStroke(o) && o.type !== 'number' ? (o.type === 'callout' ? Math.max(2 * R.objUnit(o), o.size) : Number(o.size) || 0) / 2 : 0;
+      const xs = [b.x - half, b.x + b.w + half], ys = [b.y - half, b.y + b.h + half];
+      if (o.type === 'arrow') { // 矢印の先の三角
+        const at = Math.atan2(o.y2 - o.y1, o.x2 - o.x1), head = Math.max(18 * R.objUnit(o), o.size * 4);
+        for (const a of [at - Math.PI / 7, at + Math.PI / 7]) { xs.push(o.x2 - head * Math.cos(a)); ys.push(o.y2 - head * Math.sin(a)); }
+      }
+      if (o.type === 'callout' && o.tip) {
+        const t = objRotation(o) ? rotatePointAround(o.tip, objRotationCenter(o), objRotation(o)) : o.tip;
+        xs.push(t.x - half, t.x + half);
+        ys.push(t.y - half, t.y + half);
+      }
+      const x = Math.min(...xs), y = Math.min(...ys);
+      return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+    }
+    // editImage で変わる所の外接の四角（画像の幅・高さを 100 とした割合）。戻り値は { add, update, remove, mosaic }（op の並びと同じ順の、四角の配列）か { error }。
+    // 変更する図形は、変更の前と後の 2 つ。origin は、描き直し（redo）の時の、描く前の { src, full, edit }
+    async function aiEditBoxes(item, index, op, origin = null) {
+      if (!canvas2d(1, 1)) return { error: 'この画面では画像を編集できません' };
+      const src = origin ? await loadEditSource({ images: [origin.src], imagesFull: [origin.full], imageEdits: [origin.edit] }, 0) : await loadEditSource(item, index);
+      const { W, H, objects } = src;
+      const k = aiImageScale(W, H);
+      const r = requireOps().normalizeImageEdit(op, objects.map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type, n: o.n })), { redo: !!origin });
+      if (r.error) return r;
+      const R = makeObjRenderer(() => canvas2d(1, 1).ctx);
+      const box = (o) => { const b = drawnBox(R, o); return { x: b.x / W * 100, y: b.y / H * 100, w: b.w / W * 100, h: b.h / H * 100 }; };
+      const find = (id) => objects.find((o) => o.id === id);
+      return {
+        add: r.edit.add.map((a) => [box(aiShapeToObj(a, W, H, k, objects))]),
+        update: r.edit.update.map((u) => [box(clone(find(u.id))), box(applyAiShapeFields(clone(find(u.id)), u, W, H, k))]),
+        remove: r.edit.remove.map((id) => [box(clone(find(id)))]),
+        mosaic: r.edit.mosaic.map((m) => [m]),
+      };
+    }
     // 1 枚の画像に editImage を行い、画像編集画面の［保存］と同じ形で保存する。戻り値 { thumb, full, edit, area }
     // edit.redo の時は、下書きで描く前の画像（ctx.originOf）から描き直す
     async function renderAiImageEdit(item, index, edit, ctx) {
@@ -15056,10 +15312,17 @@
         return null;
       }
       const imageIdOf = (ref) => { const f = isDraftRef(ref) ? imageOf(ref) : null; return f && f.id; };
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null } = {}) {
+      // 選んだ範囲（docs/design-ai-editing.md 6 章）。範囲の外の変更を外す。redo の時は、描く前の画像で図形の位置を調べる
+      let guard = null;
+      const inRanges = async (operations, ranges) => {
+        guard = guard || window.CLMRange.guard(Object.assign({}, rangeTools, { boxes: (item, index, op) => aiEditBoxes(item, index, op, op.redo === true ? originOf(item.images[index]) : null) }));
+        return guard.cut(operations, ranges, ctx.state.checklists);
+      };
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null } = {}) {
         if (closed) throw stopError();
         try {
-          const r = ops.applyOperations(ctx.state, operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf });
+          const kept = ranges ? await inRanges(operations, ranges) : { operations, rejected: [] };
+          const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf });
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
           dropEmptyImageKeys(r.state.checklists, base);
@@ -15077,7 +15340,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, stepId, area }) => ({ ref, stepId, area })) };
         } finally {
           making.clear();
@@ -15194,6 +15457,7 @@
       return {
         ...bridgeReaders(ctx),
         snapshot: () => null, // 下書きは Claude しか変えないため、送った後の編集を見分けなくてよい
+        // ranges（claude-range.js の範囲の配列）を渡すと、範囲の外の変更を受け付けない。
         // 変更案を下書きに適用する。戻り値は aiBridge.apply と同じ形に、drawn（描いた画像 { ref, stepId, area }）を加えた物
         apply(operations, opts) {
           const run = queue.then(() => applyNow(operations, opts));
@@ -15423,6 +15687,9 @@
       },
       setChangedSteps(ids) { aiChangedSteps = new Set(ids); refreshListLabels(); },
       setStepTools(fn) { stepToolsHtml = fn; render(); },
+      // 選んだ範囲（docs/design-ai-editing.md 6 章）。画面は claude-range-view.js
+      setImageTools(fn) { imageToolsHtml = fn; render(); },
+      rangeTools, readSelection, takeSelection, takeImage,
       saveSetting: saveDisplaySetting,
     };
     document.dispatchEvent(new CustomEvent('clm:ready'));
