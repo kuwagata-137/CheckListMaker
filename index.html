@@ -15243,7 +15243,7 @@
           drawn.push({ from, ref: out.thumb, stepId: m.stepId, area: null, made: m.made, base: out.base, objects: (out.edit && out.edit.objects) || [], change: changeOf('remakeImage', m.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
-          r.rejected.push(`画像「${m.imageId}」を作り直せませんでした: ${err.message || err}`);
+          r.rejected.push(requireOps().plain(`画像「${m.imageId}」を作り直せませんでした: ${err.message || err}`, 400));
           drop('remakeImage', m.imageId);
         }
       }
@@ -15262,7 +15262,7 @@
             change: changeOf('editImage', e.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
-          r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
+          r.rejected.push(requireOps().plain(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`, 400));
           drop('editImage', e.imageId);
         }
       }
@@ -15287,7 +15287,7 @@
           if (err && err.stop) throw err;
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
           failedAdds.push(a);
-          r.rejected.push(`画像を追加できませんでした: ${err.message || err}`);
+          r.rejected.push(requireOps().plain(`画像を追加できませんでした: ${err.message || err}`, 400));
           drop('addImage', a.imageId);
         }
       }
@@ -15405,6 +15405,13 @@
       const out = { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId, updatedAt };
       return rec ? Object.assign(out, { record: rec }) : out;
     }
+    // 画像を読んでよい手順書か。canRead は、Claude の下書きだけが持つ（対象の手順書と、この指示で作った手順書だけを読ませる。docs/design-ai-editing.md 6-2）
+    const canRead = (ctx, c) => !ctx.canRead || ctx.canRead(c.id);
+    function readableImage(imageId, ctx) {
+      const f = findImageById(imageId, ctx);
+      if (f && !canRead(ctx, f.checklist)) throw new Error('対象の手順書にない画像です。');
+      return f;
+    }
     // 手順書を読む関数（aiBridge と下書きで共用する）
     const bridgeReaders = (ctx) => ({
       // 複数の手順書の outline（checklistIds を省略すると全部）。opts.stepIds を渡すと、画像の情報はその手順の分だけ付ける
@@ -15437,7 +15444,7 @@
       // 画像 1 枚（長辺 maxEdge に縮める）。戻り値 { mimeType, data（base64）, width, height, area }
       // area は切り出す範囲（画像の幅・高さを 100 とした割合）、grid は位置の目盛り（docs/design-ai-editing.md 14.7）。どちらもない時は、画像の全体を返す
       async image(imageId, maxEdge = 1024, { area = null, grid = false } = {}) {
-        const f = findImageById(imageId, ctx);
+        const f = readableImage(imageId, ctx);
         if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
         const url = await resolveImageAsync(f.full || f.src);
         if (!url) throw new Error('画像を読み込めませんでした。');
@@ -15448,7 +15455,7 @@
       },
       // 図形を描き込んだ後の、原寸の画像（合成の元。docs/design-ai-editing.md 9.2）。ref は、作り直す時に urlOf で読む参照
       async fullImage(imageId) {
-        const f = findImageById(imageId, ctx);
+        const f = readableImage(imageId, ctx);
         if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
         return { ref: f.full || f.src, url: await resolveImageAsync(f.full || f.src) };
       },
@@ -15456,15 +15463,16 @@
       // Claude が作った図の元 { title, svg, marked（上に図形か線を描いてあるか） }。図でない画像は null
       figureOf(imageId) {
         const f = findImageById(imageId, ctx);
-        const edit = f && Array.isArray(f.item.imageEdits) ? f.item.imageEdits[f.index] : null;
+        const edit = f && canRead(ctx, f.checklist) && Array.isArray(f.item.imageEdits) ? f.item.imageEdits[f.index] : null;
         const figure = edit && edit.v === 1 ? cleanFigure(edit.figure) : null;
         return figure && { title: figure.title, svg: figure.svg, marked: !!(edit.strokes || (edit.objects || []).length) };
       },
-      // 図の元がない画像の種類: edited（画像編集の記録がある。モザイクかトリミングで図の元が外れた図を含む）・other（ほかの画像）・''（画像がない）
+      // 図の元がない画像の種類: edited（画像編集の記録がある。モザイクかトリミングで図の元が外れた図を含む）・other（ほかの画像）・outside（対象の手順書にない画像）・''（画像がない）
       imageState(imageId) {
         const f = findImageById(imageId, ctx);
-        return !f ? '' : Array.isArray(f.item.imageEdits) && f.item.imageEdits[f.index] ? 'edited' : 'other';
+        return !f ? '' : !canRead(ctx, f.checklist) ? 'outside' : Array.isArray(f.item.imageEdits) && f.item.imageEdits[f.index] ? 'edited' : 'other';
       },
+      hasStep: (stepId) => ctx.state.checklists.some((c) => (c.sections || []).some((s) => (s.items || []).some((it) => it.id === stepId))),
       // 手順にある図の元の一覧 [{ imageId, title, svg, marked }]
       figuresIn(stepIds) {
         const ids = new Set(stepIds);
@@ -15475,7 +15483,7 @@
       // 縮めず、形式も変えない（圧縮のずれを入れない）。canvas を使えない時は null。
       // 戻り値 { width, height, data（RGBA）, edited（画像の編集をした画像）, source（full・thumb） }
       async pixels(imageId) {
-        const f = findImageById(imageId, ctx);
+        const f = readableImage(imageId, ctx);
         if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
         if (!canvas2d(1, 1)) return null;
         const url = await resolveImageAsync(f.full || f.src);
@@ -15547,6 +15555,7 @@
       const ctx = {
         state: { checklists: clone(base) },
         originOf,
+        canRead: (id) => !allowed || allowed.includes(id) || !base.some((c) => c.id === id),
         async saveImage(url) {
           if (closed) throw stopError();
           let total = url.length;
@@ -15629,7 +15638,7 @@
           }
           // この指示で作り、完成した画像に使った後で消した画像は、追加も削除も書かない
           for (const c of r.changes) {
-            const src = c.kind === 'removeImage' && c.image && c.image.src;
+            const src = c.kind === 'removeImage' && !c.by && c.image && c.image.src;
             const add = src && makes.get(src);
             if (!add || add.kind !== 'addImage' || add.stepId !== c.stepId || left.has(src)) continue;
             [c, add, ...(trails.get(src) || []).map((x) => x.change)].forEach((x) => replaced.add(x));
@@ -15653,7 +15662,7 @@
         const out = new Map();
         const refs = new Set(after.flatMap((c) => c.sections.flatMap((s) => s.items.flatMap((it) => it.images || []))));
         const adds = [...parents].filter(([ref]) => refs.has(ref) && makes.get(ref) && makes.get(ref).kind === 'addImage').map(([ref, from]) => ({ add: makes.get(ref), key: keyOf(from) }));
-        const removed = changes.filter((c) => c.kind === 'removeImage' && c.image && composedFrom.has(c.image.src) && !refs.has(c.image.src));
+        const removed = changes.filter((c) => c.kind === 'removeImage' && !c.by && c.image && composedFrom.has(c.image.src) && !refs.has(c.image.src));
         for (const c of removed) {
           const same = (x) => x.stepId === c.stepId;
           const mine = adds.filter((x) => same(x.add) && x.key === composedFrom.get(c.image.src));

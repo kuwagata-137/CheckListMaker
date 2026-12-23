@@ -1069,12 +1069,13 @@
           const editIds = (oneShot ? editAll : imageIdsOf([...stepSet])).filter((id) => editSet.has(id));
           const looked = (extra && extra.images) || { blobs: [], ids: [], notes: [] };
           notes.push(...looked.notes);
+          const idsText = (ids) => ids.map((x) => ops.plain(x)).join(', ');
           const edit = await o.prepareImages(editIds, Math.max(0, room - looked.blobs.length), o.editEdge || 1024);
           if (edit.ids.length) {
-            notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${edit.ids.join(', ')}`);
+            notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${idsText(edit.ids)}`);
           }
           const hidden = editIds.filter((id) => !edit.ids.includes(id) && !looked.ids.includes(id));
-          if (hidden.length && (edit.ids.length || looked.ids.length)) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${hidden.join(', ')}`);
+          if (hidden.length && (edit.ids.length || looked.ids.length)) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${idsText(hidden)}`);
           if (edit.ids.length || looked.blobs.length) notes.push('添付資料の画像は、その後ろに添付しています。');
           const job = rounds > 1 ? [
             `手順書が長いため、依頼を ${rounds} 回に分けて送っています。これは ${k} 回目です。`,

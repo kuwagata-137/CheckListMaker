@@ -37,7 +37,8 @@
     edited: 'モザイクかトリミングをした図は、指示で直せません。新しい図を作るように指示してください。',
     other: '指定した画像は Claude が作った図ではないため、指示で直せません。新しい図を作るように指示してください。',
     gone: '直す図が見つかりませんでした。図がある手順を選んで、もう一度指示してください。',
-    step: '図を入れる手順が分からないため、{V}。手順の番号を書いて、もう一度指示してください。',
+    outside: '指定した画像が、対象の手順書にないため、{V}。使う画像がある手順書を対象に選んで、もう一度指示してください。',
+    step: '入れる手順が分からないため、{V}。手順の番号を書いて、もう一度指示してください。',
     unseen: '図の今の内容を読み込む前に終わったため、{V}。図がある手順を選んで、もう一度指示してください。',
     format: 'Claude の書いた図に誤りがあるため、{V}。図に入れる内容を具体的に書いて、もう一度指示してください。',
     size: '図の内容が多いか、図の大きさが範囲を超えているため、{V}。内容を減らすか、図を 2 つに分けて、もう一度指示してください。',
@@ -50,14 +51,17 @@
     run: '対象の手順を減らすか、条件を具体的に書いて、もう一度指示してください。',
     byHand: 'Claude が 1 件ずつ書き換えた所がある時は、計算の結果を確かめてください。',
   };
+  // 後で、ほかの物が作れた時に加える文。題を変えて作り直した物か、別の物かは、アプリでは見分けられない
+  const MAYBE = { figure: 'ほかに追加した図がある時は、その図で足りるかを、先に確かめてください。', compose: 'ほかに合成した画像がある時は、その画像で足りるかを、先に確かめてください。', run: 'ほかにまとめて編集した所がある時は、その結果で足りるかを、先に確かめてください。' };
+  const RUN_TITLE = '計算と書き換え';
   const NAMES = { figure: '図', compose: '合成した画像' };
   // 「図「申請の流れ」は追加していません。」に、理由と次にする事を続ける。x: { kind, title, fix（直す指示か）, why }。同じ理由の物は、1 つの文にまとめる
   function missedTexts(list) {
     const by = new Map();
     for (const x of list) {
       const end = x.kind === 'run' ? 'は、まとめて編集できませんでした。' : x.fix ? 'は直していません。' : 'は追加していません。';
-      const tail = end + WHY[x.why].replace('{V}', x.fix ? '直せませんでした' : '作れませんでした');
-      by.set(tail, (by.get(tail) || new Set()).add(x.kind === 'run' ? `「${x.title}」` : `${NAMES[x.kind]}${x.title ? `「${x.title}」` : ''}`));
+      const tail = end + WHY[x.why].replace('{V}', x.fix ? '直せませんでした' : '作れませんでした') + (x.maybe ? MAYBE[x.kind] : '');
+      by.set(tail, (by.get(tail) || new Set()).add(x.kind === 'run' ? `「${x.title || RUN_TITLE}」` : `${NAMES[x.kind]}${x.title ? `「${x.title}」` : ''}`));
     }
     return [...by].map(([tail, names]) => [...names].join('と') + tail);
   }
@@ -95,7 +99,8 @@
       '  流れ図・構成図・関係図などの図を作り、手順の画像として追加する。index は入れる位置（0 が先頭。省略すると最後）。図は、頼まれた時と、図を作ると答えた時だけ作る。',
       '  前に figure で作った図（「手順書」の画像に figure がある物）を直す時は、stepId の代わりに "imageId":"画像の ID" を書き、元の SVG を直した図の全体を書く。元の SVG が下にない時は、先に look でその画像を求める。',
       '  使える要素は svg・g・rect・circle・ellipse・line・polyline・polygon・path・text・tspan・defs・marker・linearGradient・radialGradient・stop だけ。色は、要素ごとに fill="#RRGGBB"・stroke="#RRGGBB" の属性で書く（style 要素・class・var() は使わない）。',
-      '  文字は後ろの色とはっきり違う色にし、図形の中に収める。日本語 1 文字の幅は、font-size と同じ。長い文は tspan で行を分ける。文字は 16 以上の大きさにする。大きさは 200〜2,400。'].join('\n'),
+      '  文字は後ろの色とはっきり違う色にし、図形の中に収める。日本語 1 文字の幅は、font-size と同じ。長い文は tspan で行を分ける。文字は 16 以上の大きさにする。大きさは 200〜2,400。',
+      '  誤りを伝えられて書き直す時は、同じ stepId（か imageId）と、同じ title を書く。'].join('\n'),
   });
   Protocol.register({
     op: 'compose',
@@ -153,7 +158,7 @@
     const seen = new Set(); // Claude に渡した図の元の SVG。見ていない図を、想像で書き直させないため
     const asked = new Set(); // look で求めた画像
     const done = []; // 実行して適用したプログラム { title, count }
-    let lost = []; // 直していない誤り { kind, key, title, fix（直す指示か）, why（WHY の名前） }
+    let lost = []; // 直していない誤り { kind, place（直す画像の ID か、追加する手順の ID）, title, fix（直す指示か）, why（WHY の名前）, maybe（後で、ほかの物が作れた） }
     let runFails = 0;
     let byHand = false; // まとめて編集できなかった後に、Claude が操作を 1 件ずつ書いた
     let hints = []; // 案の中で作れなかった理由。案の説明（利用者に見せる）には短く書くため、Claude には次の依頼で伝える
@@ -173,16 +178,26 @@
     const blockCap = (name) => { if (o.caps.block) o.caps.block(name); else Object.assign(o.caps[name], { ok: false, reason: 'blocked' }); F.wanted.add(name); };
 
     const wrong = (why, text, more) => Object.assign(new Error(text), { make: true, why }, more);
+    const STATE = { edited: '図の元の SVG がない（モザイクかトリミングをしたか、figure で作った図ではない）', other: 'figure で作った図ではない', outside: '対象の手順書にない画像の', gone: '見つからない' };
+    // 追加する手順がない時は、画像を作る前に断る。同じ返事で作る手順（ref）は、下書きに入れる時に確かめる
+    const checkStep = (draft, id, refs) => { if (id && draft.hasStep && !draft.hasStep(id) && !refs.has(id)) throw wrong('step', `手順「${clip(id, 80)}」が見つかりません。stepId に、下の「手順書」にある手順の ID を書いてください`); };
+    function refsIn(v, out = new Set()) {
+      if (Array.isArray(v)) v.forEach((x) => refsIn(x, out));
+      else if (isObj(v)) { if (typeof v.ref === 'string') out.add(v.ref); refsIn(v.steps, out); refsIn(v.sections, out); }
+      return out;
+    }
     // 作った画像の参照。この指示で作った物だけ
     const refAt = (draft, imageId, kind) => { for (const [ref, x] of F.drawn) if (x.made && x.made.kind === kind && (x.draft || F.draft) === draft && draft.imageIdOf(ref) === imageId) return ref; return null; };
 
-    async function figure(draft, op) {
+    async function figure(draft, op, { refs }) {
       const imageId = idOf(op.imageId);
       if (!imageId && !idOf(op.stepId)) throw wrong('step', 'stepId（追加する手順）か imageId（直す図）を書いてください');
+      if (!imageId) checkStep(draft, op.stepId, refs);
       let now = null;
       if (imageId) {
         now = draft.figureOf(imageId);
-        if (!now) throw wrong({ edited: 'edited', other: 'other' }[draft.imageState(imageId)] || 'gone', `画像「${clip(imageId, 80)}」は、figure で作った図ではないため、直せません。新しい図を作る時は、stepId を書いてください`);
+        const state = now ? '' : draft.imageState(imageId) || 'gone';
+        if (!now) throw wrong(state, `画像「${clip(imageId, 80)}」は、${STATE[state]}ため、直せません。${state === 'gone' || state === 'outside' ? '下の「手順書」にある画像の ID を書いてください' : '新しい図を作る時は、stepId を書いてください'}`);
         if (!seen.has(now.svg)) { asked.add(imageId); throw wrong('unseen', '元の SVG を見ずに書いた図は使えません。下に付けた元の SVG を直して、もう一度書いてください', { later: true }); }
       }
       if (typeof op.svg !== 'string' || !op.svg.trim()) throw wrong('format', 'svg に、図の全体を書いてください');
@@ -200,11 +215,11 @@
       seen.add(r.svg);
       const made = { kind: 'figure', title, svg: r.svg, data: r.dataUrl, how: '', poor: r.poor || [], note };
       // 画像を見せられない画面では、画像での確認の代わりに、読みにくい所をここで直させる
-      const tell = !F.caps.images.ok && made.poor.length ? `図「${title}」を作りましたが、読みにくい所があります。figure に "imageId" を書いて直してください（画像の ID は、下の「手順書」にあります）。\n${note}` : '';
+      const tell = !F.caps.images.ok && made.poor.length ? `図「${title}」を作りましたが、読みにくい所があります。figure に "imageId" を書いて直してください（画像の ID は、下の「手順書」にあります）。\n${Protocol.fence((o.common || {}).mark, '読みにくい所', note)}` : '';
       return { operation: imageId ? { op: 'remakeImage', imageId, [MADE]: made } : { op: 'addImage', stepId: op.stepId, index: op.index, data: r.dataUrl, [MADE]: made }, tell };
     }
 
-    async function compose(draft, op, edited) {
+    async function compose(draft, op, { edited, refs: created }) {
       const { op: _op, imageId: id, stepId, index, ...items } = op;
       const imageId = idOf(id);
       const Compose = lib().compose;
@@ -218,6 +233,9 @@
         if (spec.kind === old.spec.kind) old.refs.forEach((v, k) => refs.set(k, v)); // 後の操作で画像の ID が変わっても、同じ画像を使う
       }
       const ids = Compose.imageIds(spec);
+      const far = ids.filter((x) => !refs.has(x) && draft.imageState && draft.imageState(x) === 'outside');
+      if (far.length) throw wrong('outside', `対象の手順書にない画像です: ${far.map((x) => clip(x, 80)).join(', ')}。下の「手順書」にある画像だけを使ってください`);
+      if (!imageId) checkStep(draft, idOf(stepId), created);
       if (ids.some((x) => edited.has(x) && !refs.has(x))) throw wrong('edit', '同じ返事で変えた画像は、まだ使えません。変えた後の画像を使って、次の返事で合成してください', { later: true });
       const r = await Compose.make(spec, async (x) => {
         if (refs.has(x)) return draft.urlOf(refs.get(x));
@@ -237,17 +255,31 @@
       return { operation: { op: 'addImage', stepId: to, index: at, data: r.dataUrl, [MADE]: made } };
     }
 
-    // 後の返事で作れた物を、直していない誤りから外す
-    function settle(kind, key, title) {
-      const mine = lost.filter((x) => x.kind === kind);
-      const hit = mine.find((x) => key && x.key === key) || mine.find((x) => title && x.title === title) || mine[0];
-      if (hit) lost = lost.filter((x) => x !== hit);
+    // 後の返事の物（list: 作れた物か、また誤った物）に対応する記録を、直していない誤りから外す。
+    // 対応が確かな時だけ外す。確かでない時は残す（作れなかった事が結果から消えるより、作れたのに失敗も残る方が、害が小さい）
+    function settle(list, ok) {
+      const rest = new Set(list);
+      const take = (x) => { lost = lost.filter((y) => y !== x); };
+      const pair = (test) => { for (const w of rest) { const x = lost.find((y) => y.kind === w.kind && test(y, w)); if (x) { take(x); rest.delete(w); } } };
+      const same = (x, w) => x.kind === w.kind && !!x.place && x.place === w.place; // 同じ画像を直す物か、同じ手順に追加する物
+      const titled = (x, w) => !!x.title && x.title === w.title;
+      pair((x, w) => same(x, w) && titled(x, w));
+      // 題が違っても、同じ所の誤りと、後の返事の物の数が合う時は、その書き直しとみなす
+      for (const w of [...rest]) {
+        const [old, now] = [lost.filter((x) => same(x, w)), [...rest].filter((x) => same(x, w))];
+        if (old.length && old.length <= now.length) { old.forEach(take); now.slice(0, old.length).forEach((x) => rest.delete(x)); }
+      }
+      pair((x, w) => (x.kind === 'run' || x.why === 'step') && titled(x, w)); // 場所がない物は、題で見分ける
+      // 直せない図の代わりに、同じ手順に新しい図を作った
+      if (ok) pair((x, w) => x.fix && !w.fix && ['edited', 'other', 'gone', 'old'].includes(x.why) && stepOf(x.place) === w.place);
+      if (ok) for (const w of rest) if (!w.fix) for (const x of lost) if (x.kind === w.kind) x.maybe = true;
     }
     async function convert(S, draft, operations) {
       const out = { operations: [], failed: [], notes: [], from: new Map() };
       const edited = new Set(); // 前の行で変えた画像
       const settled = [];
       const failed = [];
+      const known = { edited, refs: refsIn(operations) };
       for (const op of operations) {
         const kind = isObj(op) ? op.op : '';
         if (kind !== 'figure' && kind !== 'compose') {
@@ -255,7 +287,7 @@
           out.operations.push(op);
           continue;
         }
-        const key = idOf(op.imageId) || idOf(op.stepId) || lib().compose.imageIds(op)[0] || '';
+        const place = idOf(op.imageId) || idOf(op.stepId) || stepOf(idOf(kind === 'compose' ? lib().compose.imageIds(op)[0] : ''));
         const fix = !!idOf(op.imageId);
         const title = clip(op.title, LIMITS.title) || (fix && kind === 'figure' && (draft.figureOf(op.imageId) || {}).title) || '';
         const ref = idOf(op.imageId) ? refAt(draft, op.imageId, kind) : null;
@@ -263,22 +295,23 @@
           if (o.signal && o.signal.aborted) throw Job.cancelError();
           if (!caps[kind].ok) { if (caps[kind].reason !== 'none') F.wanted.add(kind); throw wrong('off', `この画面では ${kind} を使えません`, { later: true, blocked: true }); }
           S.progress({ phase: 'edit', label: TEXT[kind] });
-          const r = await (kind === 'figure' ? figure(draft, op) : compose(draft, op, edited));
+          const r = await (kind === 'figure' ? figure : compose)(draft, op, known);
           if (idOf(op.imageId)) edited.add(op.imageId);
           out.operations.push(r.operation);
           out.from.set(r.operation, op);
           if (r.tell) out.notes.push(r.tell);
-          settled.push([kind, key, title]);
+          settled.push({ kind, place, title, fix });
         } catch (e) {
           if (!e || !e.make) throw e;
           out.failed.push({ text: `${kind}${title ? `「${title}」` : ''}: 誤り — ${e.message}`, later: !!e.later, ref, why: e.message, short: missedTexts([{ kind, title, fix, why: e.why }])[0] });
           // 前に作った画像を直せなかった時は、その画像が残る。案の時は、案の説明に理由を書く。使えない画面の時は、使えない働きの文を表示する
-          if (o.compare) hints.push(out.failed[out.failed.length - 1].text);
-          if (!ref && !o.compare && !e.blocked) failed.push({ kind, key, title, fix, why: e.why });
+          if (o.compare) hints.push(Protocol.plain(out.failed[out.failed.length - 1].text, 500));
+          if (!ref && !o.compare && !e.blocked) failed.push({ kind, place, title, fix, why: e.why });
         }
       }
-      settled.forEach((x) => settle(...x));
-      for (const x of failed) { settle(x.kind, x.key || '-', x.title); lost.push(x); } // 直した物がまた誤りの時は、数を増やさない
+      settle(settled, true);
+      settle(failed, false); // 直した物がまた誤りの時は、数を増やさない
+      lost.push(...failed);
       return out;
     }
 
@@ -286,13 +319,18 @@
     const scopeIds = () => { const sc = F.job.scope || {}; return sc.target === 'all' ? undefined : sc.checklistIds || []; };
     const read = async () => { const r = await F.draft.getMany(scopeIds(), { stepIds: [] }); return (r && r.checklists) || []; };
     async function run(cmd, S, ctx) {
-      const title = clip(cmd.title, LIMITS.title) || '計算と書き換え';
+      const named = clip(cmd.title, LIMITS.title);
+      const title = named || RUN_TITLE;
+      const mine = { kind: 'run', place: '', title: named, fix: false };
+      const mark = (o.common || {}).mark;
       const name = `プログラム「${title}」`;
+      // text には、手順書の文字や、プログラムが書いた文字が入るため、区切り記号で囲む
       const failed = (text) => {
         runFails += 1;
-        settle('run', '', title);
-        lost.push({ kind: 'run', key: '', title, why: 'run' });
-        return { stuck: true, again: true, feedback: `${name}: 誤り — ${text}\n手順書は、何も変わっていません。${runFails > limits.fixes ? 'この指示では、もう run を使えません。操作を 1 件ずつ書いてください。' : 'プログラムを直して、もう一度書いてください。'}` };
+        settle([mine], false);
+        lost.push(Object.assign({}, mine, { why: 'run' }));
+        const beside = F.alongside ? `同じ返事のほかの操作による変更 ${F.alongside} 件は、下書きに入っています（もう一度書かないでください）。` : '';
+        return { stuck: true, again: true, feedback: `${name}: 誤り\n${Protocol.fence(mark, '誤りの内容', text)}\nこのプログラムの変更は、1 件も入っていません。${beside}${runFails > limits.fixes ? 'この指示では、もう run を使えません。操作を 1 件ずつ書いてください。' : 'プログラムを直し、同じ title で、もう一度書いてください。'}` };
       };
       S.progress({ phase: 'edit', label: TEXT.run });
       const before = await read();
@@ -304,22 +342,22 @@
         if (r.error.kind === 'start') { blockCap('run'); return { again: true, feedback: TEXT.noRun }; }
         return failed(lib().sandbox.errorText(r.error));
       }
-      if (!r.operations.length) { runFails += 1; settle('run', '', title); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
+      if (!r.operations.length) { runFails += 1; settle([mine], false); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
       const s = await S.screen(r.operations);
-      const refused = s.rejected.map((x) => (typeof x === 'string' ? x : (x.labels || []).join('、'))).concat(s.failed.map((x) => x.text));
+      const refused = s.rejected.map((x) => (typeof x === 'string' ? x : (x.labels || []).join('、'))).concat(s.failed.map((x) => x.text)).map((x) => Protocol.plain(x, 500));
       const listed = (list) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`);
       if (refused.length) return listed(refused);
       const applied = await ctx.apply(s.operations, { whole: true });
       if (!applied) return { stop: true };
-      if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected);
-      settle('run', '', title);
+      if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected.map((x) => Protocol.plain(x, 500)));
+      settle([mine], true);
       if (!applied.changes.length) { runFails += 1; return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
       runFails = 0;
       for (const c of applied.changes) c.program = title;
       for (const d of applied.drawn || []) Flow.tools.noteDrawn(F, d);
       done.push({ title, count: applied.changes.length });
       return { again: true, feedback: [`${name}: 受け付けました（${applied.changes.length} 件を変更）。変更の見本です。`,
-        Protocol.fence((o.common || {}).mark, '変更の見本', sampleText(before, await read())),
+        Protocol.fence(mark, '変更の見本', sampleText(before, await read())),
         '見本が指示どおりで、ほかに編集がない時は、{"done":true,"whole":true,"summary":"…"} だけを書いて終わってください。違う所がある時は、違う所だけを直す操作か run を書いてください（終わった変更を繰り返さない）。'].join('\n') };
     }
     F.make = { run };

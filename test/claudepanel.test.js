@@ -116,7 +116,7 @@ test('指示欄: 送る → 重複の整理 → 指示の処理 → 統合の確
   click(buttonOf(t.entries()[0].querySelector('.cp-result-actions'), '元に戻す'));
   assert.deepEqual(idsOf(t.A), ids);
   assert.equal(t.items()[0].note, '');
-  assert.match(t.entries()[0].querySelector('.cp-msg').textContent, /Claude の変更の前に戻しました。/);
+  assert.match(t.entries()[0].querySelector('.cp-msg:not(.cp-missed)').textContent, /Claude の変更の前に戻しました。/);
 
   // Claude の呼び出しに失敗した時は、理由を表示し、入力した指示を戻す
   const e3 = await t.ask('メモを直してください。', Object.assign(new Error('x'), { code: 'rate_limited' }), 3);

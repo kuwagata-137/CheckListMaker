@@ -183,7 +183,7 @@ browserTest('案の比較: 比べている間に手順書が変わった時は�
   await t.go();
   await t.go();
   const text = await t.idle();
-  assert.match(text, /1 件を変更しました。[\s\S]*選んだ案を反映しました（反映していない変更があります）。/);
+  assert.match(text, /1 件を変更しました。Claude に送った後に手順書が編集されたため、変更 1 件は反映していません。[\s\S]*選んだ案を反映しました。/);
   assert.match(text, /手順 3「旧システムを開く」のメモ[\s\S]*Claude に送った後に編集されたため、反映しませんでした。/);
   assert.equal((await t.items())[2].note, '別の画面で直したメモ');
   await t.page.close();

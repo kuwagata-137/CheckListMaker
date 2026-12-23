@@ -16,17 +16,20 @@
 //   areaText(area)      範囲を依頼文に書く形（横 40〜95、縦 50〜95）
 //   errorLine(no, op, text)   誤りの通知文の 1 行
 //   fence(mark, name, text)   データを、依頼ごとに変わる区切り記号の行で囲む（6-10）
+//   plain(v, max)       手順書や返事から来た短い文字を、依頼文に入れる形（1 行）にする。長い文は fence で囲む
 //   unavailable(name, cap)    使えない働きの、利用者への表示文。表示しない時は空
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.CLMProtocol = factory();
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(() => require('../../checklist-ops.js'));
+  else root.CLMProtocol = factory(() => root.CLMOps);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (ops) {
   'use strict';
   const LIMITS = { question: 200, label: 40, detail: 80, options: 4, cannot: 5, cannotText: 300, minArea: 2 };
   const table = new Map();
   const filters = [];
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-  const clip = (v, max) => { const s = (typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim(); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
+  // 依頼文に入れる短い文字は、すべて checklist-ops.js の plain を通す（改行と見出しの記号をなくし、長さを切る）
+  const plain = (v, max) => ops().plain(v, max);
+  const clip = (v, max) => (typeof v === 'string' ? plain(v, max) : '');
 
   const register = (command) => { table.set(command.op, command); };
   function split(operations) {
@@ -98,7 +101,7 @@
     op: 'look',
     cap: 'images',
     rule: () => ['- {"op":"look","images":[{"id":"画像の ID"},{"id":"画像の ID","area":{"x":..,"y":..,"w":..,"h":..}}]}',
-      '  画像の中身を見る。編集に必要な画像が、この依頼に添付されていない時に書く。手順書のどの画像も見られる。次の依頼で、求めた画像を添付する。',
+      '  画像の中身を見る。編集に必要な画像が、この依頼に添付されていない時に書く。対象の手順書のどの画像も見られる。次の依頼で、求めた画像を添付する。',
       '  area を書くと、その範囲を拡大し、位置の目盛りを付けて添付する（画像の左上を (0, 0)、右下を (100, 100) とした割合）。小さい文字やボタンの位置を確かめる時に使う。',
       '  見なくても編集できる手順の操作は、look と同じ返事に書いてよい。添付された画像を見れば足りる時は、書かない。'].join('\n'),
     check(cmd) {
@@ -107,8 +110,10 @@
       return list.some((x) => readArea(x.area) === undefined) ? 'area は、x・y・w・h を 0〜100 の数で書き、w と h は 2 以上にしてください' : '';
     },
     run: async (cmd, F) => {
-      for (const x of lookList(cmd)) F.looks.push({ id: x.id, area: readArea(x.area), grid: !!x.area });
-      return { again: true };
+      // 対象の手順書だけを扱うと画面に示しているため、ほかの手順書の画像は渡さない
+      const [out, list] = [true, false].map((v) => lookList(cmd).filter((x) => (!!F.draft.imageState && F.draft.imageState(x.id) === 'outside') === v));
+      for (const x of list) F.looks.push({ id: x.id, area: readArea(x.area), grid: !!x.area });
+      return { again: true, stuck: !list.length, feedback: out.length ? `対象の手順書にない画像です。見られるのは、下の「手順書」にある画像だけです: ${out.map((x) => plain(x.id, 80)).join(', ')}` : '' };
     },
   });
 
@@ -176,5 +181,5 @@
     return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
   }
 
-  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
+  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, plain, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });

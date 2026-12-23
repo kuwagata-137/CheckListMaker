@@ -164,7 +164,7 @@
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
     const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), figuresGone: new Map(), wanted: new Set(), askAgain: false,
-      region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
+      region: null, viewing: null, regions: 1, retracted: [], alongside: 0, applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
     F.applyTo = (other, operations, opts) => other.apply(operations, Object.assign({}, opts, F.applyOptions));
@@ -222,9 +222,10 @@
     let queue = []; // まだ渡していない、求められた画像
     const canAsk = (first) => (first || F.askAgain) && !F.answer && F.canAsk;
 
+    const idsText = (ids) => ids.map((x) => Protocol.plain(x, 80)).join(', ');
     async function takeImages(ctx) {
       const room = F.caps.images.ok ? ctx.room : 0;
-      if (!room) { const ids = queue.map((x) => x.id); queue = []; return { feedback: `求められた画像は、添付できませんでした（添付資料の画像で、1 回に送れる枚数に達しています）: ${ids.join(', ')}` }; }
+      if (!room) { const ids = queue.map((x) => x.id); queue = []; return { feedback: `求められた画像は、添付できませんでした（添付資料の画像で、1 回に送れる枚数に達しています）: ${idsText(ids)}` }; }
       const now = queue.slice(0, room);
       queue = queue.slice(room);
       const where = await F.stepsText(now.map((x) => x.id));
@@ -233,12 +234,12 @@
       const items = got.items || got.ids.map((id) => ({ id, area: null }));
       const notes = [];
       if (items.length) {
-        notes.push(`求められた画像を、この順に添付しています: ${items.map((x) => (x.area ? `${x.id}（${Protocol.areaText(x.area)} の範囲を拡大。目盛りの数字は、画像全体の割合）` : x.id)).join(', ')}`);
+        notes.push(`求められた画像を、この順に添付しています: ${items.map((x) => (x.area ? `${Protocol.plain(x.id, 80)}（${Protocol.areaText(x.area)} の範囲を拡大。目盛りの数字は、画像全体の割合）` : Protocol.plain(x.id, 80))).join(', ')}`);
       }
       const missing = now.filter((x) => !items.some((y) => y.id === x.id)).map((x) => x.id);
       const lines = [];
-      if (missing.length) lines.push(`次の画像は、ないか、読み込めませんでした: ${missing.join(', ')}`);
-      if (queue.length) lines.push(`求められた画像のうち、残りの ${queue.length} 枚は、次の依頼で添付します。今回の画像で編集できる分を、先に書いてください: ${queue.map((x) => x.id).join(', ')}`);
+      if (missing.length) lines.push(`次の画像は、ないか、読み込めませんでした: ${idsText(missing)}`);
+      if (queue.length) lines.push(`求められた画像のうち、残りの ${queue.length} 枚は、次の依頼で添付します。今回の画像で編集できる分を、先に書いてください: ${idsText(queue.map((x) => x.id))}`);
       return { feedback: lines.join('\n'), images: { blobs: got.blobs, ids: got.ids, notes } };
     }
     // 画像を見せられない画面では、位置を決める画像の編集をしない（13 章の 2）
@@ -312,7 +313,7 @@
       let applied = null;
       const { operations: edits, rejected, failed: unmade, notes } = await F.screen(all);
       F.dropped.push(...rejected);
-      for (const x of unmade) { feedback.push(x.text); again = true; if (!x.later) { stuck = true; broken = true; } }
+      for (const x of unmade) { feedback.push(Protocol.plain(x.text, 500)); again = true; if (!x.later) { stuck = true; broken = true; } }
       if (notes.length) { feedback.push(...notes); again = true; stuck = true; broken = true; }
       if (edits.length) {
         applied = await ctx.apply(edits);
@@ -320,6 +321,9 @@
         for (const d of applied.drawn || []) noteDrawn(F, d);
       }
       const changed = applied ? applied.changes.length : 0;
+      // 前の返事で 1 件も通らなかった操作を、この返事で書き直した。書き直さずに終えた時は、理由を結果に残す
+      if (applied && current.pending) { F.retracted.push(...current.pending); current.pending = null; }
+      F.alongside = changed; // 同じ返事の、ほかの操作で変えた件数（プログラムの誤りの文に使う）
 
       // 操作以外の命令。登録した順に行う
       let failed = 0;
@@ -360,8 +364,8 @@
       // 操作が 1 件も通らなかった時は、理由を付けて 1 回だけ送り直す
       if (!again && applied && !changed && applied.rejected.length && !commands.length && !current.refused) {
         current.refused = true;
-        F.retracted.push(...applied.rejected); // 送り直すため、この回の理由は結果に表示しない
-        feedback.push('書かれた操作は、次の理由で 1 件も受け付けませんでした。直して書き直してください。', ...applied.rejected);
+        current.pending = applied.rejected.slice(); // 書き直した時は、この回の理由を結果に表示しない
+        feedback.push('書かれた操作は、次の理由で 1 件も受け付けませんでした。直して書き直してください。', ...applied.rejected.map((x) => Protocol.plain(x, 500)));
         again = true;
       }
       for (const w of Array.isArray(parsed.last && parsed.last.wanted) ? parsed.last.wanted : []) F.wanted.add(String(w));
@@ -389,7 +393,7 @@
     return {
       begin({ rounds }) {
         F.regions = Math.max(F.regions, rounds);
-        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false };
+        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, pending: null };
         F.region = current;
         queue = [];
         F.looks = [];

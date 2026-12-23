@@ -10,9 +10,9 @@
 //   parseFindings(text, ids)  返事を読む { findings, done }。ids にない手順の指摘は除く
 //   fixRequest(findings)      ［修正を依頼］の { instruction, only, imageStepIds }
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'));
-  else root.CLMReview = factory(root.CLMJob);
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (Job) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-protocol.js'));
+  else root.CLMReview = factory(root.CLMJob, root.CLMProtocol);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Job, Protocol) {
   'use strict';
   const PARALLEL = 4; // 同時に送る回数
   const RETRY = 3; // 返事が途中で切れた時に、続きを頼む回数の上限
@@ -164,7 +164,8 @@
   // 修正の依頼。「手順の不足」がない時は、指摘された手順だけを変更できるようにする
   function fixRequest(findings) {
     const kinds = findings.map((f) => kindOf(f.kind));
-    const lines = findings.map((f, i) => `${findings.length > 1 ? `${i + 1}. ` : ''}［${kindOf(f.kind).label}］手順 ${f.stepId}: ${f.problem}${f.fix ? ` 修正案: ${f.fix}` : ''}`);
+    const plain = (v) => Protocol.plain(v, 500); // 指摘の文には、手順書の文字が入る
+    const lines = findings.map((f, i) => `${findings.length > 1 ? `${i + 1}. ` : ''}［${kindOf(f.kind).label}］手順 ${f.stepId}: ${plain(f.problem)}${f.fix ? ` 修正案: ${plain(f.fix)}` : ''}`);
     const hide = findings.some((f) => f.kind === 'privacy') ? ['個人情報の指摘は、その手順の画像で、個人情報が写った範囲にモザイクをかけてください。'] : [];
     const unlimited = findings.some((f) => f.kind === 'missing');
     return {

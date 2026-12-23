@@ -67,10 +67,11 @@
         }
       }
     }
+    const plain = (text) => Protocol.plain(text, 500); // 案の題と、場所の名前（手順書の文字）が入る文
     // 受け取った案の一覧。返事が続く時に、同じ案を繰り返させないため
     const received = () => {
       const list = plans.places();
-      return list.length ? ['次の編集案を受け取りました。同じ案を繰り返さず、残りの案だけを書いてください。', ...list.map((p) => `- ${p.name}: ${p.plans.map((x) => `案 ${x.no}「${x.title}」`).join('、')}`)].join('\n') : '';
+      return list.length ? ['次の編集案を受け取りました。同じ案を繰り返さず、残りの案だけを書いてください。', ...list.map((p) => plain(`- ${p.name}: ${p.plans.map((x) => `案 ${x.no}「${x.title}」`).join('、')}`))].join('\n') : '';
     };
 
     F.compare = {
@@ -84,7 +85,7 @@
         const full = round < rounds && !r.failed.length && r.places >= Plans.LIMITS.places;
         if (full && !result.unable.includes(TEXT.full)) result.unable.push(TEXT.full);
         return { ok: r.plans > before, stop: full, again: r.failed.length > 0,
-          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.join('\n')}` : '', received()].filter(Boolean).join('\n') };
+          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.map(plain).join('\n')}` : '', received()].filter(Boolean).join('\n') };
       },
     };
 
@@ -100,7 +101,7 @@
           const r = await plans.replace(id, this.commands.splice(0), { signal });
           done = r.ok;
           reason = r.reason;
-          return { ok: done, stop: done, again: !done, feedback: done ? '' : `編集案は使えません（${reason}）。直して書き直してください。` };
+          return { ok: done, stop: done, again: !done, feedback: done ? '' : `編集案は使えません（${plain(reason)}）。直して書き直してください。` };
         },
       };
       const steps = plans.stepIds(id);
@@ -120,7 +121,7 @@
 
     return {
       caps: { plan: { ok: true, reason: null, ranges: ranges.length > 0 } },
-      rules: (S) => (S.compare.place ? plans.moreText(S.compare.place) : ['# 編集案で答える',
+      rules: (S) => (S.compare.place ? plans.moreText(S.compare.place, (o.common || {}).mark) : ['# 編集案で答える',
         'この指示では、利用者が案を比べて選んだ後に、手順書へ反映します。手順書の変更は、すべて命令 plan で書いてください。',
         F.answer ? '' : '仕上がりが 2 通り以上に分かれる時は、質問せず、それぞれを別の案にしてください。削除や統合の対象が分からない時だけ、質問してください。'].filter(Boolean).join('\n')),
       // plan の外の編集。初めは書き直させ、それでも残る時は、案 1 つとして扱う（黙って捨てない）
