@@ -46,7 +46,7 @@
     const claude = r.summaries.filter(Boolean).join('\n');
     const why = r.excluded ? '削除は反映していません' : r.skipped ? '反映していない変更があります' : '';
     // Claude の要約は、選ばなかった案や、使えなかった案のことも書いているため、案が 1 つでも返った時は使わない
-    if (r.chosen) return [chosenText(r, why), verifyText(r.verify)].filter(Boolean).join('\n');
+    if (r.planned) return [chosenText(r, why), verifyText(r.verify)].filter(Boolean).join('\n');
     return [dedupeText(r.dedupe), claude && why ? `編集案の要約（${why}）: ${claude}` : claude, verifyText(r.verify)].filter(Boolean).join('\n');
   }
   function skipped(r) {

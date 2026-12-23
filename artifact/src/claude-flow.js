@@ -155,7 +155,7 @@
     const openDraft = (more) => o.bridge.openDraft(Object.assign({ lists: o.lists === undefined ? null : o.lists }, o.draft, more));
     const draft = openDraft();
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      dedupe: null, chosen: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
+      dedupe: null, chosen: null, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;

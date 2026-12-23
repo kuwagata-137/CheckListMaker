@@ -162,7 +162,7 @@ browserTest('窓の外と窓の字を押しても、後ろの手順書を編集�
   assert.equal((await dialog(t)).picked, 2);
   await t.page.click('.cmp-card.is-now');
   await t.page.keyboard.press('Escape');
-  assert.match((await dialog(t)).msg, /案を選んで反映するか/);
+  assert.match((await dialog(t)).msg, /やめる時は［すべて反映しない］を押してください/);
   await new Promise((r) => setTimeout(r, 550));
   await t.page.keyboard.press('Enter');
   assert.match((await dialog(t)).lead, /2 \/ 3 か所目/);
