@@ -100,6 +100,7 @@ browserTest('作れなかった物を後の返事で作り直した時は、確�
     ['合成の誤りを直す', [row(erase, compose({ right: 0 })), row(compose(), DONE), oks], REST, 2],
     ['合成の場所を直す', [row(compose({ stepId: 'b' }), DONE), row(erase, compose(), DONE), oks], REST, 2],
     ['まとめて編集の誤りを直す', [row(run('計算', 'return nai;')), row(good), row(DONE)], REST, 1],
+    ['同じまとめて編集を、上限まで繰り返す', Array(5).fill(row(good, good, DONE)), REST, 1],
   ]) {
     const { t } = await begin(s);
     await t.order('この文を消して、画像の右を広げて', ...replies);

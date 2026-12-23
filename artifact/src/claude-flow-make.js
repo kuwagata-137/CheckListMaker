@@ -395,7 +395,8 @@
         Protocol.fence(mark, '変更の見本', sampleText(before, await read())),
         '見本が指示どおりで、ほかに編集がない時は、{"done":true,"whole":true,"summary":"…"} だけを書いて終わってください。違う所がある時は、違う所だけを直す操作か run を書いてください（終わった変更を繰り返さない）。'].join('\n') };
     }
-    F.make = { run };
+    // ran: 適用した物と同じプログラムか。繰り返しは、使う回数の上限で断った時も、反映していない操作に数えない
+    F.make = { run, ran: (cmd) => typeof cmd.code === 'string' && done.some((x) => x.code === cmd.code.trim()) };
 
     // 直せるように渡す、図の元の SVG。look で求めた図・選んだ手順・表示中の手順の順に、合計の長さまで
     function sources() {

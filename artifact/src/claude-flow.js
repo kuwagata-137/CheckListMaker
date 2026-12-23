@@ -439,7 +439,7 @@
       noteCannot(F, commands.map((x) => x.cmd));
       for (const { no, cmd, command } of commands) {
         const bad = !Protocol.usable(command, F.caps) ? ((F.caps[command.cap] || {}).reason === 'range' ? '選んだ範囲の中だけを変更するため、使えません' : 'この画面では使えません') : command.check(cmd, F);
-        const entry = { op: cmd, ok: !bad, why: bad, command: true, out: !!bad && beyondWord(cmd) }; // まとめて編集（run）の失敗は、command.run が書き入れる
+        const entry = { op: cmd, ok: !bad, why: bad, command: true, out: !!bad && beyondWord(cmd), same: cmd.op === 'run' && !!F.make && F.make.ran(cmd) }; // まとめて編集（run）の失敗は、command.run が書き入れる
         if (cmd.op !== 'look') F.journal.push(entry);
         if (bad) { feedback.push(Protocol.errorLine(no, cmd.op, bad)); failed += 1; continue; }
         const r = (await command.run(cmd, F, ctx, entry)) || {};
