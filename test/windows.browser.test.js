@@ -34,7 +34,7 @@ const send = (app, reply, ms = 50) => app.evaluate(([r, w]) => { window.__reply 
 const idle = (app) => until(() => app.evaluate(() => document.querySelector('.cp-status').hidden), '処理の終わり');
 const dialogBy = (app, how) => app.evaluate((h) => { // 確認・入力の窓は、一覧のボタンの代わりに、試験で加えたボタンから開く
   const b = document.createElement('button'); b.id = 'open-it'; b.textContent = '開く'; b.style.cssText = 'position:fixed;left:200px;top:300px;z-index:50';
-  b.addEventListener('click', () => { const T = window.__test__; if (h === 'json') T.askJsonImportMode(3); else T.appDialog(Object.assign({ message: '確認', cancel: 'キャンセル' }, h === 'input' ? { input: { value: '' } } : h === 'danger' ? { danger: true } : {})); });
+  b.addEventListener('click', () => { const T = window.__test__; if (h === 'json') T.askJsonImportMode(3); else if (h === 'color') T.ocdOpen({ current: '#ff0000', onOK() {} }); else T.appDialog(Object.assign({ message: '確認', cancel: 'キャンセル' }, h === 'input' ? { input: { value: '' } } : h === 'danger' ? { danger: true } : {})); });
   document.body.appendChild(b);
 }, how);
 const IMAGE = (ids) => `#app .item[data-item="${ids[0]}"] [data-action="edit-image"]`;
@@ -55,6 +55,7 @@ const WINDOWS = {
   表紙の編集: { fn: 'openCoverDialog', open: () => '#topbar [data-action="cover"], #app [data-action="cover"]', kind: '.cover-editor' },
   画像編集: { fn: 'openImageEditor', open: IMAGE, kind: '.img-editor' },
   画像編集の使い方: { fn: 'openImageEditorHelp', prep: async ({ app, ids }) => { await app.click(IMAGE(ids)); await app.waitForSelector('.img-editor'); }, open: () => '.ie-help-btn', kind: '.ie-help-doc' },
+  色の設定: { fn: 'ocdOpen', prep: ({ app }) => dialogBy(app, 'color'), open: () => '#open-it', kind: '#ocd-dlg', ends: true },
   名寄せ辞書: { fn: 'claude-knowledge-editor.js', prep: ({ app }) => panel(app), open: () => cp('名寄せ辞書'), kind: '.ck-names' },
   Claudeメモリ: { fn: 'claude-knowledge-editor.js', prep: ({ app }) => panel(app), open: () => cp('Claudeメモリ'), kind: '.ck-memory' },
   対応できなかった要望: { fn: 'claude-requests.js', prep: ({ app }) => panel(app), open: () => cp('対応できなかった要望'), kind: '.cr-dialog' },
@@ -69,6 +70,7 @@ const WINDOWS = {
 };
 // 全画面の表示は、重なりと入力先を、それぞれの試験（player・guide・keys）でも確かめている
 const FULL = ['openPlayer', 'openImageZoom'];
+const OTHER = ['artifact-boot.js']; // 起動の前に開く、許可の窓（この下の専用の試験）
 
 test('窓を作る関数は、すべて、この試験の一覧にある', () => {
   const root = path.join(__dirname, '..');
@@ -79,18 +81,19 @@ test('窓を作る関数は、すべて、この試験の一覧にある', () =>
       const m = line.match(/^ {4,6}(?:async )?function (\w+)\(/);
       if (m) fn = m[1];
       if (fn === 'buildModal') continue; // 窓の枠を作る共通の関数
-      if (/ie-overlay';/.test(line)) { found.add('openImageEditor'); continue; } // 中に、ほかの関数がある
-      if (/= buildModal\(/.test(line) || /className = '(?:modal-overlay|player-overlay|img-zoom)/.test(line) || /class: 'modal-overlay'/.test(line)) found.add(name || fn);
+      if (/ie-overlay'|modal img-editor/.test(line)) { found.add('openImageEditor'); continue; } // 中に、ほかの関数がある
+      if (/OCD_HTML =/.test(line)) fn = 'ocdOpen'; // 「色の設定」の中身
+      if (/= buildModal\(/.test(line) || /className = '(?:modal-overlay|player-overlay|img-zoom)/.test(line) || /class: 'modal-overlay'/.test(line) || /aria-modal/.test(line)) found.add(name || fn);
     }
   };
   scan(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), '');
   const dir = path.join(root, 'artifact', 'src');
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) scan(fs.readFileSync(path.join(dir, f), 'utf8'), f);
-  assert.deepEqual([...found].sort(), [...new Set([...Object.values(WINDOWS).map((w) => w.fn), ...FULL])].sort());
+  assert.deepEqual([...found].sort(), [...new Set([...Object.values(WINDOWS).map((w) => w.fn), ...FULL, ...OTHER])].sort());
 });
 
 const state = (app, kind) => app.evaluate((k) => {
-  const all = [...document.querySelectorAll('.modal-overlay')];
+  const all = [...document.querySelectorAll('.modal-overlay, #ocd-dlg')];
   const top = all[all.length - 1];
   return { count: all.filter((x) => x.matches(k) || x.querySelector(k)).length, inside: !!top && top.contains(document.activeElement), at: document.activeElement.outerHTML.slice(0, 80) };
 }, kind);
@@ -136,7 +139,7 @@ for (const [name, w] of Object.entries(WINDOWS)) {
   });
 }
 
-winTest('印刷プレビュー: キーを押し続けて開いても 1 つだけで、閉じると、開いたボタンへ入力先が戻る。表紙・置換も同じ', {}, async ({ app, page }) => {
+winTest('印刷プレビュー: キーを押し続けて開いても 1 つだけで、閉じた後の Enter・Space では開き直さず、Tab は開いたボタンの続きから移る。置換も同じ', {}, async ({ app, page }) => {
   for (const [button, kind, close] of [['#topbar [data-action="print"]', '.print-preview', '[data-close]'], ['#topbar [data-action="replace"]', '.rp-find', '[data-close]']]) {
     await app.focus(button);
     for (let i = 0; i < 20; i += 1) { await page.keyboard.down('Enter'); await wait(20); }
@@ -146,7 +149,11 @@ winTest('印刷プレビュー: キーを押し続けて開いても 1 つだけ
     for (let i = 0; i < 20; i += 1) { await page.keyboard.down('Enter'); await wait(20); }
     await page.keyboard.up('Enter');
     assert.equal((await state(app, kind)).count, 0, '閉じたキーを押し続けても、開き直さない');
-    assert.equal(await app.evaluate((q) => document.activeElement === document.querySelector(q), button), true);
+    for (const key of ['Enter', 'Space']) await page.keyboard.press(key);
+    assert.deepEqual([(await state(app, kind)).count, await app.evaluate(() => document.activeElement === document.body)], [0, true], '離して押し直しても、開き直さない');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    assert.equal(await app.evaluate((q) => document.activeElement === document.querySelector(q), button), true, 'Tab の続きの位置は、開いたボタン');
   }
 });
 
@@ -227,7 +234,10 @@ for (const [label, field] of [['名寄せ辞書', 'input[type="text"]'], ['Claud
     await page.keyboard.press('Enter');
     await until(() => app.evaluate(() => !document.querySelector('.modal-overlay')), '保存して閉じる');
     for (const key of ['Space', 'Enter', 'Space']) { await page.keyboard.press(key); await wait(80); }
-    assert.deepEqual(await app.evaluate(() => [document.querySelectorAll('.modal-overlay').length, document.activeElement.id]), [0, 'cp-title']);
+    assert.deepEqual(await app.evaluate(() => [document.querySelectorAll('.modal-overlay').length, document.activeElement.id]), [0, '']);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    assert.ok((await app.evaluate(() => document.activeElement.textContent)).startsWith(label), 'Tab の続きの位置は、開いたボタン');
   });
 }
 winTest('対応できなかった要望: 記録を消した後の Enter で、窓は閉じず、次の記録も消えない', {}, async ({ app, page }) => {
@@ -257,6 +267,7 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     const [a, b] = [h, document.querySelector(q)].map((x) => x.getBoundingClientRect());
     const more = h.querySelector('.toast-more');
     return { shown: [...h.querySelectorAll('.is-kept .toast-text')].filter((x) => x.offsetWidth).map((x) => x.textContent), more: more && more.offsetWidth ? more.textContent : '', over: a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top,
+      buttons: [...document.querySelectorAll('#app button, #app input, #app textarea, #cp-panel button')].filter((x) => { const r = x.getBoundingClientRect(); const e = r.width && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e && e.closest('#toast-host'); }).map((x) => x.textContent),
       inView: a.top >= 0 && a.left >= 0 && a.bottom <= window.innerHeight && a.right <= window.innerWidth };
   }, note);
   for (const [width, height] of [[1366, 768], [1024, 650], [1920, 1080]]) for (const open of [true, false]) {
@@ -269,7 +280,7 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     await wait(80);
     const got = await look();
     assert.deepEqual([got.over, got.inView], [false, true], `${width}×${height} 指示欄 ${open}: ${JSON.stringify(got)}`);
-    if (got.shown.length) assert.deepEqual([got.shown.map((x) => x.slice(0, 5)), got.more], [['知らせ 2', '知らせ 3'], 'ほか 2 件を表示']); else assert.equal(got.more, '通知 4 件を表示');
+    if (got.shown.length) assert.deepEqual([got.shown.map((x) => x.slice(0, 5)), got.more], [['知らせ 2', '知らせ 3'], 'ほか 2 件を表示']); else assert.deepEqual([got.more, got.buttons], ['通知 4 件を表示', []], `${width}×${height}: ボタンにも欄にも重ならない`);
     await page.keyboard.type('b');
     assert.equal(await app.evaluate((q) => document.activeElement === document.querySelector(q), note), true, '入力先は動かない');
     await app.click('.toast-more');
@@ -279,7 +290,11 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     assert.ok((await look()).shown.length <= 2, '欄へ戻ると、またまとめる');
     await app.evaluate(() => document.activeElement.blur());
     await wait(80);
-    for (let i = 0; i < 4; i += 1) await app.evaluate(() => [...document.querySelectorAll('#toast-host .is-kept')].pop().querySelectorAll('button')[1].click());
+    for (let i = 3; i >= 0; i -= 1) {
+      await app.evaluate(() => [...document.querySelectorAll('#toast-host .is-kept')].pop().querySelectorAll('button')[1].click());
+      await wait(50);
+      assert.equal(await app.evaluate(() => document.querySelector('.toast-more')?.textContent || ''), i > 2 ? `ほか ${i - 2} 件を表示` : '', '隠れている時も、件数を誤らない');
+    }
     await wait(50);
     assert.deepEqual(await app.evaluate(() => [document.querySelectorAll('#toast-host > *').length, window.__ran.sort()]), [0, ['0:false', '1:false', '2:false', '3:false']]);
   }
@@ -291,30 +306,114 @@ winTest('置換の窓を開いても、消えない通知は消えない', {}, a
   await app.click('#topbar [data-action="replace"]');
   assert.deepEqual(await app.evaluate(() => [...document.querySelectorAll('.toast')].map((x) => x.textContent)), ['残る閉じる']);
 });
-winTest('処理が終わる瞬間に［止める］を押しても、同じ場所に現れたチェックは切り替わらない。0.5 秒の後は切り替わる', {}, async ({ app, page, ids }) => {
-  await panel(app);
-  await send(app, [lines({ op: 'updateStep', stepId: ids[1], note: 'z' }, DONE)], 900);
-  await wait(200);
-  const at = await app.evaluate(() => { const r = [...document.querySelectorAll('.cp-status button')].find((b) => b.textContent === '止める').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
-  await page.mouse.move(...at);
-  const same = () => app.evaluate(() => [...document.querySelectorAll('#cp-panel input[type="checkbox"]')].every((x, i) => x.checked === window.__was[i]));
-  await idle(app);
-  const on = await app.evaluate(([x, y]) => {
-    window.__was = [...document.querySelectorAll('#cp-panel input[type="checkbox"]')].map((c) => c.checked);
-    const e = document.elementFromPoint(x, y); const l = e.closest('label'); return !!(l && l.querySelector('input[type="checkbox"]')); }, at);
-  assert.equal(on, true, '同じ場所にチェックがある（この試験の前提）');
-  await page.mouse.down();
-  await page.mouse.up();
-  assert.equal(await same(), true, '終わった直後');
-  await wait(600);
-  await page.mouse.down();
-  await page.mouse.up();
-  assert.equal(await same(), false, '0.5 秒の後');
-  // 終わった直後に次の指示を送った時は、また現れた［止める］をすぐに押せる
-  await app.evaluate(() => { const x = document.getElementById('cp-revise-mode'); if (x.checked) x.click(); });
-  await send(app, [lines({ op: 'updateStep', stepId: ids[1], note: 'y' }, DONE)], 100);
-  await idle(app);
-  await send(app, [lines({ op: 'updateStep', stepId: ids[1], note: 'x' }, DONE)], 60000);
-  await app.click('.cp-status button', { noWaitAfter: true });
-  await until(() => app.evaluate(() => /止めました/.test(document.querySelector('.cp-log').textContent)), '止める', 5000);
+// 処理が終わった後の［止める］の場所: 押せる物も欄もないこと、押した後もキーと字がそのまま使えること
+for (const [width, height] of [[1366, 768], [1024, 650], [1366, 650], [1280, 720], [1920, 1080]]) {
+  winTest(`［止める］があった場所には、処理が終わった後に、押せる物も欄もない。押した後も、キーと字がそのまま使える（${width}×${height}）`, {}, async ({ app, page, ids }) => {
+    await page.setViewportSize({ width, height });
+    await panel(app);
+    for (const draft of ['', 'つぎのしじ', 'つぎのしじ'.repeat(30)]) {
+      await send(app, [lines({ op: 'updateStep', stepId: ids[1], note: `z${draft.length}` }, DONE)], 900);
+      await app.click('#cp-instr');
+      if (draft) await page.keyboard.insertText(draft);
+      const box = await app.evaluate(() => { const r = document.querySelector('.cp-status .btn').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; });
+      assert.ok(box[2] - box[0] > 30 && box[3] <= height, `［止める］が見える: ${box}`);
+      await page.mouse.move((box[0] + box[2]) / 2, (box[1] + box[3]) / 2);
+      await idle(app);
+      const under = await app.evaluate(([x0, y0, x1, y1]) => { const out = new Set(); for (let x = x0 + 1; x < x1; x += 6) for (let y = y0 + 1; y < y1; y += 4) { const e = document.elementFromPoint(x, y).closest('button, input, textarea, select, label, a'); if (e) out.add(e.outerHTML.slice(0, 80)); } return [...out]; }, box);
+      assert.deepEqual(under, [], `下書き ${draft.length} 字`);
+      await page.mouse.down();
+      await page.mouse.up();
+      const checked = () => app.evaluate(() => document.getElementById('cp-revise-mode').checked);
+      const was = await checked();
+      await app.focus('#cp-revise-mode');
+      await page.keyboard.press('Space');
+      assert.equal(await checked(), !was, '押した後すぐに、キーでチェックを切り替えられる');
+      await app.click('#cp-instr');
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type('abc');
+      assert.equal(await app.evaluate(() => document.getElementById('cp-instr').value), `${draft}abc`);
+    }
+  });
+}
+winTest('窓が閉じた直後に、窓のボタンがあった場所の欄を押して打っても、字を失わない', {}, async ({ app, page, ids }) => {
+  const note = `#app .item[data-item="${ids[0]}"] [data-action="edit-note"]`;
+  for (const [width, height] of [[1366, 768], [1024, 650], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    for (const how of ['確認の窓', '読み込みの窓']) {
+      const at = await app.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; }, note);
+      await app.evaluate((h) => { if (h === '確認の窓') window.__test__.appDialog({ message: '確認' }); else window.__test__.openImportWizard({ load: () => new Promise((done, fail) => { window.__end = fail; }), loadErrorMessage: 'x' }); }, how);
+      await app.evaluate(([x, y]) => { const b = document.querySelector('.modal-overlay button'); b.style.cssText = `position:fixed;left:${x - 10}px;top:${y - 10}px`; }, at); // 欄と重なる所にボタンがあった時
+      if (how === '確認の窓') await page.mouse.click(...at); else await app.evaluate(() => { document.querySelector('.modal-overlay').remove(); });
+      await page.mouse.click(...at);
+      await page.keyboard.press('Control+End');
+      const was = await app.evaluate((q) => document.querySelector(q).value, note);
+      await page.keyboard.type('abc');
+      assert.equal(await app.evaluate((q) => document.querySelector(q).value, note), `${was}abc`, `${how} ${width}×${height}`);
+      await app.evaluate(() => document.activeElement.blur());
+    }
+  }
+});
+
+// ---- 窓を閉じた後 ----
+const count = (app) => app.evaluate(() => window.__clmApp.currentChecklist().sections.reduce((n, x) => n + x.items.length, 0));
+for (const [name, button] of [['元に戻す', '#topbar [data-action="undo"]'], ['手順を複製', '#app .item.is-open [data-action="duplicate-item"]'], ['画像インポート', '#topbar [data-action="import-rec"]']]) for (const key of ['Enter', 'Space']) {
+  winTest(`取り込みが終わって窓が閉じた後の ${key} は、前に使っていたボタン（${name}）を押さない`, { desktop: true }, async ({ app, page }) => {
+    await app.click('#app .item.is-open [data-action="duplicate-item"]');
+    await app.focus(button);
+    await app.evaluate(() => window.__test__.openImportWizard(window.__test__.makeSessionSource('D')));
+    await app.waitForSelector('[data-iw-import]');
+    await app.focus('[data-iw-import]');
+    await page.keyboard.press(key);
+    await until(() => app.evaluate(() => !document.querySelector('.modal-overlay')), '取り込み');
+    const n = await count(app);
+    for (let i = 0; i < 3; i += 1) { await page.keyboard.press(key); await wait(60); }
+    assert.deepEqual([await count(app), await app.evaluate(() => [document.querySelectorAll('.modal-overlay').length, document.activeElement === document.body])], [n, [0, true]]);
+    if (name === '手順を複製') return; // 取り込みで、手順詳細が描き直される
+    // 取り込みの後に一覧を送っても、Tab の続きの位置は、前に使っていたボタンにある
+    const next = await app.evaluate((q) => { const all = [...document.querySelectorAll('button, input, a[href]')].filter((x) => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length); return all[all.indexOf(document.querySelector(q)) + 1].outerHTML.slice(0, 90); }, button);
+    await page.keyboard.press('Tab');
+    assert.equal(await app.evaluate(() => document.activeElement.outerHTML.slice(0, 90)), next);
+  });
+}
+winTest('窓を続けて取り込んでも、前の通知が［取り込む］に重ならない', { desktop: true }, async ({ app, page }) => {
+  for (const [width, height] of [[1366, 768], [1024, 650], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    for (let i = 0; i < 2; i += 1) {
+      await app.evaluate(() => { window.__clmApp.showToast('3件の手順を取り込みました（Ctrl+Z で取り消せます）。'); window.__test__.openImportWizard(window.__test__.makeSessionSource('D')); });
+      await app.waitForSelector('[data-iw-import]');
+      await wait(60);
+      const hidden = await app.evaluate(() => [...document.querySelectorAll('.modal-overlay button, .modal-overlay textarea, .modal-overlay input')].filter((b) => { const r = b.getBoundingClientRect(); const e = r.width && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e && e.closest('#toast-host'); }).map((b) => b.textContent));
+      assert.deepEqual(hidden, [], `${width}×${height}`);
+      await app.click('[data-iw-import]', { timeout: 2000 });
+      await until(() => app.evaluate(() => !document.querySelector('.modal-overlay')), '取り込み');
+    }
+  }
+});
+test('パソコンのファイルを使う許可の窓: 入力先が窓の中にあり、Tab で外へ出ない。［許可する］を押した後も、窓の中に残る', async (t) => {
+  started = started || H.launch();
+  const { browser, reason } = await started;
+  if (!browser) { t.skip(reason); return; }
+  const desk = `(() => { const use = window.claude.use; window.__asked = 0; window.claude.use = async (n) => (n === 'desktop' ? { fs: {}, app: {}, permissions: {
+    state: async () => 'prompt', request: () => { window.__asked += 1; return new Promise((done, fail) => { window.__deny = () => fail(new Error('試験')); }); } } } : use(n)); })();`;
+  const during = async (page) => {
+    await page.waitForSelector('.artifact-access-box');
+    const inside = () => page.evaluate(() => !!document.activeElement.closest('.artifact-access-overlay'));
+    for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) { assert.equal(await inside(), true, key); await page.keyboard.press(key); }
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press('Shift');
+    assert.equal(await inside(), true);
+    await page.focus('.artifact-access-box .btn.primary');
+    await page.keyboard.press('Enter');
+    assert.equal(await inside(), true, '確かめている間');
+    await page.keyboard.press('Tab');
+    assert.equal(await inside(), true);
+    await page.evaluate(() => window.__deny());
+    await page.waitForFunction(() => !document.querySelector('.artifact-access-box .btn').disabled);
+    await page.keyboard.press('Tab');
+    assert.deepEqual([await inside(), await page.evaluate(() => [document.activeElement.textContent, window.__asked])], [true, ['許可する', 1]]);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+  };
+  const s = await H.openApp(browser, { during, edit: (x, f) => (f === 'index.html' ? x.replace('</head>', () => `<script>${desk}</script></head>`) : x) });
+  try { assert.deepEqual(s.errors, []); assert.equal(await s.app.evaluate(() => document.querySelectorAll('.artifact-access-overlay').length), 0); } finally { await s.close(); }
 });

@@ -136,6 +136,16 @@ browserTest('元の文が変わった範囲は、選び直すように表示し�
   await page.close();
 });
 
+// 窓を閉じた後は、ボタンを入力先にせず、Tab の続きの位置だけを戻す
+const resumed = async (page) => {
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true, 'ボタンを入力先にしない');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.crv-dialog').count(), 0, '続けて押した Enter で、もう一度開かない');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  return page.evaluate(() => document.activeElement.dataset.index);
+};
+
 browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録し、画像を編集すると無効になる（7-1・7-3）', async (s) => {
   const page = await open(s);
   const btn = page.locator('.item.is-open [data-range-image]').nth(1);
@@ -162,7 +172,7 @@ browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録�
   await page.waitForSelector('.crv-dialog');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.crv-dialog').count(), 0);
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0', '元のボタンにフォーカスを戻す');
+  assert.equal(await resumed(page), '0', 'Tab の続きの位置を、元のボタンに戻す');
   assert.equal((await chips(page)).length, 1);
   // 画像を編集すると、無効になる
   await page.evaluate(() => window.__clmApp.aiBridge.apply([{ op: 'editImage', imageId: 'a#1', add: [{ type: 'rect', x: 5, y: 5, w: 10, h: 10 }] }], { checklistId: 'c1' }));
@@ -376,7 +386,7 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.crv-dialog').count(), 0);
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0');
+  assert.equal(await resumed(page), '0');
   assert.deepEqual(s.errors, []);
   await page.close();
 });

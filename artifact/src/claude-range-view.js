@@ -229,7 +229,7 @@
       tell('');
       let range = null;
       const image = Promise.resolve(app().takeImage(c.id, stepId, index)).then((got) => { range = got && got.range; return got && got.url; });
-      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); if (b) b.focus({ preventScroll: true }); };
+      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); window.CLMInput.backTo(b); };
       dialog({ image, index }, (rect, pic) => {
         add(Object.assign(range, { rect }), pic, { type: true });
         if (narrow()) back();

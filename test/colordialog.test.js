@@ -454,7 +454,7 @@ test('rbOpenPalette — opts.current の色を「現在」に表示し、［OK�
   b.setValue(b.q('.ocd-hx'), '#123456');
   b.q('[data-a="ok"]').click();
   assert.deepEqual(picked, ['#123456']);
-  assert.equal(b.doc.activeElement, btn, '閉じた後は、開く前のフォーカスへ戻す');
+  assert.equal(b.doc.activeElement, b.doc.body, '閉じた後は、開いたボタンを入力先にしない（続けて押した Enter で、もう一度開かないため）');
 });
 
 // ---- 最近使用した色（docs/spec-color-dialog.md 8 章。質問 Q2 の回答） ----

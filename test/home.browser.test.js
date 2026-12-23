@@ -91,6 +91,17 @@ homeTest('一覧を下へスクロールした後でも、絞り込み・検索�
   assert.equal((await look()).y, 1200);
 });
 
+// 窓を閉じた後は、ボタンを入力先にしない（続けて押した Enter で、何も起きない。Space は test/windows.browser.test.js）。Tab の続きの位置だけが、そのボタンにある
+async function resume(page, look) {
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true, 'ボタンを入力先にしない');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => !document.querySelector('.modal-overlay')), true, '続けて押しても、窓を開かない');
+  await page.keyboard.press('Tab');
+  await page.keyboard.down('Shift'); await page.keyboard.press('Tab'); await page.keyboard.up('Shift');
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 30))); // この後のプログラムの click を、Tab の続きと数えさせない
+  return look();
+}
+
 homeTest('分類の変更と［元に戻す］では、今の位置を保つ', async (page, { look, press, down }) => {
   await down(1200);
   const id = await page.evaluate(() => [...document.querySelectorAll('.card')].find((c) => c.getBoundingClientRect().top > 300).dataset.id);
@@ -98,20 +109,21 @@ homeTest('分類の変更と［元に戻す］では、今の位置を保つ', a
   await page.evaluate(() => { document.querySelector('.cat-name').value = '営業'; });
   await press('.modal-overlay [data-ok]');
   await page.waitForFunction(() => !document.querySelector('.modal-overlay'));
-  assert.deepEqual([(await look()).y, (await look()).focus], [1200, `${id} 分類`]);
+  assert.equal((await look()).y, 1200);
+  assert.equal((await resume(page, look)).focus, `${id} 分類`);
   await press('[data-action="undo"]');
   assert.equal((await look()).y, 1200);
 });
 
-homeTest('絞り込んだまま分類を変えて行が消えた時は、次の行・前の行・一覧の先頭の順に、フォーカスを移す', async (page, { look, press }) => {
+homeTest('絞り込んだまま分類を変えて行が消えた時は、次の行・前の行・一覧の先頭の順に、Tab の続きの位置を移す', async (page, { look, press }) => {
   const change = async (id) => {
     await press(`.card[data-id="${id}"] [data-action="category"]`);
     await press('.modal-overlay [data-cat="経理"]');
     assert.equal((await look()).focus, '変更', '使用中の分類を押すと、［変更］へ移る');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => !document.querySelector('.modal-overlay'));
-    const r = await look();
-    assert.ok(r.seen, `${id}: フォーカスのある物が見える ${JSON.stringify(r)}`);
+    const r = await resume(page, look);
+    assert.ok(r.seen, `${id}: 続きの位置にある物が見える ${JSON.stringify(r)}`);
     return r.focus;
   };
   await press('.home-type[data-category="人事"]');

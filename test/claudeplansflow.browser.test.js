@@ -15,7 +15,6 @@ const done = (summary = '案を作りました。') => ({ done: true, summary })
 // 「案を比べてから反映する」にチェックを付けて送る関数などを加える
 async function start(s) {
   const t = await open(s);
-  await t.run(() => { window.CLMCompare.LIMITS.hold = 0; });
   t.compare = async (text, ...answers) => {
     await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); const c = document.getElementById('cp-compare'); if (!c.checked) c.click(); });
     await t.run(([v, list]) => {

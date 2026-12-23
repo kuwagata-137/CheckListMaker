@@ -61,7 +61,8 @@ async function until(fn, label, ms = 15000) {
 }
 const STEPS = [{ text: '請求書を集める', note: 'メモの一行目' }, { text: '金額を確かめる' }, { text: '旧システムを開く' }];
 // framed: 枠に入れるか。page（枠の外を含む画面）と app（アプリの画面）を返す
-async function openApp(browser, { framed = false, desktop = false, edit = (x) => x } = {}) {
+// during: アプリが起動する前の画面（許可の窓）の操作
+async function openApp(browser, { framed = false, desktop = false, edit = (x) => x, during = null } = {}) {
   const site = await listen(files(edit));
   const outer = await listen(() => `<!DOCTYPE html><textarea id="chat" rows="3" cols="80"></textarea><br><iframe id="f" src="http://localhost:${site.port}/" width="1240" height="640"></iframe>`);
   const page = await browser.newPage();
@@ -69,6 +70,7 @@ async function openApp(browser, { framed = false, desktop = false, edit = (x) =>
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message || e)));
   await page.goto(framed ? `http://127.0.0.1:${outer.port}/` : `http://localhost:${site.port}/${desktop ? 'desktop' : ''}`);
+  if (during) await during(page);
   const app = framed ? await until(() => page.frames().find((f) => f.url().includes(`localhost:${site.port}`)), '枠') : page.mainFrame();
   await until(() => app.evaluate((d) => !!window.__clmApp && (d || !!(document.getElementById('tb-claude') && !document.getElementById('tb-claude').hidden)), desktop), 'アプリの起動');
   const ids = await app.evaluate(async ({ steps, png }) => {

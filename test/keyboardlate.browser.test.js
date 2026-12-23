@@ -90,6 +90,7 @@ lateTest('画像の取り込み: 取り込みの画面の欄で打つ間は、�
     await app.click('[data-iw-import]');
     await until(async () => !(await modals(app)), '取り込み');
     assert.equal(await app.evaluate((x) => window.__clmApp.store.state.checklists.some((c) => c.sections.some((y) => y.items.some((z) => z.text === x && z.images.length === 1))), `画像0${TEXT}${TEXT}xyz`), true);
+    await app.evaluate(() => { document.querySelectorAll('.toast').forEach((x) => x.click()); }); // 通知は 10 秒残る。閉じてから、次へ進む
   }
   assert.ok(ids.length);
 });
@@ -396,7 +397,7 @@ lateTest('高さ 650px の画面でも、処理の間に、進み具合・［止
   for (const [w, h] of [[1300, 650], [1024, 650]]) {
     await (page.setViewport ? page.setViewport({ width: w, height: h }) : page.setViewportSize({ width: w, height: h }));
     await app.evaluate(([r]) => { window.__clmClaudePanel.setOpen(true); window.__wait = 1500; window.__reply = [r]; const d = document.getElementById('cp-dedupe'); if (d.checked) d.click(); const x = document.getElementById('cp-instr'); x.value = '直して'; x.dispatchEvent(new Event('input', { bubbles: true })); x.focus(); document.querySelector('.cp-send .btn.primary').click(); }, [lines({ op: 'deleteStep', stepId: ids[2] }, DONE)]);
-    const seen = () => app.evaluate(() => ['.cp-status', '.cp-status button', '#cp-instr'].map((q) => { const e = document.querySelector(q); const r = e.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.height > 10 && r.top >= 0 && r.bottom <= innerHeight && (e.contains(top) || top.contains(e)); }));
+    const seen = () => app.evaluate(() => ['.cp-status-text', '.cp-status button', '#cp-instr'].map((q) => { const e = document.querySelector(q); const r = e.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.height > 10 && r.top >= 0 && r.bottom <= innerHeight && (e.contains(top) || top.contains(e)); }));
     await wait(300);
     assert.deepEqual(await seen(), [true, true, true], `処理中 ${w}`);
     await until(() => app.evaluate(() => !!document.querySelector('.cc-approval')), '確認のカード');

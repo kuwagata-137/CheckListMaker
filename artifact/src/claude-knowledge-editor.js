@@ -112,7 +112,7 @@
         await knowledge.saveEdited(kind, base, entries);
         // 保存の間に続けて入力した時と、窓の中の欄に入力先がある時は、閉じない（続けて打った文字が失われるため）
         const using = window.CLMInput.owned() && overlay.contains(document.activeElement);
-        if (snapshot() === sent && !using) close(true);
+        if (snapshot() === sent && !using) close();
         else {
           saved.forEach((r, i) => { r.entry = entries[i]; });
           base = knowledge.list(kind).slice();
@@ -125,13 +125,10 @@
       saveBtn.disabled = false;
       saveBtn.removeAttribute('aria-busy');
     }
-    // saved: 保存が終わって、自動で閉じた時。開いたボタンへ戻すと、続けて押した Enter・Space で窓がもう一度開くため、指示欄の見出しへ移す
-    function close(saved) {
+    function close() {
       overlay.remove();
-      const title = saved && document.getElementById('cp-title');
-      if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); return; }
-      const to = back && back.isConnected ? back : document.getElementById('cp-instr'); // 結果の描き直しで、元のボタンがなくなることがある
-      if (to) to.focus();
+      // 結果の描き直しで、元のボタンがなくなることがある
+      window.CLMInput.backTo(back && back.isConnected ? back : document.getElementById('cp-instr'), { at: true });
     }
     const table = el('table', { class: 'ck-table' }, el('thead', null, el('tr', null, ...form.heads.map((h) => el('th', { scope: 'col', text: h })))), body);
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: `modal ck-dialog ck-${kind}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ck-title' },
