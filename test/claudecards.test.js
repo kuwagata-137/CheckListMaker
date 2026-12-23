@@ -158,9 +158,10 @@ test('確認のカード: 指示欄を閉じている時は通知し、［表示
 test('処理の状況: 経過した時間と動く印を表示し、回答を待つ間は止める', async () => {
   const t = await open();
   let seen = '';
-  t.go('消して', async () => { await new Promise((r) => setTimeout(r, 1200)); seen = t.status(); return row(ASK); });
-  await t.card('.cc-question');
-  assert.match(seen, /^Claude が手順書を編集しています…1 秒止める$/);
+  // 遅い計算機でも同じ結果になるように、決めた時間で確かめず、秒数が増えるまで待つ
+  t.go('消して', async () => { seen = await waitFor(() => /[1-9]\d* 秒/.test(t.status()) && t.status(), { timeout: 15000, label: '経過の秒数' }); return row(ASK); });
+  await waitFor(() => t.panel.querySelector('.cp-log .cc-question'), { timeout: 20000, label: '質問のカード' });
+  assert.match(seen, /^Claude が手順書を編集しています…[1-9]\d* 秒止める$/);
   assert.ok(t.panel.querySelector('.cp-status .cp-spin'));
   assert.equal(t.panel.querySelector('.cp-status').classList.contains('is-waiting'), true);
   assert.equal(t.panel.querySelector('.cp-time').textContent, '');

@@ -1,14 +1,19 @@
 'use strict';
 // 指示欄の試験の共通部分。Claude 版を起動し、手順書を 1 冊作って開き、指示欄を表示する
+const { afterEach } = require('node:test');
 const { waitFor, PX_PNG } = require('./harness');
 const { fakeClaude, bootArtifact, click, setValue, idsOf } = require('./artifact-harness');
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const buttonOf = (root, text) => [...root.querySelectorAll('button')].find((b) => b.textContent === text);
+// 試験が途中で不合格になっても、開いた画面を閉じる。閉じないと、画面の中の繰り返しの処理が残り、試験の全体が終わらなくなる
+const opened = new Set();
+afterEach(() => { for (const app of opened) app.close(); opened.clear(); });
 // Claude 版を起動し、手順書を 1 冊作って開き、指示欄を表示する
 async function start({ claude, steps, title = '月次締め', images = false, show = true } = {}) {
   const fake = fakeClaude(claude);
   const app = bootArtifact(fake);
+  opened.add(app);
   await app.api();
   const d = app.document;
   const A = app.window.__clmApp;
