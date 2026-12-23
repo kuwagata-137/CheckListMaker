@@ -90,6 +90,7 @@ test('guide — プレイヤーの小窓モード（guideAPI スタブ）', asyn
     await waitFor(() => calls.update.length === 1, { label: 'guide update' });
     assert.equal(M.findChecklist(store.state, c.id).sections[0].items[0].done, true);
     assert.equal(calls.update[0].index, 2);
+    assert.deepEqual([calls.open[0].done, calls.update[0].done], [0, 1], '進み具合の線は、完了した件数で伸ばす');
 
     // 最後のステップを完了 → focusMain 付きで閉じ、全画面に戻ってサマリ表示（決定2）
     stub.actionCb('complete');
@@ -213,13 +214,15 @@ test('guide.html — 本文・画像の切り替えの表示（v1.3.0 4-6）', (
   const { dom, doc, $, key, step, sent } = openGuideHtml(t);
   const base = STEP;
 
+  step({ ...base, index: 3, done: 1 });
+  assert.equal($('bar').style.width, '33%', '表示中の位置ではなく、完了した件数で伸ばす');
   step(base);
   assert.equal($('detail').hidden, false);
   assert.ok($('detail').querySelector('table td'));
   assert.equal($('imgnav').hidden, false);
   assert.equal($('imgCount').textContent, '1 / 2枚');
   assert.deepEqual([$('imgPrev').disabled, $('imgNext').disabled], [true, false]);
-  assert.match($('imgPrev').textContent + $('imgNext').textContent, /前の画像.*次の画像/);
+  assert.deepEqual(['imgPrev', 'imgNext'].map((i) => [$(i).textContent, $(i).getAttribute('aria-label')]), [['← 前', '前の画像'], ['次 →', '次の画像']]);
 
   $('body').scrollTop = 50;
   $('imgNext').click();

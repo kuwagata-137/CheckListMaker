@@ -79,7 +79,7 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     key('Escape');
   });
 
-  await t.test('［手順一覧を隠す］の状態を保存する。幅が 1000px より狭い時は初めは隠し、保存した状態は変えない', () => {
+  await t.test('［手順一覧を隠す］の状態を保存する。幅が 1200px より狭い時は初めは隠し、保存した状態は変えない', () => {
     const id = make('template', [['', 'a', 'b']]);
     const saved = () => !!store.state.settings.playerListHidden;
     const toggle = () => $('[data-pl="list"]').click();
@@ -92,7 +92,9 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     assert.ok(store.undoStack.every((s) => s.settings.playerListHidden), '元に戻しても、表示の設定は変わらない');
     toggle();
     assert.ok($('.pl-steps'));
-    resize(900);
+    resize(1200);
+    assert.ok($('.pl-steps'));
+    resize(1199);
     assert.equal($('.pl-steps'), null, '狭くした時は隠す');
     toggle();
     assert.ok($('.pl-steps'));
@@ -133,6 +135,108 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     key(' ');
     assert.equal(items(id)[4].done, true);
     assert.match(counter(), /手順 6 \/ 60/);
+    key('Escape');
+  });
+
+  await t.test('スキップした手順は、一覧に「スキップ」と表示する。完了にすると消える', () => {
+    const id = make('template', [['', 'a', 'b', 'c']]);
+    T.openPlayer(id);
+    key('ArrowRight');
+    const skips = () => $$('.pl-step').map((b) => b.querySelector('.sk')?.textContent || '');
+    assert.deepEqual(skips(), ['スキップ', '', '']);
+    assert.equal($$('.pl-step')[0].title, '手順 1（スキップ）: a');
+    store.commit(() => { items(id)[0].done = true; }); // 編集画面で完了にした
+    $$('.pl-step')[2].click();
+    assert.deepEqual([skips(), rows()[0]], [['', '', ''], '✓1 a']);
+    key('Escape');
+  });
+
+  await t.test('未実施の手順が残っている時は、作業の結果で件数を知らせ、最初の未実施の手順へ戻れる', () => {
+    const id = make('template', [['', 'a', 'b', 'c', 'd', 'e']]);
+    T.openPlayer(id);
+    const bar = () => $('.pl-progress i').style.width;
+    const stats = () => Object.fromEntries($$('.pl-stat').map((x) => [x.querySelector('.k').textContent, x.querySelector('.v').textContent]));
+    const states = () => $$('.pl-table tbody tr').map((tr) => tr.children[2].textContent.trim());
+    key(' ');
+    key('ArrowRight');
+    $$('.pl-step')[4].click();
+    assert.equal(bar(), '20%', '表示中の位置ではなく、完了した件数で伸ばす');
+    key(' ');
+    assert.equal($('.pl-summary h3').textContent, '未実施の手順が 2 件あります');
+    assert.deepEqual([stats()['完了'], stats()['スキップ'], stats()['未実施'], bar()], ['2 / 5', '1', '2', '40%']);
+    assert.equal($$('.btn.primary').map((b) => b.textContent).join(), '未実施の手順に戻る');
+    $('[data-pl="remain"]').click();
+    assert.match(counter(), /手順 3 \/ 5/);
+    // 結果の表は、行のどこを押しても、その手順へ移る
+    $$('.pl-step')[4].click();
+    key(' ');
+    $$('.pl-table tbody tr')[3].children[3].click();
+    assert.match(counter(), /手順 4 \/ 5/);
+    $$('.pl-step')[4].click();
+    key(' ');
+    $$('.pl-row')[4].click(); // 最後に表示していた手順
+    assert.match(counter(), /手順 5 \/ 5/);
+    // 作業中に完了を元に戻した時は、一覧の ✓ と同じく、未実施として数える
+    store.commit(() => { items(id)[0].done = false; });
+    key(' ');
+    assert.deepEqual([states(), stats()['完了'], stats()['未実施']], [['未実施', 'スキップ', '未実施', '未実施', '完了'], '1 / 5', '3']);
+    // すべて済むと、今までの見出しに戻る
+    store.commit(() => { items(id).forEach((x) => { x.done = true; }); });
+    $$('.pl-row')[4].click();
+    key(' ');
+    assert.match($('.pl-summary h3').textContent, /実行完了/);
+    assert.deepEqual([$$('.btn.primary').map((b) => b.textContent).join(), bar()], ['リストに戻る', '100%']);
+    key('Escape');
+    T.openPlayer(make('todo', [['', 'a', 'b']]));
+    $$('.pl-step')[1].click();
+    key(' ');
+    assert.equal($('.pl-summary h3').textContent, '未実施の項目が 1 件あります');
+    key('Escape');
+  });
+
+  await t.test('結果の表は、Tab では 1 行だけに止まり、↑・↓ で選んで Enter で移る', () => {
+    const id = make('template', [['', ...Array.from({ length: 60 }, (_, i) => `手順の内容${i + 1}`)]]);
+    T.openPlayer(id);
+    key(' ');
+    $$('.pl-step')[59].click();
+    key(' ');
+    const at = () => doc.activeElement.dataset.pl + (doc.activeElement.dataset.i || '');
+    const seen = [];
+    for (let i = 0; i < 6; i++) { key('Tab'); seen.push(at()); }
+    assert.deepEqual(seen, ['exit', 'goto1', 'remain', 'exit', 'again', 'prev'], '最初の未実施の行に止まる');
+    for (let i = 0; i < 2; i++) key('Tab');
+    key('ArrowDown');
+    key('Enter');
+    assert.match(counter(), /手順 3 \/ 60/);
+    assert.equal(at(), 'complete', '続けて Enter を押すと、完了にできる');
+    key('Escape');
+  });
+
+  await t.test('一覧を隠す・表示する時に、読んでいた本文の段落を、同じ高さに残す', () => {
+    const id = make('template', [['', 'a', 'b']]);
+    items(id)[0].body = '<p>1</p><p>2</p><p>3</p>';
+    T.openPlayer(id);
+    // 段落の高さを、一覧を表示している時は 100、隠した時は 80 とする
+    const proto = app.window.Element.prototype;
+    const real = proto.getBoundingClientRect;
+    proto.getBoundingClientRect = function () {
+      const pane = this.closest('.pl-pane');
+      const h = $('.pl-steps') ? 100 : 80;
+      const n = this.matches('.pl-bodyview p') ? [...this.parentNode.children].indexOf(this) : -1;
+      const top = n < 0 ? 0 : n * h - pane.scrollTop;
+      return { top, height: n < 0 ? 0 : h, bottom: n < 0 ? 0 : top + h };
+    };
+    try {
+      $('.pl-pane').scrollTop = 150; // 2 つ目の段落の中ほど
+      $('[data-pl="list"]').click();
+      const box = $('.pl-pane').scrollTop || $('.pl-main').scrollTop; // jsdom は、レイアウトを計算しない
+      assert.equal(box, 120);
+    } finally {
+      proto.getBoundingClientRect = real;
+    }
+    $('[data-pl="skip"]').click();
+    assert.equal($('.pl-pane').scrollTop + $('.pl-main').scrollTop, 0, '次の手順では、先頭から表示する');
+    $('[data-pl="list"]').click();
     key('Escape');
   });
 

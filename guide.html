@@ -63,8 +63,7 @@
     .card .shot[hidden], .imgbar[hidden], .imgbar .imgnav[hidden] { display: none; }
     /* 画像の下のボタン。画像が 2 枚以上ある時は、前後の切り替えも表示する（v1.3.0） */
     .imgbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; font-size: 0.76rem; color: #cbd5e1; }
-    .imgnav { flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-variant-numeric: tabular-nums; }
-    .card.zoomed .imgnav { flex: none; }
+    .imgnav { flex: none; margin-right: auto; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
     .imgbar .hint { display: none; flex: 1 0 20em; text-align: right; }
     .card.zoomed .imgbar .hint { display: block; }
     /* 手順の内容とメモ。長い時は、この中だけをスクロールする。短い時も残りの高さを使い、
@@ -129,9 +128,9 @@
     <div class="shot" id="shot" hidden><img id="img" alt="手順の画像" draggable="false" /></div>
     <div class="imgbar" id="imgbar" hidden>
       <div class="imgnav" id="imgnav" hidden>
-        <button class="gbtn" id="imgPrev" type="button">← 前の画像</button>
+        <button class="gbtn" id="imgPrev" type="button" aria-label="前の画像" title="前の画像を表示する">← 前</button>
         <span id="imgCount"></span>
-        <button class="gbtn" id="imgNext" type="button">次の画像 →</button>
+        <button class="gbtn" id="imgNext" type="button" aria-label="次の画像" title="次の画像を表示する">次 →</button>
       </div>
       <span class="hint" id="hint"></span>
       <button class="gbtn" id="size" type="button" hidden>さらに大きく表示</button>
@@ -253,7 +252,7 @@
         $('title').textContent = cur.title || '';
         $('title').title = cur.title || '';
         $('counter').innerHTML = word + ' <b>' + cur.index + '</b> / ' + cur.total;
-        $('bar').style.width = Math.round(((cur.index - 1) / (cur.total || 1)) * 100) + '%';
+        $('bar').style.width = Math.round(((cur.done || 0) / (cur.total || 1)) * 100) + '%'; // 完了した件数で伸ばす（全画面と同じ）
         if (!sameStep && mode === 'zoomed') setMode('normal'); // 手順を移った時は、元の大きさに戻す
         const hasImg = !!cur.image;
         $('shot').hidden = !hasImg;
