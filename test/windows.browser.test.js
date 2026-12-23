@@ -452,3 +452,29 @@ for (const name of ['置換', '画像の取り込み', '画像の範囲']) winTe
   await wait(150);
   assert.deepEqual(await shown(), [true], '窓を閉じた後');
 });
+winTest('押した印と Tab の印は、時間がたっても・画面が混んでいても残らない。プログラムが移した欄を、利用者の欄に数えない', {}, async ({ app, page, ids }) => {
+  const Q = (id) => `#app .item[data-item="${id}"] [data-action="edit-note"]`;
+  const owned = () => app.evaluate(() => window.CLMInput.owned());
+  const back = (q) => app.evaluate((x) => { document.activeElement.blur(); document.querySelector(x).focus(); return window.CLMInput.owned(); }, q); // プログラムが、同じ欄へ移す
+  await app.click(Q(ids[0]));
+  assert.equal(await owned(), true);
+  for (const press of [() => app.click(Q(ids[0]), { button: 'right' }), async () => { await app.focus(Q(ids[0])); await page.keyboard.press('Shift'); }]) {
+    await press();
+    await app.evaluate(() => { document.querySelector('.title-input').focus(); });
+    await page.click('.title-input'); // ほかの欄を使う
+    assert.equal(await owned(), true);
+    assert.equal(await back(Q(ids[0])), false);
+  }
+  // Tab を押したまま、時計が遅れている時
+  await app.evaluate(() => { document.activeElement.blur(); const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, (ms || 0) + 3000, ...a); });
+  await page.click('.title-input');
+  await page.keyboard.press('Tab');
+  assert.equal(await back(Q(ids[0])), false);
+});
+winTest('窓を閉じた後の Tab で移った欄は、利用者が使っている欄に数える', {}, async ({ app, page, ids }) => {
+  await app.evaluate(() => { const b = document.createElement('button'); b.id = 'b0'; b.textContent = '開く'; const i = document.createElement('input'); i.id = 'i0'; document.body.prepend(b, i); window.CLMInput.backTo(b); });
+  assert.equal(await app.evaluate(() => document.activeElement === document.body), true);
+  await page.keyboard.press('Tab');
+  assert.deepEqual(await app.evaluate(() => [document.activeElement.id, window.CLMInput.owned()]), ['i0', true]);
+  assert.ok(ids.length);
+});

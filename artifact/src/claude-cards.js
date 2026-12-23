@@ -9,7 +9,7 @@
 //   answerText({ answer })                  答えた後に残す文
 //   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
 //                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
-//                                           loss は、選んだ文が消えるだけの時の { items: [{ quote, now }], kind, places（断った、範囲の外の変更の場所の文を作る処理）, wider・stop（対象を変えて依頼するボタンの名前と、送れない理由を作る処理。kind が 'loss' の時は使わない） }。この時は、done('wider') がある
+//                                           loss は、選んだ文が消えるだけの時の { items: [{ quote, now }], kind（'outside' は、範囲の外の変更がある時。ほかは 'loss'）, missed（反映しない変更と理由の文を作る処理。ない時は空を返す）, cannots（対応できなかった事と理由の文。ない時は空）, wider・stop（対象を変えて依頼するボタンの名前と、送れない理由を作る処理。kind が 'loss' の時は使わない） }。この時は、done('wider') がある
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
 //   offer({ title, text, label }, done)     窓を開くボタンのカード
@@ -106,9 +106,8 @@
   // 選んだ文が消えるだけの時の文
   const lossText = ({ quote, now }) => (now === null ? `選んだ文「${quote}」が短くなります。` : now ? `選んだ文「${quote}」が、「${now}」に短くなります。` : `選んだ文「${quote}」が消えます。`);
   function lossNodes(loss, live) {
-    const { items, kind, places } = loss;
-    const rest = () => (kind === 'loss' ? '受け付けられない変更があったため、残りの変更だけを反映します。' : places() ? `範囲の外の変更（${places()}）は反映しません。` : '範囲の外の変更は反映しません。');
-    return [...items.slice(0, 5).map((x) => el('p', { class: 'cc-loss', text: lossText(x) })), items.length > 5 ? el('p', { text: `ほか ${items.length - 5} か所の文も、消えるか短くなります。` }) : null, live(el('p'), rest)];
+    const { items, missed, cannots } = loss;
+    return [...items.slice(0, 5).map((x) => el('p', { class: 'cc-loss', text: lossText(x) })), items.length > 5 ? el('p', { text: `ほか ${items.length - 5} か所の文も、消えるか短くなります。` }) : null, missed() ? live(el('p'), () => `反映しない変更: ${missed()}`) : null, cannots ? el('p', { text: `対応できなかった事: ${cannots}` }) : null];
   }
   function approval({ measure, request, canExclude, loss, where, live, now, toTop }, diff, onDone) {
     const done = once(onDone);

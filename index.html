@@ -2149,18 +2149,24 @@
       const typed = (e) => { const f = fieldOf(e.target); if (f) { st.field = f; st.at = Date.now(); } };
       const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
       listen('keydown', (e) => {
-        if (e.isComposing || e.keyCode === 229) { typed(e); return; }
+        st.tab = false;
+        st.press = null;
         typed(e);
-        if (e.key === 'Tab') {
-          st.tab = true; setTimeout(() => { st.tab = false; });
-          // 窓を閉じた後に画面を送ると（scrollIntoView）、Chromium は続きの位置をそこへ移すため、付け直す
-          if (st.resume && st.resume.isConnected && document.activeElement === document.body) resumeAt(st.resume);
-        }
+        if (e.isComposing || e.keyCode === 229 || e.key !== 'Tab') return;
+        // 窓を閉じた後に画面を送ると（scrollIntoView）、Chromium は続きの位置をそこへ移すため、付け直す
+        if (st.resume && st.resume.isConnected && document.activeElement === document.body) resumeAt(st.resume);
+        // Tab で移った、次の 1 回だけを数える。時間で消すのは、画面が混んでいると遅れるため、ほかのキー・キーを離した時・次に移った時にも消す。
+        // 上の付け直しでも focusin が届くので、その後に付ける
+        st.tab = true;
+        setTimeout(() => { st.tab = false; });
       });
       // 押した欄と、Tab で移った欄は、まだ打っていなくても、使っている欄に数える。click を待つと、ボタンを離すまでの間に窓が閉じる
       listen('pointerdown', (e) => { st.resume = null; st.press = fieldOf(e.target); if (st.press && st.press === document.activeElement) st.field = st.press; });
       window.addEventListener('focusin', () => { st.resume = null; }, true);
-      listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; });
+      listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; st.tab = false; if (f === st.press) st.press = null; });
+      listen('keyup', () => { st.tab = false; });
+      // click が届かない押し方（右クリック・ドラッグ・画面を送る指の動き）でも、押した印を残さない
+      for (const type of ['pointercancel', 'auxclick', 'contextmenu', 'dragend']) listen(type, () => { st.press = null; });
       // Enter と Space は、押し続けても、押した所での 1 回だけにする。ボタンは繰り返して押されず、入力先が途中で移っても、移った先では働かない。
       // 文を書く欄での改行と空白・矢印のキーなどは、今までどおり続く（docs/spec-v1.3.0.md の「押し続けた時」）
       let downOn = null;
@@ -17907,12 +17913,13 @@
       openDrafts.add(refsInUse);
       // 範囲の外の変更を断った時に、それより前の返事の変更も取り消すための控え。rebase の後は使えない
       let marked = null;
-      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.slice(), origins: new Map(origins), trails: new Map(trails), allowed: allowed && allowed.slice() }; };
+      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.slice(), origins: new Map(origins), trails: new Map(trails), allowed: allowed && allowed.slice(), guard: guard && guard.copy() }; };
       // 控えた時の内容に戻す
       function back() {
         if (!marked) return;
         ctx.state = { checklists: marked.lists };
         changes = marked.changes;
+        guard = marked.guard;
         for (const [map, was] of [[origins, marked.origins], [trails, marked.trails]]) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
         if (allowed) allowed.splice(0, allowed.length, ...marked.allowed);
         marked = null;
@@ -17970,7 +17977,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, log: within ? guard.denied(kept.log, kept.operations, r.rejected) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
         } finally {
           making.clear();
@@ -18097,6 +18104,7 @@
           queue = run.catch(() => {});
           return run;
         },
+        texts: (ranges) => (guard ? guard.texts(ranges, ctx.state.checklists) : ranges.map((range) => ({ range, now: range.quote }))), // 範囲ごとの今の文字（置き換えの記録から決める）
         imageIdOf, preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;

@@ -52,15 +52,16 @@
       async apply(draft, operations) {
         const { operations: edits, rejected } = sender.screen(operations);
         const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
+        sender.record(r, operations, edits, rejected, draft);
         if (r.held) { const x = { kind: r.held, reasons: r.rejected, outside: r.outside || [] }; heldNow.push(x); F.refused.push(x); }
         return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
       },
     });
-    // 案の下に書く注意。範囲の外の変更が必要な指示で、その案では選んだ文が消えるだけになる時
+    // 案の下に書く注意。反映していない操作がある指示で、その案では選んだ文が消えるか短くなるだけの時
     const warn = (plan) => {
       const preview = plan.draft.preview();
-      const list = Flow.tools.losses(F, preview, preview.request.units.map((u) => u.id));
-      return !list.length ? '' : `選んだ文が${list.some((x) => x.now === '') ? '消えます' : '短くなります'}。範囲の外の変更は含みません。`;
+      const loss = Flow.tools.losses(F, plan.draft, preview, preview.request.units.map((u) => u.id));
+      return !loss ? '' : `選んだ文が${loss.items.some((x) => x.now === '') ? '消えます' : '短くなります'}。${loss.missed.length ? `${loss.missed.some((x) => x.out) ? '範囲の外の' : '受け付けられない'}変更は含みません。` : '対応できなかった事があります。'}`;
     };
     const made = () => (chosen ? 0 : plans.places().length);
     const countPlans = () => plans.places().reduce((n, p) => n + p.plans.length, 0);

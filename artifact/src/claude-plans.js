@@ -176,6 +176,9 @@
     merge();
     return {
       preview: () => shown,
+      // 範囲ごとの今の文字。範囲を変えた案の文字を使う（2 つ以上の案が変えた時は、すべて返す）
+      texts: (ranges) => { const all = plans.flatMap((p) => p.draft.texts(ranges)); return ranges.flatMap((range) => { const own = all.filter((x) => x.range === range); const made = own.filter((x) => x.now !== range.quote); return made.length ? made : own.slice(0, 1); }); },
+      drafts: plans.map((p) => p.draft),
       rebase: () => ({ dropped: merge() }), // 何回呼んでも、選んだ案のすべてを今の手順書に入れ直す
       commit: (opts) => plans[0].draft.commit(opts), // 案の画像は、どの下書きからも使える
       imageIdOf(ref) { for (const p of plans) { const id = p.draft.imageIdOf(ref); if (id) return id; } return null; },

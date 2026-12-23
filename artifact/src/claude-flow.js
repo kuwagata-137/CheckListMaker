@@ -15,7 +15,7 @@
 //   probes            自己診断の関数の表（働きの名前 → 関数。14.10。PR 8 で登録する）
 //   parts             進行に差し込む働きの並び（14.10）。part(F) が、その指示で使う関数の表を返す。使わない指示では null
 //     caps（使える命令）・rules(F)（依頼文に加える節）・reply(F, { edits, commands })（返事の読み替え）・made()（選ばせる案がある場所の数）・
-//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing(preview, unitIds)（反映すると、文が消えるか短くなるだけの範囲 [{ range, now }]）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
+//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing({ draft, preview, unitIds, all })（反映していない操作が残り、反映すると、文が消えるか短くなるだけの範囲がある時に { items: [{ range, now }], missed: [反映していない操作], cannots: [対応できない要望 { request, reason }] }。ない時は null）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-approval.js'), require('./claude-protocol.js'), require('./claude-verify.js'));
   else root.CLMFlow = factory(root.CLMJob, root.CLMApproval, root.CLMProtocol, root.CLMVerify);
@@ -48,6 +48,10 @@
         '対応できない時は、範囲の文を消すだけの操作にせず、何も変更しないで cannot を返してください。'].join(''),
       reasons: '受け付けなかった操作と理由:',
     },
+    split: '次の操作だけを、受け付けませんでした。ほかの操作は、もう適用しています。次の操作の分だけを、範囲ごとに分けて書き直してください。',
+    splitAll: '次の操作は、受け付けませんでした。範囲ごとに分けて書き直してください。',
+    blind: '画像を見て位置を決められない画面のため、変更しませんでした',
+    broken: '返事が途中で切れました',
     askAgain: 'もう質問はできません。手順書の内容から決めて編集し、決めた内容を summary に書いてください。',
   };
   const probes = {};
@@ -175,11 +179,19 @@
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
-    const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(),
-      held: null, refused: [], blank: false, region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
+    const F = { o, limits, openDraft, draft, main: draft, told: false, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(),
+      held: null, refused: [], journal: [], cannots: [], blank: false, region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
     F.applyTo = (other, operations, opts) => other.apply(operations, Object.assign({}, opts, F.applyOptions));
+
+    // 操作の結果の記録（F.journal。時間順）{ op, ok（下書きに入っているか）, why, out（範囲の外か）, same（元と同じか）, fields, stepId, broken（読めなかった行か）, draft（編集案の下書き）, dead（使えない案の物か） }。
+    // 反映の前に、反映していない操作が残っているかを調べる（claude-flow-range.js の losing）
+    F.record = (applied, operations, edits, why, draft = null) => {
+      const dead = !!draft && (!applied || !!applied.held || !applied.changes.length);
+      for (const op of operations.filter((x) => !edits.includes(x))) F.journal.push({ op, ok: false, why: why[0] || TEXT.blind, draft, dead });
+      for (const x of (applied && applied.log) || []) F.journal.push(Object.assign({}, x, { draft, dead }));
+    };
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
     F.progress = progress;
@@ -311,10 +323,12 @@
 
       for (const p of F.parts) {
         if (!p.reply) continue;
+        const [before, count] = [all, commands.length];
         const r = p.reply(F, { edits: all, commands });
         all = r.edits;
         commands = r.commands;
         if (r.feedback) { feedback.push(r.feedback); again = true; stuck = true; }
+        if (before.length && !r.edits.length && commands.length === count) before.forEach((op) => F.journal.push({ op, ok: false, why: '', dead: true })); // 案の外に書かれ、書き直させた操作
       }
 
       // 編集の操作
@@ -322,14 +336,19 @@
       if (parsed.done) F.held = null; // 書き直した返事が届いた
       const { operations: edits, rejected } = F.screen(all);
       F.dropped.push(...rejected);
+      const from = F.journal.length;
+      if (!edits.length) F.record(null, all, edits, rejected);
       if (edits.length) {
-        if (!current.mark && F.draft.mark) { F.draft.mark(); current.mark = { edited, drawn: new Map(F.drawn), retracted: F.retracted.length, dropped: F.dropped.length }; }
+        if (!current.mark && F.draft.mark) { F.draft.mark(); current.mark = { edited, drawn: new Map(F.drawn), retracted: F.retracted.length, dropped: F.dropped.length, journal: from }; }
         applied = await ctx.apply(edits);
         if (!applied) return { next: 'stop' };
+        F.record(applied, all, edits, rejected);
         for (const d of applied.drawn || []) noteDrawn(F, d);
         F.held = null;
         // 範囲の外の変更を含む返事は、下書きに入っていない。1 回だけ書き直させ、それでも含む時は、何も反映せずに終える
         if (applied.held) {
+          noteCannot(F, commands.map((x) => x.cmd));
+          for (const { cmd } of commands) if (beyondWord(cmd)) F.journal.push({ op: cmd, ok: false, why: '', out: true });
           commands = commands.filter((x) => x.cmd.op !== 'cannot'); // 書き直した返事で、もう一度書かせる
           F.held = { kind: applied.held, reasons: applied.rejected, outside: applied.outside || [] };
           F.refused.push(F.held);
@@ -340,6 +359,7 @@
             F.retracted.length = current.mark.retracted;
             F.dropped.length = current.mark.dropped;
             edited = current.mark.edited;
+            F.journal.slice(current.mark.journal).forEach((x) => { if (x.ok && !x.command) Object.assign(x, { ok: false, why: '' }); }); // 書き直した返事に含まれていなければ、反映していない操作に数える
             current.mark = null;
             ctx.forget();
           } else F.retracted.push(...applied.rejected);
@@ -350,14 +370,26 @@
           stuck = true;
         }
       }
+      for (const line of parsed.broken || []) { const op = readBroken(line); if (op) F.journal.push({ op, ok: false, why: TEXT.broken, broken: true }); }
       const changed = applied ? applied.changes.length : 0;
       if (changed) edited = true;
+      // 同じ欄に範囲が 2 つ以上ある時に、欄の全体を書いた操作は、どこまでがどの範囲の文かを決められないため、範囲ごとに書き直させる。
+      // ほかの操作が通った時も、1 回だけ書き直させる（ほかの理由の書き直しの回数には数えない）。直った時は、断った理由を結果に書かない
+      if (changed && current.split) { F.retracted.push(...current.split); current.split = null; }
+      const split = applied && !applied.held && !current.splitAsked ? applied.rejected.filter((x) => /replaceRange で範囲ごとに書き換えてください/.test(x)) : [];
+      if (split.length) {
+        Object.assign(current, { split, splitAsked: true });
+        feedback.push(changed ? TEXT.split : TEXT.splitAll, ...split);
+        again = true;
+      }
 
       // 操作以外の命令。登録した順に行う
       let failed = 0;
       let told = 0;
+      noteCannot(F, commands.map((x) => x.cmd));
       for (const { no, cmd, command } of commands) {
         const bad = !Protocol.usable(command, F.caps) ? 'この画面では使えません' : command.check(cmd, F);
+        if (cmd.op !== 'look') F.journal.push({ op: cmd, ok: !bad, why: bad, command: true, out: !!bad && beyondWord(cmd) });
         if (bad) { feedback.push(Protocol.errorLine(no, cmd.op, bad)); failed += 1; continue; }
         const r = (await command.run(cmd, F, ctx)) || {};
         if (r.feedback) feedback.push(r.feedback);
@@ -421,7 +453,7 @@
     return {
       begin({ rounds }) {
         F.regions = Math.max(F.regions, rounds);
-        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, held: false, mark: null };
+        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, held: false, mark: null, split: null, splitAsked: false };
         F.region = current;
         queue = [];
         shown = [];
@@ -631,12 +663,29 @@
     for (const p of F.parts) if (p.choose) await p.choose(F);
   }
 
-  // 範囲の外の変更が必要な印（断った操作か、範囲が理由の cannot）が一度でもあった指示で、preview の unitIds を反映すると、選んだ文が消えるか短くなるだけの範囲
-  const beyond = (F) => F.refused.length > 0 || F.result.cannot.some((x) => x.outside || /範囲/.test(x.reason || ''));
-  const losses = (F, preview, unitIds) => (beyond(F) ? F.parts.flatMap((p) => (p.losing ? p.losing(preview, unitIds) : [])) : []);
+  // 範囲の外の変更が必要なことを答えた cannot か
+  const beyondWord = (x) => (x.op === undefined || x.op === 'cannot') && (x.outside === true || /範囲/.test(x.reason || ''));
+  // 対応できないと答えた要望を、後で書き直させた返事の物も含めて残す（F.cannots）。反映の前の確認に使う
+  function noteCannot(F, commands) {
+    for (const x of commands) if (x.op === 'cannot' && !F.cannots.some((y) => y.request === x.request)) F.cannots.push({ request: Protocol.clip(x.request, Protocol.LIMITS.cannotText), reason: Protocol.clip(x.reason, Protocol.LIMITS.cannotText), outside: x.outside === true });
+  }
+  // 途中で切れたなどで読めなかった行から、分かる項目だけを取り出す。操作でない行（最後の行・画像の要求・質問）は null
+  function readBroken(line) {
+    const [, key, closed] = /^\{\s*"?(\w*)("?)/.exec(line);
+    if (key && ['done', 'summary', 'reviseReport', 'wanted', 'whole'].some((k) => (closed ? k === key : k.startsWith(key)))) return null;
+    const op = {};
+    for (const [, name, text, end] of line.matchAll(/"(op|range|stepId|imageId|place|text|html|body|caution|note)"\s*:\s*"((?:[^"\\]|\\.)*)("?)/g)) {
+      if (!(name in op) && (end || ['op', 'text', 'html', 'body', 'caution', 'note'].includes(name))) op[name] = text;
+    }
+    return ['look', 'ask'].includes(op.op) ? null : op;
+  }
+  // 反映していない操作（claude-flow-range.js の missedOf）が残っている指示で、draft の unitIds を反映すると、選んだ文が消えるか短くなるだけの範囲 { items, missed, cannots }。対応できない要望（cannot）だけがある時は、消える範囲だけを返す。ない時は null。
+  // all: 反映していない操作がなくても返す
+  const losses = (F, draft, preview, unitIds, all = false) => F.parts.map((p) => (p.losing ? p.losing({ draft, preview, unitIds, all }) : null)).find(Boolean) || null;
 
   // 反映の前の確認（基準 6-5）
-  async function approve(F) {
+  // again: 確認の判定の後に、反映の直前で、もう一度調べる時
+  async function approve(F, again = false) {
     const { draft, result } = F;
     noteDropped(F, draft.rebase());
     const preview = draft.preview();
@@ -645,13 +694,14 @@
     for (const p of F.parts) if (p.ready) p.ready(F);
     if (!F.unitIds.length) return;
     const measure = Approval.measure(preview);
+    if (again && result.excluded) F.unitIds = Approval.withoutDeletion(preview.request, measure).unitIds;
     // 選んだ文が消えるだけの時。「短くして」のように正しい時もあるため、断らずに確かめる。返事の順番や、途中で切れたかに関係なく、最後の下書きで判定する
-    const items = losses(F, preview, F.unitIds);
-    const loss = items.length ? { items, outside: refusedOf(F) } : null;
-    if (!measure.needs && !loss) return;
+    const loss = losses(F, draft, preview, F.unitIds);
+    if (again ? !loss : !measure.needs && !loss) return;
+    F.told = !!loss;
     const kept = Approval.withoutDeletion(preview.request, measure);
     F.progress({ phase: 'approve' });
-    const a = await F.wait(Promise.resolve(F.o.ui.approve({ measure, request: preview.request, canExclude: kept.unitIds.length > 0, loss })));
+    const a = await F.wait(Promise.resolve(F.o.ui.approve({ measure, request: preview.request, canExclude: kept.unitIds.length > 0, loss, unitText: (u) => unappliedText(F, u) })));
     if (a === 'wider') { result.wider = true; F.stopped = true; throw flowEnd(); }
     if (a === 'withoutDeletion') { F.unitIds = kept.unitIds; result.excluded = kept.excluded; return; }
     if (a !== 'all') { F.decision = 'discard'; throw flowEnd(); }
@@ -661,6 +711,12 @@
   async function commit(F) {
     const { o, draft, result } = F;
     if (!F.unitIds.length) return;
+    // 利用者が欄に入力していて反映を待つ間に、変更の一部が外れることがある。外れて、選んだ文が消えるだけになる時は、確かめてから反映する
+    if (!F.told && o.ready && losses(F, draft, F.preview, F.unitIds, true)) {
+      await F.wait(Promise.resolve(o.ready()));
+      await approve(F, true);
+      if (!F.unitIds.length) return;
+    }
     for (;;) {
       F.progress({ phase: 'commit' });
       const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal });
@@ -753,5 +809,5 @@
     return result;
   }
 
-  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses }, LIMITS, TEXT };
+  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses, beyondWord, unappliedText }, LIMITS, TEXT };
 });

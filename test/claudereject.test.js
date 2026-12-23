@@ -199,10 +199,11 @@ test('受け付けなかった理由: 選んだ範囲の理由も、画面では
   await run2([put({})], ['前']);
   await run2([put({ html: 'x' })], ['メモ']);
   await run2([put({ text: '前' })], ['前']);
-  await run2([put({ text: '' }), put({ text: 'x' })], ['前']);
+  await run2([put({ text: '' }), put({ text: '' }, 'r2'), up({ body: '<p>x</p>' })], ['前', '甲']);
   await run2([put({ text: 'x' })], ['前'], boxes, (it) => { it.body = '<p>違う</p>'; });
   await run2([null, { op: 'deleteStep', stepId: 'a' }, up({ body: '' })], ['前']);
   await run2([up({ body: BODY.replace('前', '後') })], ['前', '氏名']);
+  await run2([up({ note: 'メモの紙' })], ['メモ', 'メモ']);
   await run2([put({ html: '<br>' })], ['前']);
   await run2([put({ html: '<p>x</p>' })], ['氏']);
   await run2([put({ html: '<p>x</p>' })], ['前\n氏']);

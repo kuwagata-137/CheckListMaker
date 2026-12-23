@@ -246,7 +246,7 @@ withApp('名寄せ辞書: 保存の間に続けて打った文字があれば、
   await page.keyboard.type('ba');
   await app.evaluate(() => { [...document.querySelectorAll('.ck-dialog button')].find((b) => b.textContent === '保存').click(); });
   await page.keyboard.type('rr');
-  await wait(1800);
+  await until(() => app.evaluate(() => { const x = document.querySelector('.ck-dialog .cp-errors'); return !!x && !!x.textContent; }), '保存した後の文'); // 決めた時間で待つと、パソコンが混んでいる時に、保存が終わる前に確かめてしまう
   assert.deepEqual(await app.evaluate(() => [document.activeElement.value, document.querySelector('.ck-dialog .cp-errors').textContent]), ['barr', '保存しました。保存している間に入力した内容は、まだ保存していません。']);
   await app.click('.ck-dialog .btn.primary'); // 実際に押して、欄から入力先を外す。欄に入力先がある間は、保存しても閉じない（windows.browser.test.js）
   await until(() => app.evaluate(() => !document.querySelector('.ck-dialog')), '閉じる');
