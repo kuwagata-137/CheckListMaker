@@ -35,9 +35,9 @@
     const head = v.unsure.length ? `画像 ${v.ok} 枚は、${v.noun}を画像で確かめ` : `${v.noun}を画像で確かめ`;
     return v.fixes ? `${head}、位置を ${v.fixes} 回直しました。` : `${head}ました。`;
   }
-  // 案を比べて選んだ時。Claude の要約は、選ばなかった案のことも書いているため、使わない
+  // 案を比べて選んだ時。chosen がないのは、選べる案がなかった時
   function chosenText({ chosen, count }, why) {
-    if (!count) return '';
+    if (!count || !chosen) return '';
     const more = [chosen.picked < chosen.places ? `${chosen.places} か所のうち ${chosen.picked} か所` : '', why].filter(Boolean).join('。');
     return `選んだ案を反映しました${more ? `（${more}）` : ''}。`;
   }
@@ -45,6 +45,7 @@
     if (!shown(r)) return '';
     const claude = r.summaries.filter(Boolean).join('\n');
     const why = r.excluded ? '削除は反映していません' : r.skipped ? '反映していない変更があります' : '';
+    // Claude の要約は、選ばなかった案や、使えなかった案のことも書いているため、案が 1 つでも返った時は使わない
     if (r.chosen) return [chosenText(r, why), verifyText(r.verify)].filter(Boolean).join('\n');
     return [dedupeText(r.dedupe), claude && why ? `編集案の要約（${why}）: ${claude}` : claude, verifyText(r.verify)].filter(Boolean).join('\n');
   }
@@ -63,8 +64,9 @@
     const places = r.verify.unsure.map(placeOf).filter(Boolean);
     if (places.length) out.push(`${placesText(places)} の画像は、${r.verify.noun}の位置${r.verify.tried ? `を ${r.verify.tried} 回直しましたが、` : 'が'}合っていることを確かめられませんでした。位置を確かめてください。`);
     if (r.excluded) {
-      const same = '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。';
-      out.push(`削除 ${r.excluded.deletes} 件は反映していません。${r.excluded.changes ? `削除に関わる変更 ${r.excluded.changes} 件も反映していません。` : ''}${same}`);
+      const { lists, steps, sections, changes } = r.excluded; // 手順書は「冊」、手順とフェーズは「件」で数える（確認のカードと同じ）
+      const kept = [lists ? `${lists} 冊` : '', steps + sections ? `${steps + sections} 件` : ''].filter(Boolean).join('と ');
+      out.push(`削除 ${kept}は反映していません。${changes ? `削除に関わる変更 ${changes} 件も反映していません。` : ''}${steps ? '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。' : ''}`);
     }
     return out;
   }

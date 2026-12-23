@@ -50,7 +50,7 @@ browserTest('場所の名前: 開いていない手順書と、すべての手�
   assert.deepEqual(await names(two), [['手順 1 の内容', '手順 1 の内容'], ['「二冊目」の手順 1 の内容', '「二冊目」の手順 1 の内容']]);
   assert.deepEqual(await names(two, { here: null }), [['「一冊目」の手順 1 の内容', '「一冊目」の手順 1 の内容'], ['「二冊目」の手順 1 の内容', '「二冊目」の手順 1 の内容']]);
   assert.deepEqual((await names([plan('1', 1, '両方', set('a', 'A1'), set('x', 'X1')), plan('2', 1, '追加', { op: 'addStep', sectionId: 't1', afterStepId: 'y', text: '新' }), plan('3', 1, '章', { op: 'renameSection', sectionId: 't1', title: '新章' })])).map((x) => x[0]),
-    ['手順 1 の内容と「二冊目」の手順 1 の内容', '「二冊目」の手順 2 の後に追加する手順', '「二冊目」のフェーズ「章」']);
+    ['手順 1 の内容と「二冊目」の手順 1 の内容', '「二冊目」の手順 2 の次に入れる新しい手順', '「二冊目」のフェーズ「章」']);
   await t.page.close();
 });
 

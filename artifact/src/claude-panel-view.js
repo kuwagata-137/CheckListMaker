@@ -303,7 +303,7 @@
   function requestNodes(entry, act) {
     const kids = [];
     if (entry.request && entry.request.units.length) kids.push(el('ol', { class: 'cp-changes' }, ...entry.request.units.map((x) => changeNode(entry, x, act))));
-    if (entry.rejected.length) kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }), el('ul', { class: 'cp-rejected' }, ...entry.rejected.map((x) => el('li', { text: x }))));
+    if (entry.rejected.length) kids.push(el('p', { class: 'cp-note', text: `受け付けなかった操作${act.away(entry) ? `（対象: ${entry.target}）` : ''}:` }), el('ul', { class: 'cp-rejected' }, ...entry.rejected.map((x) => el('li', { text: x }))));
     if (entry.report) kids.push(reportNode(entry.report));
     const acts = el('div', { class: 'cp-acts cp-result-actions' });
     const rest = entry.request ? entry.request.units.filter((x) => x.keys.length && !entry.undone.has(x.id)) : [];

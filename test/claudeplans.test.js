@@ -68,7 +68,7 @@ test('場所の名前と行: 追加・削除・複数の手順・フェーズ・
   const s = setOf(w);
   await s.add([plan('1', 1, '追加', { op: 'addStep', sectionId: 's1', afterStepId: 'a', text: '新しい手順' }), plan('1', 2, '別の追加', { op: 'addStep', sectionId: 's1', afterStepId: 'a', text: '別の手順' }),
     plan('2', 1, '削除', { op: 'deleteStep', stepId: 'd' }), plan('3', 1, '題', { op: 'updateChecklist', checklistId: 'c1', title: '交通費の精算' })]);
-  assert.deepEqual(s.places().map((p) => p.name), ['手順 1 の後に追加する手順', '手順 4 の削除', '手順書の題と表紙']);
+  assert.deepEqual(s.places().map((p) => p.name), ['手順 1 の次に入れる新しい手順', '手順 4 の削除', '手順書の題と表紙']);
   const [add, gone] = s.places().map((p) => s.view(p.id));
   assert.equal(add.rows.length, 1, '案ごとに ID が違っても、同じ行に並べる');
   assert.deepEqual(add.plans.map((p) => p.cells[add.rows[0].id]), [{ text: '新しい手順' }, { text: '別の手順' }]);

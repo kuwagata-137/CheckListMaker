@@ -496,7 +496,7 @@ test('Recorder.cs: 入力の画像の時機の判定（キーの分類・選び�
   }
   // 選び方の表：乱数の場面 2000 件（ティックが一周をまたぐ場面を含む）
   let seed = 12345;
-  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed % n; };
   const cases = [];
   for (let i = 0; i < 2000; i++) {
     const t1 = (i % 4 === 0 ? 0xffffff00 + rnd(200) : rnd(100000)) >>> 0;

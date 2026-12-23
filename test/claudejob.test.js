@@ -227,7 +227,7 @@ test('run: 添付資料が長い時は、行の切れ目で区切って送る', 
 // ---- 重複の整理（12.7） ----
 // 試験用の画像（RGBA）。背景は白、圧縮のずれの代わりに ±noise の揺らぎを入れる
 let seed = 7;
-const rand = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+const rand = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 function makeImg(w, h, noise = 8) {
   const data = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < w * h; i++) {
