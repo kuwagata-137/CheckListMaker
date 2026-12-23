@@ -2080,6 +2080,86 @@
     const __selfScript = document.currentScript;
 
     // =========================================================================
+    // キーボードの入力先を守る（v1.3.0。docs/spec-v1.3.0.md の「すべての PR に共通の基準」）
+    //   利用者が文字を打っている所から、画面のプログラムが入力先を奪わないようにする。focus()・select() のすべてに、ここだけで効かせる。
+    //   1. 枠（iframe）の中に表示していて、枠の外（会話欄など）に入力先がある時は、入力先を移さない。枠に戻った時も、後から移さない
+    //      （利用者が押した所を、いつも優先するため）。
+    //   2. 同じ画面の中でも、利用者が使っている入力欄（owned）からは、利用者の操作（押す・Tab・ショートカットキーなど）なしに移さない。
+    //   3. 時間のかかる処理の後に欄を描き直す時は、quiet を待つ。日本語の変換中は描き直さず、確定した後にする（afterComposing）。
+    //   利用者の操作は、イベントの isTrusted で見分ける。プログラムの click() などは、利用者の操作と数えない。
+    // =========================================================================
+    const CLMInput = window.CLMInput = (() => {
+      let framed;
+      try { framed = window.top !== window; } catch (_) { framed = true; }
+      const st = { field: null, at: 0, composing: null, later: new Set() };
+      const NOT_TEXT = 'input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="range"], [type="color"], [type="image"])';
+      const fieldOf = (t) => {
+        const el = t && t.closest ? t.closest('input, textarea, [contenteditable="true"]') : null;
+        return el && !el.matches(NOT_TEXT) ? el : null;
+      };
+      const away = () => framed && !document.hasFocus();
+      const owned = () => !!st.field && st.field === document.activeElement;
+      const USER_EVENT = /^(?:key|mouse|pointer|touch|click|dblclick|auxclick|contextmenu|drag|drop|paste|cut|copy|wheel)/;
+      const byUser = () => { const e = window.event; return !!e && e.isTrusted && USER_EVENT.test(e.type); };
+      const blocked = (el) => away() || (owned() && el !== st.field && !byUser());
+      const typed = (e) => { const f = fieldOf(e.target); if (f) { st.field = f; st.at = Date.now(); } };
+      const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
+      listen('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) { typed(e); return; }
+        const leaves = e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || e.key === 'Escape' || /^F\d+$/.test(e.key) || (e.key === 'Enter' && e.target.tagName === 'INPUT');
+        if (leaves) st.field = null; else typed(e);
+      });
+      listen('input', typed);
+      listen('pointerdown', () => { st.field = null; });
+      listen('click', (e) => { const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
+      listen('compositionstart', (e) => { typed(e); st.composing = e.target; });
+      const settle = () => {
+        if (!st.composing) return;
+        st.composing = null;
+        st.at = Date.now();
+        setTimeout(() => { if (st.composing) return; const list = [...st.later]; st.later.clear(); list.forEach((fn) => fn()); });
+      };
+      listen('compositionend', settle);
+      window.addEventListener('focusout', (e) => { if (e.target === st.composing) settle(); }, true);
+      window.addEventListener('blur', (e) => { if (e.target === window) settle(); });
+
+      for (const proto of [window.HTMLElement, window.SVGElement].filter(Boolean).map((x) => x.prototype)) {
+        const focus = proto.focus;
+        if (typeof focus === 'function') proto.focus = function (...a) { if (!blocked(this)) focus.apply(this, a); };
+      }
+      for (const proto of [window.HTMLInputElement.prototype, window.HTMLTextAreaElement.prototype]) {
+        const select = proto.select;
+        proto.select = function () { if (!away() && !(owned() && !byUser())) select.call(this); };
+      }
+      if (framed) { const focus = window.focus; window.focus = () => { if (!away()) focus.call(window); }; }
+      // dialog 要素は、開くと中の部品へ入力先が移る。移してはいけない間は、開く間だけ inert にする
+      for (const name of ['show', 'showModal']) {
+        const proto = window.HTMLDialogElement && window.HTMLDialogElement.prototype;
+        const open = proto && proto[name];
+        if (open) proto[name] = function (...a) {
+          const hold = blocked(this) && !this.inert;
+          if (hold) this.inert = true;
+          try { return open.apply(this, a); } finally { if (hold) this.inert = false; }
+        };
+      }
+      return {
+        away, owned, byUser,
+        own(el) { if (!away() && fieldOf(el) === document.activeElement) st.field = el; },
+        composing: (within) => !!st.composing && st.composing.isConnected && (!within || !!st.composing.closest(within)),
+        afterComposing(fn) { st.later.add(fn); },
+        // 打つのが ms の間止まるまで待つ。max を過ぎたら、打っていても進む（変換中だけは、進まない）。変換が giveUp の間終わらない時は、誤りにする
+        async quiet({ ms = 1000, max = Infinity, giveUp = 120000 } = {}) {
+          for (const from = Date.now(); ; await new Promise((done) => setTimeout(done, 60))) {
+            const waited = Date.now() - from;
+            if (st.composing && !st.composing.isConnected) st.composing = null;
+            if (!st.composing && (!owned() || Date.now() - st.at >= ms || waited >= max)) return;
+            if (waited >= giveUp) throw new Error('文字の入力が続いているため、変更しませんでした。入力を終えてから、もう一度お試しください。');
+          }
+        },
+      };
+    })();
+
+    // =========================================================================
     // エラー可視化（ロードマップ 1-3・仕様は docs/spec-1-3-error-visibility.md）
     //   グローバルエラー → console＋ローカルログ（Electron のみ・外部送信なし）
     //   保存失敗 → 右下トースト（30秒に1回まで。force は必ず表示）＋ローカルログ
@@ -8788,6 +8868,7 @@
     }
 
     function render() {
+      const keep = keepField();
       const route = parseHash();
       document.body.classList.toggle('is-home', route.name !== 'editor');
       if (route.name === 'editor') {
@@ -8814,6 +8895,7 @@
         updateThumbSidebar(null);
       }
       updateTopbar();
+      keep();
       notifyView();
     }
     function updateTopbar() {
@@ -10022,7 +10104,8 @@
       });
     }
     function appAlert(message) {
-      if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
+      // 打っている間に OS の窓を開くと、続きの文字が窓に入る。画面の中の窓なら、入力先は移らない
+      if (!IS_ARTIFACT && !CLMInput.owned()) { alert(message); return Promise.resolve(true); }
       return appDialog({ message: String(message) });
     }
     function appConfirm(message) {
@@ -10400,12 +10483,12 @@
         // Electron では原寸＋サムネの2枚を個別ファイルへ保存して参照を state に持つ
         //（ブラウザはサムネの dataURL を素通し）。
         const { thumb, full } = await storeImagePair(dataUrl);
-        const keep = focusedFieldIn(itemId); // 再描画で外れるフォーカスを戻す（続けて Ctrl+V できるように）
-        blurActiveField(); // 入力中の文字を先に保存する。保存しないと、描き直しで欄が古い文字に戻り、入力した文字が消える
-        const ok = commitImage((s) =>
+        await CLMInput.quiet({ ms: 0 }); // 日本語の変換中は、確定するまで待つ
+        const restore = settleFocus(); // 入力中の文字を先に保存し、描き直した後で、入力の位置を戻す（続けて Ctrl+V もできるように）
+        commitImage((s) =>
           M.addItemImage(M.findChecklist(s, c.id), sectionId, itemId, thumb, full)
         );
-        if (ok && keep) refocusField(itemId, keep);
+        restore();
       } catch (err) {
         appAlert(err.message || '画像の追加に失敗しました');
       }
@@ -10413,44 +10496,72 @@
     async function addImageFromBlob(c, sectionId, itemId, blob) {
       return addImageFromDataUrl(c, sectionId, itemId, await blobToDataUrl(blob));
     }
-    // その手順の文字欄（項目の文字・メモなど）にフォーカスがあれば、欄の種類とカーソル位置を返す。
-    function focusedFieldIn(itemId) {
-      const el = document.activeElement;
-      if (!el || !el.matches || !el.matches('textarea[data-action], input[data-action]')) return null;
-      const row = el.closest('.item');
-      if (!row || row.dataset.item !== itemId) return null;
-      let sel = null;
-      try { sel = [el.selectionStart, el.selectionEnd]; } catch (_) {} // チェック欄は選択範囲を持たない
-      return { action: el.dataset.action, sel };
+    // 描き直しても同じ欄を探し、カーソルと選択の位置を戻せるように覚える。欄でない時は null
+    function rememberField(a) {
+      if (!a || !a.matches) return null;
+      const id = (v) => CSS.escape(v);
+      const row = a.closest('.item');
+      const { action, section } = a.dataset;
+      let path = null;
+      if (a.matches('.title-input')) path = '#topbar .title-input';
+      else if (a.matches('#app .rb-body') && row) path = `#app .item[data-item="${id(row.dataset.item)}"] .rb-body`;
+      else if (a.matches('#app :is(textarea, input)[data-action]')) path = row ? `#app .item[data-item="${id(row.dataset.item)}"] [data-action="${id(action)}"]` : `#app [data-action="${id(action)}"][data-section="${id(section || '')}"]`;
+      if (!path) return null;
+      const caret = a.matches('.rb-body') ? bodyCaret(a) : fieldCaret(a);
+      return { find: () => document.querySelector(path), caret };
     }
-    // 本文（書式付きの欄）のカーソル位置を、先頭からの文字数で覚えて戻す
-    function bodyCaretIn(itemId) {
-      const el = document.activeElement;
-      const row = el && el.matches && el.matches('.rb-body') ? el.closest('.item') : null;
+    function fieldCaret(a) {
+      let at = null;
+      try { at = [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch (_) {} // チェック欄は選択範囲を持たない
+      return (el) => { if (at && at[0] != null) try { el.setSelectionRange(...at); } catch (_) {} };
+    }
+    // 本文（書式付きの欄）のカーソル。空の行でも戻せるよう、部品の並びの中の位置で覚える。描き直して並びが変わった時は、先頭からの文字数で戻す
+    function bodyCaret(body) {
       const sel = window.getSelection();
-      if (!row || row.dataset.item !== itemId || !sel.rangeCount) return null;
-      const r = sel.getRangeAt(0).cloneRange();
-      r.setStart(el, 0);
-      return r.toString().length;
+      const lengthTo = (root, node, offset) => { const r = document.createRange(); r.setStart(root, 0); r.setEnd(node, offset); return r.toString().length; };
+      const note = (node, offset) => {
+        if (!node || !body.contains(node)) return null;
+        const steps = [];
+        for (let n = node; n !== body; n = n.parentNode) steps.unshift([...n.parentNode.childNodes].indexOf(n));
+        return { steps, offset, length: lengthTo(body, node, offset) };
+      };
+      const ends = sel.rangeCount ? [note(sel.anchorNode, sel.anchorOffset), note(sel.focusNode, sel.focusOffset)] : [];
+      if (!ends[0] || !ends[1]) return () => {};
+      const place = (el, p) => {
+        let node = el;
+        for (const n of p.steps) node = node && node.childNodes[n];
+        const size = node ? (node.nodeType === 3 ? node.data.length : node.childNodes.length) : -1;
+        if (p.offset <= size && lengthTo(el, node, p.offset) === p.length) return [node, p.offset];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let left = p.length;
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (left <= n.data.length) return [n, left];
+          left -= n.data.length;
+        }
+        return [el, el.childNodes.length];
+      };
+      return (el) => window.getSelection().setBaseAndExtent(...place(el, ends[0]), ...place(el, ends[1]));
     }
-    function restoreBodyCaret(itemId, offset) {
-      const el = app.querySelector(`.item[data-item="${CSS.escape(itemId)}"] .rb-body`);
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let left = offset;
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        if (left <= n.data.length) { window.getSelection().collapse(n, left); return; }
-        left -= n.data.length;
-      }
-    }
-    function refocusField(itemId, keep) {
-      const el = app.querySelector(`.item[data-item="${CSS.escape(itemId)}"] [data-action="${keep.action}"]`);
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      if (keep.sel && keep.sel[0] != null) {
-        try { el.setSelectionRange(keep.sel[0], keep.sel[1]); } catch (_) {}
-      }
+    // 利用者が使っている欄を、利用者の操作なしに描き直す時（保存・読み込みの後など）に、打った文字と入力の位置を引き継ぐ
+    function keepField() {
+      const a = document.activeElement;
+      const was = CLMInput.owned() && !CLMInput.byUser() && a.closest('#app, #topbar') ? rememberField(a) : null;
+      if (!was) return () => {};
+      const rich = a.matches('.rb-body');
+      const text = rich ? a.innerHTML : a.value;
+      const dirty = rich || text !== a.defaultValue; // 描いた後に打った文字がある
+      return () => {
+        if (a.isConnected) return;
+        const el = was.find();
+        if (!el) return;
+        const lost = dirty && (rich ? el.innerHTML : el.value) !== text;
+        if (lost && rich) el.innerHTML = text;
+        else if (lost) el.value = text;
+        el.focus({ preventScroll: true });
+        was.caret(el);
+        CLMInput.own(el);
+        if (lost && !rich) setTimeout(() => { if (el.isConnected) el.dispatchEvent(new Event('change', { bubbles: true })); }); // プログラムで入れた文字は、欄を離れても change が起きないため
+      };
     }
     async function pickAndAddImage(c, sectionId, itemId) {
       // Electron: ネイティブダイアログで既定フォルダ（ピクチャ\CheckListMaker）を初期表示する。
@@ -11657,6 +11768,7 @@
             </div>
           </div>
         </div>`;
+      if (!from && CLMInput.owned()) await CLMInput.quiet(); // 読み込みの間に、利用者が別の欄で打ち始めた時
       if (from) from.close(); // 前の画像の画面は、次の画像の用意ができてから閉じる（一覧が一瞬見えるのを防ぐ）
       document.documentElement.classList.add('ie-open');
       document.body.appendChild(overlay);
@@ -14243,14 +14355,14 @@
         e.preventDefault();
         const to = M.nearPlace(c, t.item, key === 'arrowup' ? -1 : 1);
         if (!to) return;
-        const keep = focusedFieldIn(t.item);
-        const caret = bodyCaretIn(t.item);
+        const at = document.activeElement;
+        const was = at && at.closest && at.closest(`#app .item[data-item="${CSS.escape(t.item)}"]`) ? rememberField(at) : null;
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
         blurActiveField();
         commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
         if (to.crosses) revealStep(t.item);
-        if (keep) refocusField(t.item, keep);
-        else if (caret != null) restoreBodyCaret(t.item, caret);
+        const el = was && was.find();
+        if (el) { el.focus({ preventScroll: true }); was.caret(el); }
         else if (inList) thumbsEl.focus({ preventScroll: true });
       }
     });
@@ -14774,9 +14886,13 @@
     // ---- 起動 ----
     store.subscribe(() => {
       if (suppressRender) { updateTopbar(); refreshListLabels(); return; } // 入力内容の保存時は再描画しない
+      if (CLMInput.composing('#app, #topbar')) { CLMInput.afterComposing(drawState); return; } // 変換中の欄を作り直すと、変換中の文字が失われる
+      drawState();
+    });
+    function drawState() {
       render();
       restoreFocus();
-    });
+    }
     rbInit();
     // 所要時間ドロップダウンの候補（1〜60分・1分刻み）を datalist に流し込む。
     fillStepTimeOptions();
@@ -15286,21 +15402,23 @@
     function settleFocus() {
       const a = document.activeElement;
       if (!a || !a.closest || !a.closest('#app, #thumbs, #topbar .title-input')) return () => {};
-      const row = a.closest('.item');
-      const itemId = row && row.dataset.item;
-      const keep = itemId ? focusedFieldIn(itemId) : null;
-      const caret = itemId ? bodyCaretIn(itemId) : null;
+      const was = rememberField(a);
+      const mine = CLMInput.owned();
       blurActiveField();
       return () => {
-        if (a.isConnected) a.focus({ preventScroll: true });
-        else if (keep) refocusField(itemId, keep);
-        else if (caret != null) restoreBodyCaret(itemId, caret);
+        if (document.activeElement !== a && document.activeElement !== document.body && CLMInput.owned()) return; // 待つ間に、利用者が別の欄へ移った
+        const el = a.isConnected ? a : was && was.find();
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        if (was) was.caret(el);
+        if (mine) CLMInput.own(el);
       };
     }
     // aiBridge.apply の 1 回分。画像を編集している間に手順書が変わった時は、適用せずに null を返す
     async function applyOnce(operations, { checklistId = null, expect = null, attachments = null, base = null, only = null, ready = null, record = false }) {
       const ops = requireOps();
-      if (ready) await ready();
+      const calm = ready || (() => CLMInput.quiet({ max: 10000 })); // 打っている間は待つ。長く続く時は、変換中でなければ進める（入力の位置は戻す）
+      await calm();
       let restoreFocus = settleFocus(); // 入力中の欄を先に確定する（仕様 4.2）
       const stale = ops.checkExpect(store.state, expect);
       if (stale) { restoreFocus(); throw new Error(stale); }
@@ -15314,7 +15432,7 @@
       if (slow) restoreFocus(); // 絵を描いている間は、入力を続けられるようにする
       if (slow) await drawImages(liveCtx, r, attachments);
       if (slow) {
-        if (ready) await ready();
+        await calm();
         restoreFocus = settleFocus();
         if (r.changes.length && JSON.stringify(store.state.checklists) !== beforeJson) { restoreFocus(); return null; }
       }
@@ -15749,9 +15867,11 @@
           list = data.checklists.filter((x) => x && typeof x === 'object').map(tidyChecklist);
         }
         for (const cl of list) await absorbChecklistImages(cl);
-        blurActiveField();
+        await CLMInput.quiet({ max: 10000 });
+        const restore = settleFocus();
         let res = { added: 0, updated: 0 };
         store.commit((s) => { res = M.mergeChecklistsInto(s, { checklists: list }); revealInHome(list); });
+        restore();
         return Object.assign(res, { checklists: list.map((c) => ({ id: c.id, title: c.title })) });
       },
       // 画面で手順書を開く
@@ -15832,7 +15952,7 @@
         }
         case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
         case 'import_checklist': return aiBridge.importText(args.name, args.text);
-        case 'open_checklist': return aiBridge.open(args.checklistId);
+        case 'open_checklist': await CLMInput.quiet(); return aiBridge.open(args.checklistId); // 打っている欄を、途中で閉じない
         case 'set_print_settings': return aiBridge.printSettings(args);
         case 'get_page_image': return aiBridge.pageImages(args.checklistId, args.pages, args.maxEdge);
         default: throw new Error(`ツール「${tool}」はありません。`);

@@ -214,13 +214,26 @@
     view.log.scrollTop = view.log.scrollHeight;
     return entry;
   }
+  // カードの中に入力先がある時は、カードを動かさず、まわりだけを書き直す（回答を打っている途中の文字と、日本語の変換を失わないため）
+  function redrawAround(entry) {
+    const { card, node: old } = entry;
+    const slot = document.createElement('div');
+    entry.card = slot;
+    const node = window.CLMPanelView.entryNode(entry, act);
+    entry.card = card;
+    for (const x of [...old.childNodes]) if (x !== card) x.remove();
+    const next = [...node.childNodes];
+    const at = next.indexOf(slot);
+    card.before(...next.slice(0, at));
+    card.after(...next.slice(at + 1));
+  }
   function redraw(entry) {
-    const inCard = entry.card && entry.card.contains(document.activeElement) ? document.activeElement : null; // カードは作り直さず、同じ要素を置き直す
+    const inCard = entry.card && entry.card.parentNode === entry.node && entry.card.contains(document.activeElement);
     const at = [...entry.node.querySelectorAll('button')].indexOf(document.activeElement);
+    if (inCard) { redrawAround(entry); return; }
     const node = window.CLMPanelView.entryNode(entry, act);
     entry.node.replaceWith(node);
     entry.node = node;
-    if (inCard && inCard.isConnected) { inCard.focus({ preventScroll: true }); return; }
     const buttons = node.querySelectorAll('button');
     if (at >= 0 && buttons.length) buttons[Math.min(at, buttons.length - 1)].focus({ preventScroll: true });
   }
