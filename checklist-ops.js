@@ -677,11 +677,13 @@
     }
 
     // opts.lists: 変更できる手順書の ID の配列（省略か null は全部）。この変更案の中で作った手順書は、いつも変更できる。
+    // opts.steps: 今どの手順書にあっても変更できる手順の ID（Claude が処理する間に、利用者がほかの手順書へ移した手順）
     // 戻り値は、この操作が変更する、対象外の手順書（なければ null）。コピーと複製の元は、変更しないため含めない
     const allowed = Array.isArray(opts.lists) ? new Set(opts.lists) : null;
+    const always = new Set(opts.steps || []);
     function outsideList(op, im) {
       if (!allowed) return null;
-      const stepList = (id) => { const f = findStep(id); return f && f.checklist; };
+      const stepList = (id) => { const f = findStep(id); return f && !always.has(f.item.id) ? f.checklist : null; };
       const hits = (own(STEP_REFS, op.op) || []).map((k) => stepList(op[k]));
       if (im) hits.push(stepList(im.stepId));
       if (op.sectionId !== undefined) { const f = findSection(op.sectionId); hits.push(f && f.checklist); }

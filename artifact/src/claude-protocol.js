@@ -121,6 +121,7 @@
     check: (cmd) => (clip(cmd.request, LIMITS.cannotText) && clip(cmd.reason, LIMITS.cannotText) ? '' : 'request（要望）と reason（理由）を書いてください'),
     run: async (cmd, F) => {
       const x = { request: clip(cmd.request, LIMITS.cannotText), reason: clip(cmd.reason, LIMITS.cannotText), alternative: clip(cmd.alternative, LIMITS.cannotText) };
+      if (cmd.outside === true) x.outside = true; // 選んだ範囲の外の変更が必要なため（claude-range.js の prompt）
       const list = F.result.cannot;
       if (list.length < LIMITS.cannot && !list.some((y) => y.request === x.request)) list.push(x);
       return {};

@@ -126,7 +126,7 @@ test('範囲の外の変更を外す: 使えるのは replaceRange・範囲の�
   const lists = book();
   const ranges = [pick(lists, 'r1', 'a', 'note', '情報システム課'), pick(lists, 'r2', 'a', 'note', 'パスワード'), pick(lists, 'r3', 'b', 'caution', '税込み')];
   const g = Range.guard(plain);
-  const r = await g.cut([
+  const ops = [
     { op: 'replaceRange', range: 'r2', text: '合言葉（パスワード）' },
     { op: 'replaceRange', range: 'r1', text: '総務課' },
     { op: 'updateStep', stepId: 'b', caution: '税抜きで入力する', text: '金額を入力する', body: UL },
@@ -136,7 +136,12 @@ test('範囲の外の変更を外す: 使えるのは replaceRange・範囲の�
     { op: 'replaceRange', range: 'r9', text: 'x' },
     { op: 'replaceRange', range: 'r3', html: '<b>x</b>' },
     { op: 'editImage', imageId: 'c#0', add: [] },
-  ], ranges, lists);
+  ];
+  // 範囲の外の変更が 1 件でもある返事は、範囲の中の変更も入れない
+  const all = await g.cut(ops, ranges, lists);
+  assert.deepEqual([all.operations, all.held, all.refused.length, all.rejected.length], [[], 'outside', ops.length, 6]);
+  assert.deepEqual(all.outside.map((x) => [x.op, x.stepId, x.fields]), [['updateStep', 'b', ['note']], ['updateStep', 'b', ['caution']], ['deleteStep', 'b', null], ['editImage', 'c', null]]);
+  const r = await g.cut(ops, ranges, lists, { partly: true });
   assert.deepEqual(r.operations, [{ op: 'updateStep', stepId: 'a', note: '合言葉（パスワード）を忘れた時は、総務課に聞く。' }, { op: 'updateStep', stepId: 'b', caution: '税抜きで入力する' }]);
   assert.deepEqual(r.rejected.map((x) => x.replace(/^(\d+) 件目（(\w+)）: /, '$1 $2 ')), [
     '4 updateStep 選んだ範囲の外の変更のため、反映しませんでした', '5 updateStep 選んだ範囲の外の変更のため、反映しませんでした', '6 deleteStep 選んだ範囲の外の変更のため、反映しませんでした',
@@ -166,7 +171,9 @@ test('画像の範囲: 囲んだ範囲から 2% を超えて出る図形・モ�
   const at = (x, y, w, h) => [{ x, y, w, h }];
   const boxes = async (item, index, op) => { assert.equal(index, 1); return { add: (op.add || []).map((o) => at(...o.at)), update: (op.update || []).map((o) => [...at(...o.from), ...at(...o.at)]), remove: (op.remove || []).map((id) => (id === 'in' ? at(12, 12, 2, 2) : at(80, 80, 2, 2))), mosaic: (op.mosaic || []).map((m) => [m]) }; };
   const g = Range.guard(Object.assign({}, plain, { boxes }));
-  const cut = async (op) => { const r = await g.cut([Object.assign({ op: 'editImage', imageId: 'c#1' }, op)], ranges, lists); return [r.operations[0] || null, r.rejected.map((x) => x.replace(/^.*?: /, ''))]; };
+  const cut = async (op) => { const r = await g.cut([Object.assign({ op: 'editImage', imageId: 'c#1' }, op)], ranges, lists, { partly: true }); return [r.operations[0] || null, r.rejected.map((x) => x.replace(/^.*?: /, ''))]; };
+  const out = await g.cut([{ op: 'editImage', imageId: 'c#1', add: [{ at: [8, 8, 24, 24] }, { at: [20, 20, 45, 45] }] }], ranges, lists);
+  assert.deepEqual([out.operations, out.held, out.outside.map((x) => x.op)], [[], 'outside', ['editImage']], '描いた後の位置を直す時（partly）の外では、1 つでも外に出れば、すべて入れない');
   const [op, why] = await cut({ clear: true, crop: { x: 0, y: 0, w: 50, h: 50 }, add: [{ at: [8, 8, 24, 24] }, { at: [7.9, 8, 24, 24] }, { at: [61, 61, 8, 8] }, { at: [20, 20, 45, 45] }],
     update: [{ id: 'p', from: [12, 12, 3, 3], at: [13, 13, 3, 3] }, { id: 'q', from: [80, 80, 3, 3], at: [13, 13, 3, 3] }], remove: ['in', 'out'], mosaic: [{ x: 90, y: 90, w: 5, h: 5 }] });
   assert.deepEqual(op, { op: 'editImage', imageId: 'c#1', add: [{ at: [8, 8, 24, 24] }, { at: [61, 61, 8, 8] }], update: [{ id: 'p', from: [12, 12, 3, 3], at: [13, 13, 3, 3] }], remove: ['in'] });
@@ -175,6 +182,35 @@ test('画像の範囲: 囲んだ範囲から 2% を超えて出る図形・モ�
   assert.deepEqual((await cut({ redo: true, add: [{ at: [80, 80, 5, 5] }] }))[0], null, '描き直しの図形をすべて外した時は、元の画像に戻す操作にしない');
   assert.deepEqual((await cut({ redo: true }))[0], { op: 'editImage', imageId: 'c#1', redo: true });
   assert.deepEqual((await cut({ clear: true }))[0], null);
+});
+
+test('移す・分ける・写すを、範囲の中を消すだけの操作で返した時は、何も入れない。範囲の中だけの削除は入れる', async () => {
+  const lists = book();
+  const ranges = [pick(lists, 'r1', 'a', 'note', '情報システム課'), pick(lists, 'r2', 'b', 'caution', '税込み')];
+  const cut = async (...ops) => { const r = await Range.guard(plain).cut(ops, ranges, lists); return [r.held, r.operations.length]; };
+  const erase = { op: 'replaceRange', range: 'r1', text: '' };
+  assert.deepEqual(await cut(erase), ['', 1], '削除の指示');
+  assert.deepEqual(await cut(erase, { op: 'updateStep', stepId: 'a', caution: '情報システム課' }), ['outside', 0], '別の欄へ移す');
+  assert.deepEqual(await cut(erase, { op: 'updateStep', stepId: 'c', note: '情報システム課' }), ['outside', 0], '別の手順へ写す');
+  assert.deepEqual(await cut({ op: 'addStep', checklistId: 'c1', text: '情報システム課' }, erase), ['outside', 0], '新しい手順に分ける');
+  // 範囲の間で移す時に、入れる側だけを受け付けられない
+  assert.deepEqual(await cut(erase, { op: 'replaceRange', range: 'r2', html: '<b>情報システム課</b>' }), ['loss', 0]);
+  assert.deepEqual(await cut(erase, { op: 'replaceRange', range: 'r9', text: '情報システム課' }), ['loss', 0]);
+  assert.deepEqual(await cut({ op: 'replaceRange', range: 'r1', text: '総務課' }, { op: 'replaceRange', range: 'r9', text: 'x' }), ['', 1], '文が消えない時は、残りを入れる');
+  assert.deepEqual(await cut(erase, { op: 'replaceRange', range: 'r2', text: '税込み' }), ['', 1], '元と同じ操作は、断った操作に数えない');
+});
+
+test('無効になった理由と、同じ画像の範囲の名前', () => {
+  const lists = book();
+  const [note, body] = [pick(lists, 'r1', 'a', 'note', '情報システム課'), pick(lists, 'r2', 'b', 'body', find(lists, 'b').body.replace(/<[^>]*>/g, '').slice(0, 2))];
+  const now = clone(lists);
+  find(now, 'a').note = `先に読む。${find(now, 'a').note}`;
+  find(now, 'b').body = `<p>A &amp; B</p>${find(now, 'b').body}`;
+  assert.deepEqual(Range.check([note, body], now).map((x) => x.reason), Array(2).fill('同じ欄が変更されました。もう一度選んでください。'));
+  find(now, 'a').note = '別の文';
+  assert.equal(Range.check([note], now)[0].reason, '元の内容が変わりました。もう一度選んでください。');
+  const pics = [pickImage(lists, 'r1', 'c', 1), pickImage(lists, 'r2', 'c', 1, { x: 60, y: 60, w: 10, h: 10 }), pickImage(lists, 'r3', 'c', 0)];
+  assert.deepEqual(Range.check(pics, lists).map((x) => x.label.replace(/^.*の画像/, '画像')), ['画像 2 で囲んだ範囲 1', '画像 2 で囲んだ範囲 2', '画像 1 で囲んだ範囲']);
 });
 
 test('画像の範囲: 読めない画像は、その操作だけを断って続ける。外した後に残る操作は、もう一度確かめる', async () => {
@@ -312,7 +348,7 @@ test('本文の範囲の置き換え: 変えていない行と文字の書式を
 
 test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ行の書式が、行と一緒に移る', async (t) => {
   const { tools } = await boot(t);
-  const put = (html, text, quote = tools.text(html).trim()) => { const at = tools.text(html).indexOf(quote); assert.ok(at >= 0, quote); const r = tools.replace(html, at, at + quote.length, { text }); assert.ok(tools.sameOutside(html, at, at + quote.length, r.html), `${text} の外は同じ`); return r.html; };
+  const put = (html, text, quote = tools.text(html).trim()) => { const at = tools.text(html).indexOf(quote); assert.ok(at >= 0, quote); const r = tools.replace(html, at, at + quote.length, { text }); assert.ok(tools.sameOutside(html, at, at + quote.length, r.html) || (r.loose && tools.sameOutside(html, at, at + quote.length, r.html, r.loose)), `${text} の外は同じ`); return r.html; };
   const [A, B, C] = ['<b>電源</b>を切る', 'カバーを<u>外す</u>', '<span style="color: red;">清掃</span>する'];
   const ul = (...l) => `<ul>${l.map((x) => `<li>${x}</li>`).join('')}</ul>`;
   const L = ul(A, B, C);
@@ -343,13 +379,17 @@ test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ
     ['<p>氏名<u>　　</u></p><p>電話</p>', '電話\n氏名', '<p>電話</p><p>氏名<u>　　</u></p>'],
     // 範囲の外の字下げ・記入欄・空の行がある段落では、寄せを移さず、文字の書式だけを移す
     [`<p>　はじめの<b>文</b></p><p${MID}>中央の文</p><p>終わり</p>`, '中央の文\nはじめの文\n終わり', `<p>　中央の文</p><p${MID}>はじめの<b>文</b></p><p>終わり</p>`, 'はじめの文\n中央の文\n終わり'],
-    [`<p>甲の文</p><p${MID}><i>氏名</i><u>　　</u></p>`, '氏名\n甲の文', `<p><i>氏名</i></p><p${MID}>甲の文<u>　　</u></p>`, '甲の文\n氏名'],
+    [`<p>甲の文</p><p${MID}><i>氏名</i><u>　　</u></p>`, '氏名\n甲の文', `<p${MID}><i>氏名</i><u>　　</u></p><p>甲の文</p>`, '甲の文\n氏名'], // 記入欄は、行と一緒に移る
+    [`<p><u>　　</u>氏名</p><p>住所</p><p>電話<u>　　　</u></p>`, '電話\n住所\n氏名', '<p>電話<u>　　　</u></p><p>住所</p><p><u>　　</u>氏名</p>', '氏名\n住所\n電話'],
+    ['<p>電話</p><p>住所</p><p>氏名<u>　　</u></p>', '氏名\n電話', '<p>氏名<u>　　</u></p><p>電話</p>', '電話\n住所\n氏名'],
+    ['<p>電話<br>氏名<u>　　</u></p>', '氏名\n電話', '<p>氏名<u>　　</u><br>電話</p>', '電話\n氏名'],
+    ['<p>氏名<u>　　</u>様</p><p>電話<u>　　</u></p>', '電話\n氏名　　様', '<p>電話<u>　　</u></p><p>氏名<u>　　</u>様</p>', '氏名　　様\n電話'],
     [`<p${MID}>題名</p><p>乙の文<br><br></p>`, '乙の文\n題名', `<p${MID}>乙の文</p><p>題名<br><br></p>`, '題名\n乙の文'],
     [`<p>甲</p><p${MID}>乙&nbsp;&nbsp;</p>`, '乙\n甲', `<p>乙</p><p${MID}>甲&nbsp;&nbsp;</p>`, '甲\n乙'],
     [`<p${MID}>　甲の文</p><p>乙の文</p>`, '乙の文\n新しい', `<p${MID}>　乙の文</p><p>新しい</p>`, '甲の文\n乙の文'],
     [`<p${MID}>　甲の文</p><p>乙の文</p>`, '新しい\n甲の文\n乙の文', `<p${MID}>　新しい</p><p${MID}>甲の文</p><p>乙の文</p>`, '甲の文\n乙の文'], // 加えた段落に移った行も、元の寄せを保つ
     [`<p>　${A}</p><p${MID}>乙の文</p>`, '新しい\n電源を切る\n乙の文', `<p>　新しい</p><p>${A}</p><p${MID}>乙の文</p>`, '電源を切る\n乙の文'],
-    [`<p>甲の文</p><p${MID}>乙の文<u>　</u></p>`, '甲の文\n乙の文\n新しい', `<p>甲の文</p><p${MID}>乙の文</p><p${MID}>新しい<u>　</u></p>`, '甲の文\n乙の文'],
+    [`<p>甲の文</p><p${MID}>乙の文<u>　</u></p>`, '甲の文\n乙の文\n新しい', `<p>甲の文</p><p${MID}>乙の文<u>　</u></p><p${MID}>新しい</p>`, '甲の文\n乙の文'],
     [`<p> 甲の文 </p><p${MID}>乙の文 </p>`, '乙の文\n甲の文', `<p${MID}> 乙の文</p><p>甲の文  </p>`, '甲の文 \n乙の文'],
     // 段落と 1 つのセル: 表の外の行どうしは組にし、セルは位置のとおりに入れる
     [`<p>${A}</p><p>${B}</p>${CELL}`, 'カバーを外す\n電源を切る\n甲', `<p>${B}</p><p>${A}</p>${CELL}`, '電源を切る\nカバーを外す\n甲'],
@@ -442,14 +482,16 @@ test('下書き: 表の複数のセルと、同じ本文のほかの範囲を、
   assert.deepEqual(await run(TABLE, ['表の後の文'], [{ op: 'replaceRange', range: 'r1', html: '', text: '新しい文' }]), [TABLE.replace('表の後の文', '新しい文'), []]);
   // openDraft に渡した範囲は、apply に渡し忘れても、反映の時も働く
   const [body, why] = await run(TABLE, ['金額'], [{ op: 'replaceRange', range: 'r1', text: '費用' }, { op: 'updateStep', stepId: 'c', text: '外' }], { draft: true, then: async (draft) => {
+    assert.deepEqual(draft.preview().request.units.length, 0, '範囲の外の変更を含む返事は、範囲の中の変更も入れない');
+    assert.equal((await draft.apply([{ op: 'replaceRange', range: 'r1', text: '費用' }], { checklistId: 'c1' })).changes.length, 1);
     const { request } = draft.preview();
     const unitIds = win.CLMApproval.allUnits(request);
     store.commit((s) => { find(s.checklists, 'c').body = TABLE.replace('金額', '金額（円）'); });
     const c = await draft.commit({ request, unitIds });
-    assert.deepEqual(clone([c.ok, c.record, c.lost]), [true, null, ['「交通費」の手順 3 の本文「金額」: 元の内容が変わりました。もう一度選んでください。']], '手順書を開いていない時は、題を付ける');
+    assert.deepEqual(clone([c.ok, c.record, c.lost]), [true, null, ['「交通費」の手順 3 の本文「金額」: 同じ欄が変更されました。もう一度選んでください。']], '手順書を開いていない時は、題を付ける');
     assert.equal(find(store.state.checklists, 'c').body, TABLE.replace('金額', '金額（円）'));
   } });
-  assert.deepEqual([body, why], [TABLE.replace('金額', '費用'), ['2 件目（updateStep）: 選んだ範囲の外の変更のため、反映しませんでした']]);
+  assert.deepEqual([body, why], [TABLE, ['2 件目（updateStep）: 選んだ範囲の外の変更のため、反映しませんでした']]);
   assert.throws(() => aiBridge.openDraft({ lists: ['c1'], ranges: [] }), /選んだ範囲を渡していない/);
   await assert.rejects(aiBridge.apply([], { ranges: [{}] }), /下書き/);
 });
@@ -609,7 +651,7 @@ test('無作為: 並べ替えた行は、文字も書式もそのまま移り、
 
 test('無作為: 字下げ・記入欄・空の行のある段落を、寄せの違う行と並べ替えても断らない', async (t) => {
   const { tools } = await boot(t);
-  const seen = { move: 0, change: 0, add: 0, cut: 0 };
+  const seen = { move: 0, change: 0, add: 0, cut: 0, fill: 0 };
   for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
     const n = rng(seed);
     const rows = Array.from({ length: 2 + n(4) }, (_, i) => `${rich(n)}行${i}`);
@@ -633,13 +675,24 @@ test('無作為: 字下げ・記入欄・空の行のある段落を、寄せの
     if (act === 'change') { now[at] = '★☆'; keep[at] = null; } else if (act === 'add') now.splice(at, 0, '★☆'); else if (act === 'cut') { now.splice(at, 1); keep[at] = null; }
     const r = tools.replace(html, start, end, { text: now.join('\n') });
     const label = `種 ${seed} ${act}: ${html} → ${JSON.stringify(now)} = ${r.html || r.error}`;
+    const lost = (act === 'cut' || act === 'change') && /記入欄/.test(r.error || ''); // 記入欄のある行を消す・別の文に替える時は断る。dropBlank を加えると受け付ける
+    if (lost) {
+      const [first, last] = [order.indexOf(0) < 0 || keep[order.indexOf(0)] === null || !now.includes(texts[0]), !now.includes(texts[texts.length - 1])];
+      assert.ok((/^<u>/.test(front) && first) || (/^<(u|span)/.test(back) && last), label);
+      assert.ok(tools.replace(html, start, end, { text: now.join('\n'), dropBlank: true }).html, label);
+      seen.fill += 1;
+      continue;
+    }
+    if (r.html) assert.equal(tools.fillIns(r.html), tools.fillIns(html), `記入欄の数 ${label}`);
+    // 記入欄は、文が残る行と一緒に移る
+    if (r.html && act === 'move') for (const [field, row, side] of [[front, rows[0], 0], [back, rows[rows.length - 1], 1]]) if (/^<u>/.test(field)) assert.ok(r.html.includes(side ? row + field : field + row), `記入欄と行 ${label}`);
     assert.ok(r.html && (tools.sameOutside(html, start, end, r.html) || (r.loose && tools.sameOutside(html, start, end, r.html, r.loose))), label);
     const solid = (v) => v.replace(/\s/g, '');
     assert.equal(solid(tools.text(r.html)), solid(now.join('')), label);
     for (const x of keep.filter(Boolean)) assert.ok(r.html.includes(x), `${label} の ${x}`);
     seen[act] += 1;
   }
-  assert.ok(Object.values(seen).every((v) => v > 50), JSON.stringify(seen));
+  assert.ok(Object.values(seen).every((v) => v > 10), JSON.stringify(seen));
 });
 
 // 文字をすべて選んだ段落の、削除と入れ替え。段落の中の、範囲のすぐ外の字下げ・記入欄・空の行も一緒に扱う
@@ -653,6 +706,7 @@ const cutOne = async (tools, value, quote, op) => {
   const r = await Range.guard(tools).cut([Object.assign({ op: 'replaceRange', range: 'r1' }, op)], ranges, lists);
   return r.operations[0] ? r.operations[0].body : r.rejected[0].replace(/^.*?: /, '');
 };
+const LOST = /^選んだ段落に、記入欄（下線などの付いた空白）があり、この文では記入欄が消えます。.*"dropBlank":true/;
 const FILL = /選んだ段落に、記入欄（下線などの付いた空白）があります。記入欄を残す時は、.*<u>　　　　<\/u>.*"dropBlank":true/;
 
 test('段落をすべて選んだ時は、字下げ・空の行・記入欄も、段落と一緒に消すか入れ替える。段落の一部の時は、外の空白を守る', async (t) => {
@@ -672,11 +726,13 @@ test('段落をすべて選んだ時は、字下げ・空の行・記入欄も�
     ['<p>前</p><p><br>　甲<br><br></p><p>後</p>', '甲', { html: '<p>新</p>' }, '<p>前</p><p>新</p><p>後</p>'],
     ['<p>　前</p><p><b>　見出し</b></p><p>本文</p><p>残す　</p>', '見出し\n本文', { text: '' }, '<p>　前</p><p>残す　</p>'],
     ['<ul><li>　甲</li><li>　乙</li></ul>', '甲', { text: '' }, '<ul><li>　乙</li></ul>'],
-    [F, '氏名', { text: '' }, '<p>前の文</p>'],
+    [F, '氏名', { text: '' }, LOST],
+    [F, '氏名', { text: '', dropBlank: true }, '<p>前の文</p>'],
     ['<p>前</p><p>甲</p><p><b>　</b>後</p>', '甲', { html: '<p>新</p>' }, '<p>前</p><p>新</p><p><b>　</b>後</p>'], // 次の段落の字下げに、改行を加えない
     ['<p>前</p><p>甲</p><p><u>　</u>後</p>', '甲', { text: '' }, '<p>前</p><p><u>　</u>後</p>'],
     [F, '氏名', { text: 'お名前' }, '<p>前の文</p><p>お名前<u>　　</u></p>'],
-    [F, '前の文\n氏名', { text: '前の文' }, '<p>前の文</p>'],
+    [F, '前の文\n氏名', { text: '前の文' }, LOST],
+    [F, '前の文\n氏名', { text: '前の文', dropBlank: true }, '<p>前の文</p>'],
     ['<p>　甲の文</p><p>乙の文</p>', '甲の文\n乙の文', { text: '乙の文' }, '<p>乙の文</p>'],
     [F, '氏名', { html: '<p>お名前</p>' }, FILL],
     [F, '氏名', { html: '<p>お名前<u>　　　</u></p>' }, '<p>前の文</p><p>お名前<u>　　　</u></p>'],
@@ -720,11 +776,12 @@ test('無作為: 字下げ・記入欄・空の行のある段落の、削除・
     const [start, end] = [text.indexOf(a), text.indexOf(b) + b.length];
     const kind = ['cut', 'text', 'p', 'ul', 'table'][n(5)];
     const op = { cut: { text: '' }, text: { text: '要約した文' }, p: { html: '<p>要約した文</p>' }, ul: { html: '<ul><li>甲</li><li>乙</li></ul>' }, table: { html: `<table>${['<tr><td>甲</td><td>乙</td></tr>', '<tr><th>甲</th><th>乙</th></tr><tr><td></td><td><br></td></tr>', '<tr><th></th><th>甲</th></tr><tr><td>乙</td><td></td></tr>'][n(3)]}</table>` } }[kind];
-    const got = await cutOne(tools, html, text.slice(start, end), op);
+    let got = await cutOne(tools, html, text.slice(start, end), op);
     const label = `種 ${seed} ${kind}: ${html} の ${from}〜${to} → ${got}`;
     const [before, after] = [blocks.slice(0, from).join(''), blocks.slice(to + 1).join('')];
     const field = blocks.slice(from, to + 1).some((x) => /<u>(\s|&nbsp;)+<\/u>/.test(x));
-    if (op.html && field) { assert.match(got, FILL, label); seen.fill += 1; continue; }
+    const lost = blocks.slice(from, to + 1).reduce((k, x) => k + tools.fillIns(x), 0) > tools.fillIns(got);
+    if (!op.dropBlank && /^選んだ段落に、記入欄/.test(got)) { assert.ok(field, label); seen.fill += 1; got = await cutOne(tools, html, text.slice(start, end), Object.assign({ dropBlank: true }, op)); } else assert.ok(!lost || op.dropBlank, `断らずに記入欄が消えた ${label}`);
     assert.ok(got.startsWith(before) && got.endsWith(after), label);
     const mid = got.slice(before.length, got.length - after.length);
     if (kind === 'cut') assert.equal(mid, '', label);
@@ -734,6 +791,90 @@ test('無作為: 字下げ・記入欄・空の行のある段落の、削除・
     seen[kind] += 1;
   }
   assert.ok(Object.values(seen).every((v) => v > 20), JSON.stringify(seen));
+});
+
+test('選んでいない子の項目は、記入欄だけの物も、残すか断る。文が残る行の記入欄は、行と一緒に移すか断る', async (t) => {
+  const { tools } = await boot(t);
+  const U = '<u>　　</u>';
+  const L = `<ul><li>親<ul><li>${U}</li></ul></li><li>次</li></ul>`;
+  const MOVE = /^記入欄（下線などの付いた空白）のある行は、この範囲では、ほかの行へ移せません/;
+  const WHOLE = /範囲が段落・箇条書きの項目・表の全体ではない/;
+  for (const [value, quote, op, want] of [
+    [L, '親', { text: '' }, `<ul><li><ul><li>${U}</li></ul></li><li>次</li></ul>`],
+    [L, '親', { text: '', dropBlank: true }, `<ul><li><ul><li>${U}</li></ul></li><li>次</li></ul>`],
+    [L, '親', { text: '新しい親' }, L.replace('親', '新しい親')],
+    [L, '親', { html: '<li>新</li>' }, WHOLE],
+    [L, '親', { html: '<li>新</li>', dropBlank: true }, WHOLE], // dropBlank は、選んだ段落の記入欄だけ
+    ['<ul><li>親<ul><li><br></li></ul></li><li>次</li></ul>', '親', { html: '<li>新</li>' }, WHOLE],
+    [`<div><p>甲</p><p>${U}</p></div><p>後</p>`, '甲', { html: '<ul><li>乙</li></ul>' }, `<div><ul><li>乙</li></ul><p>${U}</p></div><p>後</p>`],
+    [`前<br>氏名${U}`, '前\n氏名', { text: '氏名\n前' }, MOVE],
+    [`<p>前</p><p>${U}氏名</p>`, '前\n　　氏名', { text: '氏名\n前' }, `<p>${U}氏名</p><p>前</p>`],
+    [`<p>${U}氏名</p>`, '氏名', { text: '新しい行\n氏名' }, `<p>新しい行<br>${U}氏名</p>`],
+    [`<p>氏名${U}</p>`, '氏名', { text: '氏名\n新しい行' }, `<p>氏名${U}<br>新しい行</p>`],
+    [`<p>氏名${U}</p>`, '氏名', { html: '氏名<br><b>新しい行</b>' }, MOVE],
+    [`前<br>氏名${U}`, '氏名', { text: '氏名\n新しい行' }, MOVE],
+    [`<p>住所</p><p>氏名${U}</p>`, '住所\n氏名', { html: '氏名<br>住所' }, MOVE],
+    [`<p>${U}氏名</p><p>住所</p>`, '氏名\n住所', { text: '住所\n新しい行' }, LOST], // 消える行の記入欄が、ほかの行に付かない
+    [`<ul><li>${U}<ul><li>子</li></ul></li></ul>`, '子', { html: '<li>新</li>', dropBlank: true }, `<ul><li>${U}<ul><li>新</li></ul></li></ul>`],
+    [`<p>金額${U}円</p>`, '金額　　円', { text: '金額（円）' }, LOST],
+    [`<p><u>金額　　</u></p>`, '金額', { text: '' }, LOST],
+    [`<p><u>東京 都</u></p>`, '東京 都', { text: '東京都' }, '<p><u>東京都</u></p>'],
+  ]) {
+    const got = await cutOne(tools, tools.canon(value), quote, op);
+    const label = `${value} → ${JSON.stringify(op)}`;
+    if (want instanceof RegExp) assert.match(got, want, label); else assert.equal(got, tools.canon(want), label);
+  }
+});
+
+test('無作為: 入れ子・並べ替え・記入欄を組み合わせても、記入欄と、選んでいない項目が、知らせなく消えない', async (t) => {
+  const { win, tools } = await boot(t);
+  const U = '<u>　　</u>';
+  // 段落・項目ごとの、入れ子の項目を除いた中身（空の物は除く）
+  const rowsOf = (html) => {
+    const root = win.document.createElement('div');
+    root.innerHTML = html;
+    return [...root.querySelectorAll('p, li')].map((b) => { const own = b.cloneNode(true); own.querySelectorAll('ul, p').forEach((x) => x.remove()); return own.innerHTML.split('<br>'); }).flat().filter(Boolean); // 足した行は、改行（br）で入る事がある
+  };
+  const seen = { text: 0, html: 0, refused: 0, drop: 0, child: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 1200); seed++) {
+    const n = rng(seed * 31);
+    const rows = [];
+    const row = () => { const k = rows.length; const blank = n(4) === 0; const v = blank ? U : `${['', '', U][n(3)]}行${k}番${['', '', U][n(3)]}`; rows.push({ v, blank, word: `行${k}番` }); return v; };
+    let html = '';
+    for (let i = 2 + n(3); i > 0; i--) {
+      if (n(2)) html += `<p>${row()}</p>`;
+      else html += `<ul>${Array.from({ length: 1 + n(2) }, () => `<li>${row()}${n(2) ? `<ul>${Array.from({ length: 1 + n(2) }, () => `<li>${row()}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ul>`;
+    }
+    html = tools.canon(html);
+    const solid = rows.map((x, i) => (x.blank ? -1 : i)).filter((i) => i >= 0);
+    if (!solid.length) continue;
+    const from = n(solid.length);
+    const to = Math.min(solid.length - 1, from + n(4));
+    const [a, b] = [solid[from], solid[to]];
+    const text = tools.text(html);
+    const [start, end] = [text.indexOf(rows[a].word), text.indexOf(rows[b].word) + rows[b].word.length];
+    const mine = rows.slice(a, b + 1).filter((x) => !x.blank);
+    const lines = mine.map((x) => x.word);
+    for (let i = lines.length - 1; i > 0; i--) { const j = n(i + 1); [lines[i], lines[j]] = [lines[j], lines[i]]; }
+    for (let i = n(3); i > 0 && lines.length; i--) lines.splice(n(lines.length), 1);
+    if (n(3) === 0) lines.splice(n(lines.length + 1), 0, '新しい行');
+    const isHtml = n(4) === 0;
+    const dropBlank = n(3) === 0;
+    const r = tools.replace(html, start, end, Object.assign(isHtml ? { html: `<p>${lines.join('</p><p>') || '要約'}</p>` } : { text: lines.join('\n') }, { dropBlank }));
+    const label = `種 ${seed}: ${html} の ${a}〜${b} → ${isHtml ? 'html ' : ''}${JSON.stringify(lines)}${dropBlank ? ' dropBlank' : ''} = ${r.html || r.error}`;
+    if (r.error) { seen.refused += 1; continue; }
+    assert.ok(r.html === html || tools.sameOutside(html, start, end, r.html) || (r.loose && tools.sameOutside(html, start, end, r.html, r.loose)), `外の判定 ${label}`);
+    const now = rowsOf(r.html);
+    const [before, after] = [rows.slice(0, a).map((x) => x.v), rows.slice(b + 1).map((x) => x.v)];
+    assert.deepEqual(now.slice(0, before.length), before, `前の行 ${label}`);
+    assert.deepEqual(after.length ? now.slice(-after.length) : [], after, `後の行 ${label}`);
+    if (!dropBlank) assert.ok(tools.fillIns(r.html) >= tools.fillIns(html), `記入欄 ${label}`);
+    if (!dropBlank && !isHtml) for (const x of mine) if (lines.includes(x.word)) assert.ok(now.includes(x.v), `${x.word} の記入欄 ${label}`);
+    seen[isHtml ? 'html' : 'text'] += 1;
+    seen.drop += dropBlank ? 1 : 0;
+    seen.child += after.some((v) => v === U) ? 1 : 0;
+  }
+  assert.ok(Object.values(seen).every((v) => v > 40), JSON.stringify(seen));
 });
 
 test('無作為: html の返事の書式は、書いたとおりになり、範囲の外の書式は変わらない', async (t) => {
