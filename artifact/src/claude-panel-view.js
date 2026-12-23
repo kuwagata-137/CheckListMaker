@@ -74,6 +74,9 @@
   .cp-panel select, .cp-panel textarea { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
   .cp-panel textarea { min-height: 72px; max-height: 40vh; resize: vertical; }
   .cp-check { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
+  .cp-dedupe-row { flex-wrap: wrap; row-gap: 0; }
+  .cp-dedupe-row:has(:disabled) { color: var(--muted); }
+  #cp-dedupe-why { flex: 1 0 100%; padding-left: 26px; }
   .cp-att { display: grid; gap: 6px; }
   .cp-att-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .cp-att-list li { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; }

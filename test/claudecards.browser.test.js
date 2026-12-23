@@ -62,6 +62,25 @@ browserTest('対応できなかった要望の窓: 幅は 680px まで（1366 �
   await t.page.close();
 });
 
+browserTest('名寄せ辞書・Claudeメモリ・対応できなかった要望の窓: 窓の字と窓の外を押しても、後ろの手順書を編集できない。Esc で閉じる', async (s) => {
+  const t = await open(s);
+  const before = (await t.state()).json;
+  for (const label of ['名寄せ辞書', 'Claudeメモリ', '対応できなかった要望']) {
+    await t.run((x) => [...document.querySelectorAll('.cp-panel button')].find((b) => b.textContent.startsWith(x)).click(), label);
+    await t.page.waitForSelector('.modal-overlay [role="dialog"]');
+    const at = await t.run(() => { const r = document.querySelector('.modal-overlay h3').getBoundingClientRect(); return [r.left + r.width / 2, r.top + 5]; });
+    for (const [x, y] of [at, [5, 400]]) for (const key of ['Shift+Tab', 'Tab']) {
+      await t.page.mouse.click(x, y);
+      for (let i = 0; i < 5; i++) { await t.page.keyboard.press(key); assert.equal(await t.run(() => document.querySelector('.modal-overlay').contains(document.activeElement)), true, `${label} ${key}`); }
+    }
+    await t.page.mouse.click(...at);
+    await t.page.keyboard.press('Escape');
+    assert.equal(await t.run(() => !!document.querySelector('.modal-overlay')), false, label);
+  }
+  assert.equal((await t.state()).json, before);
+  await t.page.close();
+});
+
 const size = (t, width, height) => (t.page.setViewportSize || t.page.setViewport).call(t.page, { width, height });
 // ボタンの全体が、指示欄の履歴の見えている範囲にあるか
 const visible = (t, sel) => t.run((x) => {

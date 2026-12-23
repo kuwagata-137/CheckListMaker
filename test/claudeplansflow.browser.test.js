@@ -121,6 +121,20 @@ browserTest('案の比較: 指示欄を閉じている時は、窓を急に出�
   await t.page.close();
 });
 
+browserTest('案の比較: 比べている間に手順書が変わった時は、入れられなかった変更を結果に書く', async (s) => {
+  const t = await start(s);
+  await t.compare('直して', row(...TWO, plan('p2', 1, '題', { op: 'updateStep', stepId: 'd', text: '印刷します' }), done()));
+  await t.window();
+  await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items[2].note = '別の画面で直したメモ'; }));
+  await t.go();
+  await t.go();
+  const text = await t.idle();
+  assert.match(text, /1 件を変更しました。[\s\S]*選んだ案を反映しました（反映していない変更があります）。/);
+  assert.match(text, /手順 3「旧システムを開く」のメモ[\s\S]*Claude に送った後に編集されたため、反映しませんでした。/);
+  assert.equal((await t.items())[2].note, '別の画面で直したメモ');
+  await t.page.close();
+});
+
 browserTest('案の比較: 質問の後に案を選び、削除のある案は、反映の前に確認する', async (s) => {
   const t = await start(s);
   await t.compare('古い手順を消して', row({ op: 'ask', question: 'どの手順ですか。', options: ['手順 3', '手順 4'] }),
@@ -179,8 +193,8 @@ browserTest('案の比較: 画像の位置を案ごとに直し、［別の案�
   const t = await start(s);
   await t.compare('手順 1 の画像を分かりやすくして',
     row(plan('p1', 1, '枠', frame('a#0')), plan('p1', 2, '丸', frame('a#0', 'ellipse')), done()),
-    row({ image: 'place1-1:a#0', ok: true }, { op: 'editImage', imageId: 'place1-2:a#0', update: [{ id: '__SHAPE__', x: 30, y: 30, w: 12, h: 12 }] }, { done: true }),
-    row({ image: 'place1-2:a#0', ok: true }, { done: true }));
+    row({ image: 'place1-2:a#0', ok: true }, { op: 'editImage', imageId: 'place1-1:a#0', update: [{ id: '__SHAPE__', x: 30, y: 30, w: 12, h: 12 }] }, { done: true }),
+    row({ image: 'place1-1:a#0', ok: true }, { done: true }));
   await t.window();
   await t.page.waitForFunction(() => [...document.querySelectorAll('.cmp-pics img')].every((x) => x.naturalWidth));
   const n = (await t.sent()).length;
@@ -190,7 +204,7 @@ browserTest('案の比較: 画像の位置を案ごとに直し、［別の案�
   await t.page.waitForFunction(() => document.querySelector('.cmp-msg.is-error'));
   assert.deepEqual(await t.titles(), ['今の内容', '案 1　枠', '案 2　丸']);
   assert.equal(await t.run(() => !!document.querySelector('.cc-limit')), false, '進行の選択のカードは表示しない');
-  await t.run((list) => window.answers.push(...list), [row(plan('p1', 1, '矢印', frame('a#0', 'arrow')), done()), row({ image: 'place1-1:a#0', ok: true }, { done: true })]);
+  await t.run((list) => window.answers.push(...list), [row(plan('p1', 1, 'ばつ印', frame('a#0', 'cross')), done()), row({ image: 'place1-1:a#0', ok: true }, { done: true })]);
   await t.push('別の案を作る');
   await t.page.waitForFunction(() => document.querySelectorAll('.cmp-title').length === 2);
   const more = (await t.sent()).slice(n + 1);
@@ -198,8 +212,8 @@ browserTest('案の比較: 画像の位置を案ごとに直し、［別の案�
   assert.doesNotMatch(more[0].prompt.split('# 手順書').pop().split('\n').slice(0, 40).join(''), /"id":"c"/);
   assert.equal(more[1].images, 2);
   await t.go();
-  assert.match(await t.idle(), /付けた矢印を画像で確かめました。/);
-  assert.match((await t.state()).json, /"type":"arrow"/);
+  assert.match(await t.idle(), /付けた×印を画像で確かめました。/);
+  assert.match((await t.state()).json, /"type":"cross"/);
   await t.page.close();
 });
 
