@@ -178,6 +178,7 @@ browserTest('範囲の指示: 待つ間に、範囲の中・同じ手順の外�
     ['同じ手順の、範囲の外', async () => t.set('a', { note: '利用者のメモ' }), false, 1],
     ['別の手順', async () => t.set('b', { note: '利用者のメモ' }), false, 0],
     ['範囲の手順を削除', async () => t.run(() => { window.__test__.store.commit((x) => { x.checklists[0].sections[0].items.shift(); }); }), true, 1],
+    ['手順書を削除', async () => t.run(() => { window.__test__.store.commit((x) => { x.checklists = x.checklists.filter((c) => c.id !== 'c1'); }); }), true, 1],
     ['別の手順書へ移動', async () => t.run(() => { window.__test__.store.commit((x) => { x.checklists.find((c) => c.id === 'c2').sections[0].items.push(x.checklists.find((c) => c.id === 'c1').sections[0].items.shift()); }); }), false, 0],
   ];
   const base = (await t.state()).json;
@@ -212,6 +213,7 @@ browserTest('範囲の指示: 待つ間に、範囲の中・同じ手順の外�
     assert.equal(/手順書が編集されたため、変更 1 件は反映していません/.test(text), !!skipped, `${when} ${name}: ${text}`);
     if (name === '範囲の中') assert.match(text, /手順 1「申請する」の本文「払った」: 元の内容が変わりました/);
     if (name === '別の手順書へ移動') assert.match(text, /「出張の手配」の手順 2「申請する」の本文を変更/, '移った先の題と番号で書く');
+    if (name === '手順書を削除') { assert.match(text, /「経費精算」の削除された手順の本文「払った」: 元の内容が変わりました/, '元の題で書く'); assert.doesNotMatch(text, /無題/); }
     if (name === '範囲の手順を削除') assert.match(text, /削除された手順の本文「払った」: 元の内容が変わりました/);
     await t.run(() => { const v = window.CLMPanelRange.view; v.clear(); const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-instr').value = ''; });
   }
@@ -404,6 +406,26 @@ browserTest('範囲の指示: 別の手順書を開いて待つ時は題を書�
   assert.match(text, /「経費精算」の手順 1[\s\S]*「出張の手配」の手順 1|「出張の手配」の手順 1[\s\S]*「経費精算」の手順 1/);
   assert.match((await t.step('x')).body, /近い宿/);
   await t.page.close();
+});
+
+browserTest('質問を待つ間に、対象の手順を別の手順書へ移した時は、範囲の有無に関係なく反映する。移した先の、ほかの手順は変えない', async (s) => {
+  for (const ranged of [true, false]) {
+    const t = await start(s);
+    if (ranged) await t.pick('.rb-body', '払った');
+    else await t.run(() => { document.getElementById('cp-dedupe').checked = false; });
+    const edits = ranged ? [put('r1', '支払った')] : [{ op: 'updateStep', stepId: 'a', caution: '直した' }, { op: 'updateStep', stepId: 'x', caution: '別の手順' }];
+    await t.order('直して', row(ASK), row(...edits, DONE), row(DONE));
+    await t.card('.cc-card');
+    await t.run(() => { window.__test__.store.commit((x) => { x.checklists.find((c) => c.id === 'c2').sections[0].items.push(x.checklists.find((c) => c.id === 'c1').sections[0].items.shift()); }); });
+    await t.press('おまかせで編集する');
+    const text = await t.idle();
+    const a = await t.step('a');
+    assert.deepEqual(ranged ? a.body : a.caution, ranged ? BODY.replace('払った', '支払った') : '直した', text);
+    assert.match(text, /「出張の手配」の手順 2「申請する」/, '移った先の題と番号で書く');
+    assert.equal((await t.step('x')).caution, '', '移した先に前からある手順は、対象ではない');
+    assert.deepEqual(s.errors, []);
+    await t.page.close();
+  }
 });
 
 browserTest('範囲と、手順別AI編集・確認・上限: ボタンの編集は範囲に限らず、範囲は残る。上限では、できた所までを反映できる', async (s) => {
