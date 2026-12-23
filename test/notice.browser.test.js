@@ -203,3 +203,45 @@ withApp('保存の帯: 打っている間は 1 行目とボタンだけを重ね
     }
   }
 });
+
+withApp('上の案内 2 つと、消えない通知 3 件が同時に出ても、互いにも、打っている欄にも重ならない', {}, async ({ app, page, ids }) => {
+  await app.evaluate(() => {
+    const bar = (text) => { const b = document.createElement('div'); b.className = 'app-notice-bar'; const m = document.createElement('span'); m.className = 'app-notice-text'; window.CLMNotice.text(m, text); b.append(m); return b; };
+    window.__bars = [bar('ほかのアプリが先に保存したため、保存を止めました。\n二行目\n三行目'), bar('録画ガジェットを準備しています。\n二行目')];
+    window.__put = () => window.__bars.forEach((b, i) => window.CLMNotice.show(b, { rank: i ? 'urgent' : 'save' }));
+    window.__toasts = () => { for (let i = 0; i < 3; i += 1) window.__clmApp.showToast(`知らせ ${i}。ファイルができました。`, { keep: true, action: { label: '保存する', run() {} } }); };
+  });
+  const look = () => app.evaluate(() => {
+    const of = (sel) => [...document.querySelectorAll(sel)].map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.height);
+    const hit = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+    const notices = of('.app-notice-bar');
+    const toasts = of('#toast-host > *');
+    const field = document.activeElement.getBoundingClientRect();
+    const typing = document.activeElement !== document.body;
+    return { notices: notices.length, toasts: toasts.length, low: !!document.querySelector('#notice-float.is-low'), across: notices.some((a) => toasts.some((b) => hit(a, b))), over: typing && [...notices, ...toasts].some((a) => hit(a, field)),
+      view: [...notices, ...toasts].every((r) => r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth) };
+  });
+  for (const width of [1366, 1000]) for (const first of ['案内', '通知']) for (const sel of [NOTE(ids), '#topbar input[type="search"], #topbar .tb-search input']) {
+    await page.setViewportSize({ width, height: 768 });
+    await app.click(sel);
+    const at = await top(app, sel);
+    await app.evaluate((x) => { if (x === '案内') { window.__put(); window.__toasts(); } else { window.__toasts(); window.__put(); } }, first);
+    await wait(150);
+    const got = await look();
+    const where = `${width} ${first} ${sel.slice(0, 12)} ${JSON.stringify(got)}`;
+    assert.deepEqual([got.notices, got.across, got.over, got.view], [2, false, false, true], where);
+    assert.ok(got.toasts >= 1 && got.toasts <= 3, where);
+    assert.equal(got.low, sel.startsWith('#topbar'), where);
+    assert.equal(await top(app, sel), at, where);
+    await shot(page, `both-${width}-${got.low ? 'low' : 'top'}-${first === '案内' ? 'a' : 'b'}`);
+    await app.evaluate(() => document.activeElement.blur());
+    await until(async () => (await app.evaluate(() => document.querySelectorAll('body > .app-notice-bar').length)) === 2, '一番上へ入る');
+    await wait(100);
+    const out = await look();
+    assert.deepEqual([out.across, out.view], [false, true], `離れた後 ${where}`);
+    assert.equal(await app.evaluate(() => Math.round(window.innerHeight - document.getElementById('toast-host').getBoundingClientRect().bottom)), 16, '右下の通知は、画面の下の端へ戻る');
+    await shot(page, `both-${width}-out`);
+    await app.evaluate(() => { window.__bars.forEach(window.CLMNotice.drop); document.querySelectorAll('#toast-host .toast').forEach((x) => x.remove()); });
+    await wait(50);
+  }
+});

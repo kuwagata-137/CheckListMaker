@@ -7,6 +7,7 @@
   'use strict';
   const el = (...a) => window.CLMPanelView.el(...a);
   const UNSAVED = '変更を保存していません。［保存］か［キャンセル］を押してください。';
+  const SAVED = '保存しました。';
   const MORE = '保存しました。保存している間に入力した内容は、まだ保存していません。';
   const FAILED = '保存できませんでした。もう一度［保存］を押してください。';
   const LOADING = '一覧を読み込んでいます…';
@@ -64,11 +65,18 @@
     const rows = [];
     const body = el('tbody');
     const msg = el('p', { class: 'cp-errors', role: 'alert', hidden: true });
-    const say = (text) => { msg.textContent = text; msg.hidden = !text; };
+    const say = (text) => { msg.className = text === SAVED ? 'cp-note ck-saved' : 'cp-errors'; msg.textContent = text; msg.hidden = !text; };
     const addBtn = el('button', { class: 'btn', type: 'button', text: '行を追加', onclick: () => { addRow(form.blank()).main.focus(); } });
     const saveBtn = el('button', { class: 'btn primary', type: 'button', text: '保存', onclick: save });
-    const cancelBtn = el('button', { class: 'btn', type: 'button', text: 'キャンセル', onclick: close });
-    const syncRows = () => { rows.forEach((r, i) => { r.noCell.textContent = String(i + 1); }); addBtn.disabled = rows.length >= LIMIT.entries; };
+    const cancelBtn = el('button', { class: 'btn', type: 'button', text: 'キャンセル', onclick: () => close() });
+    const syncRows = () => { rows.forEach((r, i) => { r.noCell.textContent = String(i + 1); }); addBtn.disabled = rows.length >= LIMIT.entries; syncEdited(); };
+    let kept = false; // 保存した後も、開いたままにした
+    // 保存した内容のままなら［閉じる］、その後に変えたら［キャンセル］
+    function syncEdited() {
+      const same = kept && snapshot() === start;
+      cancelBtn.textContent = same ? '閉じる' : 'キャンセル';
+      if (!same && msg.textContent === SAVED) say('');
+    }
 
     function addRow(entry) {
       const r = Object.assign(form.row(entry), { entry });
@@ -102,19 +110,26 @@
       try {
         const [sent, entries, saved] = [snapshot(), rows.map(toEntry), rows.slice()];
         await knowledge.saveEdited(kind, base, entries);
-        if (snapshot() === sent) close();
-        else { // 保存の間に続けて入力した時は、閉じない
+        // 保存の間に続けて入力した時と、窓の中の欄に入力先がある時は、閉じない（続けて打った文字が失われるため）
+        const using = window.CLMInput.owned() && overlay.contains(document.activeElement);
+        if (snapshot() === sent && !using) close(true);
+        else {
           saved.forEach((r, i) => { r.entry = entries[i]; });
           base = knowledge.list(kind).slice();
           start = sent;
-          say(MORE);
+          kept = true;
+          say(snapshot() === sent ? SAVED : MORE);
+          syncEdited();
         }
       } catch (e) { say((e && e.text) || FAILED); }
       saveBtn.disabled = false;
       saveBtn.removeAttribute('aria-busy');
     }
-    function close() {
+    // saved: 保存が終わって、自動で閉じた時。開いたボタンへ戻すと、続けて押した Enter・Space で窓がもう一度開くため、指示欄の見出しへ移す
+    function close(saved) {
       overlay.remove();
+      const title = saved && document.getElementById('cp-title');
+      if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); return; }
       const to = back && back.isConnected ? back : document.getElementById('cp-instr'); // 結果の描き直しで、元のボタンがなくなることがある
       if (to) to.focus();
     }
@@ -142,6 +157,7 @@
       const first = item && rows.find((r) => keyOf(r.entry) === keyOf(item));
       if (first && first.node.scrollIntoView) first.node.scrollIntoView({ block: 'center' });
     }
+    for (const type of ['input', 'change']) overlay.addEventListener(type, syncEdited);
     document.body.appendChild(overlay);
     window.CLMPanelView.keepInside(overlay, { home: () => cancelBtn, onKey: (e) => { if (e.key === 'Escape') { if (start === null || snapshot() === start) close(); else say(UNSAVED); } } });
     overlay.querySelector('[role="dialog"]').focus();

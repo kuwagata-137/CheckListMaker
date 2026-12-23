@@ -1112,6 +1112,7 @@
     max-width: 460px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
   }
+  .modal:focus { outline: none; } /* 窓を開いた時の入力先（enterWindow） */
   .modal h3 { margin: 0 0 8px; }
   .modal p { color: var(--muted); margin: 0 0 14px; }
   /* 分類の入力（v1.3.0） */
@@ -1980,10 +1981,19 @@
 
   /* トースト通知（エラー可視化 1-3）。クリックで閉じる */
   #toast-host {
-    position: fixed; right: 16px; bottom: 16px; z-index: 9999;
+    position: fixed; right: 16px; bottom: calc(16px + var(--notice-low, 0px)); z-index: 9999;
     display: flex; flex-direction: column; gap: 8px;
-    max-width: min(420px, calc(100vw - 32px));
+    max-width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 96px); overflow-y: auto;
   }
+  /* 消えない通知を、打っている欄に重ねない（placeToasts） */
+  html #toast-host.is-top { top: var(--toast-top, 16px); bottom: auto; }
+  html #toast-host.is-left { left: 16px; right: auto; }
+  #toast-host > [hidden] { display: none; }
+  .toast-more {
+    align-self: flex-end; font: inherit; font-size: 0.85rem; font-weight: 700; cursor: pointer; padding: 6px 14px;
+    border: 1px solid var(--band-line); border-radius: 999px; background: var(--band-bg); color: var(--band-text); box-shadow: var(--shadow);
+  }
+  .is-left > .toast-more { align-self: flex-start; }
   /* 画像編集を開いている間は、下端の［保存］や前後の画像のボタンに重ならない高さに表示する */
   html.ie-open #toast-host { bottom: 72px; }
   html.is-toast-top #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない（watchCovers） */
@@ -2137,6 +2147,22 @@
       const blocked = (el) => away() || (owned() && el !== st.field && !byUser());
       const typed = (e) => { const f = fieldOf(e.target); if (f) { st.field = f; st.at = Date.now(); } };
       const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
+      // 処理が終わって［止める］・［キャンセル］がなくなった直後の 0.5 秒は、その場所を押しても何もしない。
+      // 押した人には、まだボタンが見えていて、代わりに現れたチェックなどを押したつもりはないため（shield）
+      let gone = null; // { name, box, until, taken（押し始めを受けなかった） }
+      for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) listen(type, (e) => {
+        if (!gone) return;
+        if (type === 'pointerdown') {
+          const { name, box, until } = gone;
+          const now = e.target.closest && e.target.closest('button');
+          gone.taken = performance.now() < until && !(now && now.textContent === name) && // 次の処理が始まり、同じ名前のボタンがまたある時は、押せる
+            e.clientX >= box.left - 8 && e.clientX <= box.right + 8 && e.clientY >= box.top - 8 && e.clientY <= box.bottom + 8;
+          if (!gone.taken) { gone = null; return; }
+        }
+        if (!gone.taken) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      });
       listen('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) { typed(e); return; }
         typed(e);
@@ -2145,6 +2171,16 @@
       // 押した欄と、Tab で移った欄は、まだ打っていなくても、使っている欄に数える。click を待つと、ボタンを離すまでの間に窓が閉じる
       listen('pointerdown', (e) => { st.press = fieldOf(e.target); if (st.press && st.press === document.activeElement) st.field = st.press; });
       listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; });
+      // Enter と Space は、押し続けても、押した所での 1 回だけにする。ボタンは繰り返して押されず、入力先が途中で移っても、移った先では働かない。
+      // 文を書く欄での改行と空白・矢印のキーなどは、今までどおり続く（docs/spec-v1.3.0.md の「押し続けた時」）
+      let downOn = null;
+      listen('keydown', (e) => {
+        if (!e.repeat) { downOn = document.activeElement; return; }
+        if (e.isComposing || (e.key !== 'Enter' && e.key !== ' ')) return;
+        if (document.activeElement === downOn && !(e.target.closest && e.target.closest(`button, a[href], summary, select, [role="button"], ${NOT_TEXT}`))) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      });
       listen('input', typed);
       listen('click', (e) => { st.press = null; const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
       listen('compositionstart', (e) => { typed(e); st.composing = e.target; });
@@ -2183,6 +2219,8 @@
       }
       return {
         away, owned, byUser,
+        // なくす直前の、押せるボタンを渡す
+        shield(el) { const box = el.getBoundingClientRect(); if (box.width) gone = { name: el.textContent, box, until: performance.now() + 500, taken: false }; },
         own(el) { if (!away() && fieldOf(el) === document.activeElement) st.field = el; },
         // 時間のかかる処理の間に、利用者が、枠の外か、画面の中の入力欄へ移ったか
         left: () => away() || owned(),
@@ -2243,10 +2281,11 @@
         for (const bar of list) {
           if (bar === at) at = bar.nextSibling; else document.body.insertBefore(bar, at);
         }
+        side();
       }
       function float() {
         const list = chosen().filter((bar) => bar.parentNode !== document.body && ['save', 'urgent'].includes(live.get(bar)));
-        if (!list.length) return;
+        if (!list.length) { side(); return; }
         if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
         const box = host();
         for (const bar of [...box.children]) if (!list.includes(bar)) bar.remove();
@@ -2257,9 +2296,14 @@
       // 重ねる案内が、入力先の欄を隠す時は、画面の下に表示する
       function side() {
         const box = host();
-        if (!box || !box.firstChild) return;
-        const { top, bottom } = document.activeElement.getBoundingClientRect();
-        box.classList.toggle('is-low', CLMInput.inField() && top < box.offsetHeight && bottom < window.innerHeight - box.offsetHeight);
+        const shown = !!box && !!box.firstChild;
+        if (shown) {
+          const { top, bottom } = document.activeElement.getBoundingClientRect();
+          box.classList.toggle('is-low', CLMInput.inField() && top < box.offsetHeight && bottom < window.innerHeight - box.offsetHeight);
+        }
+        // 右下の通知を、画面の下に重ねた案内の上に出す。画面の上へ移した通知は、上の案内の下に出す（placeToasts）
+        document.documentElement.style.setProperty('--notice-low', `${shown && box.classList.contains('is-low') ? box.offsetHeight : 0}px`);
+        window.dispatchEvent(new Event('clm-notice'));
       }
       window.addEventListener('focusin', side);
       return {
@@ -2296,6 +2340,7 @@
         host = document.createElement('div');
         host.id = 'toast-host';
         document.body.appendChild(host);
+        new MutationObserver(() => placeToasts()).observe(host, { childList: true });
       }
       const el = document.createElement('div');
       el.className = 'toast' + (type === 'error' ? ' error' : '');
@@ -2326,7 +2371,7 @@
         el.append(close);
       }
       host.appendChild(el);
-      const passing = [...host.children].filter((x) => !x.classList.contains('is-kept'));
+      const passing = [...host.children].filter((x) => x.classList.contains('toast') && !x.classList.contains('is-kept'));
       while (passing.length > 3) passing.shift().remove(); // 溜めても読めないため最大3件
       if (!keep) setTimeout(() => el.remove(), duration);
       return el;
@@ -2338,7 +2383,54 @@
         if (x.classList.contains('is-kept')) x.classList.add('is-aside');
         else if (x.matches(which)) x.remove();
       }
+      placeToasts();
     }
+    // 消えない通知は、新しい 2 件だけを表示し、残りは［ほか N 件を表示］にまとめる（v1.3.0）。打っている欄に重なる時は、画面の別の隅へ移し、
+    // どの隅でも重なる時は、［通知 N 件を表示］だけにする。押している途中で動かさないよう、マウスが通知の上にある間は、そのままにする
+    const KEPT_MAX = 2;
+    const CORNERS = ['', 'is-top', 'is-left', 'is-top is-left'];
+    let keptOpen = false; // まとめた通知を、すべて表示している
+    let toastFrame = 0;
+    function placeToasts() {
+      const host = document.getElementById('toast-host');
+      if (!host) return;
+      const kept = [...host.children].filter((x) => x.classList.contains('is-kept') && !x.classList.contains('is-aside'));
+      let more = host.querySelector('.toast-more');
+      if (!kept.length) { if (more) more.remove(); host.className = ''; keptOpen = false; return; }
+      if (!more) {
+        more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'toast-more';
+        more.addEventListener('click', () => { keptOpen = !keptOpen; placeToasts(); });
+        host.prepend(more);
+      }
+      const show = (small) => {
+        const shown = keptOpen ? kept.length : small ? 0 : KEPT_MAX;
+        const rest = kept.length - shown;
+        kept.forEach((x, i) => { x.hidden = i < rest; });
+        more.hidden = keptOpen ? kept.length <= KEPT_MAX : rest <= 0;
+        more.textContent = keptOpen ? 'まとめて表示' : shown ? `ほか ${rest} 件を表示` : `通知 ${kept.length} 件を表示`;
+      };
+      const small = !keptOpen && !kept.some((x) => !x.hidden);
+      if (host.matches(':hover')) { show(small); return; }
+      const bottom = (el) => (el ? el.getBoundingClientRect().bottom + 8 : 16);
+      host.style.setProperty('--toast-top', `${Math.max(16, bottom(document.getElementById('topbar')), bottom(document.querySelector('#notice-float:not(.is-low)')))}px`);
+      const field = CLMInput.inField() ? document.activeElement.getBoundingClientRect() : null;
+      const covers = () => {
+        const a = host.getBoundingClientRect();
+        return !!field && a.width > 0 && a.left < field.right + 4 && a.right > field.left - 4 && a.top < field.bottom + 4 && a.bottom > field.top - 4;
+      };
+      const now = host.className;
+      for (const s of keptOpen ? [false] : [false, true]) {
+        show(s);
+        for (const c of [now, ...CORNERS]) { host.className = c; if (!covers()) return; }
+      }
+    }
+    for (const type of ['focusin', 'input', 'scroll', 'resize', 'clm-notice']) window.addEventListener(type, (e) => {
+      if (toastFrame || !document.querySelector('#toast-host > .is-kept')) return;
+      if (type === 'focusin' && CLMInput.inField()) keptOpen = false; // 欄へ戻った時は、またまとめる
+      toastFrame = requestAnimationFrame(() => { toastFrame = 0; placeToasts(); });
+    }, true);
 
     // ローカルログへの記録（Electron のみ。エラーループ対策で1セッション最大50件）
     let errorLogCount = 0;
@@ -5231,7 +5323,7 @@
       return checklist;
     }
     function openReplaceDialog() {
-      blurActiveField(); // 入力中の欄を確定してから、対象の文字を集める
+      if (CLMInput.inField()) blurActiveField(); // 入力中の欄を確定してから、対象の文字を集める
       const c0 = currentChecklist();
       if (!c0) return;
       const ask = searchQuery.trim(); // 検索欄に入力した文字列を引き継ぐ
@@ -9091,6 +9183,7 @@
           .join('') +
         `<option value="__new__"${destDefault === '__new__' ? ' selected' : ''}>（新しい手順書を作成）</option>`;
 
+      asideToasts(':not(.error)'); // 前の取り込みの通知などが、窓の［取り込む］に重ならないようにする
       const overlay = buildModal(`
         <h3>${source.kind === 'files' ? '画像の取り込み' : '録画の取り込み'}</h3>
         <p class="iw-meta">
@@ -9451,6 +9544,7 @@
           // 取り込み済みマークは結果に影響させない（session ソースのみ・files は no-op）
           source.markImported();
           dropUnused(new Set(imagesByStep.flat().flatMap((x) => [x.thumb, x.full])));
+          CLMInput.shield(overlay.querySelector('[data-close]'));
           closeModal(overlay);
           const show = () => {
             if (firstNew) detailTargets.set(destId, { item: firstNew });
@@ -10481,7 +10575,7 @@
       overlay.querySelector('[data-ok]').addEventListener('click', run);
       overlay.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); closeModal(overlay); back(); }
-        else if (e.key === 'Enter' && e.target === input && !e.isComposing) { e.preventDefault(); run(); }
+        else if (e.key === 'Enter' && e.target === input && !e.isComposing) { e.preventDefault(); if (!e.repeat) run(); }
       });
       input.focus();
       input.select();
@@ -11368,7 +11462,7 @@
           </span>
           <span class="pp-hint pp-over-hint" hidden>赤い枠の${word}は、文が長くて${word}の箱に入りきっていません（はみ出した部分は印刷されません）。縦の段を減らすか、倍率を下げてください。</span>
         </div>
-        <div class="print-preview-body"><div class="print-preview-stage"><div class="pp-sheets"><p class="loading-text" role="status">ページを組んでいます…</p></div></div></div>
+        <div class="print-preview-body" tabindex="0" role="group" aria-label="印刷する紙"><div class="print-preview-stage"><div class="pp-sheets"><p class="loading-text" role="status">ページを組んでいます…</p></div></div></div>
       `);
       overlay.querySelector('.modal').classList.add('print-preview');
       const helpBtn = overlay.querySelector('[data-pp-help]');
@@ -11472,9 +11566,46 @@
       overlay.addEventListener('click', (e) => {
         if (e.target === overlay || e.target.hasAttribute('data-close')) closeModal(overlay);
       });
+      enterWindow(overlay);
       return overlay;
     }
-    function closeModal(overlay) { overlay.remove(); }
+    // 開いた窓へ、入力先を移す（v1.3.0）。後ろのボタンに残すと、続けて押した Enter・Space で、同じ窓が重なる。
+    // Tab は窓の中で回す。窓の中の欄へ移す窓は、この後に移す
+    const entered = new WeakMap(); // 窓 → { box, back（開く前の入力先） }
+    const STOPS = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [contenteditable="true"], [tabindex="0"]';
+    function enterWindow(overlay) {
+      const box = overlay.querySelector('[role="dialog"]');
+      entered.set(overlay, { box, back: document.activeElement });
+      box.tabIndex = -1; // 窓の字や余白を押した時も、入力先を窓の中に残す
+      overlay.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab' || e.defaultPrevented || e.isComposing) return;
+        const at = document.activeElement;
+        const stops = [...box.querySelectorAll(STOPS)].filter((x) => x.tabIndex >= 0 && !x.closest('[hidden]')
+          && (!x.checkVisibility || x.checkVisibility({ visibilityProperty: true })) && (x.type !== 'radio' || x.checked || x === at));
+        if (!stops.length) { e.preventDefault(); return; }
+        const last = stops[stops.length - 1];
+        const to = e.shiftKey ? (at === box || at === stops[0] ? last : null) : (at === last ? stops[0] : null);
+        if (to) { e.preventDefault(); to.focus(); } // 端だけを回す。途中は、ブラウザーの動きに任せる
+      });
+      box.focus({ preventScroll: true });
+    }
+    // 窓の中の、入力先のある部品がなくなった時など、入力先が窓の後ろへ出ていたら、次のキーで窓へ戻す
+    window.addEventListener('keydown', (e) => {
+      const top = [...document.querySelectorAll('.modal-overlay')].pop();
+      const at = document.activeElement;
+      if (!entered.has(top) || top.contains(at) || CLMInput.owned()) return;
+      // 色の一覧など、窓より後に加えた物は、窓の一部として扱う
+      if (at && at !== document.body && (at.closest('#toast-host') || !(top.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_PRECEDING))) return;
+      entered.get(top).box.focus({ preventScroll: true });
+      if (['Enter', ' ', 'Tab'].includes(e.key)) e.preventDefault();
+    }, true);
+    // 窓の中に入力先があった時は、開いたボタンへ戻す。文字の欄へは戻さない（窓で内容を変えた後に、描き直す前の欄を残さない）
+    function closeModal(overlay) {
+      const { back } = entered.get(overlay) || {};
+      const inside = overlay.contains(document.activeElement);
+      overlay.remove();
+      if (inside && back && back.isConnected && back.matches('button, a[href], [role="button"]')) back.focus({ preventScroll: true });
+    }
     // 押してから開くまでに読み込みを待つ画面（画像編集・取り込み）のための窓。押した時にすぐ開いて、読み込みの間に、利用者がほかの欄で
     // 打ち始めないようにする（v1.3.0）。戻り値は、読み込んだ値 { value }。利用者が閉じた時は null
     async function whileLoading(text, load) {
@@ -11482,17 +11613,14 @@
       const overlay = buildModal(`<p class="loading-text" role="status">${escapeHtml(text)}</p>
         <div class="modal-actions"><button class="btn" data-close type="button">キャンセル</button></div>`);
       overlay.classList.add('is-loading');
-      const box = overlay.querySelector('.modal');
-      box.tabIndex = -1;
-      box.style.outline = 'none';
       overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(overlay); });
-      box.focus();
       let got = null;
       try {
         const value = await load();
         if (overlay.isConnected) got = { value };
         return got;
       } finally {
+        if (got) CLMInput.shield(overlay.querySelector('[data-close]'));
         closeModal(overlay);
         if (!got && document.activeElement === document.body && back && back.isConnected) back.focus({ preventScroll: true }); // 開かなかった時だけ、押した所へ戻す
       }
@@ -11509,7 +11637,9 @@
         // 窓を開く前の通知は、画面の上へ移すと窓の見出しに重なるため、消す。誤りの通知は、読む前に消さない（v1.3.0）
         if (top && !root.classList.contains('is-toast-top')) asideToasts(':not(.error)');
         root.classList.toggle('is-toast-top', top);
-        if (!document.querySelector('body > .modal-overlay')) document.querySelectorAll('#toast-host > .is-aside').forEach((x) => x.classList.remove('is-aside'));
+        const aside = document.querySelector('body > .modal-overlay') ? [] : document.querySelectorAll('#toast-host > .is-aside');
+        aside.forEach((x) => x.classList.remove('is-aside'));
+        if (aside.length) placeToasts();
         const on = [...document.body.children].some(coversPage);
         if (on === root.classList.contains('is-covered')) return;
         if (on) root.style.setProperty('--bar-w', `${window.innerWidth - root.getBoundingClientRect().width}px`); // 隠す前のスクロールバーの幅
@@ -11551,7 +11681,7 @@
         }
         overlay.addEventListener('keydown', (e) => {
           if (e.key === 'Escape') { e.preventDefault(); finish(dismissed); }
-          else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); finish(field.value); }
+          else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); if (!e.repeat) finish(field.value); }
         });
         // 背景のクリックで閉じた時（buildModal が閉じる）
         const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(dismissed); });
@@ -11709,6 +11839,7 @@
           <div class="modal-actions"><button class="btn primary" data-close>完了</button></div>
         </div>`;
       document.body.appendChild(overlay);
+      enterWindow(overlay);
 
       const $ = (sel) => overlay.querySelector(sel);
       const presetGrid = $('[data-ce="presets"]');
@@ -13471,6 +13602,7 @@
           && document.activeElement !== document.body) {
         document.activeElement.blur();
       }
+      enterWindow(overlay);
 
       const canvas = overlay.querySelector('.ie-canvas');
       const canvasWrap = overlay.querySelector('.ie-canvas-wrap');
@@ -15992,7 +16124,7 @@
         else if (e.key === 'ArrowDown') { const h = hitsNow()[0]; if (h) { e.preventDefault(); h.focus(); } }
         else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
           const h = hitsNow()[0] || (searchQuery.trim() && document.querySelector('.home .card-open')); // 題名か分類だけが該当した時は、その手順書を開く
-          if (h) { e.preventDefault(); h.click(); }
+          if (h) { e.preventDefault(); h.click(); } // 押し続けると、次の結果へ続けて移る
         }
       });
       document.addEventListener('keydown', (e) => {
