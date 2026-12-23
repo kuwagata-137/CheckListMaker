@@ -53,7 +53,7 @@ async function check(t, second, { loss = false, before, n = 1, place = PLACE, an
     await t.card('.cc-approval');
     const texts = await cardText(t);
     assert.equal(texts[0], second.text);
-    assert.equal(texts[1], loss ? '受け付けられない変更があったため、残りの変更だけを反映します。' : '範囲の外の変更（手順 1「申請する」の注意）は反映しません。');
+    assert.ok(texts[1].startsWith('反映しない変更: ') && texts[1].includes(loss ? '選んだ範囲の書き換え（対象の範囲が見つかりませんでした）' : '手順 1「申請する」の注意（選んだ範囲の外）'), texts[1]);
     const buttons = (await labels(t, '.cc-approval')).filter((x) => !/変更を表示/.test(x));
     assert.deepEqual(buttons, loss ? [ONLY, '反映しない'] : [WIDER, ONLY, '反映しない']);
     assert.equal((await t.state()).json, before, '答えるまで、手順書を変えない');
@@ -232,7 +232,7 @@ browserTest('書き直しの返事: 範囲の外を変えない指示では、�
     await t.order('直して', row(...ops, DONE));
     if (card) {
       await t.card('.cc-approval');
-      assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '範囲の外の変更は反映しません。']);
+      assert.deepEqual((await cardText(t)).slice(0, 2), [`選んだ文「${SENTENCE}」が消えます。`, '反映しない変更: 選んだ範囲の外の変更']);
       await t.press('反映しない', '.cc-approval');
     }
     await wait(t, 1);
@@ -291,7 +291,7 @@ const PATHS = {
   '消す操作だけで切れた後に断り、変更なし': { replies: [CUT, row(caution(SENTENCE), DONE), NONE], end: 'none' },
   '消す操作だけで切れた後に断り、できない理由': { replies: [CUT, row(caution(SENTENCE), DONE), row(OUT, { done: true })], end: 'cannot' },
   '言い換えだけで切れた後に断り、変更なし': { replies: [row(put('合計の金額を書く。')), row(caution(SENTENCE), DONE), NONE], end: 'none' },
-  '消す操作だけで切れた後に、できない理由': { replies: [CUT, row(OUT, DONE)], end: 'ask', note: '範囲の外の変更は反映しません。', text: SECOND['消すだけ'].text, body: REST },
+  '消す操作だけで切れた後に、できない理由': { replies: [CUT, row(OUT, DONE)], end: 'ask', note: '反映しない変更: 選んだ範囲の外の変更', text: SECOND['消すだけ'].text, body: REST },
   '断った後の書き直しが、消す操作だけで切れる': { replies: [MOVE, CUT, NONE], end: 'ask', text: SECOND['消すだけ'].text, body: REST },
 };
 browserTest('書き直しの返事: 返事が途中で切れても、知らせずに選んだ文を消さない。断った時は、前の返事の変更も下書きから取り消す', async (s) => {
@@ -330,7 +330,7 @@ browserTest('案の比較: 範囲の外の変更が必要な指示では、選�
   await shot(t, 'compare-warn');
   await choose(t, 1);
   await t.card('.cc-approval');
-  assert.deepEqual((await cardText(t)).slice(0, 2), [SECOND['消すだけ'].text, '範囲の外の変更は反映しません。']);
+  assert.deepEqual((await cardText(t)).slice(0, 2), [SECOND['消すだけ'].text, '反映しない変更: 選んだ範囲の外の変更']);
   await t.press('反映しない', '.cc-approval');
   await wait(t, 1);
   assert.equal((await t.state()).json, before);

@@ -15,12 +15,15 @@
 //   assertRanges(ranges)             範囲の配列でない時は例外（渡し忘れた時に、制限なしで動かないようにする）
 //   prompt(ranges, checklists, { only, fence, textOf })   依頼文の「選んだ範囲」の節。only: 変更できる場所を、範囲の中だけに限る時（既定）。
 //                                    fence(name, text)（データを囲む）と textOf(html)（本文の文字。rangeTools.text）は必ず渡す
-//   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly }), copy() }。下書き 1 つにつき 1 つ作る。
-//                                    cut の戻り値は { operations, rejected: [理由], refused: [すべて断った操作], held, outside: [範囲の外の変更 { op, stepId, fields（updateStep の項目）, reason }] }。
+//   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly }), texts, denied, copy() }。下書き 1 つにつき 1 つ作る。
+//                                    範囲ごとの置き換えを記録し、範囲の今の位置と文字は、その記録から決める（結果の HTML から推し量らない）。空にした範囲へ後から文を入れる時は、空にした操作を除いて、記録からやり直す。
+//                                    texts(ranges, checklists) は、範囲ごとの今の文字 [{ range, now }]（元の内容が変わっていて決められない時の now は null）。
+//                                    denied(log, operations, lines) は、cut を通った操作のうち、手順書の側で受け付けなかった物（lines）を log に書き入れる。
+//                                    cut の戻り値は { operations, rejected: [理由], refused: [すべて断った操作], held, outside: [範囲の外の変更 { op, stepId, fields（updateStep の項目）, reason }], log: [操作ごとの結果 { op, ok, why, out（範囲の外か）, same（元と同じか）, fields（その理由の項目） }] }。
 //                                    held: 何も入れずに返した理由。'outside'（範囲の外の変更がある）・'loss'（断った操作があり、範囲の文が消えるだけになる）・''（入れてよい）
 //   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文], lostIds: [範囲の ID], dropped: [外した変更] }
 //   follow(ranges, checklists, textOf, later)   範囲の中を書き換えた後の、同じ範囲（修正指示に使う）{ ranges, failed: 位置を決められない範囲の数 }。
-//   losses(ranges, checklists, textOf)   書き換えた後に、文が消えるだけか、短くなるだけの範囲 [{ range, now: 残った文（分からない時は null） }]。新しい文が加わった範囲と、消えた文がほかの範囲へ移った範囲は含めない
+//   losses(list)                     範囲ごとの今の文字（texts の戻り値）から選んだ、文が消えるだけか、短くなるだけの範囲 [{ range, now: 残った文 }]。1 つずつ判定する。新しい文が加わった範囲と、消えた文がほかの範囲へ移った範囲は含めない
 //                                    follow の文字は、範囲の外が元と同じ時だけ続ける。画像は、later（反映した直後の範囲）を渡した時は、その後に編集されていない時だけ続ける。空になった範囲は外す
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -32,6 +35,7 @@
     sameField: '同じ欄が変更されました。もう一度選んでください。', // 選んだ文は残っていて、同じ欄の別の場所が変わった時
     blank: '選んだ段落に、記入欄（下線などの付いた空白）があり、この文では記入欄が消えます。記入欄も消す時は、同じ操作に "dropBlank":true を加えてください',
     outside: '選んだ範囲の外の変更のため、反映しませんでした',
+    many: '同じ本文に範囲が 2 つ以上ある時は、replaceRange で範囲ごとに書き換えてください',
     gone: 'この範囲の文字は、先に削除したため、変更しませんでした',
     noRange: '範囲が見つかりません',
     same: '返された内容が元と同じため、変更はありません',
@@ -213,9 +217,12 @@
   // tools（index.html の rangeTools）:
   //   canon(html)   保存する時と同じ形の HTML    text(html)   本文の文字    replace(html, start, end, { text か html, dropBlank })   { html, loose } か { error }    fillIns(html)   記入欄の数
   //   sameOutside(before, start, end, after, loose)     範囲の外の文字と書式が同じか（loose は replace の戻り値）    boxes(item, index, op)   図形の外接の四角（%）か { error }
-  function guard(tools, saved) {
+  function guard(tools, saved, savedLogs) {
     // 範囲の ID → 下書きの中の今の状態。文字列は { value, start, end, next（適用した時の値と位置） }、画像は { index }
     const at = new Map(saved || []);
+    // 手順と欄 → 範囲ごとの置き換えの記録 { base（記録を始めた時の内容）, spans（その時の範囲の位置）, list: [{ id, op }]（適用した順。updateStep で書いた物は op がない）, value（すべて適用した後の内容） }
+    const logs = new Map(savedLogs || []);
+    const spansOf = (list) => list.map((s) => ({ id: s.id, start: s.start, end: s.end }));
     const read = (field, value) => (field === 'body' ? tools.text(value) : value);
     const equal = (field, a, b) => a === b || (field === 'body' && tools.canon(a) === tools.canon(b));
 
@@ -252,7 +259,12 @@
         if (!fields.has(key)) fields.set(key, { stepId: range.stepId, field: range.field, item: p.f.item, was: p.w.value, value: p.w.value, spans: [], changed: false });
         fields.get(key).spans.push({ id: range.id, start: p.w.start, end: p.w.end });
       }
-      for (const x of fields.values()) x.spans.sort((a, b) => a.start - b.start);
+      for (const [key, x] of fields) {
+        x.spans.sort((a, b) => a.start - b.start);
+        if (x.bad) continue;
+        const log = logs.get(key);
+        x.log = log && equal(x.field, log.value, x.value) ? { base: log.base, spans: log.spans, list: log.list.slice() } : { base: x.value, spans: spansOf(x.spans), list: [] };
+      }
       return fields;
     }
     // 欄の値を value に変える。id の範囲だけを変えた時は id を渡す（省くと、範囲の外の文字が同じ所から、変えた後の範囲の位置を求める）。範囲の外の文字が変わる時は false
@@ -283,46 +295,84 @@
       if (range.kind !== 'text') return '画像の範囲は、editImage で編集してください';
       const x = fields.get(`${range.stepId}/${range.field}`);
       if (x.bad) return TEXT.changed;
-      const span = x.spans.find((s) => s.id === range.id);
-      if (span.end <= span.start) return TEXT.gone;
       const isHtml = typeof op.html === 'string' && !(op.html.trim() === '' && typeof op.text === 'string' && op.text.trim()); // html が空で、text に文がある時は text を使う
       if (!isHtml && typeof op.text !== 'string') return 'text（新しい文）がありません';
       if (isHtml && range.field !== 'body') return 'html は、本文の範囲だけで使えます。text に書いてください';
-      if (range.field === 'body') {
+      const span = x.spans.find((s) => s.id === range.id);
+      if (span.end <= span.start) return isHtml || op.text.trim() ? refill(x, range, op, isHtml) : TEXT.same;
+      const why = put(x, span, op, isHtml);
+      if (!why) x.log.list.push({ id: range.id, op, isHtml });
+      return why;
+    }
+    // 範囲の文字を置き換える。戻り値は、受け付けなかった理由（受け付けた時は ''）
+    function put(x, span, op, isHtml) {
+      if (x.field === 'body') {
         const r = tools.replace(x.value, span.start, span.end, Object.assign(isHtml ? { html: op.html } : { text: op.text }, { dropBlank: op.dropBlank === true }));
         if (r.error) return r.error;
         if (equal('body', x.value, r.html)) return TEXT.same;
         const same = tools.sameOutside(x.value, span.start, span.end, r.html) || (r.loose && tools.sameOutside(x.value, span.start, span.end, r.html, r.loose)); // 段落を丸ごと消した時は、その段落の字下げなども範囲に含める
-        return same && write(x, r.html, range.id) ? '' : TEXT.outside;
+        return same && write(x, r.html, span.id) ? '' : TEXT.outside;
       }
       if (op.text === x.value.slice(span.start, span.end)) return TEXT.same;
-      return write(x, x.value.slice(0, span.start) + op.text + x.value.slice(span.end), range.id) ? '' : TEXT.outside;
+      return write(x, x.value.slice(0, span.start) + op.text + x.value.slice(span.end), span.id) ? '' : TEXT.outside;
     }
-    // updateStep で返した時は、範囲の外が元と同じ欄だけを受け付ける。戻り値は { why: 受け付けなかった理由の並び, wrote: 1 つでも受け付けたか, out: 範囲の外の項目 }
+    // 空にした範囲に、後から文を入れる。段落ごと消えていて入れる所がないため、記録を始めた時の内容から、その範囲を空にした操作を除いて、やり直す。
+    // ほかの範囲の文が今と同じになる時だけ受け付ける。やり直せない時は、何も変えずに断る
+    function refill(x, range, op, isHtml) {
+      const rest = x.log.list.filter((e) => e.id !== range.id);
+      const y = { field: x.field, value: x.log.base, spans: spansOf(x.log.spans) };
+      const spanOf = (id) => y.spans.find((s) => s.id === id);
+      const empty = (s) => !s || s.end <= s.start;
+      for (const e of rest) if (!e.op || empty(spanOf(e.id)) || put(y, spanOf(e.id), e.op, e.isHtml)) return TEXT.gone;
+      if (empty(spanOf(range.id))) return TEXT.gone;
+      const why = put(y, spanOf(range.id), op, isHtml);
+      if (why && why !== TEXT.same) return why; // 元の文に戻した時は、変わらなくてよい
+      const [was, now] = [x, y].map((z) => read(z.field, z.value));
+      if (x.spans.some((s) => s.id !== range.id && was.slice(s.start, s.end) !== now.slice(spanOf(s.id).start, spanOf(s.id).end))) return TEXT.gone;
+      x.value = y.value;
+      x.spans.forEach((s) => Object.assign(s, spanOf(s.id)));
+      x.log.list = rest.concat({ id: range.id, op, isHtml });
+      x.changed = true;
+      return '';
+    }
+    // updateStep で返した時は、範囲の外が元と同じ欄だけを受け付ける。戻り値は { why: 受け付けなかった理由 → 項目の並び, wrote: 受け付けた項目, out: 範囲の外の項目 }
     function updateStep(op, fields, checklists) {
-      const why = new Set();
+      const why = new Map(); // 理由 → 項目の並び
+      const note = (text, k) => why.set(text, (why.get(text) || []).concat(k));
       const out = []; // 範囲の外の項目
-      let wrote = false;
+      const wrote = []; // 受け付けた項目
       const step = stepIn(checklists, op.stepId);
       for (const k of STEP_KEYS) {
         if (op[k] === undefined || op[k] === null) continue;
         const x = fields.get(`${op.stepId}/${k}`);
-        if (x && x.bad) { why.add(TEXT.changed); continue; }
+        if (x && x.bad) { note(TEXT.changed, k); continue; }
         const cur = x ? x.value : step ? step.item[k] : undefined;
         if (k === 'done' ? !!cur === op[k] : TEXT_FIELDS.includes(k) && typeof op[k] === 'string' ? equal(k, String(cur || ''), op[k]) : String(cur || '') === String(op[k])) continue; // 変更なし
-        const past = () => { why.add(TEXT.outside); out.push(k); };
+        const past = () => { note(TEXT.outside, k); out.push(k); };
         if (!x || typeof op[k] !== 'string') { past(); continue; }
-        const live = x.spans.filter((s) => s.end > s.start);
-        if (!live.length) { why.add(TEXT.gone); continue; }
+        let live = x.spans.filter((s) => s.end > s.start);
+        const gone = !live.length;
+        if (gone) { // 空にした範囲が 1 つだけの欄は、空にする前の内容と比べる
+          if (x.spans.length > 1 || !x.log.spans.some((s) => s.end > s.start)) { note(TEXT.gone, k); continue; }
+          live = [Object.assign(x.spans[0], x.log.spans[0])];
+        }
+        const kept = x.value;
+        if (gone) x.value = x.log.base;
+        const back = () => { if (!gone) return; x.value = kept; live[0].end = live[0].start; }; // 受け付けない時は、空のままにする
+        const ok = () => {
+          wrote.push(k);
+          x.log = live.length === 1 && x.spans.length === 1 ? Object.assign(x.log, { list: [{ id: live[0].id, op: null }] }) : { base: x.value, spans: spansOf(x.spans), list: [] };
+        };
+        if (gone && equal(k, x.value, op[k])) { x.changed = true; ok(); continue; } // 元の文に戻した時
+        if (live.length > 1) { note(k === 'body' ? TEXT.many : TEXT.many.replace('本文', '欄'), k); continue; } // どこまでが、どの範囲の文かを決められない
         if (k === 'body') {
-          if (live.length > 1) { why.add('同じ本文に範囲が 2 つ以上ある時は、replaceRange で範囲ごとに書き換えてください'); continue; }
           const was = x.value;
-          if (op.dropBlank !== true && tools.sameOutside(was, live[0].start, live[0].end, op[k]) && tools.fillIns(op[k]) < tools.fillIns(was)) { why.add(TEXT.blank); continue; }
-          if (!tools.sameOutside(was, live[0].start, live[0].end, op[k]) || !write(x, tools.canon(op[k]), live[0].id)) past(); else wrote = true;
-        } else if (!write(x, op[k])) past(); else wrote = true;
+          if (op.dropBlank !== true && tools.sameOutside(was, live[0].start, live[0].end, op[k]) && tools.fillIns(op[k]) < tools.fillIns(was)) { note(TEXT.blank, k); back(); continue; }
+          if (!tools.sameOutside(was, live[0].start, live[0].end, op[k]) || !write(x, tools.canon(op[k]), live[0].id)) { back(); past(); } else ok();
+        } else if (!write(x, op[k])) { back(); past(); } else ok();
       }
-      if (!wrote && !why.size) why.add(TEXT.same);
-      return { why: [...why], wrote, out };
+      if (!wrote.length && !why.size) note(TEXT.same, []);
+      return { why, wrote, out };
     }
 
     // 画像の編集。囲んだ範囲から出る図形とモザイクを除く。戻り値 { op（残す操作。ない時は null）, why: [理由], out: [理由のうち、範囲の外の変更の物] }
@@ -377,42 +427,57 @@
       const images = [];
       const refused = [];
       const [outside, others] = [[], []]; // 範囲の外の変更と、ほかの理由（元と同じ物は除く）
-      const refuse = (i, op, why, out = why === TEXT.outside, fields = null) => {
+      const log = []; // 操作ごとの結果 { op, ok（受け付けたか）, why（受け付けなかった理由）, out（範囲の外の変更か）, same（元と同じか）, fields（範囲の外の項目） }
+      const refuse = (i, op, why, out = why === TEXT.outside, fields = null, keys = fields) => {
         const line = `${i + 1} 件目（${(isObj(op) && op.op) || '不明'}）: ${why}`;
         rejected.push(line);
+        log.push({ op, ok: false, why, out, same: why === TEXT.same, fields: keys });
         if (out) outside.push({ op: op.op, stepId: String(op.stepId || op.imageId || '').replace(/#\d+$/, ''), fields, reason: line }); else if (why !== TEXT.same) others.push(line);
       };
       for (const [i, op] of (Array.isArray(operations) ? operations : []).entries()) {
         if (!isObj(op)) { refuse(i, op, '操作の形が正しくありません'); refused.push(op); continue; }
         if (op.op === 'replaceRange') {
           const why = replaceRange(op, ranges, fields);
-          if (why) { refuse(i, op, why); refused.push(op); }
+          if (why) { refuse(i, op, why); refused.push(op); } else log.push({ op, ok: true, stepId: ranges.find((r) => r.id === op.range).stepId });
         } else if (op.op === 'updateStep') {
           const r = updateStep(op, fields, checklists);
-          r.why.forEach((why) => refuse(i, op, why, why === TEXT.outside, r.out));
-          if (!r.wrote) refused.push(op);
+          r.why.forEach((keys, why) => refuse(i, op, why, why === TEXT.outside, r.out, keys));
+          if (r.wrote.length) log.push({ op, ok: true, fields: r.wrote }); else refused.push(op);
         }
         else if (op.op === 'editImage') {
           const r = await editImage(op, ranges, checklists);
           r.why.forEach((why) => refuse(i, op, why, why === TEXT.outside || r.out.includes(why)));
-          if (r.op) images.push(r.op); else refused.push(op);
+          if (r.op) { images.push(r.op); log.push({ op, ok: true }); } else refused.push(op);
         } else { refuse(i, op, TEXT.outside); refused.push(op); }
       }
       // 範囲の外の変更が 1 件でもある返事と、断った操作があって範囲の文が消えるだけになる返事は、何も入れない。
       // 「この文を注意の欄に移して」のような指示で、消す操作だけが入り、文が失われるのを防ぐため
       const held = partly ? '' : outside.length ? 'outside' : others.length && full.some((s) => s.end <= s.start) ? 'loss' : '';
-      if (held) return { operations: [], rejected, refused: operations.slice(), held, outside };
+      if (held) return { operations: [], rejected, refused: operations.slice(), held, outside, log: log.map((x) => Object.assign(x, { ok: false })) };
       const steps = new Map();
-      for (const x of fields.values()) {
+      for (const [key, x] of fields) {
         if (!x.changed) continue;
+        logs.set(key, Object.assign({}, x.log, { value: x.value }));
         for (const s of x.spans) at.set(s.id, Object.assign({}, at.get(s.id), { next: { value: x.value, start: s.start, end: s.end } }));
         if (x.value === x.was) continue;
         if (!steps.has(x.stepId)) steps.set(x.stepId, { op: 'updateStep', stepId: x.stepId });
         steps.get(x.stepId)[x.field] = x.value;
       }
-      return { operations: [...steps.values(), ...images], rejected, refused, held, outside };
+      return { operations: [...steps.values(), ...images], rejected, refused, held, outside, log };
     }
-    return { cut, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)])) };
+    // 範囲ごとの、今の文字 [{ range, now }]。結果の HTML から推し量らず、範囲ごとの置き換えの記録から決める。元の内容が変わっていて決められない時の now は null
+    const texts = (ranges, checklists) => ranges.filter((x) => x.kind === 'text').map((range) => { const p = place(range, checklists); return { range, now: p && read(range.field, p.w.value).slice(p.w.start, p.w.end) }; });
+    function denied(log, operations, lines) {
+      for (const line of lines) {
+        const [, no, why] = /^(\d+) 件目（[^）]*）: ([^]*)$/.exec(line) || [];
+        const op = operations[no - 1];
+        if (!op) continue;
+        const hit = log.filter((x) => x.ok && (op.op === 'editImage' ? x.op.op === 'editImage' && x.op.imageId === op.imageId : x.op.op !== 'editImage' && (x.stepId || x.op.stepId) === op.stepId));
+        for (const x of hit) Object.assign(x, { ok: false, why });
+      }
+      return log;
+    }
+    return { cut, texts, denied, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)]), logs) };
   }
 
   // ---- 反映の直前の確かめ（基準 7-3） -------------------------------------------------------
@@ -451,10 +516,10 @@
     for (const c of now) { i = was.indexOf(c, i) + 1; if (!i) return false; }
     return now.length < was.length;
   }
-  function losses(ranges, checklists, textOf) {
-    const seen = textFields(ranges, checklists, textOf).flatMap(({ own, was, now, spans }) => own.map((range, i) => ({ range, was: wordsOf(range.quote), now: spans ? now.slice(...spans[i]) : null, words: wordsOf(spans ? now.slice(...spans[i]) : now), whole: wordsOf(was) })));
-    return seen.filter((x) => (x.now === null ? onlyCut(x.whole, x.words) : onlyCut(x.was, x.words)) && !seen.some((y) => y !== x && !x.words && y.words.includes(x.was) && !y.was.includes(x.was)))
-      .map(({ range, now }) => ({ range, now }));
+  // 選んだ文が消えるだけか、短くなるだけの範囲。list は、範囲ごとの今の文字 [{ range, now }]（下書きの texts の戻り値）。1 つずつ判定する。ほかの範囲へ移した文は、消えたと数えない
+  function losses(list) {
+    const seen = list.filter((x) => typeof x.now === 'string').map(({ range, now }) => ({ range, now, was: wordsOf(range.quote), words: wordsOf(now) }));
+    return seen.filter((x) => onlyCut(x.was, x.words) && !seen.some((y) => y !== x && !x.words && y.words.includes(x.was) && !y.was.includes(x.was))).map(({ range, now }) => ({ range, now }));
   }
   function follow(ranges, checklists, textOf, later = null) {
     const out = new Map();

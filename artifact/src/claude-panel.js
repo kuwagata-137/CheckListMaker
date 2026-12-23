@@ -573,8 +573,8 @@
           const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
           return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
         }),
-        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.outside.kind, items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
-        places: () => withSteps(() => window.CLMResultText.outsidePlaces(loss.outside.changes, placeIn(entry))), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
+        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.missed.some((x) => x.out) ? 'outside' : 'loss', items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
+        missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
       (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
       const { renew } = card;
       card.renew = () => { see(); renew(); };
@@ -648,13 +648,14 @@
     waitFor(null, null);
     st.busy = false;
     st.ctrl = null;
+    const inStatus = view.status.contains(document.activeElement); // 送信の時に処理の状況へ移した入力先が、まだそこにあるか
     view.status.hidden = true;
     if (view.msg.textContent === TEXT.later) showMsg('');
     redraw(entry);
     syncForm();
     recordCannot(entry);
     if (entry.afterShown) entry.afterShown();
-    if (typed && (view.status.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
+    if (typed && inStatus && (view.status.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
     if (free) toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
     if (!st.open && !(entry.result && entry.result.wider)) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped, targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }

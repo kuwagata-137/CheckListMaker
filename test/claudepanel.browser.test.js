@@ -3,9 +3,10 @@
 // 偽物は Claude とデータベースだけ。画像の描画を含むため、Chromium で動かす
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { browserPage } = require('./browser-harness');
+const { browserPage, realClick } = require('./browser-harness');
 const { open, row, DONE, GOOD, note } = require('./panel-browser');
 
+const { start } = require('./range-browser');
 const browserTest = browserPage(test, []);
 const isRed = ([r, g, b]) => r > 200 && g < 130 && b < 130;
 const frame = (area, id = 'a') => ({ op: 'editImage', imageId: `${id}#0`, add: [Object.assign({ type: 'rect' }, area)] });
@@ -137,6 +138,33 @@ browserTest('指示欄と本物の下書き: 確認のカードと結果の件�
   assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cp-changes .cp-label-line')].map((x) => x.textContent).sort()),
     ['手順 1「申請する」の画像を編集（四角 1 つを追加）', '手順 2「確認する」のメモを変更', '手順 3「旧システムを開く」を削除', '手順 4「控えを残す」を追加']);
   await t.page.close();
+});
+
+browserTest('処理の終わりの入力先: 送った後に何もしていない時だけ、［指示内容］へ戻す。空いた所を押した時と、別の欄へ移った時は動かさない', async (s) => {
+  const at = () => { const x = document.activeElement; return x === document.body ? '（なし）' : x.id || x.dataset.action || x.className; };
+  const blank = () => { // 手順書の中の、押しても何も起きない所
+    for (let y = 80; y < 760; y += 7) for (let x = 20; x < 900; x += 13) { const e = document.elementFromPoint(x, y); if (e && e.closest('#app') && !e.closest('button, input, textarea, img, a, label, summary, [tabindex], [data-action], [contenteditable], .item')) return [x, y]; }
+    return null;
+  };
+  for (const [name, act, want] of [
+    ['何もしない', async () => {}, 'cp-instr'],
+    ['空いた所を押す', async (t) => t.page.mouse.click(...await t.run(blank)), '（なし）'],
+    ['手順書の欄へ移る', (t) => realClick(t.page, () => document.querySelector('#app .item.is-open [data-action="edit-note"]')), 'edit-note'],
+    ['［指示内容］へ移る', (t) => realClick(t.page, () => document.getElementById('cp-instr')), 'cp-instr'],
+  ]) {
+    const t = await start(s);
+    await t.order('直して', { hang: true });
+    await t.page.waitForFunction(() => window.sent.length === 1);
+    await act(t);
+    const before = await t.run(at);
+    if (name !== '何もしない') assert.equal(before, want, name);
+    await t.run(() => { window.moved = []; document.addEventListener('focusin', (e) => window.moved.push(e.target.id || e.target.className), true); [...document.querySelectorAll('.cp-status button')].find((b) => b.textContent === '止める').click(); });
+    await t.page.waitForFunction(() => document.querySelector('.cp-status').hidden);
+    await t.page.waitForTimeout(300);
+    assert.deepEqual([await t.run(at), await t.run(() => window.moved)], [want, name === '何もしない' ? ['cp-instr'] : []], name);
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
 });
 
 browserTest('結果の文: 確認の返事と終わり方のどの組み合わせでも、反映していない枠と、確かめていない位置に触れない', async (s) => {

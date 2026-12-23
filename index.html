@@ -17332,12 +17332,13 @@
       openDrafts.add(refsInUse);
       // 範囲の外の変更を断った時に、それより前の返事の変更も取り消すための控え。rebase の後は使えない
       let marked = null;
-      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.slice(), origins: new Map(origins), trails: new Map(trails), allowed: allowed && allowed.slice() }; };
+      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.slice(), origins: new Map(origins), trails: new Map(trails), allowed: allowed && allowed.slice(), guard: guard && guard.copy() }; };
       // 控えた時の内容に戻す
       function back() {
         if (!marked) return;
         ctx.state = { checklists: marked.lists };
         changes = marked.changes;
+        guard = marked.guard;
         for (const [map, was] of [[origins, marked.origins], [trails, marked.trails]]) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
         if (allowed) allowed.splice(0, allowed.length, ...marked.allowed);
         marked = null;
@@ -17395,7 +17396,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, log: within ? guard.denied(kept.log, kept.operations, r.rejected) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
         } finally {
           making.clear();
@@ -17522,6 +17523,7 @@
           queue = run.catch(() => {});
           return run;
         },
+        texts: (ranges) => (guard ? guard.texts(ranges, ctx.state.checklists) : ranges.map((range) => ({ range, now: range.quote }))), // 範囲ごとの今の文字（置き換えの記録から決める）
         imageIdOf, preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;

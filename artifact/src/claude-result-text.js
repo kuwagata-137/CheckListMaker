@@ -10,7 +10,7 @@
 //   summary(r)         要約（重複の整理・Claude の要約・画像の確認）
 //   skipped(r)         待つ間に手順書が編集されたため、反映しなかった変更の件数の文。ない時は空
 //   rejection(text)    受け付けなかった理由の文を、画面の言葉に直す（英語の操作名・ID・項目名を書かない）。Claude と MCP連携へ返す文は、checklist-ops.js の文のまま
-//   outsideText(r, to（変えた後の対象の名前。送れない時は ''）)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文
+//   outsideText(r, to（変えた後の対象の名前。送れない時は ''）)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文。missedText は、反映の前の確認に書く、反映しない変更と理由
 //   notes(r, placeOf)  補足の文の並び。placeOf(stepId) は、今の手順書での { no（番号）, text（名前）, where（「○○」の。表示中の手順書だけの時は空） }。手順がない時は null
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -103,7 +103,7 @@
     [/^画像の範囲は、editImage で/, '画像の範囲は、文章の操作では変更できません'],
     [/^text（新しい文）がありません$/, '新しい文が書かれていません'],
     [/^html は、本文の範囲だけで/, '書式の付いた文は、本文の範囲だけに入れられます'],
-    [/^同じ本文に範囲が 2 つ以上ある時は、/, '同じ本文に範囲が 2 つ以上あり、どの範囲の変更かを分けられませんでした'],
+    [/^同じ(本文|欄)に範囲が 2 つ以上ある時は、/, '同じ$1に範囲が 2 つ以上あり、どの範囲の変更かを分けられませんでした'],
     [/^(図形とペン・マーカーの線をすべて削除する操作)（clear）は、範囲の外も変わるため、行いませんでした$/, '$1は、範囲の外も変わるため、行いませんでした'],
     [/^html に、本文で使える文字がありません/, '書き換える文に、本文で使える文字がありません'],
     [/^範囲が段落・箇条書きの項目・表の全体ではないため、/, '範囲が段落・箇条書きの項目・表の全体ではないため、段落・箇条書き・表を入れられません'],
@@ -177,6 +177,17 @@
     }))];
     return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;
   }
+  // 反映の前の確認に書く、反映しない変更「手順 1「申請する」の注意（選んだ範囲の外）」。長くならないよう、5 件まで書く。missed は、claude-flow-range.js の missedOf。unitText は、外れた変更の文を作る処理
+  function missedText(missed, placeOf, unitText) {
+    const list = [...new Set(missed.map(({ out, change, why, text, unit }) => {
+      if (unit) return unitText(unit).replace(/^([^]*?): ([^]*)$/, '$1（$2）');
+      if (text) return text;
+      if (!change) return out ? '選んだ範囲の外の変更' : '対応できない要望';
+      const reason = out ? '選んだ範囲の外' : (why && reasonOf(why)).replace(/。$/, '');
+      return `${outsidePlaces([change], placeOf)}${reason && `（${reason}）`}`;
+    }))];
+    return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;
+  }
   function outsideChanges(r, placeOf) {
     const places = outsidePlaces(r.outside.changes, placeOf);
     return places && `反映していない、範囲の外の変更: ${places}`;
@@ -194,5 +205,5 @@
     return out;
   }
 
-  return { notice, summary, skipped, notes, rejection, outsideText, outsidePlaces, outsideChanges };
+  return { notice, summary, skipped, notes, rejection, outsideText, outsidePlaces, missedText, outsideChanges };
 });

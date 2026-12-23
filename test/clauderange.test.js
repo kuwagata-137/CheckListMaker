@@ -158,7 +158,10 @@ test('同じ範囲を続けて直す時は、前の書き換えの後の位置�
   await run([{ op: 'replaceRange', range: 'r1', text: '鍵' }]);
   assert.equal(find(lists, 'a').note, '鍵を忘れた時は、総務課に聞く。');
   await run([{ op: 'replaceRange', range: 'r2', text: '' }]);
-  assert.match((await run([{ op: 'replaceRange', range: 'r2', text: 'x' }])).rejected[0], /先に削除した/);
+  assert.deepEqual(g.texts(ranges, lists).map((x) => x.now), ['鍵', '']);
+  await run([{ op: 'replaceRange', range: 'r2', text: '人事課' }]);
+  assert.equal(find(lists, 'a').note, '鍵を忘れた時は、人事課に聞く。', '空にした範囲へ、後から文を入れる');
+  await run([{ op: 'replaceRange', range: 'r2', text: '' }]);
   const copy = g.copy();
   assert.equal((await copy.cut([{ op: 'replaceRange', range: 'r1', text: '札' }], ranges, lists)).operations[0].note, '札を忘れた時は、に聞く。', '分けた下書きは、範囲の今の位置を引き継ぐ');
   find(lists, 'a').note = '利用者が書き直した。パスワードを忘れた時は、情報システム課に聞く。';
@@ -1296,46 +1299,77 @@ test('無作為: どの操作を何回送っても、選んだ範囲の外の文
   assert.ok(seen.applied > 60 && seen.refused > 60, JSON.stringify(seen));
 });
 
-test('選んだ文が消えるだけの変更（losses）: 消した時と、文字を残して短くした時だけを拾い、新しい文にした時と、ほかの範囲へ移した時は拾わない', () => {
+// 範囲ごとの置き換えを下書きに入れ、記録から決めた、消えるか短くなる範囲
+async function lossesOf(tools, lists, ranges, ...replies) {
+  const g = Range.guard(tools);
+  const now = clone(lists);
+  for (const ops of replies) {
+    const r = await g.cut(ops.map(([range, text]) => (typeof range === 'string' ? { op: 'replaceRange', range, text } : range)), ranges, now);
+    assert.deepEqual(r.rejected, []);
+    for (const op of r.operations) { const { op: _, stepId, ...more } = op; Object.assign(find(now, stepId), more); }
+  }
+  return { now, list: Range.losses(g.texts(ranges, now)).map((x) => [x.range.id, x.now]) };
+}
+test('選んだ文が消えるだけの変更（losses）: 消した時と、文字を残して短くした時だけを拾い、新しい文にした時と、ほかの範囲へ移した時は拾わない', async () => {
   const lists = book();
   const CAUTION = '税込みで入力する';
-  const after = (edit) => { const x = clone(lists); edit((id) => find(x, id)); return x; };
   const one = [pick(lists, 'r1', 'b', 'caution', CAUTION)];
-  const losses = (ranges, edit) => Range.losses(ranges, after(edit), (v) => v).map((x) => [x.range.id, x.now]);
-  assert.deepEqual(losses(one, () => {}), []);
-  assert.deepEqual(losses(one, (g) => { g('b').caution = ''; }), [['r1', '']]);
-  assert.deepEqual(losses(one, (g) => { g('b').caution = '税込みで入力'; }), [['r1', '税込みで入力']]);
-  assert.deepEqual(losses(one, (g) => { g('b').caution = '。'; }), [['r1', '。']], '記号だけを残した時も、消えた時と同じ');
-  assert.deepEqual(losses(one, (g) => { g('b').caution = '税抜きで書く'; }), []);
-  assert.deepEqual(losses(one, (g) => { g('b').caution = `${CAUTION}。`; }), [], '句点を足しただけ');
-  // 欄の一部を選んだ時は、選んだ所だけを見る
-  const part = [pick(lists, 'r1', 'a', 'note', 'パスワードを忘れた時は、')];
-  assert.deepEqual(losses(part, (g) => { g('a').note = '情報システム課に聞く。'; }), [['r1', '']]);
+  const losses = async (ranges, ...replies) => (await lossesOf(plain, lists, ranges, ...replies)).list;
+  assert.deepEqual(await losses(one), []);
+  assert.deepEqual(await losses(one, [['r1', '']]), [['r1', '']]);
+  assert.deepEqual(await losses(one, [['r1', '税込みで入力']]), [['r1', '税込みで入力']]);
+  assert.deepEqual(await losses(one, [['r1', '。']]), [['r1', '。']], '記号だけを残した時も、消えた時と同じ');
+  assert.deepEqual(await losses(one, [['r1', '税抜きで書く']]), []);
+  assert.deepEqual(await losses(one, [['r1', `${CAUTION}。`]]), [], '句点を足しただけ');
+  assert.deepEqual(await losses(one, [['r1', '']], [['r1', '税抜きで書く']]), [], '空にした後に、文を入れた時');
+  assert.deepEqual(await losses(one, [['r1', '税抜きで書く']], [['r1', '']]), [['r1', '']]);
+  assert.deepEqual(await losses(one, [[{ op: 'updateStep', stepId: 'b', caution: '' }]]), [['r1', '']]);
+  assert.deepEqual(await losses(one, [[{ op: 'updateStep', stepId: 'b', caution: '' }], [{ op: 'updateStep', stepId: 'b', caution: '税抜きで書く' }]]), []);
   // 2 つの範囲の間で文を移した時は、消えていない
   const two = [one[0], pick(lists, 'r2', 'a', 'note', '情報システム課に聞く。')];
-  assert.deepEqual(losses(two, (g) => { g('b').caution = ''; g('a').note = `パスワードを忘れた時は、情報システム課に聞く。${CAUTION}`; }), []);
-  assert.deepEqual(losses(two, (g) => { g('b').caution = ''; g('a').note = 'パスワードを忘れた時は、'; }).sort(), [['r1', ''], ['r2', '']]);
+  assert.deepEqual(await losses(two, [['r1', ''], ['r2', `情報システム課に聞く。${CAUTION}`]]), []);
+  assert.deepEqual(await losses(two, [['r1', ''], ['r2', '']]), [['r1', ''], ['r2', '']]);
   // 選んだ手順がなくなった時（削除の確認で確かめる）と、画像の範囲は、数えない
-  assert.deepEqual(Range.losses(one, [], (v) => v), []);
-  assert.deepEqual(Range.losses([pickImage(lists, 'r3', 'c', 0)], after((g) => { g('c').images = []; }), (v) => v), []);
+  assert.deepEqual(Range.losses(Range.guard(plain).texts(one, [])), []);
+  assert.deepEqual(Range.guard(plain).texts([pickImage(lists, 'r3', 'c', 0)], lists), []);
+});
+
+test('隣り合う範囲と losses: 片方が消え、もう片方を書き換えた時も、範囲 1 つずつ判定する。空にした範囲へ、後から文を入れられる', async (t) => {
+  const { tools } = await boot(t);
+  const [A, B, C] = ['往復の時はチェックを付ける。', '金額は片道ではなく、払った合計を入れる。', '目的を書く。'];
+  const kinds = { 段落: [`<p>${A}</p><p>${B}</p><p>${C}</p>`, '<p>', '</p>'], 箇条書き: [`<ul><li>${A}</li><li>${B}</li><li>${C}</li></ul>`, '<li>', '</li>'], 表: [`<table class="rb-table"><tbody><tr><td>${A}</td><td>${B}</td></tr><tr><td>${C}</td><td>末</td></tr></tbody></table>`, '<td>', '</td>'], メモ: [`${A}\n${B}\n${C}`, '', ''] };
+  for (const [kind, [html]] of Object.entries(kinds)) {
+    const field = kind === 'メモ' ? 'note' : 'body';
+    const value = field === 'body' ? tools.canon(html) : html;
+    const lists = [{ id: 'c1', title: '', sections: [{ id: 's', items: [step('a', '甲', { [field]: value })] }] }];
+    const textOf = field === 'body' ? tools.text : (v) => v;
+    const ranges = [A, B, C].map((x, i) => pick(lists, `r${i + 1}`, 'a', field, x, textOf));
+    const go = async (...replies) => { const r = await lossesOf(tools, lists, ranges, ...replies); return [r.list, textOf(find(r.now, 'a')[field]).split(/\s+/).filter(Boolean)]; };
+    const tail = kind === '表' ? ['末'] : [];
+    assert.deepEqual(await go([['r1', ''], ['r2', '電車の金額を書く。']]), [[['r1', '']], ['電車の金額を書く。', C, ...tail]], kind);
+    assert.deepEqual(await go([['r2', '電車の金額を書く。']], [['r1', '']]), [[['r1', '']], ['電車の金額を書く。', C, ...tail]], kind);
+    assert.deepEqual(await go([['r1', '']]), [[['r1', '']], [B, C, ...tail]], `${kind}: 変わらない段落は拾わない`);
+    assert.deepEqual(await go([['r2', ''], ['r1', '片道だけ。']]), [[['r2', '']], ['片道だけ。', C, ...tail]], kind);
+    assert.deepEqual(await go([['r1', ''], ['r3', '']], [['r2', '電車。']]), [[['r1', ''], ['r3', '']], ['電車。', ...tail]], kind);
+    assert.deepEqual(await go([['r1', ''], ['r2', '電車。']], [['r1', '新しい文。']]), [[], ['新しい文。', '電車。', C, ...tail]], `${kind}: 空にした後に入れる`);
+    assert.deepEqual(await go([['r1', ''], ['r2', ''], ['r3', '']], [['r2', '電車。']], [['r1', A]]), [[['r3', '']], [A, '電車。', ...tail]], `${kind}: すべて空にした後に入れる`);
+  }
 });
 
 test('表の複数のセルと losses: 行・列の入れ替えと書き換えは拾わず、セルの文が消えただけの時を拾う。範囲の位置は、空のセルがあっても決まる', async (t) => {
   const { tools } = await boot(t);
   const FILL = '<u>　　</u>';
-  const go = (list, text) => {
+  const go = async (list, text) => {
     const value = tools.canon(gridOf(2, list));
     const all = tools.text(value);
     const [start, end] = Range.trimmed(all, 0, all.length);
-    const r = tools.replace(value, start, end, { text });
-    assert.ok(!r.error, `${text}: ${r.error}`);
     const range = { id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'a', field: 'body', start, end, quote: all.slice(start, end), value };
-    return Range.losses([range], [{ id: 'c1', title: '', sections: [{ id: 's', items: [{ id: 'a', body: r.html }] }] }], tools.text).map((x) => x.now);
+    return (await lossesOf(tools, [{ id: 'c1', title: '', sections: [{ id: 's', items: [{ id: 'a', body: value }] }] }], [range], [['r1', text]])).list;
   };
   for (const list of [['氏名', '', '電話', '03'], ['氏名', FILL, '電話', '03']]) {
-    assert.deepEqual(go(list, '電話\n03\n氏名\n'), [], '行の入れ替え');
-    assert.deepEqual(go(list, '\n氏名\n03\n電話'), [], '列の入れ替え');
-    assert.deepEqual(go(list, '名前\n\n電話\n03'), [], '書き換え');
-    assert.equal(go(list, '氏名\n\n電話\n').length, 1, 'セルの文が消えただけ');
+    assert.deepEqual(await go(list, '電話\n03\n氏名\n'), [], '行の入れ替え');
+    assert.deepEqual(await go(list, '\n氏名\n03\n電話'), [], '列の入れ替え');
+    assert.deepEqual(await go(list, '名前\n\n電話\n03'), [], '書き換え');
+    assert.equal((await go(list, '氏名\n\n電話\n')).length, 1, 'セルの文が消えただけ');
   }
 });
