@@ -15,7 +15,7 @@
 // 確定仕様の詳細は docs/録画機能-仕様.md「実装前に確定した詳細仕様」を参照。
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, screen, nativeImage, shell, dialog, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, screen, nativeImage, shell, dialog, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 
 // アプリケーション名（メニュー/Dock/通知などに表示される）。
@@ -79,6 +79,8 @@ let startTime = 0; // 今回の録画開始（再開）時刻(ms)
 // 停止・再開（v1.0.10・docs/spec-capture-snap-and-import.md）。経過時間は録画中だけ進める。
 let recordedMs = 0; // 停止するまでに録画した時間の累計(ms)
 let everRecorded = false; // このガジェットで一度でも録画したか（録画準備／録画停止中の区別）
+let mainGuard = null; // 本体の窓の、閉じる前の保存
+let quitAsked = false; // アプリの終了を頼まれ、本体の窓の保存を待っている
 let quitting = false; // アプリ終了中（ガジェットの ✕ の確認を出さない）
 let closeAsking = false; // ✕ の確認の窓を出している最中
 const SNAP_GUARD_MS = 400; // 1枚撮影の連射（F9 の押しっぱなし）をこの間隔で間引く
@@ -203,8 +205,8 @@ function buildAppMenu() {
       label: '表示',
       submenu: [
         // 編集中の欄を確定して保存を終えてから読み直す（v1.0.14・計画外。save-before-close.js）
-        { label: '再読み込み', accelerator: 'CmdOrCtrl+R', click: (_item, win) => reloadAfterSave(win, false) },
-        { label: '強制的に再読み込み', accelerator: 'CmdOrCtrl+Shift+R', click: (_item, win) => reloadAfterSave(win, true) },
+        { label: '再読み込み', accelerator: 'CmdOrCtrl+R', click: (_item, win) => reloadAfterSave(win, false, { ask: askUnsaved(win) }) },
+        { label: '強制的に再読み込み', accelerator: 'CmdOrCtrl+Shift+R', click: (_item, win) => reloadAfterSave(win, true, { ask: askUnsaved(win) }) },
         { type: 'separator' },
         { role: 'resetZoom', label: '実際のサイズ' },
         { role: 'zoomIn', label: '拡大' },
@@ -325,12 +327,18 @@ function createMainWindow() {
   });
   winState.manage(mainWin); // resize / move / close で保存し、最大化状態も復元する
   // 閉じる前に、編集中の欄（手順名・メモ・本文など）を確定して保存を終える（v1.0.14・計画外）
-  guardCloseUntilSaved(mainWin);
+  const win = mainWin;
+  mainGuard = guardCloseUntilSaved(win, { ask: askUnsaved(win), onStay: () => { quitAsked = false; } });
+  // Windows の終了・サインアウトの時は、確認の窓を出さず、終了を止めない
+  for (const type of ['query-session-end', 'session-end']) win.on(type, () => mainGuard.end());
   mainWin.loadFile('index.html');
   mainWin.on('closed', () => {
     mainWin = null;
+    if (quitAsked) app.quit();
   });
 }
+// 保存できていない時の確認の窓。閉じる操作・再読み込みの後に出すため、入力先を移してよい
+const askUnsaved = (win) => (options) => dialog.showMessageBox(win, options);
 
 // スクリーンショットに写らない録画ガジェット窓。
 // 高さは「1枚撮影」「取り込みへ進む」の1行ぶん拡張済み（v1.0.10）。赤字の警告が出たら
@@ -1799,6 +1807,7 @@ function readPickedImage(_event, filePath) {
 
 // ── アプリ起動 ──────────────────────────────────────────────
 app.whenReady().then(() => {
+  powerMonitor.on('shutdown', () => { if (mainGuard) mainGuard.end(); }); // Windows 以外の、パソコンの終了
   // ハンドラは一度だけ登録し、内部の recording フラグで制御する。
   uIOhook.on('mousedown', onMouseDown);
   uIOhook.on('mouseup', onMouseUp);
@@ -1901,7 +1910,14 @@ app.on('will-quit', () => { if (storageHandle) storageHandle.close(); });
 
 // 終了時はフックを確実に止め、録画中ならセッションを確定する
 // （通常は finishSession 経由で確定済み。ここは二重呼び出しでも無害）。
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
+  // 先に本体の窓を閉じる。保存できず、閉じるのをやめた時に、録画や監視だけが終わらないように
+  if (mainWin && !mainWin.isDestroyed() && mainGuard && !mainGuard.ready()) {
+    e.preventDefault();
+    quitAsked = true;
+    mainWin.close();
+    return;
+  }
   quitting = true; // ガジェットの ✕ の確認を出さずに閉じさせる
   if (mcpHandle) mcpHandle.close(); // mcp-endpoint.json を消す
   try {

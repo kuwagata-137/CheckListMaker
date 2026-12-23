@@ -5,6 +5,8 @@
 // 閉じる操作をいったん止め、ページ側の window.clmFlushBeforeUnload()（フォーカスを外して確定し、
 // ファイルへの書き込みが終わるのを待つ）を呼んでから閉じる。ページ側が応答しない時は、待ち時間で打ち切る。
 // 保存の途中と答えた時は、もう少し待つ。
+// 保存できない時は、閉じずに確認の窓を出し、［もう一度保存する］［JSON で出力する］［保存せずに閉じる］から選んでもらう（v1.3.0）。
+// OS の終了の時は、確認の窓を出さず、終了を止めない。
 // 仕様は docs/spec-file-storage-migration.md「閉じる前と再読み込みの前の保存」。
 'use strict';
 
@@ -14,46 +16,130 @@ const FLUSH_TIMEOUT_MS = 3000;
 const SAVING_SCRIPT = "typeof window.clmSaving === 'function' && window.clmSaving()";
 const SAVING_TIMEOUT_MS = 20000;
 
-// ページ側の確定を呼び、終わるまで待つ。確定できた時は true、窓が無い・例外・待ち時間切れは false。
+// 閉じる操作の直後の、2 回目の✕（続けて押しただけの時）では、確認の窓を出さない
+const PRESS_AGAIN_MS = 1000;
+const UNSAVED_SCRIPT = "typeof window.clmUnsaved === 'function' ? window.clmUnsaved() : null";
+const EXPORT_SCRIPT = "typeof window.clmExportAll === 'function' ? window.clmExportAll() : false";
+const WORDS = { close: '閉じる', reload: '再読み込みする' };
+
+// ms の間に終わらない時は null
+function within(work, ms) {
+  let timer = null;
+  return Promise.race([work, new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); })]).finally(() => clearTimeout(timer));
+}
+const askPage = (win, script) => Promise.resolve().then(() => win.webContents.executeJavaScript(script, true));
+
+// ページ側の確定を呼び、終わるまで待つ。保存できた時は true、保存できない・窓が無い・例外・待ち時間切れは false。
 function flushRenderer(win, timeoutMs = FLUSH_TIMEOUT_MS, savingMs = SAVING_TIMEOUT_MS) {
   if (!win || win.isDestroyed()) return Promise.resolve(false);
-  const wait = (work, ms) => {
-    let timer = null;
-    return Promise.race([work, new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); })]).finally(() => clearTimeout(timer));
-  };
-  const ask = (script) => Promise.resolve().then(() => win.webContents.executeJavaScript(script, true));
-  const run = ask(FLUSH_SCRIPT).then(() => true, () => false);
-  return wait(run, timeoutMs).then(async (done) => {
+  const run = askPage(win, FLUSH_SCRIPT).then((v) => v !== false, () => false);
+  return within(run, timeoutMs).then(async (done) => {
     if (done !== null) return done;
-    const saving = !win.isDestroyed() && await wait(ask(SAVING_SCRIPT).catch(() => false), Math.min(1000, timeoutMs));
-    return saving === true ? !!(await wait(run, savingMs)) : false;
+    const saving = !win.isDestroyed() && await within(askPage(win, SAVING_SCRIPT).catch(() => false), Math.min(1000, timeoutMs));
+    return saving === true ? !!(await within(run, savingMs)) : false;
   });
 }
 
-// 窓を閉じる操作（✕・メニューの「終了」・Alt+F4）を一度止め、確定が終わってから閉じ直す。
-function guardCloseUntilSaved(win, { timeoutMs = FLUSH_TIMEOUT_MS } = {}) {
-  let ready = false;   // 確定が終わり、閉じてよい
-  let flushing = false; // 確定の途中（もう一度閉じる操作が来ても、確定は 1 回だけ）
+// 保存を終えてから進む。戻り値は、進んでよい時（閉じる・再読み込みする）に true、画面に残る時に false。
+//   ask(options)  確認の窓を出す（dialog.showMessageBox）。戻り値は { response }
+//   pressed()     待つ間に、もう一度✕が押された時に終わる約束
+//   ending        OS の終了の合図（AbortSignal）。確認の窓を閉じて、すぐに進む
+async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new Promise(() => {}), ending = null, timeoutMs, savingMs }) {
+  const go = WORDS[kind];
+  const over = () => win.isDestroyed() || !!(ending && ending.aborted) || !!(win.webContents.isCrashed && win.webContents.isCrashed());
+  const ended = new Promise((resolve) => { if (ending) ending.addEventListener('abort', () => resolve('end'), { once: true }); });
+  let done = null; // 保存の結果。途中の時は null
+  let flushing = null;
+  let stop = null; // 確認の窓を閉じる（待つ間に保存できた時）
+  const flush = () => {
+    done = null;
+    flushing = flushRenderer(win, timeoutMs, savingMs).then((ok) => { done = ok; if (ok && stop) stop.abort(); return ok; });
+  };
+  flush();
+  for (let note = ''; ;) {
+    if (await Promise.race([flushing, pressed(), ended]) === true || over()) return true;
+    if (!ask) return true;
+    for (;;) {
+      if (done === true || over()) return true;
+      const left = await within(askPage(win, UNSAVED_SCRIPT).catch(() => undefined), 1000);
+      const conflict = !!(left && left.conflict);
+      const why = done === null ? 'まだ保存の途中です。' : conflict
+        ? 'ほかのアプリが先に保存したため、保存を止めています。［もう一度保存する］を押すと、画面に戻ります。画面の上の［読み込み直す］か［この画面の内容で上書きする］を選んでください。'
+        : (left && left.why) || '';
+      if (done === true || over()) return true;
+      stop = new AbortController();
+      const end = () => stop.abort();
+      if (ending) ending.addEventListener('abort', end, { once: true });
+      const { response } = await ask({
+        type: 'warning',
+        title: 'CheckListMaker',
+        message: `保存できていません。${go}と、最後に保存した後の変更は消えます。`,
+        detail: [note, why].filter(Boolean).join('\n'),
+        buttons: ['もう一度保存する', 'JSON で出力する', `保存せずに${go}`],
+        defaultId: 0,
+        cancelId: 3, // Esc・窓の✕は、進まずに画面に戻る
+        noLink: true,
+        signal: stop.signal,
+      });
+      if (ending) ending.removeEventListener('abort', end);
+      stop = null;
+      note = '';
+      if (done === true || over() || response === 2) return true;
+      if (response === 0) {
+        if (conflict) return false;
+        if (done !== null) flush();
+        break;
+      }
+      if (response !== 1) return false;
+      const alive = left !== null && await within(askPage(win, 'true').catch(() => false), 1000);
+      note = alive && await askPage(win, EXPORT_SCRIPT).catch(() => false) ? 'JSON で出力しました。' : 'JSON で出力していません。';
+    }
+  }
+}
+
+// 窓を閉じる操作（✕・メニューの「終了」・Alt+F4）を一度止め、保存が終わってから閉じ直す。
+// onStay は、閉じるのをやめて画面に戻った時に呼ぶ。end() は、OS の終了の時に呼ぶ
+function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUSH_TIMEOUT_MS, savingMs = SAVING_TIMEOUT_MS, againMs = PRESS_AGAIN_MS } = {}) {
+  let ready = false;   // 保存が終わり、閉じてよい
+  let from = 0;        // 閉じる操作を受けた時刻（保存を待つ間だけ）
+  let press = null;    // もう一度押された事を知らせる
+  const ending = new AbortController();
   win.on('close', (e) => {
     if (ready) return;
     e.preventDefault();
-    if (flushing) return;
-    flushing = true;
-    flushRenderer(win, timeoutMs).finally(() => {
-      ready = true;
-      flushing = false;
-      if (!win.isDestroyed()) win.close();
+    if (from) { // 待つ間に、もう一度押した
+      const p = press;
+      setTimeout(() => { if (p) p.go(); }, Math.max(0, againMs - (Date.now() - from)));
+      return;
+    }
+    from = Date.now();
+    const pressed = () => { press = {}; const p = new Promise((resolve) => { press.go = () => resolve('pressed'); }); return p; };
+    saveOrAsk(win, { ask, pressed, ending: ending.signal, timeoutMs, savingMs }).catch((err) => { console.error('閉じる前の保存に失敗しました:', err); return true; }).then((go) => {
+      from = 0;
+      press = null;
+      if (win.isDestroyed()) return;
+      if (go) { ready = true; win.close(); } else if (onStay) onStay();
     });
   });
+  return {
+    ready: () => ready,
+    end() {
+      ending.abort();
+      if (!ready && !win.isDestroyed()) flushRenderer(win, timeoutMs, 0); // 編集中の欄を、できる所まで保存する
+    },
+  };
 }
 
-// メニューの「再読み込み」「強制的に再読み込み」。確定が終わってから読み直す。
-async function reloadAfterSave(win, ignoreCache) {
-  if (!win || win.isDestroyed()) return;
-  await flushRenderer(win);
-  if (win.isDestroyed()) return;
-  if (ignoreCache) win.webContents.reloadIgnoringCache();
-  else win.webContents.reload();
+// メニューの「再読み込み」「強制的に再読み込み」。保存が終わってから読み直す。
+const reloading = new WeakSet();
+async function reloadAfterSave(win, ignoreCache, { ask = null } = {}) {
+  if (!win || win.isDestroyed() || reloading.has(win)) return;
+  reloading.add(win);
+  try {
+    if (!(await saveOrAsk(win, { kind: 'reload', ask })) || win.isDestroyed()) return;
+    if (ignoreCache) win.webContents.reloadIgnoringCache();
+    else win.webContents.reload();
+  } finally { reloading.delete(win); }
 }
 
 module.exports = { FLUSH_TIMEOUT_MS, flushRenderer, guardCloseUntilSaved, reloadAfterSave };

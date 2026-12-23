@@ -54,7 +54,7 @@
     return end > 0 && text.slice(end + 1).trim() === '}';
   }
   const parse = (text) => { try { const v = JSON.parse(text); return isObject(v) ? v : null; } catch (_) { return null; } };
-  const RETRY = new Set(['lock_lost', 'changed', 'overlap']); // 読み直して、もう一度行う失敗
+  const RETRY = new Set(['lock_lost', 'changed', 'overlap']); // 読み直して、もう一度行う失敗（overlap は、書いた後に、鍵を失っていたと分かった時）
   async function again(work) {
     for (let i = 0; ; i++) {
       try { return await work(); } catch (e) { if (!RETRY.has(e && e.code) || i >= 4) throw e; }
@@ -77,10 +77,12 @@
   // 待つ間と持つ間は、BEAT ごとに印を新しくする（前の印は、その次まで残す。一覧を読む途中の窓が、どちらも見落とさないように）。
   // 閉じた窓が残した印は、同じ印を stale の間見続けた時に外す（パソコンごとの時計のずれを受けないよう、時刻では決めない）。
   // 止まっていた窓の印を外すことがあるため、外した事を「taken.」の印に残す。その後に書く窓は、控えも書く（hold.taken）。
-  // 止まっていた窓は、書いた後に鍵を失った事に気付き（code: 'overlap'）、控えから戻す。
+  // 止まっていた窓が後から本体を上書きした時は、次に鍵を取った窓（止まっていた窓を含む）が、編集の前に控えから戻す（bestSafe・beaten）。
   // list() は、確かめられない時（保存先の返事でない時）に null を返す。
   // older(a, b) は、b が a より何ミリ秒前に置かれたか（ファイルの更新日時の差。渡した時は、LOCK_OLD より前の印を早く外す）
   // later: 鍵を外すのを待たずに、結果を返す（往復に時間がかかるデータベース）
+  const takenIn = (name, tokens) => tokens.filter((t) => t.startsWith(`taken.${name}~`)).map((t) => ({ token: t, place: t.slice(t.indexOf('~') + 1).split('.')[0], at: Number(t.split('.').pop()) }));
+  const recent = (x) => Date.now() - x.at < DAY; // 止まっていた窓を待つ長さ
   function createLock({ put, list, drop, older = null, wait = LOCK_WAIT, stale = LOCK_STALE, beat = LOCK_BEAT, later = false }) {
     const queues = new Map(); // この窓の中の順番
     const mine = new Set(); // この窓が置いた印。外し終えていない物を、ほかの窓の印と取り違えないため
@@ -98,7 +100,6 @@
     const young = (at) => { const d = Date.now() - at; return d >= 0 && d < stale / 3; }; // ほかの窓が、残った印とみなして外すことのない長さ
     const isOf = (name) => (t) => t.startsWith(`${name}~`);
     const placeOf = (t) => t.slice(t.indexOf('~') + 1).split('.')[0];
-    const takenOf = (name, tokens) => tokens.filter((t) => t.startsWith(`taken.${name}~`)).map((t) => ({ token: t, place: placeOf(t), at: Number(t.split('.').pop()) }));
 
     // 自分の印。now は今の印、last はその前の印
     function claimOf(name, place) {
@@ -142,23 +143,39 @@
     }
 
     async function take(name) {
-      const place = places.get(name) || uid();
-      const claim = claimOf(name, place);
+      let place = places.get(name) || uid();
+      let claim = claimOf(name, place);
+      // 待つ間に、残った印とみなされて外された。まだ何も書いていないため、外された記録を消し、同じ時刻の別の名前で待ち直す
+      // （同じ名前のまま書くと、外された窓が書いた古い物と見分けられない）
+      const renew = async (tokens) => {
+        await claim.off();
+        for (const x of takenIn(name, tokens || [])) if (x.place === place) await drop(x.token).catch(() => {});
+        place = `${place.split('-')[0]}-${uid().split('-')[1]}`;
+        claim = claimOf(name, place);
+      };
       const from = Date.now();
       const seen = new Map(); // ほかの窓の印 → 見続けた時間
       let last = Date.now();
+      let crowded = false; // ほかの窓の印を見た
       try {
         for (;;) {
           const first = ![...seen.keys()].some((t) => placeOf(t) < place);
           if (first && !claim.now) { const { token, at } = await claim.set(); Object.assign(claim, { now: token, at }); }
-          else if (claim.now && Date.now() - claim.at > beat) { await claim.renew(); if (claim.lost) { await claim.off(); claim.lost = false; } }
+          else if (claim.now && Date.now() - claim.at > beat) { await claim.renew(); if (claim.lost) await renew(await timed(list)); }
           const tokens = await timed(list);
           const passed = Math.min(Math.max(0, Date.now() - last), 1500 + 3 * trip()); // この窓が止まっていた間は、見続けた事にしない
           last = Date.now();
           if (tokens) {
+            crowded = crowded || tokens.some((t) => isOf(name)(t) && !mine.has(t));
             const others = tokens.filter((t) => isOf(name)(t) && !mine.has(t));
-            if (claim.now && !tokens.includes(claim.now)) await claim.off(); // 残った印とみなされて外された
-            else if (claim.now && !others.length) { places.delete(name); claim.taken = takenOf(name, tokens); return claim; }
+            if (claim.now && !tokens.includes(claim.now)) await renew(tokens);
+            else if (claim.now && !others.length) {
+              claim.tokens = (crowded && await timed(list)) || tokens; // 印を外した記録を、読み落とさないように
+              claim.taken = takenIn(name, claim.tokens);
+              if (claim.taken.some((x) => x.place === place)) { await renew(claim.tokens); continue; }
+              places.delete(name);
+              return claim;
+            }
             for (const t of [...seen.keys()]) if (!others.includes(t)) seen.delete(t);
             for (const t of others) {
               if (!seen.has(t)) { seen.set(t, 0); continue; }
@@ -185,33 +202,77 @@
     }
 
     // work(hold) の hold() は、書く直前と、書いた後に呼ぶ。鍵を失っていた時は、失敗する。
-    // hold.taken は、外された印の順番（ない時は空）。hold.place は、この窓の順番。hold.forget(place) は、外された印の記録を消す
+    //   hold.place         この窓の順番（書いた窓を見分ける名前にもする）
+    //   hold.taken         外された印の順番（ない時は空）
+    //   hold.tokens        鍵を取った時の、置いてある物の一覧（list() の結果）
+    //   hold.wrote         本体に触れる直前に true にする。その後に鍵を失った時は、code が 'overlap' になる
+    //   hold.forget(place) 外された印の記録を消す（その順番で書く処理が、すべて終わった後）。記録がない時は false
+    //   hold.beat()        印を新しくする時刻を過ぎていれば、新しくする。裏に回ったタブではタイマーが遅れるため、時間のかかる読み書きの間にも呼ぶ
+    //   hold.mark(token)   ほかの窓に見せる物を置く。鍵を外す時に消す（鍵を失った時は、forget まで残す）
     function run(name, work) {
       const task = (queues.get(name) || Promise.resolve()).then(async () => {
         const claim = await take(name);
         const timer = setInterval(() => { claim.renew().catch(() => {}); }, beat);
+        const marks = new Set();
         const hold = async () => {
           if (claim.busy) await claim.busy.catch(() => {});
           if (!claim.lost && !young(claim.at)) await claim.renew();
           if (claim.lost) throw fail('lock_lost', 'ほかの窓の保存と重なったため、保存できませんでした。');
         };
-        const old = claim.taken.filter((x) => !(Date.now() - x.at < DAY));
-        const clear = async (list1) => { for (const x of list1) await drop(x.token); };
+        const clear = async (tokens) => { for (const t of tokens) await drop(t); };
+        const signs = (place) => claim.tokens.filter((t) => t.startsWith(`by.${name}~${place}~`));
+        const old = claim.taken.filter((x) => !recent(x));
         hold.place = claim.place;
         hold.taken = claim.taken.filter((x) => !old.includes(x)).map((x) => x.place);
-        hold.forget = (place) => clear(claim.taken.filter((x) => x.place === place));
+        hold.tokens = claim.tokens;
+        hold.wrote = false;
+        hold.forget = async (place) => {
+          const mark = claim.taken.filter((x) => x.place === place);
+          await clear([...signs(place), ...mark.map((x) => x.token)]);
+          return mark.some((x) => !old.includes(x));
+        };
+        hold.beat = async () => { if (!claim.lost && Date.now() - claim.at > beat) await claim.renew(); };
+        hold.mark = async (t) => { if (marks.has(t)) return; marks.add(t); await put(t); };
         const release = async () => {
           clearInterval(timer);
           if (claim.busy) await claim.busy.catch(() => {});
           await claim.off();
-          await clear(old).catch(() => {});
+          if (!claim.lost || !hold.wrote) await clear([...marks]).catch(() => {});
+          if (claim.lost && !hold.wrote) await timed(list).then((all) => clear(takenIn(name, all || []).filter((x) => x.place === claim.place).map((x) => x.token))).catch(() => {}); // 何も書かずに終えた
+          await clear(old.flatMap((x) => [...signs(x.place), x.token])).catch(() => {});
         };
-        try { return await work(hold); } finally { const off = release(); if (!later) await off; }
+        try { return await work(hold); } catch (e) {
+          if (e && e.code === 'lock_lost' && hold.wrote) throw Object.assign(fail('overlap', e.message), { place: claim.place });
+          throw e;
+        } finally { const off = release(); if (!later) await off; }
       });
       queues.set(name, task.catch(() => {}));
       return task;
     }
     return { run };
+  }
+
+  // ---- 控え（止まっていた窓の印を外した後に、本体より先に書く） -------------------------------
+  // 控えは、書くたびに別の名前で置き、ほかの窓は書き換えない: { seq（書いた順）, place（書いた窓）, taken（その時に外されていた印の順番） }。
+  // 外された窓 X の書いた物は、X を外した事を知っている窓が書いた後は、古い物である（beaten）
+  const beaten = (place, safes) => safes.some((t) => t.taken.includes(place));
+  // 今の本体であるべき控え。current は、外された印の順番（hold.taken）。これと関わりのない、前の時の控えは使わない
+  function bestSafe(safes, current) {
+    const live = safes.filter((x) => !beaten(x.place, safes) && x.taken.some((p) => current.includes(p)));
+    return live.sort((a, b) => b.seq - a.seq)[0] || null;
+  }
+  const nextSeq = (safes) => 1 + Math.max(0, ...safes.map((x) => x.seq));
+  const UNTRACED = '保存の途中で 1 日より長く止まっていたため、その間にほかの窓で保存した内容を消した可能性があります。ほかの窓の内容を確かめてください。';
+  function hashOf(text) {
+    let [a, b] = [0xdeadbeef, 0x41c6ce57];
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 2654435761);
+      b = Math.imul(b ^ c, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}-${text.length.toString(36)}`;
   }
 
   // ---- 壊れた JSON から、読める行を取り出す ---------------------------------------------
@@ -317,37 +378,64 @@
     const mtimeOf = async (p) => { try { return (await fs.stat(p)).mtimeMs; } catch (e) { if (missing(e)) return null; throw e; } };
     const namesIn = async (dir) => { try { return (await fs.readdir(dir)).map((e) => (typeof e === 'string' ? e : e.name)); } catch (e) { if (missing(e)) return []; throw e; } };
     const remove = async (p) => { try { await fs.rm(p); } catch (e) { if (!missing(e)) throw e; } };
-    // hold がある時は、置き換える直前と、置き換えた後に、鍵を持っていることを確かめる
+    // hold がある時（本体を書く時）は、置き換える直前と、置き換えた後に、鍵を持っていることを確かめ、触れる直前に hold.wrote を true にする
     async function replace(p, text, hold) {
       const tmp = `${p}.${uid()}.tmp`; // 窓ごとに違う名前にする。同じ名前だと、2 つの窓の内容が混ざる
       try {
         await patient(() => fs.writeFile(tmp, text, 'utf8'));
         if (await fs.readFile(tmp, 'utf8') !== text) throw fail('write_failed', '書き込んだ内容を確かめられなかったため、保存しませんでした。');
-        if (hold) await hold();
+        if (hold) { await hold(); hold.wrote = true; }
         await patient(() => fs.rename(tmp, p));
       } catch (e) {
         await fs.rm(tmp).catch(() => {});
         throw e;
       }
-      if (hold) await hold().catch((e) => { throw e && e.code === 'lock_lost' ? Object.assign(fail('overlap', e.message), { place: hold.place }) : e; });
+      if (hold) await hold();
       if (await readText(p) !== text) throw fail('changed', 'ほかのアプリが同時に保存したため、保存を確かめられませんでした。');
     }
-    // 本体を書く。止まっていた窓の印を外した後（hold.taken）は、先に控えも書く。止まっていた窓が後から置き換えた時に、控えから戻すため
-    const safeOf = (p) => `${p}.safe`;
+    // 本体を書く。書く前に、書く内容の印（by.）を置く。止まっていた窓が後から本体を置き換えた時に、その窓の書いた物だと見分けるため。
+    // 止まっていた窓の印を外した後（hold.taken）は、先に控えも書く
     async function replaceMain(p, text, hold) {
-      if (hold.taken.length) await replace(safeOf(p), JSON.stringify({ taken: hold.taken, text }));
-      await replace(p, text, hold).catch((e) => { throw e && e.code === 'overlap' ? Object.assign(e, { written: text }) : e; });
+      await hold.mark(`by.${keyOf(p)}~${hold.place}~${hashOf(text)}`);
+      let safe = null;
+      if (hold.taken.length) {
+        const seq = nextSeq(hold.safes);
+        safe = { seq, place: hold.place, taken: hold.taken, text, file: `${p}.safe~${seq}~${hold.place}` };
+        await replace(safe.file, JSON.stringify({ taken: safe.taken, text }));
+        hold.safes.push(safe);
+      }
+      const before = hold.wrote;
+      hold.wrote = false;
+      try { await replace(p, text, hold); } catch (e) {
+        if (safe && !hold.wrote) { hold.safes.pop(); await remove(safe.file).catch(() => {}); } // 本体に書いていない
+        hold.wrote = hold.wrote || before;
+        throw e;
+      }
+      if (safe) for (const x of hold.safes.filter((x) => x !== safe)) await remove(x.file).then(() => { hold.safes = hold.safes.filter((y) => y !== x); }, () => {});
     }
-    // 書いている間に鍵を失っていた時（place は、その時の順番）。自分の後に鍵を取った窓の内容を消していた時は、控えから戻す。
-    // 戻り値は、自分が書いた内容が、ほかの窓の内容を消さずに残った時は、その更新日時。それ以外は null
-    const recover = (p, { place, written: text }) => again(() => locked(p, async (hold) => {
-      const safe = parse(await readText(safeOf(p)) || '');
-      const now = await readText(p);
-      const lost = now === text && !!safe && Array.isArray(safe.taken) && safe.taken.includes(place) && typeof safe.text === 'string' && safe.text !== text;
-      if (lost) await replaceMain(p, safe.text, hold);
-      await hold.forget(place);
-      return now === text && !lost ? mtimeOf(p) : null;
-    }));
+    async function safesOf(p) {
+      const head = `${baseOf(p)}.safe~`;
+      const out = [];
+      for (const name of (await namesIn(dirOf(p))).filter((n) => n.startsWith(head) && !n.endsWith('.tmp'))) {
+        const [seq, place] = name.slice(head.length).split('~');
+        const v = parse(await readText(join(dirOf(p), name)) || '');
+        if (v && Array.isArray(v.taken) && typeof v.text === 'string') out.push({ seq: Number(seq), place, taken: v.taken, text: v.text, file: join(dirOf(p), name) });
+      }
+      return out;
+    }
+    // 読んだ本体 main が、止まっていた窓の書いた古い物の時と、なくなっている時に、戻す控え。戻さなくてよい時は null。壊れている時は、repair が直す
+    function restoreFor(p, main, { taken, tokens, safes }) {
+      const best = bestSafe(safes, taken);
+      if (!best || main === best.text) return null;
+      if (main === null) return best;
+      const mark = hashOf(main);
+      const by = tokens.filter((t) => t.startsWith(`by.${keyOf(p)}~`)).map((t) => t.split('~').slice(1)).filter(([, hash]) => hash === mark);
+      return by.some(([place]) => taken.includes(place) && beaten(place, safes)) ? best : null;
+    }
+    // 編集の元にする本体を確かめる。鍵を取った後の比較と、この読み込みの間に、止まっていた窓が書くことがある。その時は、初めからやり直す
+    function checkBase(p, main, hold) {
+      if (restoreFor(p, main, hold)) throw fail('changed', '止まっていた窓が書いた古い内容を読んだため、保存しませんでした。');
+    }
 
     // 鍵の印は、書くファイルと同じフォルダの locks に置く
     const locks = new Map();
@@ -364,7 +452,28 @@
       }
       return locks.get(dir);
     }
-    const locked = (p, work) => lockOf(dirOf(p)).run(baseOf(p).replace(/\.json$/, ''), work);
+    const keyOf = (p) => baseOf(p).replace(/\.json$/, '');
+    const overs = new Map(); // 書いた後に鍵を失っていた回の順番。次に鍵を取った時に、後始末をする
+    // 鍵を取り、止まっていた窓が消した内容を控えから戻してから、work(hold) を行う
+    const locked = (p, work) => lockOf(dirOf(p)).run(keyOf(p), async (hold) => {
+      hold.safes = hold.taken.length ? await safesOf(p) : [];
+      const back = hold.safes.length ? restoreFor(p, await readText(p), hold) : null;
+      if (back) await replaceMain(p, back.text, hold);
+      if (overs.has(p)) {
+        const known = await hold.forget(overs.get(p));
+        overs.delete(p);
+        if (!known) throw fail('untraced', UNTRACED);
+      }
+      return work(hold);
+    }).catch((e) => { if (e && e.code === 'overlap') overs.set(p, e.place); throw e; });
+    // 鍵を取らずに読む時に、止まっていた窓が消した内容を、先に戻す
+    async function settle(p) {
+      const tokens = await namesIn(join(dirOf(p), 'locks'));
+      const taken = takenIn(keyOf(p), tokens).filter(recent).map((x) => x.place);
+      if (!taken.length) return;
+      const safes = await safesOf(p);
+      if (restoreFor(p, await readText(p), { taken, tokens, safes })) await again(() => locked(p, async () => {}));
+    }
 
     // from: 'main'（本体）・'bak'（本体がなく .bak がある）・'none'（どちらもない）・'broken'（本体が壊れているか、残った .bak が壊れている）
     async function look(p) {
@@ -385,7 +494,7 @@
     async function repair(p, hold, { rescue = () => ({ value: null, count: 0 }), onBroken } = {}) {
       let r = await look(p);
       for (let i = 0; r.from === 'broken' && i < 3; i++) { await sleep(80); r = await look(p); } // 前の版が書いている途中かもしれない
-      if (r.from !== 'broken') return r;
+      if (r.from !== 'broken') { checkBase(p, r.from === 'main' ? r.text : null, hold); return r; }
       const found = rescue([r.main, r.bak]);
       const value = found.value || (r.bakOk ? parse(r.bak) : null);
       const text = value && JSON.stringify(value);
@@ -397,42 +506,41 @@
       await hold();
       if (r.bak !== null && !r.bakOk) await keep(`${p}.bak`);
       if (text && !r.bakOk) await replace(`${p}.bak`, text);
-      if (r.main !== null) await keep(p);
+      if (r.main !== null) { hold.wrote = true; await keep(p); }
       if (text) await replaceMain(p, text, hold);
       if (onBroken) onBroken({ kept, count: found.count });
       return { from: text ? 'main' : 'none', value, text };
     }
     async function read(p, opts) {
+      await settle(p);
       const r = await look(p);
-      if (r.from !== 'broken') return r;
-      return again(() => locked(p, (hold) => repair(p, hold, opts)).catch(async (e) => { if (e && e.code === 'overlap') await recover(p, e); throw e; }));
+      return r.from === 'broken' ? again(() => locked(p, (hold) => repair(p, hold, opts))) : r;
     }
     // old は、書く前の本体の文字（壊れていない時だけ）
     async function write(p, text, old, hold) {
       await replaceMain(p, text, hold);
       if (old && old !== text) await replace(`${p}.bak`, old).catch((e) => console.warn('1 つ前の内容を残せませんでした:', e));
     }
-    const update = (p, edit, opts) => again(async () => {
+    async function update(p, edit, opts) {
+      let next = null; // 前の回に書いた値
+      let wrote = null;
       await fs.mkdir(dirOf(p), { recursive: true });
-      let next;
-      try {
-        return await locked(p, async (hold) => {
-          const r = await repair(p, hold, opts);
-          next = edit(r.value || {}, r.from);
-          if (!next) return r.value;
-          await write(p, JSON.stringify(next, null, 1), r.from === 'main' ? r.text : null, hold);
-          return next;
-        });
-      } catch (e) {
-        if (e && e.code === 'overlap' && await recover(p, e) !== null && next && e.written === JSON.stringify(next, null, 1)) return next;
-        throw e;
-      }
-    });
+      return again(() => locked(p, async (hold) => {
+        const r = await repair(p, hold, opts);
+        if (wrote !== null && r.text === wrote) return next; // 前の回に書いた内容が、控えから戻った
+        next = edit(r.value || {}, r.from);
+        if (!next) return r.value;
+        wrote = JSON.stringify(next, null, 1);
+        await write(p, wrote, r.from === 'main' ? r.text : null, hold);
+        return next;
+      }));
+    }
 
     // ---- checklists.json ----
     function createState(dir) {
       const file = join(dir, 'checklists.json');
       let known = null; // 読み込んだ時・保存した時の更新日時（なければ null）
+      let knownText = null; // その内容。止まっていた窓が消して、控えから戻した時は、同じ内容で更新日時だけが変わる
       let tried = null; // 書けたかを確かめられなかった内容
       let broken = null;
       const opts = { rescue: rescueState, onBroken: (b) => { broken = b; } };
@@ -442,37 +550,42 @@
         async load() {
           broken = null;
           await fs.mkdir(dir, { recursive: true });
+          await settle(file);
           known = await mtimeOf(file);
           const r = await read(file, opts);
           if (broken) known = await mtimeOf(file);
+          knownText = r.text;
           return { json: r.text, broken };
         },
         // 戻り値は { ok: true } か { ok: false, conflict: true }。kept は、壊れていた本体を残したファイル
-        save: (json, force) => again(async () => {
+        async save(json, force) {
           let kept = null;
+          let done = false; // この保存で、本体に書いた
           try {
-            const r = await locked(file, async (hold) => {
+            const r = await again(() => locked(file, async (hold) => {
               const now = await mtimeOf(file);
-              if (now !== known && tried && await readText(file) === tried) known = now; // 失敗と返ったが、書けていた
-              if (!force && now !== known) return { ok: false, conflict: true, error: CONFLICT_TEXT };
               const old = now === null ? null : await readText(file);
+              checkBase(file, old, hold);
+              if (now !== known && old !== null && (old === tried || old === knownText)) known = now; // 失敗と返ったが書けていた時と、控えから戻した時
+              if (done && old === json) { known = now; knownText = json; tried = null; return { ok: true }; }
+              if (!force && now !== known) return { ok: false, conflict: true, error: CONFLICT_TEXT };
               const good = old !== null && !!parse(old);
               await hold();
-              if (old !== null && !good) { kept = `${file}.broken-${uid()}`; await patient(() => fs.rename(file, kept)); }
+              if (old !== null && !good) { kept = `${file}.broken-${uid()}`; hold.wrote = true; await patient(() => fs.rename(file, kept)); }
               tried = json;
+              done = true;
               await write(file, json, good ? old : null, hold);
               tried = null;
               known = await mtimeOf(file);
+              knownText = json;
               return { ok: true };
-            });
+            }));
             return kept ? Object.assign(r, { kept }) : r;
           } catch (e) {
-            const at = e && e.code === 'overlap' ? await recover(file, e) : null;
-            if (at !== null) { known = at; tried = null; return { ok: true }; }
-            if (e && (e.code === 'changed' || e.code === 'overlap')) return { ok: false, conflict: true, error: CONFLICT_TEXT };
+            if (e && ['changed', 'overlap', 'untraced'].includes(e.code)) return { ok: false, conflict: true, error: CONFLICT_TEXT };
             throw e;
           }
-        }),
+        },
       };
     }
 
@@ -509,6 +622,7 @@
         const main = await readText(state);
         if (main === null || !parse(main)) return null;
         for (const text of [main, await readText(`${state}.bak`), await readText(join(dir, 'claude-knowledge.json'))]) imageNames(text).forEach((n) => out.add(n));
+        for (const name of (await namesIn(dir)).filter((n) => /\.json\.safe~/.test(n))) imageNames(await readText(join(dir, name))).forEach((n) => out.add(n)); // 控え
         // 壊れて、名前を変えて残したファイルの中の画像。利用者がそのファイルを消すまで残す。中を読めない物がある時は、何も消さない
         for (const name of (await namesIn(dir)).filter((n) => BROKEN_RE.test(n))) {
           const text = await readText(join(dir, name));
@@ -522,7 +636,7 @@
         try {
           // 途中で止まった保存が残した、書きかけのファイル
           for (const name of await namesIn(dir)) {
-            if (!/^(checklists|claude-knowledge)\.json(\.safe|(\.(bak|safe))?\.[a-z0-9-]+\.tmp)$/.test(name)) continue; // .safe は、止まっていた窓が戻すための控え
+            if (!/^(checklists|claude-knowledge)\.json(\.safe~[a-z0-9~-]+|(\.(bak|safe~[a-z0-9~-]+))?\.[a-z0-9-]+\.tmp)$/.test(name)) continue; // .safe~ は、止まっていた窓が戻すための控え
             const at = await mtimeOf(join(dir, name));
             if (at !== null && Date.now() - at > DAY) await remove(join(dir, name));
           }
@@ -617,5 +731,5 @@
     return removed;
   }
 
-  return { createLock, createFiles, createWindowList, sweepImages, rescueState, rescueKnowledge, rescueChecklist, imageNames, again, pressAgain, fail, uid, CONFLICT_TEXT, DAY, WINDOW_LIFE };
+  return { bestSafe, beaten, nextSeq, takenIn, recent, UNTRACED, createLock, createFiles, createWindowList, sweepImages, rescueState, rescueKnowledge, rescueChecklist, imageNames, again, pressAgain, fail, uid, CONFLICT_TEXT, DAY, WINDOW_LIFE };
 });
