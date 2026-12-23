@@ -60,14 +60,14 @@
   }
 
   // 戻り値: { needs, deletes, deletedLists, changed, fields, deletingUnitIds, byUnit }。
-  // byUnit は、unit の ID → その unit の、削除を除いた変更の件数（withoutDeletion が使う）
+  // byUnit は、unit の ID → その unit の、削除を除いた変更の件数。deletedSections は、フェーズを削除する unit の ID（1 件ずつ）。どちらも withoutDeletion が使う
   function measure(preview) {
     const { request, changes } = preview;
     const [a, b] = [indexOf(preview.before), indexOf(preview.after)];
     const units = new Map(request.units.flatMap((u) => u.keys.map((k) => [k, u.id])));
     const unitOf = (type, id, ...lists) => units.get(`${type}:${id}`) || lists.map((cid) => units.get(`list:${cid}`)).find(Boolean) || null;
     const idsOf = (kind, key) => new Set(changes.filter((c) => c.kind === kind).map((c) => c[key]));
-    const m = { needs: false, deletes: [], deletedLists: [], changed: 0, fields: [], deletingUnitIds: [], byUnit: {} };
+    const m = { needs: false, deletes: [], deletedLists: [], changed: 0, fields: [], deletingUnitIds: [], byUnit: {}, deletedSections: [] };
     const fields = new Map();
     const count = (unitId, labels) => {
       m.changed += 1;
@@ -106,7 +106,7 @@
 
     // フェーズ。作成・削除した手順書の中のフェーズは、手順書の 1 件に含める
     const movedSections = idsOf('moveSection', 'sectionId');
-    for (const [id, x] of a.sections) if (!b.sections.has(id) && b.lists.has(x.c.id)) count(unitOf('section', id), [FIELD.sectionDelete]);
+    for (const [id, x] of a.sections) if (!b.sections.has(id) && b.lists.has(x.c.id)) { count(unitOf('section', id), [FIELD.sectionDelete]); m.deletedSections.push(unitOf('section', id)); }
     for (const [id, y] of b.sections) {
       const x = a.sections.get(id);
       if (!x) { if (a.lists.has(y.c.id)) count(unitOf('section', id), [FIELD.sectionAdd]); continue; }
@@ -125,7 +125,7 @@
       if (!merged && !b.lists.has(x.c.id)) continue; // 手順書と一緒に消えた手順
       if (merged && !hasText(x.it)) { count(unitId, [FIELD.emptyMerge]); continue; }
       const target = merged ? a.steps.get(to) : null;
-      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged, into: target ? { no: target.no, text: text(target.it.text), listId: target.c.id, listTitle: text(target.c.title) } : null, lost: contentOf(x.it, merged, lostImages) });
+      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged, into: target ? { id: to, no: target.no, text: text(target.it.text), listId: target.c.id, listTitle: text(target.c.title) } : null, lost: contentOf(x.it, merged, lostImages) });
     }
 
     // 残った手順と、追加した手順
@@ -163,8 +163,9 @@
   // 削除を含む unit を、丸ごと除く。unit は、分けると内容が失われる物を 1 件にまとめてある（claude-changes.js）
   function withoutDeletion(request, m) {
     const out = new Set(m.deletingUnitIds);
+    const sections = m.deletedSections.filter((id) => out.has(id)).length;
     return { unitIds: allUnits(request).filter((id) => !out.has(id)),
-      excluded: { deletes: m.deletes.length + m.deletedLists.length, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) } };
+      excluded: { lists: m.deletedLists.length, steps: m.deletes.length, sections, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) - sections } };
   }
 
   return { measure, total, withoutDeletion, allUnits, MANY };

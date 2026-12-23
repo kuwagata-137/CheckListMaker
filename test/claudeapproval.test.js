@@ -79,7 +79,7 @@ test('件数: チェックの一括の解除は 1 件、付いた手順の一括
   const list = measure(before, [{ op: 'deleteChecklist', checklistId: 'c2' }]);
   assert.deepEqual([list.needs, list.deletes.length, list.changed, Approval.total(list)], [true, 0, 0, 1], '手順書は、中の手順を含めて 1 件');
   assert.deepEqual(list.deletedLists.map(({ id, title, steps }) => [id, title, steps]), [['c2', '二つ目', 2]]);
-  assert.deepEqual(Approval.withoutDeletion(previewOf(before, [{ op: 'deleteChecklist', checklistId: 'c2' }]).request, list).excluded, { deletes: 1, changes: 0 });
+  assert.deepEqual(Approval.withoutDeletion(previewOf(before, [{ op: 'deleteChecklist', checklistId: 'c2' }]).request, list).excluded, { lists: 1, steps: 0, sections: 0, changes: 0 });
   // 移した手順と統合した手順は、手順書の中身に含めない
   const inC2 = R.stepsIn([before[1]]).map((it) => it.id);
   const part = measure(before, [{ op: 'moveStep', stepId: inC2[0], sectionId: 's1' }, { op: 'deleteChecklist', checklistId: 'c2' }]);
@@ -88,6 +88,7 @@ test('件数: チェックの一括の解除は 1 件、付いた手順の一括
   const p = previewOf(before, [{ op: 'deleteStep', stepId: 'd' }, { op: 'deleteStep', stepId: 'e' }, { op: 'deleteSection', sectionId: 's2' }]);
   const sec = Approval.measure(p);
   assert.deepEqual([sec.deletes.length, fields(sec), Approval.total(sec), p.request.units.flatMap((u) => u.labels).length], [2, 'フェーズの削除 1', 3, 3]);
+  assert.deepEqual(Approval.withoutDeletion(p.request, sec).excluded, { lists: 0, steps: 2, sections: 1, changes: 0 }, 'フェーズの削除も、削除に数える');
   before.push(R.book('c3', '空', [{ id: 'z1', title: '', items: [] }]));
   const empty = measure(before, [{ op: 'deleteChecklist', checklistId: 'c3' }]);
   assert.deepEqual([empty.needs, empty.deletes.length, empty.deletingUnitIds.length], [true, 0, 1]);
@@ -100,7 +101,7 @@ test('件数: 手順の文字と画像をすべて消す操作は、手順の削
   const p = previewOf(lists(), all.concat({ op: 'updateStep', stepId: 'b', note: 'x' }));
   const m = Approval.measure(p);
   assert.deepEqual([m.needs, m.deletes.map((d) => [d.no, d.text, d.emptied, d.lost]), m.changed], [true, [[1, '押す', true, { images: 1, moved: 0, texts: ['メモ'] }]], 1]);
-  assert.deepEqual(Approval.withoutDeletion(p.request, m).excluded, { deletes: 1, changes: 0 });
+  assert.deepEqual(Approval.withoutDeletion(p.request, m).excluded, { lists: 0, steps: 1, sections: 0, changes: 0 });
   assert.equal(measure(lists(), [clear]).needs, false, '画像が残る');
   assert.equal(measure(lists(), [{ op: 'removeImage', imageId: 'b#0' }]).needs, false, '文字が残る');
 });
@@ -134,7 +135,7 @@ test('削除以外: 削除を含む変更を丸ごと外す。画像を移した
   const p = previewOf(R.twoBooks(), [{ op: 'moveImage', imageId: 'a#0', toStepId: 'e' }, { op: 'updateStep', stepId: 'e', note: 'x' }, { op: 'deleteStep', stepId: 'a' }, { op: 'updateStep', stepId: 'b', text: 'y' }]);
   const m = Approval.measure(p);
   const w = Approval.withoutDeletion(p.request, m);
-  assert.deepEqual(w.excluded, { deletes: 1, changes: 1 });
+  assert.deepEqual(w.excluded, { lists: 0, steps: 1, sections: 0, changes: 1 });
   assert.equal(w.unitIds.length, 1);
   const r = Changes.forward(p.before, p.request, w.unitIds).checklists;
   assert.deepEqual(r[0].sections[0].items.map((it) => it.text), ['領収書を集める', 'y', '']);

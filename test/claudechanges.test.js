@@ -623,3 +623,39 @@ test('画像の編集データの配列が画像の枚数より短い手順は�
   now[0].sections[0].items[0].imageEdits = [null, { v: 1 }];
   assert.equal(Changes.undo(now, one, one.units.map((u) => u.id)).failed.length, 1);
 });
+
+test('claude-changes: foresee は、無作為な操作でも、反映の前の見出しと文を、今の手順書の番号と新しい手順だけで書く', () => {
+  let fresh = 0;
+  for (let seed = 1; seed <= 1500; seed++) {
+    const pick = R.rng(seed * 7919);
+    const before = R.twoBooks();
+    const { req } = tidied(before, Array.from({ length: 1 + pick(3) }, () => (lists) => (lists.length ? R.randomOps(lists, pick, 5) : [])));
+    const user = before.map((c) => Object.assign({}, c, { sections: c.sections.map((s) => Object.assign({}, s, { items: s.items.slice().reverse() })) })); // 待つ間に、利用者が並べ替えた
+    for (const lists of [before, user]) {
+      Changes.foresee(req, lists);
+      const no = Ops.stepNumbers(lists);
+      for (const u of req.units) {
+        for (const r of Rows.describe(req, u.id).filter((x) => x.stepId)) {
+          if (!no.has(r.stepId)) fresh++;
+          assert.ok(r.title.startsWith(no.has(r.stepId) ? `手順 ${no.get(r.stepId)}「` : '新しい手順「'), `seed ${seed} ${r.title}`);
+        }
+        for (const c of u.changes.filter((x) => x.parts)) {
+          for (const p of c.parts.filter((x) => x.id)) assert.ok(c.label.includes(no.has(p.id) ? `手順 ${no.get(p.id)}「` : '新しい手順「'), `seed ${seed} ${c.label}`);
+        }
+      }
+    }
+  }
+  assert.ok(fresh > 200, `追加した手順の数 ${fresh}`);
+});
+
+test('手順書の題とフェーズ名: 30 字で切ると同じになる時は、切らない', () => {
+  const long = '本社と各支店で使う出張旅費精算システムの申請と承認の手順書';
+  assert.equal(Ops.shortTitle(`${long}（東京支店）`, [`${long}（東京支店）`, '別']), Ops.short(`${long}（東京支店）`));
+  assert.equal(Ops.shortTitle(`${long}（東京支店）`, [`${long}（大阪支店）`]), `${long}（東京支店）`);
+  const before = R.twoBooks();
+  before[1].title = `${long}（東京支店）`;
+  const r = R.applyOps(before, [{ op: 'updateChecklist', checklistId: before[1].id, title: `${long}（大阪支店）` }, { op: 'renameSection', sectionId: before[1].sections[0].id, title: `${long}（準備）` }, { op: 'renameSection', sectionId: before[1].sections[0].id, title: `${long}（片付け）` }]);
+  const labels = Changes.build([{ before, after: r.lists, changes: Changes.tidy(r.changes, before, r.lists) }]).units.flatMap((u) => u.labels);
+  assert.ok(labels.includes(`手順書の題「${long}（東京支店）」を「${long}（大阪支店）」に変更`), labels.join('／'));
+  assert.equal(labels.length, 2, labels.join('／'));
+});

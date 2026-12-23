@@ -77,7 +77,7 @@ browserTest('確認のカード: 変更箇所の見出しに手順の番号を�
   await t.card('.cc-approval');
   await t.press('3 件の変更を表示', '.cc-approval');
   assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cc-approval .cp-diff-head')].map((x) => x.textContent)),
-    ['手順 1「申請する」の画像', '手順 2「確認する」のメモ', '手順 3「旧システムで印刷する」のメモ']);
+    ['手順 1「申請する」の画像', '手順 2「確認する」のメモ', '手順 4「旧システムで印刷する」のメモ'], '反映の前は、手順一覧と同じ番号');
   assert.deepEqual(await visible(t, '.cc-approval'), [true, true, true], '長いカードでも、答えるボタンが見える');
   const zoom = async (root) => {
     await t.run((r) => { [...document.querySelectorAll(`${r} .cp-pic`)].pop().click(); }, root);

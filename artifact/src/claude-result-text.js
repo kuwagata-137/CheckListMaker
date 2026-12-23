@@ -56,8 +56,9 @@
     const places = r.verify.unsure.map(placeOf).filter(Boolean);
     if (places.length) out.push(`${placesText(places)} の画像は、${r.verify.noun}の位置${r.verify.tried ? `を ${r.verify.tried} 回直しましたが、` : 'が'}合っていることを確かめられませんでした。位置を確かめてください。`);
     if (r.excluded) {
-      const same = '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。';
-      out.push(`削除 ${r.excluded.deletes} 件は反映していません。${r.excluded.changes ? `削除に関わる変更 ${r.excluded.changes} 件も反映していません。` : ''}${same}`);
+      const { lists, steps, sections, changes } = r.excluded; // 手順書は「冊」、手順とフェーズは「件」で数える（確認のカードと同じ）
+      const kept = [lists ? `${lists} 冊` : '', steps + sections ? `${steps + sections} 件` : ''].filter(Boolean).join('と ');
+      out.push(`削除 ${kept}は反映していません。${changes ? `削除に関わる変更 ${changes} 件も反映していません。` : ''}${steps ? '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。' : ''}`);
     }
     return out;
   }

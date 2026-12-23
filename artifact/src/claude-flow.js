@@ -94,7 +94,7 @@
     let extraTime = 0;
     const images = typeof o.images.on === 'function' ? o.images.on(draft) : o.images; // 画像は、下書きから読む
     const F = { o, limits, draft, images, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(), askAgain: false,
-      region: null, viewing: '', regions: 1, retracted: [] };
+      region: null, viewing: null, regions: 1, retracted: [], known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
     F.progress = progress;
@@ -193,7 +193,7 @@
       const now = queue.slice(0, room);
       queue = queue.slice(room);
       const where = await F.stepsText(now.map((x) => x.id));
-      F.viewing = where ? `画像を確認しています（${where}）` : '画像を確認しています'; // 次の送信の間、表示する
+      F.viewing = () => (where() ? `画像を確認しています（${where()}）` : '画像を確認しています'); // 次の送信の間、表示する
       const got = await F.images.prepare(now, room, limits.edge);
       const items = got.items || got.ids.map((id) => ({ id, area: null }));
       const notes = [];
@@ -339,7 +339,7 @@
         ask: (prompt, blobs, opts) => F.ask(prompt, blobs, opts), bridge, ready: null, commands: createCommands(F), signal: o.signal,
         prepareImages: F.images.prepare, loadPixels: F.images.pixels, encodeSheet: F.images.encodeSheet, sheetMax: F.caps.images.ok ? F.caps.images.maxCount : 0,
         imageRoom: F.caps.images.ok ? Math.max(0, F.caps.images.maxCount - attached) : 0,
-        onProgress: (p) => { const label = F.viewing; F.viewing = ''; F.progress(Object.assign({ phase: 'edit' }, p, p.changed ? { changed: F.changed() } : null, label ? { phase: 'look', label } : null)); },
+        onProgress: (p) => { const write = F.viewing; F.viewing = null; F.progress(Object.assign({ phase: 'edit' }, p, p.changed ? { changed: F.changed() } : null, write ? { phase: 'look', label: write(), write } : null)); },
       }));
       for (const text of F.retracted) { const at = r.rejected.indexOf(text); if (at >= 0) r.rejected.splice(at, 1); }
       F.retracted = [];
@@ -379,19 +379,27 @@
     F.o.common.ops.relabel(u.changes, request.numbers);
     return `${[...new Set(u.changes.map((c) => c.label))].join('、')}: ${u.reason}`;
   }
-  // 画像がある手順（処理の状況に表示する）。対象が「すべての手順書」の時は、手順書の題も書く
+  // 画像がある手順（処理の状況に表示する）。文を作る処理を返す。まだ反映していないため、番号は、下書きではなく今の手順書（o.now）で数える。
+  // 下書きで追加した手順は「新しい手順」、待つ間に利用者が削除した手順は書かない。対象が「すべての手順書」の時は、手順書の題も書く
   async function stepsText(F, job, imageIds) {
     const sc = job.scope || {};
+    const { ops } = F.o.common;
     const want = new Set(imageIds.map((id) => String(id).replace(/#\d+$/, '')));
     const full = await F.draft.getMany(sc.target === 'all' ? undefined : sc.checklistIds || [], { stepIds: [] });
-    let left = 5; // 長くならないよう、5 件まで書く
-    const texts = ((full && full.checklists) || []).map((c) => {
-      const nos = (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)).map((st) => st.no).sort((x, y) => x - y);
-      const shown = nos.slice(0, left);
-      left -= nos.length;
-      return shown.length ? `${sc.target === 'all' ? `「${F.o.common.ops.short(c.title) || '無題'}」の` : ''}手順 ${shown.join('・')}` : '';
-    });
-    return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
+    const lists = ((full && full.checklists) || []).map((c) => ({ title: c.title, steps: (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)) }));
+    return () => {
+      const numbers = F.o.now ? ops.stepNumbers(F.o.now()) : null;
+      let left = 5; // 長くならないよう、5 件まで書く
+      const texts = lists.map((c) => {
+        const nos = c.steps.map((st) => (!numbers ? st.no : numbers.get(st.id))).filter(Boolean).sort((x, y) => x - y);
+        const added = numbers && c.steps.some((st) => !numbers.has(st.id) && !F.known.has(st.id));
+        const shown = nos.slice(0, Math.max(0, left));
+        const names = [shown.length ? `手順 ${shown.join('・')}` : '', added && left > nos.length ? '新しい手順' : ''].filter(Boolean).join('・');
+        left -= nos.length + (added ? 1 : 0);
+        return names ? `${sc.target === 'all' ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
+      });
+      return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
+    };
   }
 
   // 結果の確認（結果を見て直す。基準 6-3）

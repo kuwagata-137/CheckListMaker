@@ -7,8 +7,9 @@
 // 関数一覧
 //   question({ question, options }, done)   質問。done({ kind: 'option', index } か { kind: 'text', text } か { kind: 'auto' })
 //   answerText({ answer })                  答えた後に残す文
-//   approval({ measure, request, canExclude, where, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
-//                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素。toTop(要素) は、その先頭が見える位置へ送る
+//   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
+//                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
+//                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, canContinue }, done)      上限と失敗。done('apply'・'continue'・'discard')
 //   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
@@ -70,13 +71,17 @@
   // 消える中身。統合の時は、統合先へ移らない物を書く
   const lostText = (d) => (d.merged ? (d.lost.texts.length ? `。${d.lost.texts.join('・')}は残りません` : '')
     : [d.lost.images ? `画像 ${d.lost.images} 枚` : '', d.lost.texts.length ? `${d.lost.texts.join('・')}あり` : ''].filter(Boolean).join('・'));
-  function stepText(d) {
+  // now は、手順の今の番号と名前を返す（待つ間に削除された手順は null）
+  function stepText(d, now) {
+    const x = now(d.stepId);
+    const name = `${x ? `手順 ${x.no}` : '削除された手順'}　${(x && x.text) || d.text || '（未入力）'}`;
     if (d.emptied) {
       const gone = [d.text.trim() || d.lost.texts.length ? '文字' : '', d.lost.images ? '画像' : ''].filter(Boolean).join('と');
-      return `手順 ${d.no}　${d.text || '（未入力）'}（${[lostText(d), `${gone}がすべて消え、空の手順が残ります`, d.lost.moved ? '画像はほかの手順に残ります' : ''].filter(Boolean).join('。')}）`;
+      return `${name}（${[lostText(d), `${gone}がすべて消え、空の手順が残ります`, d.lost.moved ? '画像はほかの手順に残ります' : ''].filter(Boolean).join('。')}）`;
     }
-    const note = `${d.merged ? (d.into ? `${d.into.listId === d.listId ? '' : `「${d.into.listTitle || '無題'}」の`}手順 ${d.into.no} へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
-    return `手順 ${d.no}　${d.text || '（未入力）'}${note ? `（${note}）` : ''}`;
+    const to = d.into && now(d.into.id);
+    const note = `${d.merged ? (d.into ? `${d.into.listId === d.listId ? '' : `「${d.into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
+    return `${name}${note ? `（${note}）` : ''}`;
   }
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
   // 削除の一覧。長い時は、続きの件数をボタンに書く
@@ -94,7 +99,7 @@
     }, { class: 'btn cc-rest', 'aria-expanded': 'false' });
     return [list, more];
   }
-  function approval({ measure, request, canExclude, where, toTop }, diff, onDone) {
+  function approval({ measure, request, canExclude, where, live, now, toTop }, diff, onDone) {
     const done = once(onDone);
     const { deletes, deletedLists } = measure;
     const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : ''].filter(Boolean).join('・');
@@ -118,16 +123,18 @@
     }, { 'aria-expanded': 'false' });
     const lists = [];
     if (deletedLists.length) lists.push(el('b', { text: '削除する手順書' }), ...longList(deletedLists.map(listText)));
-    if (deletes.length) lists.push(el('b', { text: '削除する手順' }), ...longList(deletes.map((d) => [where(d.listId, d.listTitle), stepText(d)])));
+    if (deletes.length) lists.push(el('b', { text: '削除する手順' }), ...longList(deletes.map((d) => [where(d.listId, d.listTitle), live(el('span'), () => stepText(d, now))])));
     if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
     const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
     if (removed) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
     acts.push(button('反映しない', () => done('discard')));
-    return card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
+    const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
       el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
       ...lists, measure.changed && units.length ? el('div', null, toggle) : null, more,
       removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));
+    box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
+    return box;
   }
 
   // ---- 上限と失敗（6-8） ---------------------------------------------------------------

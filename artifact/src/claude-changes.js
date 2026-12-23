@@ -14,7 +14,8 @@
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
 //   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
-//   renumber(request, checklists)   変更の文の手順の番号を、今の手順書に合わせて書き直す。文が変わった時は true（docs/spec-ai-panel.md 3.1）
+//   renumber(request, checklists, where)   反映した後の変更の文を、今の手順書に合わせて書き直す。文が変わった時は true（docs/spec-ai-panel.md 3.1）。where(手順書の ID, 題) は、手順の前に書く「「○○」の」
+//   foresee(request, checklists, where)    反映の前に見せる変更の文と見出しを、今の手順書の番号で書き直す。追加する手順は「新しい手順」と書く
 //   standing(checklists, request)   今の内容が、変更前と適用した後のどちらか（unit の id → 'before'・'after'・''）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -134,11 +135,13 @@
       const c = Object.assign({}, list[0]);
       return Object.defineProperty(c, 'parts', { value: [...list[0].parts.slice(0, -1), `の${names.join('・')}を変更`] });
     }
+    const withParts = (c, parts) => Object.defineProperty(Object.assign({}, c), 'parts', { value: parts });
+    const titles = [a, b].flatMap((ix) => [...ix.meta.values()].map((e) => e.value.title));
+    const whereOf = (e) => ({ list: e.cid, title: e.value.title, text: `「${ops().shortTitle(e.value.title, titles)}」の` });
     // 一括の操作の件数を、数える手順に合わせて書き直す。1 件もない時は null
     function counted(c, steps) {
       if (!steps.length) return null;
-      const one = Object.assign({}, c, { label: c.label.replace(/（\d+ 件）$/, `（${steps.length} 件）`) });
-      return Object.defineProperty(one, 'steps', { value: steps });
+      return Object.defineProperty(withParts(c, [...c.parts.slice(0, -1), last(c.parts).replace(/（\d+ 件）$/, `（${steps.length} 件）`)]), 'steps', { value: steps });
     }
     const kept = changes.filter(keep);
     // まとめてチェックを外した手順（指示の前にチェックがあり、今はない物）
@@ -160,14 +163,14 @@
         for (const id of mine) {
           if (alone.includes(id) || updates.has(id)) continue; // 文字の変更がある手順は、その文に加える
           const y = b.step.get(id);
-          out.push(Object.defineProperty({ kind: 'updateStep', stepId: id, checklistId: y.cid, label: '' }, 'parts', { value: [c.label.replace(/すべての手順のチェックを外す（\d+ 件）$/, ''), { id, text: '', at: 'after' }, 'のチェックを変更'] }));
+          out.push(Object.defineProperty({ kind: 'updateStep', stepId: id, checklistId: y.cid, label: '' }, 'parts', { value: [c.parts[0], { id, text: '', at: 'after' }, 'のチェックを変更'] }));
         }
       } else if (c.kind === 'updateStep' && a.step.has(c.stepId) && b.step.has(c.stepId)) {
         const list = updates.get(c.stepId);
         const one = list[0] === c && joined(list);
         if (one) out.push(one);
       } else if (c.kind === 'addSection') { // 追加した後に名前を変えた時は、最後の名前で書く
-        out.push(Object.assign({}, c, { label: c.label.replace(/フェーズ「.*」を追加$/, `フェーズ「${ops().short(b.section.get(c.sectionId).value.title)}」を追加`) }));
+        out.push(withParts(c, [c.parts[0], `フェーズ「${ops().short(b.section.get(c.sectionId).value.title)}」を追加`]));
       } else if (c.was === undefined) out.push(c);
       else {
         const key = `${c.kind}:${c.sectionId || c.checklistId}`;
@@ -177,8 +180,10 @@
         const end = list[list.length - 1];
         const now = c.sectionId ? b.section.get(c.sectionId) : b.meta.get(c.checklistId);
         if (now && now.value.title === c.was) continue; // 元の名前に戻した
-        const { short } = ops();
-        out.push(Object.defineProperty(Object.assign({}, end, { label: end.label.replace(`「${short(end.was)}」を「`, `「${short(c.was)}」を「`) }), 'was', { value: c.was }));
+        const to = now ? now.value.title : c.was;
+        const others = [c.was, to].concat(c.sectionId ? [] : titles);
+        const [was, is] = [c.was, to].map((t) => ops().shortTitle(t, others));
+        out.push(Object.defineProperty(withParts(end, [...end.parts.slice(0, -4), was, end.parts[end.parts.length - 3], now ? is : end.parts[end.parts.length - 2], last(end.parts)]), 'was', { value: c.was }));
       }
     }
     // ほかの手順書へ移した後に、その手順書と一緒に消えた手順と、消えた手順書から移した新しい手順は、削除と追加として書く
@@ -186,7 +191,7 @@
     for (const [from, to, kind, at, text] of [[a, b, 'deleteStep', 'before', 'を削除'], [b, a, 'addStep', 'after', 'を追加']]) {
       for (const [id, e] of from.step) {
         if (to.step.has(id) || !to.meta.has(e.cid) || told.has(id)) continue;
-        out.push(Object.defineProperty({ kind, stepId: id, checklistId: e.cid, label: '' }, 'parts', { value: [`「${ops().short(from.meta.get(e.cid).value.title)}」の`, { id, text: '', at }, text] }));
+        out.push(Object.defineProperty({ kind, stepId: id, checklistId: e.cid, label: '' }, 'parts', { value: [whereOf(from.meta.get(e.cid)), { id, text: '', at }, text] }));
       }
     }
     // 手順の名前は、消した手順は指示の前、ほかは反映した後の名前にそろえる
@@ -340,11 +345,25 @@
     }
   }
   // 追加・変更・移動した手順は今の番号、削除・統合した手順は指示の前の番号にする。今の手順書にない手順は、反映した時の番号のまま残す
-  const withNow = (request, before, after) => ({ before: [...before, ...request.numbers.before], after: [ops().stepNumbers(after), ...request.numbers.after] });
-  function renumber(request, checklists) {
+  // where(手順書の ID, 題) は、手順の前に書く、どの手順書かの文（「「○○」の」。書かない時は空）
+  const withNow = (request, before, after, where) => ({ before: [...before, ...request.numbers.before], after: [ops().stepNumbers(after), ...request.numbers.after],
+    say: where ? (p) => (p.id ? null : where(p.list, p.title)) : null });
+  function renumber(request, checklists, where) {
     const old = JSON.stringify(request.units.map((u) => u.labels));
-    writeLabels(request.units, withNow(request, [], checklists));
+    writeLabels(request.units, withNow(request, [], checklists, where));
     return JSON.stringify(request.units.map((u) => u.labels)) !== old;
+  }
+  // 反映の前に見せる時の書き方（3.1）。今の手順書（checklists）にある手順は、今の番号と今の名前で書く。
+  // 指示の前からあり、今はない手順（待つ間に利用者が削除した物）は「削除された手順」、どちらにもない手順は「新しい手順」と書く
+  function foresee(request, checklists, where) {
+    const now = new Map(checklists.flatMap((c) => sectionsOf(c).flatMap(itemsOf).map((it, i) => [it.id, { no: i + 1, text: String(it.text || '').trim() }])));
+    const old = request.numbers.before[0];
+    const nameOf = (id, text, cut = (t) => t) => {
+      const x = now.get(id);
+      return `${x ? `手順 ${x.no}` : old.has(id) ? '削除された手順' : '新しい手順'}「${cut((x && x.text) || text) || '（未入力）'}」`;
+    };
+    writeLabels(request.units, Object.assign(withNow(request, [], checklists), { nameOf,
+      say: (p) => (p.id ? nameOf(p.id, p.text, ops().short) : where ? where(p.list, p.title) : null) }));
   }
   // 並び（親の ID → 子の ID の並び。手順書の並びは ''）
   function orderOf(lists) {
@@ -574,5 +593,5 @@
     }));
   }
 
-  return { tidy, build, undo, forward, carry, renumber, standing, TEXT, FORWARD_TEXT };
+  return { tidy, build, undo, forward, carry, renumber, foresee, standing, TEXT, FORWARD_TEXT };
 });

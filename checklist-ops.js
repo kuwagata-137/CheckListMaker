@@ -438,16 +438,19 @@
 
   // ---- 変更の一覧に書く手順の番号（docs/spec-ai-panel.md 3.1） ------------------------------
   // 手順の番号は、手順を削除・追加・移動するたびに変わる。1 つの指示の操作をすべて終えてから、文を作る。
-  // 変更には、文の材料 parts（文字と { id, text, at } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
+  // 変更には、文の材料 parts（文字と、手順 { id, text, at } と、どの手順書か { list, title, text } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
   // 'after' の手順（追加・変更・移動）は変更の後の番号で書く。どちらにもない手順（同じ指示の中で追加して削除した手順）は、番号を書かない
   const stepNumbers = (checklists) => new Map((Array.isArray(checklists) ? checklists : []).flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it, i) => [it.id, i + 1])));
-  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）
-  function labelText(parts, { before = [], after = [] }) {
-    const steps = parts.filter(isObj);
+  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）。say(部品) は、手順と手順書の書き方を変える時に使う（null の時は、ここの書き方）
+  function labelText(parts, { before = [], after = [], say = null }) {
+    const steps = parts.filter((p) => isObj(p) && p.id);
     const maps = steps.length && steps[0].at === 'before' ? [...before, ...after] : [...after, ...before];
     const both = maps.find((m) => steps.every((p) => m.has(p.id))); // 1 つの文の中の番号は、できるだけ同じ時点の物にする
     return parts.map((p) => {
       if (!isObj(p)) return p;
+      const own = say ? say(p) : null;
+      if (own != null) return own;
+      if (!p.id) return p.text;
       const from = both || maps.find((m) => m.has(p.id));
       return `手順${from ? ` ${from.get(p.id)}` : ''}「${p.text}」`;
     }).join('');
@@ -459,6 +462,12 @@
 
   // 変更の一覧に書く名前（30 字まで）
   const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
+  // 手順書の題とフェーズ名。切った結果が、others のほかの名前と同じになる時は、見分けられるよう切らない
+  function shortTitle(title, others) {
+    const whole = (t) => str(t).replace(/\s+/g, ' ').trim();
+    const cut = short(title);
+    return whole(title) !== cut && others.some((t) => short(t) === cut && whole(t) !== whole(title)) ? whole(title) : cut;
+  }
   // 下書きで同じ画像を何度か編集した時の、まとめた文。edits は editImage の編集（適用した順）、before・after は最初と最後の図形。
   // 追加した図形を後で動かした時は「追加」だけ、追加して削除した図形は何も書かない
   function imageEditsLabel(edits, before, after) {
@@ -528,7 +537,9 @@
     }
     const target = (op) => findChecklist(op.checklistId != null && op.checklistId !== '' ? op.checklistId : opts.checklistId);
     // ほかの手順書の変更には、手順書の題を付ける（どの手順書の変更か分かるように）
-    const where = (c) => (c && c.id !== opts.checklistId ? `「${short(c.title)}」の` : '');
+    const titles = (list) => list.map((c) => c && c.title);
+    const nameOf = (title, ...others) => shortTitle(title, [...titles((sourceState && sourceState.checklists) || []), ...titles(state.checklists), ...others]);
+    const where = (c) => ({ list: c ? c.id : null, title: c ? c.title : '', text: c && c.id !== opts.checklistId ? `「${nameOf(c.title)}」の` : '' });
     const stepLabel = (c, it, at = 'after') => [where(c), { id: it.id, text: short(it.text), at }];
     const unnumbered = []; // 手順の番号を、最後に書く理由 { index, parts }
     const reject = (i, op, why) => {
@@ -536,7 +547,7 @@
       if (Array.isArray(why)) unnumbered.push({ index: rejected.length, parts: [head, ...why] });
       rejected.push(head + (Array.isArray(why) ? '' : why));
     };
-    // label は、文字か、手順の番号を後で書く parts
+    // label は、文字か、手順の番号と手順書の題を後で書く parts
     const note = (change) => {
       if (Array.isArray(change.label)) { Object.defineProperty(change, 'parts', { value: change.label }); change.label = ''; }
       // was: 変える前の名前。steps: 一括の操作で変えた手順の ID。どちらも claude-changes.js だけが使う（MCP の返事には出さない）
@@ -669,7 +680,7 @@
         if (opts.only.steps && ids.some((id) => !opts.only.steps.includes(id))) return 'この依頼の対象ではない手順です';
       }
       const outside = outsideList(op, im);
-      if (outside) return `手順書「${short(outside.title)}」は、この指示の対象ではないため、変更しませんでした`;
+      if (outside) return `手順書「${nameOf(outside.title)}」は、この指示の対象ではないため、変更しませんでした`;
       const g = opts.guard;
       if (!g) return '';
       const edited = ids.find((id) => g.steps.has(id));
@@ -687,7 +698,7 @@
       if (['renameSection', 'deleteSection'].includes(op.op) && g.sections.has(real(op.sectionId))) return 'フェーズ名が、Claude に送った後に編集されたため、変更しませんでした';
       if (!LIST_OPS.includes(op.op) && !META_OPS.includes(op.op)) return '';
       const c = target(op);
-      if (c && (META_OPS.includes(op.op) ? g.metas : g.lists).has(c.id)) return `手順書「${short(c.title)}」が、Claude に送った後に編集されたため、変更しませんでした`;
+      if (c && (META_OPS.includes(op.op) ? g.metas : g.lists).has(c.id)) return `手順書「${nameOf(c.title)}」が、Claude に送った後に編集されたため、変更しませんでした`;
       return '';
     }
 
@@ -898,7 +909,7 @@
           const steps = [];
           for (const s of c.sections) for (const it of s.items) if (it.done && !checkedLater(it)) { it.done = false; steps.push(it.id); }
           if (!steps.length) return; // 変更なし
-          add(c, { kind: 'resetChecks', checklistId: c.id, steps, label: `${where(c)}すべての手順のチェックを外す（${steps.length} 件）` });
+          add(c, { kind: 'resetChecks', checklistId: c.id, steps, label: [where(c), `すべての手順のチェックを外す（${steps.length} 件）`] });
           return;
         }
         case 'clearCompleted': {
@@ -914,7 +925,7 @@
             });
           }
           if (!steps.length) return;
-          add(c, { kind: 'clearCompleted', checklistId: c.id, steps, label: `${where(c)}チェックの付いた手順を削除（${steps.length} 件）` });
+          add(c, { kind: 'clearCompleted', checklistId: c.id, steps, label: [where(c), `チェックの付いた手順を削除（${steps.length} 件）`] });
           return;
         }
         // ---- フェーズ ----
@@ -930,7 +941,7 @@
             c.sections.splice(at + 1, 0, sec);
           } else c.sections.push(sec);
           if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, sec.id);
-          add(c, { kind: 'addSection', sectionId: sec.id, label: `${where(c)}フェーズ「${short(sec.title)}」を追加` });
+          add(c, { kind: 'addSection', sectionId: sec.id, label: [where(c), `フェーズ「${short(sec.title)}」を追加`] });
           return;
         }
         case 'renameSection': {
@@ -941,7 +952,7 @@
           if (f.section.title === op.title) return;
           const before = f.section.title;
           f.section.title = op.title;
-          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, was: before, label: `${where(f.checklist)}フェーズ名「${short(before)}」を「${short(op.title)}」に変更` });
+          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, was: before, label: [where(f.checklist), 'フェーズ名「', shortTitle(before, [op.title]), '」を「', shortTitle(op.title, [before]), '」に変更'] });
           return;
         }
         case 'moveSection': {
@@ -958,16 +969,16 @@
           }
           secs.splice(at, 0, f.section);
           if (at === from) return;
-          add(f.checklist, { kind: 'moveSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ「${short(f.section.title)}」を移動` });
+          add(f.checklist, { kind: 'moveSection', sectionId: f.section.id, label: [where(f.checklist), `フェーズ「${short(f.section.title)}」を移動`] });
           return;
         }
         case 'deleteSection': {
           const f = findSection(op.sectionId);
           if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
-          if (f.section.items.length) { reject(i, op, `${where(f.checklist)}フェーズ「${short(f.section.title)}」に手順が残っているため削除できません（先に手順を削除・移動してください）`); return; }
+          if (f.section.items.length) { reject(i, op, [where(f.checklist), `フェーズ「${short(f.section.title)}」に手順が残っているため削除できません（先に手順を削除・移動してください）`]); return; }
           if (f.checklist.sections.length <= 1) { reject(i, op, '手順書の最後のフェーズは削除できません'); return; }
           f.checklist.sections.splice(f.checklist.sections.indexOf(f.section), 1);
-          add(f.checklist, { kind: 'deleteSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ「${short(f.section.title)}」を削除` });
+          add(f.checklist, { kind: 'deleteSection', sectionId: f.section.id, label: [where(f.checklist), `フェーズ「${short(f.section.title)}」を削除`] });
           return;
         }
         // ---- 手順書 ----
@@ -993,7 +1004,7 @@
           track(c);
           created.push(c.id);
           const n = sections.reduce((a, s) => a + s.items.length, 0);
-          add(c, { kind: 'createChecklist', checklistId: c.id, label: `手順書「${short(title)}」を作成（フェーズ ${sections.length}、手順 ${n}${category ? `、分類「${short(category)}」` : ''}）${near}` });
+          add(c, { kind: 'createChecklist', checklistId: c.id, label: `手順書「${nameOf(title)}」を作成（フェーズ ${sections.length}、手順 ${n}${category ? `、分類「${short(category)}」` : ''}）${near}` });
           return;
         }
         case 'duplicateChecklist': {
@@ -1020,7 +1031,7 @@
           state.checklists.splice(at + 1, 0, copy);
           if (typeof op.ref === 'string' && op.ref) refs.set(op.ref, copy.id);
           created.push(copy.id);
-          add(copy, { kind: 'duplicateChecklist', checklistId: copy.id, label: `手順書「${short(src.title)}」を複製して「${short(t)}」を作成` });
+          add(copy, { kind: 'duplicateChecklist', checklistId: copy.id, label: `手順書「${nameOf(src.title)}」を複製して「${nameOf(t)}」を作成` });
           return;
         }
         case 'deleteChecklist': {
@@ -1031,7 +1042,7 @@
           for (const s of c.sections) for (const it of s.items) recs.delete(it.id);
           touched.delete(c.id);
           deleted.push(c.id);
-          changes.push({ kind: 'deleteChecklist', checklistId: c.id, label: `手順書「${short(c.title)}」を削除` });
+          changes.push({ kind: 'deleteChecklist', checklistId: c.id, label: `手順書「${nameOf(c.title)}」を削除` });
           return;
         }
         case 'updateChecklist': {
@@ -1045,14 +1056,14 @@
           if (has('title') && c.title !== op.title) {
             const before = c.title;
             c.title = op.title;
-            add(c, { kind: 'updateChecklist', checklistId: c.id, was: before, label: `手順書の題「${short(before)}」を「${short(op.title)}」に変更` });
+            add(c, { kind: 'updateChecklist', checklistId: c.id, was: before, label: ['手順書の題「', nameOf(before, op.title), '」を「', nameOf(op.title, before), '」に変更'] });
           }
           const category = cleanCategory(op.category);
           if (has('category') && cleanCategory(c.category) !== category) {
             const near = similarCategoryNote({ checklists: state.checklists.filter((x) => x !== c) }, category);
             c.category = category;
             relabeled.add(c.id);
-            changes.push({ kind: 'updateChecklist', checklistId: c.id, label: `${where(c)}分類を「${short(category) || '分類なし'}」に変更${near}` });
+            note({ kind: 'updateChecklist', checklistId: c.id, label: [where(c), `分類を「${short(category) || '分類なし'}」に変更${near}`] });
           }
           return;
         }
@@ -1066,7 +1077,7 @@
           const keys = Object.keys(r.fields).filter((k) => cov[k] !== r.fields[k]);
           if (!keys.length && c.coverPage) return;
           c.coverPage = Object.assign(cov, r.fields);
-          add(c, { kind: 'updateCover', checklistId: c.id, label: `${where(c)}表紙を変更（${keys.length ? keys.join('・') : 'enabled'}）` });
+          add(c, { kind: 'updateCover', checklistId: c.id, label: [where(c), `表紙を変更（${keys.length ? keys.join('・') : 'enabled'}）`] });
           return;
         }
         case 'addRevision':
@@ -1082,14 +1093,14 @@
             if (r.error) { reject(i, op, r.error); return; }
             const rev = Object.assign({ id: newId(), version: '', date: '', author: '', note: '' }, r.fields);
             revs.push(rev);
-            add(c, { kind: 'addRevision', checklistId: c.id, label: `${where(c)}改訂履歴に「${short(rev.version || rev.note)}」を追加` });
+            add(c, { kind: 'addRevision', checklistId: c.id, label: [where(c), `改訂履歴に「${short(rev.version || rev.note)}」を追加`] });
             return;
           }
           const at = revs.findIndex((x) => x && x.id === op.revisionId);
           if (at < 0) { reject(i, op, `改訂履歴「${str(op.revisionId)}」が見つかりません`); return; }
           if (op.op === 'removeRevision') {
             const [rev] = revs.splice(at, 1);
-            add(c, { kind: 'removeRevision', checklistId: c.id, label: `${where(c)}改訂履歴「${short(rev.version || rev.note)}」を削除` });
+            add(c, { kind: 'removeRevision', checklistId: c.id, label: [where(c), `改訂履歴「${short(rev.version || rev.note)}」を削除`] });
             return;
           }
           const r = revisionFields(op);
@@ -1097,7 +1108,7 @@
           const keys = Object.keys(r.fields).filter((k) => revs[at][k] !== r.fields[k]);
           if (!keys.length) return;
           Object.assign(revs[at], r.fields);
-          add(c, { kind: 'updateRevision', checklistId: c.id, label: `${where(c)}改訂履歴「${short(revs[at].version || revs[at].note)}」を変更` });
+          add(c, { kind: 'updateRevision', checklistId: c.id, label: [where(c), `改訂履歴「${short(revs[at].version || revs[at].note)}」を変更`] });
           return;
         }
         default:
@@ -1427,7 +1438,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, short, imageEditsLabel,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, short, shortTitle, imageEditsLabel,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,
