@@ -1088,6 +1088,7 @@ CH.m09 = async () => {
       { box: '.pl-shot, .pl-img', n: 3, pad: 2, at: 'tl' },
       { box: '.pl-times', n: 4, pad: 2, at: 'tl' },
       { box: '.pl-bottom', n: 5, pad: -2, at: 'tl', bdx: 20 },
+      { box: '.pl-steps', n: 6, pad: -2, at: 'tr' },
     ] }).catch(async (e) => { console.log('  m09_player: ' + e.message); await shot('m09_player'); });
   // 画像の拡大。前後のボタンも写すため、見本の画像 2 枚で開く
   await ev((images) => { window.__zoom = window.__test__.openImageZoom({ images }); }, [IMG.form, IMG.confirm]);

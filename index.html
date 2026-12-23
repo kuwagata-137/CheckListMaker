@@ -817,12 +817,32 @@
     padding: 10px 18px;
     flex: none;
   }
+  .pl-top .btn { flex: none; white-space: nowrap; }
   .pl-top .pl-list { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl-top .pl-sec { color: var(--muted); font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl-counter { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .pl-counter b { color: var(--text); font-size: 1.05em; }
   .pl-progress { height: 5px; background: var(--surface-2); flex: none; }
   .pl-progress i { display: block; height: 100%; background: var(--primary); border-radius: 0 3px 3px 0; transition: width 0.2s; }
+  /* 左に手順一覧、右に表示中の手順（v1.3.0 の 4-3）。.pl-view の幅で、画像と文章の並べ方を決める */
+  .pl-mid { flex: 1; min-height: 0; display: flex; }
+  .pl-view { flex: 1; min-width: 0; display: flex; flex-direction: column; container: player / inline-size; }
+  .pl-steps {
+    flex: none; width: clamp(220px, 20vw, 300px); overflow-y: auto; overscroll-behavior: contain; padding: 14px 8px;
+    background: var(--surface); border-right: 1px solid var(--border);
+  }
+  .pl-steps h2 { margin: 0 6px 10px; font-size: 0.95rem; }
+  .pl-steps h3 { margin: 16px 6px 4px; font-size: 0.85rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+  .pl-step {
+    display: grid; grid-template-columns: minmax(1.6em, max-content) minmax(0, 1fr); gap: 6px; width: 100%; padding: 7px 6px;
+    border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 0.88rem; line-height: 1.45; text-align: left; cursor: pointer;
+  }
+  .pl-step:hover { background: var(--surface-2); }
+  .pl-step .no { font-variant-numeric: tabular-nums; }
+  .pl-step.done .no { color: color-mix(in srgb, #16a34a 75%, var(--text)); font-weight: 700; }
+  .pl-step .tx { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+  .pl-step .tx.is-empty { color: var(--muted); }
+  .pl-step.is-current { background: color-mix(in srgb, var(--primary) 15%, transparent); font-weight: 700; }
   /* 画像を画面いっぱいに使う。高さを親から流し込むため、overlay→main→shot→img の
      どこでも縦が詰まらないよう min-height:0 を通し、余りは img に吸わせる。 */
   .pl-main {
@@ -869,6 +889,7 @@
   }
   .pl-thumbs img.active { border-color: var(--primary); }
   .pl-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; }
+  .pl-pane > * { flex: none; } /* 欄を縮めず、文章の部分をまとめてスクロールする */
   /* 項目の文字・メモの改行は、その位置で行を変える（v1.0.11） */
   .pl-text { font-size: 1.3rem; font-weight: 600; line-height: 1.5; margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
   .pl-text.empty { color: var(--muted); font-weight: 400; }
@@ -890,6 +911,8 @@
     background: var(--surface); border-top: 1px solid var(--border);
     padding: 12px 18px; flex: none; flex-wrap: wrap;
   }
+  .pl-hints .in-steps, .player-overlay:has(.pl-step:focus-visible) .pl-hints > :not(.in-steps) { display: none; }
+  .player-overlay:has(.pl-step:focus-visible) .pl-hints .in-steps { display: inline; }
   .pl-hints { margin-left: auto; display: flex; gap: 14px; color: var(--muted); font-size: 0.8rem; flex-wrap: wrap; }
   .pl-hints kbd {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 0.75rem;
@@ -927,7 +950,7 @@
   }
   .pl-chip.done { color: var(--primary); border-color: var(--primary); }
   /* 狭幅は1カラムの縦積み。伸ばす側が無くなるので、画像の高さ上限とスクロールを戻す。 */
-  @media (max-width: 720px) {
+  @container player (max-width: 720px) {
     .pl-main { grid-template-columns: 1fr; grid-auto-rows: max-content; overflow: auto; align-items: start; } /* 行の高さを中身に合わせ、画像と文章を重ねない */
     .pl-shot .pl-img { flex: none; max-height: 62vh; }
     .pl-pane { overflow-y: visible; }
@@ -7461,7 +7484,8 @@
     window.addEventListener('pointerdown', () => { tabFocus = false; }, true);
     // Tab の移動先を box の中だけにする（後ろの画面のボタンへ移らない）
     function trapTab(box, e) {
-      const list = [...box.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')];
+      const list = [...box.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')]
+        .filter((el) => el.tabIndex >= 0); // 手順一覧は、1 件だけを Tab の移動先にする
       if (!list.length) return;
       const at = list.indexOf(document.activeElement);
       e.preventDefault();
@@ -7647,6 +7671,24 @@
       let imgIndex; // 表示中ステップの画像インデックス
       let seen = []; // 最後に表示した時の、この手順の画像（作業中に画像が増減・並べ替えされても、同じ画像を表示する）
       let view; // 'step' | 'summary'
+      // 手順一覧（v1.3.0 の 4-3・4-4）。並び・番号・フェーズは、作業を始めた時のままにする
+      const listName = `${word}一覧`;
+      const phases = new Map(checklist.sections.map((sec, i) => [sec.id, { no: i + 1, title: sec.title || '' }]));
+      const showPhases = checklist.sections.length > 1 || !!checklist.sections[0].title;
+      const NARROW = 1000; // 幅がこれより狭い時は、初めは一覧を隠す。表示しても、設定には保存しない
+      let narrowOpen = false;
+      let listShown = false; // 最後に描いた時に、一覧を表示していたか
+      let listAt = -1; // 最後に一覧を送った時の手順
+      const listOn = () => (window.innerWidth < NARROW ? narrowOpen : !(store.state.settings || {}).playerListHidden);
+      function toggleList() {
+        if (window.innerWidth < NARROW) narrowOpen = !narrowOpen;
+        else saveDisplaySetting('playerListHidden', listOn());
+        renderPlayer();
+      }
+      function onResize() {
+        if (overlay.isConnected && !guideOn && view === 'step' && listOn() !== listShown) renderPlayer();
+      }
+      window.addEventListener('resize', onResize);
       function initRun() {
         // 開始時点でチェック済みのステップは「完了(0:00)」として扱う（決定1・3）
         results = steps.map((st) => ({ status: st.item.done ? 'done' : 'pending', seconds: 0 }));
@@ -7665,8 +7707,12 @@
         const now = M.findChecklist(store.state, checklist.id);
         if (!now) return;
         checklist = now;
-        const live = new Map(playerSteps(now).map((st) => [st.item.id, st]));
-        steps.forEach((st) => Object.assign(st, live.get(st.item.id)));
+        const live = new Map(playerSteps(now).map((st) => [st.item.id, st.item]));
+        now.sections.forEach((sec) => { if (phases.has(sec.id)) phases.get(sec.id).title = sec.title || ''; });
+        steps.forEach((st) => {
+          st.item = live.get(st.item.id) || st.item;
+          st.sectionTitle = phases.get(st.sectionId).title;
+        });
         imgIndex = placeOf(seen[imgIndex], imgIndex);
       }
       function placeOf(src, i) {
@@ -7714,6 +7760,7 @@
           if (!guideOn) return;
           guideOn = false;
           overlay.style.display = '';
+          listAt = -1; // 隠している間に、一覧のスクロールの位置が失われるため、表示中の手順まで送り直す
           renderPlayer();
         });
         const p = await guidePayloadWithImage();
@@ -7729,6 +7776,7 @@
       function close({ keepGuide = false } = {}) {
         clearInterval(timer);
         window.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('resize', onResize);
         if (zoom) zoom.close();
         if (guideOn) {
           guideOn = false;
@@ -7745,13 +7793,13 @@
         if (!st.item.done) {
           store.commit((s) => {
             const cc = M.findChecklist(s, checklist.id);
-            const sec = cc && cc.sections.find((x) => x.id === st.sectionId);
-            const it = sec && sec.items.find((x) => x.id === st.item.id);
+            const it = cc && cc.sections.flatMap((x) => x.items).find((x) => x.id === st.item.id);
             if (it) {
               it.done = true;
               cc.updatedAt = Date.now();
             }
           });
+          st.item.done = true; // 作業中に消された手順も、一覧では完了にする
         }
         advance();
       }
@@ -7800,7 +7848,7 @@
             refreshSteps();
             const at = placeOf(images[i], i);
             if (at !== imgIndex) { imgIndex = at; renderShot(); }
-            if (byKey) overlay.querySelector('button[data-pl="zoom"]')?.focus(); // キーで開いた時は、元のボタンへ戻す
+            ((byKey && overlay.querySelector('button[data-pl="zoom"]')) || overlay).focus({ preventScroll: true }); // キーで開いた時は、元のボタンへ戻す
           },
         });
       }
@@ -7821,6 +7869,16 @@
           e.preventDefault();
           close();
           if (opener) opener.focus({ preventScroll: true });
+          return;
+        }
+        const at = tabFocus && el && el.closest('.pl-steps'); // Tab で一覧へ移った時は、↑・↓ などで一覧の中を移る
+        if (at && !e.ctrlKey && !e.metaKey && !e.altKey && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+          e.preventDefault();
+          const i = Number(el.dataset.i) + ({ ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -steps.length, End: steps.length }[e.key]);
+          at.querySelector('[tabindex="0"]').tabIndex = -1;
+          const to = at.querySelector(`[data-i="${Math.max(0, Math.min(steps.length - 1, i))}"]`);
+          to.tabIndex = 0;
+          to.focus();
           return;
         }
         // 長い本文を読む。窓の幅が狭い時は画像と文章をまとめて、完了の画面では結果の表をスクロールする
@@ -7864,7 +7922,22 @@
           <div class="pl-shotbar">${thumbs}<button class="btn small" data-pl="zoom" type="button">画像を拡大</button></div>
         </figure>`;
       }
+      const listButtonHtml = () => `<button class="btn" data-pl="list" type="button" aria-expanded="${listShown}">${listName}を${listShown ? '隠す' : '表示'}</button>`;
+      function listHtml() {
+        let phase = null;
+        return steps.map((st, i) => {
+          const p = phases.get(st.sectionId);
+          const head = showPhases && p !== phase ? `<h3>${escapeHtml(p.title.trim() || `${thumbUnit(checklist)} ${p.no}`)}</h3>` : '';
+          phase = p;
+          const { text, done } = st.item;
+          const now = i === idx;
+          return `${head}<button class="pl-step${now ? ' is-current' : ''}${done ? ' done' : ''}" data-pl="goto" data-i="${i}" type="button"${now ? ' aria-current="step"' : ''}
+            tabindex="${now ? 0 : -1}" title="${word} ${i + 1}${done ? '（完了）' : ''}${text ? `: ${escapeHtml(text)}` : ''}">
+            <span class="no"${done ? ` role="img" aria-label="${i + 1} 完了"` : ''}>${done ? '✓' : i + 1}</span><span class="tx${text ? '' : ' is-empty'}">${text ? escapeHtml(text) : `（無題の${word}）`}</span></button>`;
+        }).join('');
+      }
       function stepHtml() {
+        listShown = listOn();
         const st = steps[idx];
         const item = st.item;
         const shot = shotHtml();
@@ -7875,10 +7948,13 @@
             <span class="pl-list">${escapeHtml(checklist.title)}</span>
             ${st.sectionTitle ? `<span class="pl-sec">▸ ${escapeHtml(st.sectionTitle)}</span>` : ''}
             <span class="pl-counter">${word} <b>${idx + 1}</b> / ${steps.length}</span>
+            ${listButtonHtml()}
             <button class="btn" data-pl="exit" type="button">✕ 終了</button>
           </div>
           <div class="pl-progress"><i style="width:${Math.round((idx / steps.length) * 100)}%"></i></div>
-          <div class="pl-main${shot ? '' : ' no-image'}">
+          <div class="pl-mid">
+          ${listShown ? `<nav class="pl-steps" aria-label="${listName}"><h2>${listName}</h2>${listHtml()}</nav>` : ''}
+          <div class="pl-view"><div class="pl-main${shot ? '' : ' no-image'}">
             ${shot}
             <div class="pl-pane">
               <p class="pl-text${item.text ? '' : ' empty'}">${item.text ? escapeHtml(item.text) : `（無題の${word}）`}</p>
@@ -7889,6 +7965,7 @@
                 <span><span class="k">所要時間</span><span class="v">${stdMin ? formatPlayerTime(stdMin * 60) : '—'}</span></span>
               </div>
             </div>
+          </div></div>
           </div>
           <div class="pl-bottom">
             <button class="btn" data-pl="prev" type="button" ${idx === 0 ? 'disabled' : ''}>← 戻る</button>
@@ -7899,6 +7976,9 @@
               <span><kbd>Space</kbd> 完了して次へ</span>
               <span><kbd>←</kbd><kbd>→</kbd> 移動</span>
               <span><kbd>Esc</kbd> 終了</span>
+              <span class="in-steps"><kbd>↑</kbd><kbd>↓</kbd> ${word}を選ぶ</span>
+              <span class="in-steps"><kbd>Enter</kbd> 選んだ${word}へ移る</span>
+              <span class="in-steps"><kbd>Tab</kbd> 次のボタン</span>
             </div>
           </div>`;
       }
@@ -7953,8 +8033,20 @@
           </div>`;
       }
       function paint(html, op = '') {
+        const top = overlay.querySelector('.pl-steps')?.scrollTop;
         overlay.innerHTML = html;
-        const b = op && (overlay.querySelector(`button[data-pl="${op}"]:not(:disabled)`) || overlay.querySelector('button[data-pl="complete"]'));
+        const b = op && (overlay.querySelector(op) || overlay.querySelector('button[data-pl="complete"]'));
+        const list = overlay.querySelector('.pl-steps');
+        if (list) {
+          // 一覧の位置は、表示し直しても変えない。手順を移った時と、一覧を表示した時だけ、表示中の手順が見える所まで送る
+          if (top !== undefined) list.scrollTop = top;
+          if (top === undefined || listAt !== idx) {
+            const box = list.getBoundingClientRect(), r = list.querySelector('.is-current').getBoundingClientRect(), room = 70; // 前後の手順も見えるようにする
+            if (r.top < box.top + room) list.scrollTop -= box.top + room - r.top;
+            else if (r.bottom > box.bottom - room) list.scrollTop += r.bottom - box.bottom + room;
+          }
+          listAt = idx;
+        }
         (b || overlay).focus({ preventScroll: true });
       }
       function renderPlayer() {
@@ -7975,7 +8067,8 @@
         }
         // Tab で移ったボタンを押して表示が変わった時は、同じボタンにフォーカスを戻す（続けて押せるようにする）。
         // そのボタンを押せなくなった時は［完了して次へ］へ移す
-        const op = tabFocus && overlay.contains(document.activeElement) ? document.activeElement.dataset.pl : '';
+        const at = tabFocus && overlay.contains(document.activeElement) ? document.activeElement.dataset : {};
+        const op = at.pl ? `button[data-pl="${at.pl}"]${at.i ? '[tabindex="0"]' : ''}:not(:disabled)` : '';
         paint(view === 'summary' ? summaryHtml() : stepHtml(), op);
       }
       overlay.addEventListener('click', (e) => {
@@ -7995,6 +8088,11 @@
         else if (op === 'skip') skip();
         else if (op === 'prev') prev();
         else if (op === 'guide') enterGuide();
+        else if (op === 'list') toggleList();
+        else if (op === 'goto') { // 移るだけで、完了にもスキップにもしない（［← 戻る］と同じ）
+          const i = Number(btn.dataset.i);
+          if (i !== idx) { goStep(i); renderPlayer(); }
+        }
         else if (op === 'zoom') zoomImage(e.detail === 0);
         else if (op === 'again') {
           initRun();

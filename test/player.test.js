@@ -398,7 +398,7 @@ test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
     };
     const tabTo = (name) => { for (let i = 0; i < 9 && op() !== name; i++) key('Tab'); };
     key('Tab');
-    assert.equal(op(), 'exit', '最初の Tab で、作業中の画面のボタンへ移る');
+    assert.equal(op(), 'list', '最初の Tab で、作業中の画面のボタンへ移る');
     key('Tab', { shiftKey: true });
     assert.equal(op(), 'skip', 'Tab は、作業中の画面の中を回る');
     press('Enter');
