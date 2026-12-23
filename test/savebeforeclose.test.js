@@ -220,6 +220,27 @@ test('保存を待つ間に、もう一度✕を押すと、確認の窓を出�
   assert.equal(q.asked.length, 0);
 });
 
+test('確認の窓は重ならない: 再読み込みの確認の間に閉じると、閉じる確認に替わり、閉じる確認の間の再読み込みは何もしない', async () => {
+  const s = stuck({ saved: false }, [undefined, undefined]);
+  let open = 0;
+  let most = 0;
+  let reloads = 0;
+  s.win.webContents.reload = () => { reloads += 1; };
+  const ask = async (o) => { open += 1; most = Math.max(most, open); try { return await s.ask(o); } finally { open -= 1; } };
+  const guard = guardCloseUntilSaved(s.win, { ask });
+  const first = reloadAfterSave(s.win, false, { ask });
+  await waitFor(() => s.asked.length === 1, { label: '再読み込みの確認' });
+  s.win.close();
+  await first;
+  await waitFor(() => s.asked.length === 2, { label: '閉じる確認' });
+  await reloadAfterSave(s.win, false, { ask });
+  s.win.close();
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.deepEqual([most, s.asked.length, reloads, s.asked[1].message], [1, 2, 0, TEXT]);
+  guard.end();
+  await waitFor(() => s.win.isDestroyed(), { label: '閉じる' });
+});
+
 test('OS の終了の時は、確認の窓を出さずに閉じる。出している時は、窓を閉じて進む', async () => {
   const s = stuck({ saved: false }, [undefined]);
   const guard = guardCloseUntilSaved(s.win, { ask: s.ask });

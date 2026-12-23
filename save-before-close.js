@@ -99,6 +99,8 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
 
 // 窓を閉じる操作（✕・メニューの「終了」・Alt+F4）を一度止め、保存が終わってから閉じ直す。
 // onStay は、閉じるのをやめて画面に戻った時に呼ぶ。end() は、OS の終了の時に呼ぶ
+const closing = new WeakSet();   // 閉じる前の保存を待っている窓
+const reloading = new WeakMap(); // 再読み込みの前の保存を待っている窓 → やめる合図。確認の窓を 2 つ重ねないため、閉じる方を優先する
 function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUSH_TIMEOUT_MS, savingMs = SAVING_TIMEOUT_MS, againMs = PRESS_AGAIN_MS } = {}) {
   let ready = false;   // 保存が終わり、閉じてよい
   let from = 0;        // 閉じる操作を受けた時刻（保存を待つ間だけ）
@@ -113,10 +115,13 @@ function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUS
       return;
     }
     from = Date.now();
+    closing.add(win);
+    if (reloading.has(win)) reloading.get(win).abort();
     const pressed = () => { press = {}; const p = new Promise((resolve) => { press.go = () => resolve('pressed'); }); return p; };
     saveOrAsk(win, { ask, pressed, ending: ending.signal, timeoutMs, savingMs }).catch((err) => { console.error('閉じる前の保存に失敗しました:', err); return true; }).then((go) => {
       from = 0;
       press = null;
+      closing.delete(win);
       if (win.isDestroyed()) return;
       if (go) { ready = true; win.close(); } else if (onStay) onStay();
     });
@@ -131,12 +136,12 @@ function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUS
 }
 
 // メニューの「再読み込み」「強制的に再読み込み」。保存が終わってから読み直す。
-const reloading = new WeakSet();
 async function reloadAfterSave(win, ignoreCache, { ask = null } = {}) {
-  if (!win || win.isDestroyed() || reloading.has(win)) return;
-  reloading.add(win);
+  if (!win || win.isDestroyed() || reloading.has(win) || closing.has(win)) return;
+  const stop = new AbortController();
+  reloading.set(win, stop);
   try {
-    if (!(await saveOrAsk(win, { kind: 'reload', ask })) || win.isDestroyed()) return;
+    if (!(await saveOrAsk(win, { kind: 'reload', ask, ending: stop.signal })) || stop.signal.aborted || win.isDestroyed()) return;
     if (ignoreCache) win.webContents.reloadIgnoringCache();
     else win.webContents.reload();
   } finally { reloading.delete(win); }

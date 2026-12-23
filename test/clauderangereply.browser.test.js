@@ -344,7 +344,10 @@ browserTest('案の比較: 範囲の外の変更が必要な指示では、選�
   await shot(z.t, 'compare-warn-all');
   await z.t.page.keyboard.press('Enter');
   assert.deepEqual(await pick(z.t), [null, true, '案を選んで反映する'], 'Enter でも進まない');
-  await z.t.page.keyboard.press('ArrowDown');
+  const at = () => z.t.run(() => document.activeElement.value || document.activeElement.textContent);
+  const went = [];
+  for (const key of ['Tab', 'Tab', 'Shift+Tab', 'ArrowDown', 'ArrowUp']) { await z.t.page.keyboard.press(key); went.push(await at()); }
+  assert.deepEqual(went, ['1', '反映しない', '1', '2', '1'], '選んでいない時も、Tab で案に止まり、矢印で選べる');
   await z.t.page.keyboard.press('Space');
   assert.deepEqual(await pick(z.t), ['1', false, '案 1 を反映する']);
   await z.t.page.close();

@@ -198,8 +198,10 @@
       e.stopPropagation(); // 編集画面のキー操作を働かせない
       if (e.isComposing) return;
       if (e.key !== 'Tab') { onKey(e); return; }
-      // ラジオボタンは、選んでいる 1 つだけに止まる
-      const stops = [...dialog.querySelectorAll('button, select, textarea, input:not([type="radio"]), input[type="radio"]:checked, a[href], [tabindex="0"]')].filter((x) => !x.disabled && !x.closest('[hidden]'));
+      // ラジオボタンは、選んでいる 1 つだけに止まる。1 つも選んでいない時は、最初の 1 つに止まる
+      const radios = [...dialog.querySelectorAll('input[type="radio"]')];
+      const stopsAt = (x) => x.type !== 'radio' || x.checked || !radios.some((y) => y.name === x.name && y.checked) && x === (document.activeElement.name === x.name ? document.activeElement : radios.find((y) => y.name === x.name));
+      const stops = [...dialog.querySelectorAll('button, select, textarea, input, a[href], [tabindex="0"]')].filter((x) => stopsAt(x) && !x.disabled && !x.closest('[hidden]'));
       const at = stops.indexOf(document.activeElement);
       e.preventDefault();
       if (stops.length) stops[at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
