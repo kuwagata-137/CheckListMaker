@@ -2439,7 +2439,7 @@
       if (!modal && host.matches(':hover')) { show(!keptOpen && kept.length > 0 && kept.every((x) => x.hidden)); return; }
       const low = parseFloat(document.documentElement.style.getPropertyValue('--notice-low')) || 0; // 画面の下に重ねた案内の高さ
       const was = host.style.left ? host.getBoundingClientRect().left : null; // 小さくして置いた所
-      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${8 + low}px`; };
+      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${16 + low}px`; };
       const bottom = (el) => (el && !modal ? el.getBoundingClientRect().bottom + 8 : 16);
       host.style.setProperty('--toast-top', `${Math.max(16, bottom(document.getElementById('topbar')), bottom(document.querySelector('#notice-float:not(.is-low)')))}px`);
       if (modal) {
@@ -2462,7 +2462,7 @@
       if (!kept.length || keptOpen || (!tightFor && !over(host.getBoundingClientRect()))) return;
       show(true);
       const { width, height, right } = host.getBoundingClientRect();
-      const top = window.innerHeight - 8 - low - height;
+      const top = window.innerHeight - 16 - low - height;
       const spots = [was, right - width].filter((x) => x !== null && x <= right - width);
       for (let x = right - width; x > 8; x -= 24) spots.push(x);
       const rect = (left) => ({ left, top, right: left + width, bottom: top + height, width });

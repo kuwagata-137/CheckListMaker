@@ -284,7 +284,7 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     const more = h.querySelector('.toast-more');
     return { shown: [...h.querySelectorAll('.is-kept .toast-text')].filter((x) => x.offsetWidth).map((x) => x.textContent), more: more && more.offsetWidth ? more.textContent : '', over: a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top,
       buttons: [...document.querySelectorAll('#app button, #app input, #app textarea, #cp-panel button')].filter((x) => { const r = x.getBoundingClientRect(); const e = r.width && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e && e.closest('#toast-host'); }).map((x) => x.textContent),
-      inView: a.top >= 0 && a.left >= 0 && a.bottom <= window.innerHeight && a.right <= window.innerWidth };
+      gap: Math.round(window.innerHeight - a.bottom), inView: a.top >= 0 && a.left >= 0 && a.bottom <= window.innerHeight && a.right <= window.innerWidth };
   }, note);
   for (const [width, height] of [[1366, 768], [1024, 650], [1920, 1080]]) for (const open of [true, false]) {
     if (open && width === 1024) continue; // 狭い画面では、指示欄が手順の上に重なり、メモを押せない
@@ -295,7 +295,7 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     await app.evaluate(() => { window.__ran = []; for (let i = 0; i < 4; i += 1) window.__clmApp.whenAsked(`知らせ ${i}。ファイルができました。`, '保存する').then((ok) => window.__ran.push(`${i}:${ok}`)); });
     await wait(80);
     const got = await look();
-    assert.deepEqual([got.over, got.inView], [false, true], `${width}×${height} 指示欄 ${open}: ${JSON.stringify(got)}`);
+    assert.deepEqual([got.over, got.inView, got.gap], [false, true, 16], `${width}×${height} 指示欄 ${open}: ${JSON.stringify(got)}`);
     if (got.shown.length) assert.deepEqual([got.shown.map((x) => x.slice(0, 5)), got.more], [['知らせ 2', '知らせ 3'], 'ほか 2 件を表示']); else assert.deepEqual([got.more, got.buttons], ['通知 4 件を表示', []], `${width}×${height}: ボタンにも欄にも重ならない`);
     await page.keyboard.type('b');
     assert.equal(await app.evaluate((q) => document.activeElement === document.querySelector(q), note), true, '入力先は動かない');
@@ -331,10 +331,10 @@ for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1366, 768
           const seen = [...h.children].filter((x) => x.offsetWidth).map((x) => x.getBoundingClientRect());
           const hit = (r) => seen.some((a) => a.left < r.right && a.right > r.left && a.top < r.bottom && a.bottom > r.top);
           const visible = (x, r) => { const e = document.elementsFromPoint(Math.min(r.right - 1, Math.max(r.left, r.left + r.width / 2)), r.top + r.height / 2).find((y) => !h.contains(y)); return e && (x === e || x.contains(e)); };
-          return { covered: [...document.querySelectorAll('button')].filter((x) => !h.contains(x)).filter((x) => { const r = x.getBoundingClientRect(); return r.width && hit(r) && visible(x, r); }).map((x) => x.textContent.trim()), text: [...h.children].filter((x) => x.offsetWidth).map((x) => x.textContent.slice(0, 12)), inside: seen.every((r) => r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight) };
+          return { covered: [...document.querySelectorAll('button')].filter((x) => !h.contains(x)).filter((x) => { const r = x.getBoundingClientRect(); return r.width && hit(r) && visible(x, r); }).map((x) => x.textContent.trim()), text: [...h.children].filter((x) => x.offsetWidth).map((x) => x.textContent.slice(0, 12)), inside: seen.every((r) => r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight), gap: Math.round(window.innerHeight - h.getBoundingClientRect().bottom) };
         });
         if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/toast-${width}-${open ? 'open' : 'closed'}-${n}.png` });
-        assert.deepEqual([got.covered, got.inside], [[], true], `指示欄 ${open} ${n} 件: ${JSON.stringify(got)}`);
+        assert.deepEqual([got.covered, got.inside, got.gap], [[], true, 16], `指示欄 ${open} ${n} 件: ${JSON.stringify(got)}`);
         if (got.text.length === 1 && got.text[0].startsWith('通知')) {
           assert.equal(got.text[0], `通知 ${n} 件を表示`);
           await app.click('.toast-more');
