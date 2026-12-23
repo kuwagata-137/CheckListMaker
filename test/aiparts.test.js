@@ -13,7 +13,7 @@ const { fakeFlow } = require('./fake-flow');
 
 const PARTS = {
   'claude-records.js': 'CLMRecords', 'claude-approval.js': 'CLMApproval', 'claude-protocol.js': 'CLMProtocol', 'claude-verify.js': 'CLMVerify',
-  'claude-flow.js': 'CLMFlow', 'claude-cards.js': 'CLMCards', 'claude-requests.js': 'CLMRequests',
+  'claude-flow.js': 'CLMFlow', 'claude-result-text.js': 'CLMResultText', 'claude-cards.js': 'CLMCards', 'claude-requests.js': 'CLMRequests',
 };
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const step = (id, text) => ({ id, text, done: false, note: '', time: '', images: [], body: '' });
@@ -25,7 +25,7 @@ const allUnits = (preview) => preview.request.units.map((u) => u.id);
 test('AI 編集の部品: 決めた位置で読み込む（14.0）', () => {
   const run = (from, n) => PANEL.slice(PANEL.indexOf(from), PANEL.indexOf(from) + n);
   assert.deepEqual(run('claude-records.js', 2), ['claude-records.js', 'claude-knowledge.js']);
-  assert.deepEqual(run('claude-changes.js', 5), ['claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js']);
+  assert.deepEqual(run('claude-changes.js', 6), ['claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js', 'claude-result-text.js']);
   assert.deepEqual(run('claude-panel-view.js', 3), ['claude-panel-view.js', 'claude-cards.js', 'claude-requests.js']);
   assert.equal(new Set(PANEL).size, PANEL.length, '同じ部品を 2 回読み込まない');
 });

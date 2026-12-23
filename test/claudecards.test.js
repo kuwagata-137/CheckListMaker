@@ -133,6 +133,11 @@ test('確認のカード: 指示欄を閉じている時は通知し、［表示
   assert.ok(tools().length && tools().every((b) => b.disabled && b.title === '指示欄で反映の前の確認に答え、処理が終わるまで使えません。'), tools().map((b) => b.title).join());
   click(buttonOf(toast, '表示'));
   assert.equal(t.panel.hidden, false);
+  assert.equal(toast.isConnected, false);
+  click(buttonOf(t.panel, '閉じる'));
+  const again = [...t.d.querySelectorAll('.toast')].pop();
+  click(t.d.getElementById('tb-claude'));
+  assert.equal(again.isConnected, false, '指示欄を開いた時は、通知を消す');
   assert.equal(t.d.activeElement.classList.contains('cc-approval'), true);
   await t.press('.cc-approval', 'すべて反映する');
   await t.idle(1);

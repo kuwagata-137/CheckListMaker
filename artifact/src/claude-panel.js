@@ -69,8 +69,8 @@
   let view = null; // 指示欄の要素（CLMPanelView.build の戻り値）
   // busy: 処理中の依頼。last: 修正指示の対象（直前の結果）。entries: 会話の履歴。listId: 表示中の手順書
   // openedId: 最後に開いた手順書。marked: 手順一覧に「変更」の印を付けた 1 回分。state: 最後に見た store.state（Ctrl+Z と Ctrl+Y で、別の物に替わる）
-  // card: 回答を待っているカード。wait: その種類（WAIT）。t0・waited・waitFrom: 経過した時間の表示に使う
-  const st = { open: false, over: false, busy: false, card: null, wait: null, t0: 0, waited: 0, waitFrom: 0, reading: false, ctrl: null, last: null, entries: [], listId: undefined, openedId: null, marked: null, state: null, stepsKey: '' };
+  // card: 回答を待っているカード。wait: その種類（WAIT）。toast: 確認を求める通知。t0・waited・waitFrom: 経過した時間の表示に使う
+  const st = { open: false, over: false, busy: false, card: null, wait: null, toast: null, t0: 0, waited: 0, waitFrom: 0, reading: false, ctrl: null, last: null, entries: [], listId: undefined, openedId: null, marked: null, state: null, stepsKey: '' };
 
   // ---- 手順書を調べる ----------------------------------------------------------------
   const lists = () => app().store.state.checklists;
@@ -115,7 +115,7 @@
     const btn = document.getElementById('tb-claude');
     if (btn) btn.setAttribute('aria-expanded', String(on));
     place();
-    if (on) syncView();
+    if (on) { syncView(); dropToast(); }
     if (on && st.card) toTop(st.card);
     if (!on && st.card) notifyCard(); // 回答を待っている間に閉じた時も、待っていることを知らせる
     if (on && focus) (st.busy ? st.card || view.statusText : view.instr).focus({ preventScroll: true });
@@ -359,9 +359,11 @@
   }
   // ---- 利用者の回答を待つカード（質問・反映の前の確認・上限。docs/design-ai-editing.md 14.5） ---------------
   function notifyCard() {
-    app().showToast(st.wait.toast, { action: { label: '表示', run: () => setOpen(true, { focus: true }) } });
+    st.toast = app().showToast(st.wait.toast, { action: { label: '表示', run: () => setOpen(true, { focus: true }) } });
   }
+  function dropToast() { if (st.toast) st.toast.remove(); st.toast = null; }
   function waitFor(card, wait) {
+    if (!wait) dropToast(); // 答えた後に、確認を求める通知を残さない
     if (st.wait && !wait) st.waited += Date.now() - st.waitFrom;
     if (wait) st.waitFrom = Date.now();
     st.card = card;

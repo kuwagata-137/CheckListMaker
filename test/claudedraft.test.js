@@ -80,7 +80,8 @@ test('下書き: 適用しても手順書と保存先を変えず、反映は 1 
   assert.deepEqual(waits, [0, 0], '画像を保存する前と、反映の直前に待つ');
   assert.equal(s.store.undoStack.length, n + 1);
   assert.deepEqual([c.changes.length, plain(c.created), plain(c.deleted), plain(c.unapplied)], [2, [], [], []], '同じ手順を続けて直した分は、1 件にまとめる');
-  assert.deepEqual(draftRefs([c, s.store.state]), []);
+  assert.deepEqual(plain(c.images), draftRefs([p.after]), '反映した画像を、下書きの参照で返す');
+  assert.deepEqual(draftRefs([{ ...c, images: null }, s.store.state]), []);
   assert.match(s.step('b').images[0], /^img:/);
   assert.ok(!s.step('a').body.includes('script'));
   assert.equal(await s.images(), 2, '縮小した画像と原寸の画像');

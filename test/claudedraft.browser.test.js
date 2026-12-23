@@ -94,7 +94,7 @@ browserTest('下書きの画像: 枠を付けても反映するまで保存せ�
     const last = await T.look(end.imagesFull[1], [[10, 85]]);
     const pic = (await T.bridge.image('a#1', 1024, { area: { x: 0, y: 40, w: 65, h: 60 } })).data;
     const out = { orig, r1: r1.drawn, area2: r2.drawn[0].area, bases: [it1.imageEdits[0].base, it2.imageEdits[1].base, end.imageEdits[1].base], one, two, last, pic, moved, mid, ok: c.ok, end,
-      undo: window.__test__.store.undoStack.length - n, added: await T.images() - files, draft: /draft:\d/.test(JSON.stringify([c, window.__test__.store.state])), shape };
+      undo: window.__test__.store.undoStack.length - n, added: await T.images() - files, draft: /draft:\d/.test(JSON.stringify([{ ...c, images: null }, window.__test__.store.state])), shape };
     window.__test__.store.undo();
     out.back = T.json() === json;
     return out;
