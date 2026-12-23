@@ -119,8 +119,8 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 | 画像を求める・拡大する | `{"op":"look","images":[{"id":"手順のID#0","area":{"x":..,"y":..,"w":..,"h":..}}]}` | ID がある。`area` は % で、幅・高さ 2 以上 | 次の送信に添付。`area` は原寸から切り出し、長辺 1024px まで拡大し、位置の目盛りを付ける |
 | 質問する | `{"op":"ask","question":"…","options":[{"label":"…","detail":"…"}]}` | 1 回目の区切りの、最初の返事だけ。label 40 字・detail 80 字・question 200 字まで | 質問待ち。同じ返事の編集は使わない |
 | プログラム | `{"op":"run","title":"…","code":"…"}` | code 20KB まで | 8 章 |
-| 図 | `{"op":"figure","stepId":"…","index":1,"title":"…","svg":"…"}`。直す時は `stepId` の代わりに `imageId` | 9 章 | 画像を作り、追加または入れ替え |
-| 合成 | `{"op":"compose","stepId":"…","kind":"join・inset・pad",…}` | 9 章 | 新しい画像を追加 |
+| 図 | `{"op":"figure","stepId":"…","index":1,"title":"…","svg":"…"}`。直す時は `stepId` の代わりに `imageId` | 9 章。直せるのは、元の SVG を Claude に渡した図だけ | 画像を作り、追加または入れ替え |
+| 合成 | `{"op":"compose","stepId":"…","kind":"join・inset・pad",…}`。この指示で合成した画像を直す時は、`imageId` と、変える項目だけ | 9 章 | 新しい画像を追加または入れ替え |
 | 編集案 | `{"op":"plan","place":"p1","plan":1,"title":"…","operations":[…]}` | 7 章 | 案ごとの下書きに適用 |
 | 対応できない | `{"op":"cannot","request":"…","reason":"…","alternative":"…"}` | 5 件まで。各 300 字まで。alternative は空でもよい | カードに表示し、記録する |
 | 終わる | `{"done":true,"summary":"…"}`（今と同じ。`reviseReport`・`memory` なども残す） | — | 区切りの終わり。`"whole":true` があれば、残りの区切りを送らない（プログラムで全体を処理した時） |
@@ -138,10 +138,11 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 | Claude を使えない | `getSample` が null | 手順書の編集 | 今と同じく、ボタンを表示しない。使用中に使えなくなった時は、`claudeCall.errorText` の説明文と、次にすること |
 | 画像を渡せない【試験】 | `limits().images` がない、または `images_unavailable`・`image_rejected` | 文章の編集・プログラム | 「この画面では画像を Claude に送れないため、画像の編集は行いませんでした。」 |
 | プログラムを使えない【試験】 | 8 章の自己診断 | ほかのすべて | 「この画面ではプログラムを使えないため、Claude が 1 件ずつ書き換えました。計算の結果を確かめてください。」 |
-| SVG を画像にできない【試験】 | 小さい SVG での自己診断 | 合成・画像編集 | 「この画面では図を作れません。」と、代わりの方法 |
+| SVG を画像にできない【試験】 | 小さい SVG での自己診断 | 合成・画像編集 | 「この画面では図を作れません。Word などで作った図は、画像として手順に貼れます。」 |
+| 画像を合成できない | 画像を渡せない、または canvas を使えない | ほかのすべて | 「この画面では画像を合成できません。画像は、1 つの手順に何枚も貼れます。」 |
 | 返事が正しくない | 3 章 | 次の指示 | 「Claude の返事を読み取れませんでした。手順書は変更していません。指示を短く分けて、もう一度お試しください。」 |
 
-使えない働きが必要な指示かどうかをアプリが知るため、`done` の行に `"wanted":["run","look","figure"]` を書かせる。表示は、これがある時だけ行う。
+使えない働きが必要な指示かどうかをアプリが知るため、`done` の行に `"wanted":["run","look","figure","compose"]` を書かせる。表示は、これがある時だけ行う。
 
 ## 4. 下書きと反映
 
@@ -295,7 +296,7 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 渡す物と返す物
 
 - 渡す物: `data = { today, checklistId, selectedStepIds, checklists:[outline] }`。outline は `CLMOps.outline` の形で、画像の中身と保存先の参照は含まない。対象の手順書の全体を渡す。分けて送っている時も全体を渡せるため、1 回の実行で全体を処理させる（`done` に `"whole":true`）。
-- 返す物: 3 章の「編集」の操作の配列だけ。`addImage`・`run`・`figure`・`compose` は受け付けない。手順書そのものは返させない。検証と変更の一覧を、今の `applyOperations` で行うためである。
+- 返す物: 3 章の「編集」の操作の配列だけ（アプリの中だけで使う `remakeImage` も受け付けない）。`addImage`・`run`・`figure`・`compose` は受け付けない。手順書そのものは返させない。検証と変更の一覧を、今の `applyOperations` で行うためである。
 - 使える機能は、JavaScript の標準の計算・文字列・日付・正規表現だけとする。
 
 実行の形
@@ -322,6 +323,14 @@ Artifact の画面 → iframe（sandbox="allow-scripts"、srcdoc、CSP default-s
 - 失敗した時は、誤りの種類・文・行（合わせて 2,000 字まで）を Claude に渡して直させる（2 回まで）。1 件でも操作の形が正しくない時は、その実行を適用しない。
 - 成功した時は、変更の件数と、変更前と変更後の見本（先頭・中央・末尾から 20 件まで）を 1 回だけ見せ、指示どおりかを確かめさせる。
 - 自己診断: 初めて使う時に、小さい計算が返ること、CSP で通信が止まること、画面とは別の場所であることを確かめる。結果は、画面を閉じるまで覚える。用意と計算にそれぞれ 5 秒待ち、時間切れの時だけは覚えず、次に使う時に確かめ直す（2 秒では、混んでいるパソコンで、使えるのに使えないと判断するため）。CSP の確認は `data:` の読み込みで行い、外へは何も送らない。
+
+指示の処理へのつなぎ方（`claude-flow-make.js`）
+
+- 同じ返事の操作を先に下書きに入れ、その後の手順書を渡す。返った操作は、Claude が書いた操作と同じ所（`F.screen`。範囲の指定の確かめもここで働く）を通し、`apply(…, { whole: true })` で下書きに入れる。`whole` の時は、受け付けない操作が 1 件でもあれば、何も適用しない。
+- 誤り・受け付けない操作・変更 0 件は、理由を Claude に渡して直させる。続けて 2 回直しても適用できない時は、この指示では `run` を使えなくし、結果に「プログラム「○○」は、誤りを直せなかったため、反映していません。」と書く。変更 0 件で終わった時は、書かない（変える所がないことがあるため）。
+- 適用した変更には、項目 `program`（プログラムの題）を付ける。結果の文（「プログラム「○○」で 35 件をまとめて編集しました。」）・反映の前の確認・変更の一覧に、題を表示する。プログラムの中身は表示しない。
+- 次の指示では使わせない（説明文にも書かない）: 使える操作が決まっている指示（手順別AI編集・点検の指摘の修正）、案を比べる指示（案の中に操作を書かせるため）。図と合成は、案の中で使える。
+- 自己診断の結果は、指示を送る前に 1 回待つ。2 回目からは前の結果を使い、確かめ直しは裏で行う。返事のない画面で、指示のたびに待たせないためである。
 
 実装した関数（`CLMSandbox`）
 
@@ -368,9 +377,9 @@ claude.ai の CSP で動かない場合
 | 関数 | 引数 | 戻り値 |
 |---|---|---|
 | `available()` | なし | 図を画像にできるか（true・false） |
-| `make(source)` | Claude が書いた SVG の文字 | `{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems }` か `{ ok:false, error }` |
+| `make(source)` | Claude が書いた SVG の文字 | `{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems, poor }` か `{ ok:false, error }`。`poor` は、読みにくいまま残った文字の一覧（直した文字と、わざと薄くした大きい文字は含まない） |
 | `clean(source)` | 同上 | `{ ok:true, svg, width, height, dropped, recolored }` か `{ ok:false, error }`。無害化だけを行う |
-| `readable(svg, width, height)` | `clean` の戻り値の `svg` と大きさ | `{ svg, problems }`。ほとんど見えない文字を直した SVG と、直した文字・変えずに知らせる文字の説明 |
+| `readable(svg, width, height)` | `clean` の戻り値の `svg` と大きさ | `{ svg, problems, poor }`。ほとんど見えない文字を直した SVG と、直した文字・変えずに知らせる文字の説明 |
 | `noteText(result)` | `make` の戻り値 | Claude に伝える、落とした物・変えた色・はみ出し・直した文字の文（ない時は空） |
 
 - `figure.svg` に保存するのは、`make` の戻り値の `svg`（無害化した物）とする。`dataUrl` を `addImage` の `data` に渡す。
@@ -383,7 +392,7 @@ claude.ai の CSP で動かない場合
 - 画像編集画面の `saveEdits` と `renderAiImageEdit` は、モザイク・トリミングなどで絵を変えていない時だけ `figure` を引き継ぐ。変えた時は外す。以後は普通の画像として扱い、図の作り直しは新しい図として行う。
 - 読み込みの時（`tidyChecklist`）は、`figure` の形と長さだけを確かめ、正しくなければ外す。使う時は毎回、無害化する。
 
-以前の版で開いて保存した時の影響（v1.2.0 のコードを読んで確かめた。実機での確認は PR 8 で行う）
+以前の版で開いて保存した時の影響（v1.2.0 のデスクトップ版を、画面に表示しない Electron 31 で動かして確かめた。共有リンクは、コードを読んで確かめた）
 
 | 操作 | 結果 |
 |---|---|
@@ -407,7 +416,7 @@ claude.ai の CSP で動かない場合
 - 元にするのは、図形を描き込んだ後の原寸の画像とする。元の図形は、結果の画像では絵の一部になる。元の画像には、図形が編集できる形で残る。
 - **元の画像を残し、結果を新しい画像として追加する**（既定は元の画像のすぐ後ろ）。利用者が置き換えを求めた時だけ、Claude が `removeImage` も書く。
 - 結果は普通の画像であり、画像編集画面で図形を描ける。データの項目は増えない。
-- 図・合成とも、アプリが作った画像を `addImage`（`data`）として下書きに渡す。`applyOperations` に新しい操作は加えない。`figure` は、画像を入れ替える所で付ける。
+- 図・合成とも、アプリが作った画像を下書きに渡す。渡し方は 9.3 に書く。
 
 実装した関数（`CLMCompose`）
 
@@ -418,6 +427,25 @@ claude.ai の CSP で動かない場合
 | `plan(spec, sizes)` | `sizes` は `[{ width, height }]` | 大きさと位置だけの計算（試験用） |
 
 - `notes` は、Claude に伝える文の一覧（中に寄せた、範囲に重なっている、拡大になっていない、縮小で文字が読みにくい）。`error.kind` は `format`・`image`（読み込めない）・`start`（この画面では作れない）。
+
+### 9.3 指示の処理へのつなぎ方（`claude-flow-make.js`）
+
+- `figure` と `compose` は、操作の並びの中に残す（登録の `edit: true`）。ほかの操作との順序と、`ref`（この返事で追加した手順）を使えるようにするためである。
+- 下書きに入れる直前に、`F.screen` が画像を作り、次の操作に替える。範囲の指定などの確かめ（`CLMProtocol.filters`）は、画像を作る前の操作に対して行う。範囲の指定との組み合わせは、範囲の接続が終わってから合わせる。
+
+| 書かれた命令 | 替えた後の操作 |
+|---|---|
+| 新しい図・新しい合成 | `addImage`（`data` と印 `CLMOps.MADE`） |
+| 図の直し・合成の直し | `remakeImage`（`imageId` と印）。絵だけを入れ替え、上に描いた図形とペンの線は残す |
+
+- **`remakeImage` はアプリの中だけの操作**とする。印（`CLMOps.MADE`）は JavaScript の Symbol で、JSON では書けない。Claude の返事・プログラム・MCP連携が同じ名前の操作を書いても、「「remakeImage」という操作はありません」として断る。`editImage` に含めない理由は、図形を変えずに絵だけを替える動作が、`editImage` の決まり（図形・モザイク・トリミング）と違うためである。
+- 図を直せるのは、元の SVG を Claude に渡した図だけとする。渡していない時は、元の SVG を付けて書き直させる。元の SVG を渡すのは、選んだ手順・表示中の手順・修正の対象の手順の図と、`look` で求めた図である。合計 60,000 字まで。
+- 合成は、使った画像の参照を覚えておき、直す時も同じ画像から作る。前の指示で合成した画像は、普通の画像として扱う。同じ返事で枠などを変えた画像は、まだ描き直していないため、次の返事で合成させる。
+- 作れなかった時は、理由を Claude に渡して 2 回まで直させる。直らない時は、結果に「図「○○」を作れませんでした。…」と書く。ほかの編集は反映する。
+- **できばえの確認（基準 8-5）**: 作った画像と、図の元の SVG（合成の時は指定した内容）と、文字の説明を Claude に見せる。直す時は `figure` か `compose` を書かせ、2.4 の回数まで繰り返す。合わない理由で直せなかった時は、その理由を次の確認で伝える。
+- 結果の文: 確かめられた時は「作った図を画像で確かめ、1 回直しました。」、確かめられなかった時は「手順 3 の作った図は、正しくできていることを確かめられませんでした。」と書く。読みにくい文字が残った時は、Claude がよいと答えた時も、その文字を結果に書く。
+- 画像を Claude に渡せない画面では、合成を使わせない（並べる順と範囲を決められないため）。図は使える。読みにくい文字がある時だけ、文字の説明を渡して直させる。
+- 案の中の図と合成が作れない時、案の説明には「図「○○」を作れませんでした」とだけ書く。詳しい理由は、次の依頼文で Claude に伝える。
 
 ## 10. 保存する記録
 
@@ -993,7 +1021,8 @@ CLMProtocol.register({
   op: 'look', cap: 'images',        // caps[cap].ok が false の時は、説明文に入れず、使われたら理由を返す
   rule: (caps) => string,           // 命令の説明
   check: (cmd, F) => string,        // 誤りの文。正しければ ''
-  run: async (cmd, F, ctx) => ({ feedback?, again?: boolean }),
+  edit?: true,                      // 操作の並びの中に残す命令（図・合成）。run は呼ばない
+  run: async (cmd, F, ctx) => ({ feedback?, again?, stuck?, stop? }), // stuck: 直させる誤りがある、stop: 処理を続けられない
   end?: async (F, ctx) => ({ feedback?, again?, ok?, stop? }) }); // 1 回の返事の命令をすべて受け取った後に、1 回だけ呼ぶ。
                                     // again: 直させる誤りがある、ok: 受け取った物がある、stop: この指示の送信を終える
 ```
@@ -1011,6 +1040,8 @@ part = (F) => null | {
   choose?: async (F) => void,                  // choose の段階。F.draft を替えてよい。F.discard() で「反映しない」にする
   ready?: (F) => void,                         // approve の段階で、件数を数える前。F.unitIds から、反映しない物を外す
   redrawn?: (draft, drawn) => void,            // 画像の確認で、位置を直した時
+  convert?: async (F, draft, operations) => { operations, failed, notes, from }, // F.screen の最後に、操作を替える（図・合成）
+  drawing?: (F) => string,                     // 依頼文の「画像を絵として描いて作ることはできない」の代わりに書く文
   finish?: (result) => void, dispose?: () => void }
 ```
 
@@ -1020,8 +1051,8 @@ part = (F) => null | {
 |---|---|
 | `F.openDraft(more)` | 下書きを開く。開くのは、すべてここを通す。`CLMFlow.run` の `o.draft`（例: `{ ranges: CLMRange.limits(…) }`）は、案の下書きを含む、すべての下書きに加わる |
 | `F.applyTo(draft, operations, opts)`・`F.applyOptions` | 下書きに操作を入れる。`applyOptions` に入れた条件は、すべての適用に加わる |
-| `F.screen(operations)` | 位置を決められない画像の編集を外し、`CLMProtocol.filters` に通す。案の中の操作にも使う |
-| `F.drawn` | 描いた画像 → `{ stepId, area, kind, edits, ok, fixes, draft, tag, about }`。`draft` は画像がある下書き（省略時は `F.draft`）、`tag` と `about` は依頼文での呼び名と説明。加える時は `CLMFlow.tools.noteDrawn` を使う |
+| `await F.screen(operations, draft)` | 位置を決められない画像の編集を外し、`CLMProtocol.filters` に通し、図と合成を画像にする。案の中の操作・プログラムの結果・確認で直す操作にも使う。戻り値は `{ operations, rejected, failed, notes, originalOf }` |
+| `F.drawn` | 描いた画像 → `{ stepId, area, kind, made, edits, ok, fixes, draft, tag, about }`。`draft` は画像がある下書き（省略時は `F.draft`）、`tag` と `about` は依頼文での呼び名と説明。加える時は `CLMFlow.tools.noteDrawn` を使う |
 | `F.aside(signal)` | 利用者が選ぶ間に送るための状態。`CLMFlow.tools.runJob` と `verify` に渡す。回数・時間・質問は、元の状態に残らない |
 
 **指示欄のつなぎ目は `claude-panel.js` の `FEATURES` の 1 か所**にする。部品の名前を並べると、`create({ view, hold })` を呼び、次の関数を使う。
@@ -1040,9 +1071,9 @@ part = (F) => null | {
 | 7 | 編集案 | `claude-flow-plans.js`（命令 `plan` と `parts`）と `claude-panel-plans.js`（`FEATURES`）。**実装済み**（7.2） |
 | 7 | 範囲の置き換え | 範囲を `jobs[].ranges` に、下書きの制限を `o.draft` に入れる。依頼文は `rules`、範囲の行は `FEATURES` に足す。編集案は、`jobs[].ranges` を読んで、選んだ文字だけを並べる |
 | 7 | 反映の時の範囲の確認 | `parts` の `ready` で、無効な範囲の unit を `F.unitIds` から外す（`F.preview` を使う） |
-| 8 | プログラム | 命令 `run` を登録する。結果の操作を `ctx.apply` に渡し、見本を `feedback` に入れて `again: true` を返す |
-| 8 | 図・合成 | 命令を登録する。描いた画像を `addImage`（`data`）で `ctx.apply` に渡し、`F.drawn` に `kind: 'figure'`・`'compose'` で入れる。`CLMVerify.kinds[kind]` に、確認の依頼文を足す。案の中で使う時は、`claude-flow-plans.js` の `apply` で、`addImage` に替えてから入れる |
-| 8 | 自己診断 | `CLMFlow.probes.run`・`probes.figure` に関数を登録する。`capabilities` が呼ぶ |
+| 8 | プログラム | `claude-flow-make.js`（命令 `run`）。**実装済み**（8 章） |
+| 8 | 図・合成 | `claude-flow-make.js`（命令 `figure`・`compose` と `parts` の `convert`）。確認の依頼文は `CLMVerify.kinds`。**実装済み**（9.3） |
+| 8 | 自己診断 | `CLMFlow.probes.run`・`probes.figure`・`probes.compose`。`capabilities` が呼ぶ。**実装済み** |
 | 9 | 続けて行う指示 | `jobs` に複数を渡す。`ui.limit` の `job` で「2 番目で失敗しました」を表示する。編集案の比較とは組み合わせない |
 | 9 | 手本・登録した指示 | 依頼文は `parts` の `rules`、画面は `FEATURES` に足す。写しの検査は `CLMProtocol.filters` に登録する |
 
