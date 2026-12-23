@@ -339,7 +339,7 @@ test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
     modal.remove();
     key('Escape');
     key('Escape');
-    assert.equal(doc.activeElement, back, 'Esc で終えた時は、元のボタンへ戻す');
+    assert.equal(doc.activeElement, doc.body, 'Esc で終えた時は、ボタンを入力先にしない（続けて押した Enter で、もう一度始めないため）');
     back.remove();
   });
 

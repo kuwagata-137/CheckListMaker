@@ -725,8 +725,20 @@
       const skip = document.createElement('button');
       skip.className = 'btn';
       skip.textContent = '許可しないで開く';
+      // 入力先は、窓の中に置く。Tab は窓の中で回す
+      box.tabIndex = -1;
+      box.style.outline = 'none';
+      const inside = (e) => {
+        if (!wrap.isConnected) { window.removeEventListener('keydown', inside, true); return; }
+        const list = [ok, skip].filter((b) => !b.disabled);
+        const at = list.indexOf(document.activeElement);
+        if (e.key === 'Tab') { e.preventDefault(); (list[(at + (e.shiftKey ? list.length - (at < 0 ? 0 : 1) : 1)) % list.length] || box).focus(); }
+        else if (!wrap.contains(document.activeElement)) { e.preventDefault(); box.focus(); }
+      };
+      window.addEventListener('keydown', inside, true);
       const done = (st) => { wrap.remove(); resolve(st); };
       ok.addEventListener('click', async () => {
+        box.focus(); // 押せなくなるボタンに、入力先を残さない
         ok.disabled = skip.disabled = true;
         ok.setAttribute('aria-busy', 'true'); // 処理中のボタンは薄くしない（index.html の .btn[aria-busy]）
         try {

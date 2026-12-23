@@ -50,7 +50,6 @@ async function start(s) {
   const t = await open(s);
   await t.page.setViewportSize({ width: 1366, height: 768 });
   await t.run((BODY) => {
-    if (window.CLMCompare) window.CLMCompare.LIMITS.hold = 0;
     window.__test__.store.commit((x) => {
       const [a, , c, d] = x.checklists[0].sections[0].items;
       Object.assign(a, { body: BODY, caution: '税込みで入力する' });

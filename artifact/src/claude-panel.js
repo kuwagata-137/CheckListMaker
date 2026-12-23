@@ -648,7 +648,6 @@
     waitFor(null, null);
     st.busy = false;
     st.ctrl = null;
-    window.CLMInput.shield(view.stopBtn);
     view.status.hidden = true;
     if (view.msg.textContent === TEXT.later) showMsg('');
     redraw(entry);

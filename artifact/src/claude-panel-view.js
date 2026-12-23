@@ -100,7 +100,7 @@
   .ck-names td:nth-child(2), .ck-names td:nth-child(3) { width: 50%; }
   .ck-rules > summary { cursor: pointer; margin-bottom: 8px; }
   .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
-  #cp-title:focus, #cr-title:focus, .cr-dialog li:focus { outline: none; }
+  #cr-title:focus, .cr-dialog li:focus { outline: none; }
   .cr-dialog li:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   .modal .ck-saved { color: var(--text); font-weight: 600; margin: 8px 0 0; }
   .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }
@@ -118,11 +118,19 @@
   .ck-space { flex: 1; }
   /* 処理中と回答を待つ間は、処理の状況・［止める］・［指示内容］の欄だけを残す。続けて打った文字を、次の指示の書きかけとして受け取るため、
      欄は隠さず、作り直さない（docs/design-ai-editing.md 15 章の 1） */
-  .cp-panel.is-busy .cp-foot { display: grid; grid-template-columns: 1fr auto; align-items: end; flex: none; overflow: visible; }
-  .cp-panel.is-busy .cp-foot > .cp-status, .cp-panel.is-busy .cp-foot > .cp-msg { grid-column: 1 / -1; }
-  .cp-panel.is-busy .cp-status { padding-top: 8px; }
-  .cp-panel.is-busy .cp-form { padding: 5px 0 8px 14px; overflow: visible; }
-  .cp-panel.is-busy .cp-send { padding: 5px 14px 8px 8px; }
+  /* 上から、処理の状況・送れない理由・［指示内容］の欄・［止める］と送るボタンの行。［止める］は、処理が終わった後の行で、［添付資料追加］と［Claudeに送る］の
+     間の何もない所にあたる位置に置く。終わる瞬間に押しても、代わりに現れたチェックやボタンを押さないようにするため（時間では止めない） */
+  .cp-panel.is-busy .cp-foot { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; column-gap: 10px; flex: none; overflow: visible; }
+  .cp-panel.is-busy .cp-status:not([hidden]) { display: contents; }
+  .cp-panel.is-busy .cp-status > :not(.btn) { margin-top: 6px; }
+  .cp-panel.is-busy .cp-spin { margin-left: 14px; }
+  .cp-panel.is-busy .cp-status-text { grid-column: 2 / 4; }
+  .cp-panel.is-busy .cp-status.is-waiting .cp-status-text { grid-column: 1 / -1; margin-left: 14px; }
+  .cp-panel.is-busy .cp-time { grid-column: 4; justify-self: end; margin-right: 14px; }
+  .cp-panel.is-busy .cp-foot > .cp-msg, .cp-panel.is-busy .cp-form { grid-column: 1 / -1; }
+  .cp-panel.is-busy .cp-form { padding: 5px 14px 0; overflow: visible; }
+  .cp-panel.is-busy .cp-status > .btn { grid-column: 3; grid-row: 4; margin: -6px 26px 0 0; } /* 26px: ［修正を指示する］は［Claudeに送る］より幅が広い */
+  .cp-panel.is-busy .cp-send { grid-column: 4; grid-row: 4; padding: 6px 14px 12px 0; }
   .cp-panel.is-busy .cp-form > :not(#cp-instr-row), .cp-panel.is-busy #cp-instr-row > :not(.cp-label):not(#cp-instr), .cp-panel.is-busy .cp-send .btn:not(.primary) { display: none; }
   .cp-panel.is-busy #cp-instr-row > .cp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .cp-panel.is-busy.is-busy #cp-instr { display: block; height: auto !important; min-height: 36px; max-height: 82px; padding-block: 6px; resize: none; field-sizing: content; }

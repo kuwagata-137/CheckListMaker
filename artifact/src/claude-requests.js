@@ -119,7 +119,7 @@
     }
     function close() {
       overlay.remove();
-      if (back && back.isConnected) back.focus();
+      window.CLMInput.backTo(back);
     }
     const title = el('h3', { id: 'cr-title', tabindex: '-1', text: '対応できなかった要望' });
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title' },
