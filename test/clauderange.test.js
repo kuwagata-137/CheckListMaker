@@ -193,6 +193,7 @@ test('反映の直前の確かめ: 無効になった範囲の手順の変更を
   assert.deepEqual(Range.keepUnits(request, ['u1', 'u2'], ranges, lists), { unitIds: ['u1', 'u2'], lost: [] });
   find(lists, 'b').caution = '税別';
   assert.deepEqual(Range.keepUnits(request, ['u1', 'u2'], ranges, lists), { unitIds: ['u1'], lost: ['手順 2 の注意「税込み」: 元の内容が変わりました。もう一度選んでください。'] });
+  assert.deepEqual(['c1', 'c2'].map((here) => Range.keepUnits(request, ['u2'], ranges, lists, here).lost[0].split(':')[0]), ['手順 2 の注意「税込み」', '「交通費」の手順 2 の注意「税込み」'], '別の手順書を開いている時は、題を付ける');
 });
 
 // ---- 本文（HTML）の置き換え。Claude 版の画面を起動して、index.html の処理を使う ----
@@ -221,7 +222,7 @@ test('本文の範囲の置き換え: 書式・段落・箇条書き・表', asy
     [P, '太字', { text: 'A  B' }, '<p>前<b>A&nbsp; B</b>後</p><p>二<br>行</p><p>三</p>'],
     [P, '二\n行', { text: '一行' }, '<p>前<b>太字</b>後</p><p>一行</p><p>三</p>'],
     [P, '二\n行\n三', { html: '<ol><li>1</li></ol>' }, '<p>前<b>太字</b>後</p><ol><li>1</li></ol>'],
-    [P, '字', { html: '<script>x</script><span style="color:red" onclick="x">赤</span>' }, '<p>前<b>太<span style="color: red;">赤</span></b>後</p><p>二<br>行</p><p>三</p>'],
+    [P, '字', { html: '<script>x</script><span style="color:red" onclick="x">赤</span>' }, '<p>前<b>太</b><span style="color: red;">赤</span>後</p><p>二<br>行</p><p>三</p>'],
     [T, '金額', { text: '合計' }, T.replace('金額', '合計')],
     [T, '金額', { text: '' }, T.replace('金額', '<br>')],
     [T, '項目\n金額', { html: '<p>表なし</p>' }, '<p>表なし</p>'],
@@ -230,7 +231,7 @@ test('本文の範囲の置き換え: 書式・段落・箇条書き・表', asy
     [L, 'いうえ\nお', { text: '1\n2' }, '<ul><li>あ</li><li>1</li><li>2</li></ul>'],
     ['<p>物</p><ul><li>印鑑</li><li>申請書</li></ul>', '物\n印鑑\n申請書', { text: '準備する物\n\n印鑑\n申請書（原本）' }, '<p>準備する物</p><ul><li>印鑑</li><li>申請書（原本）</li></ul>'],
     ['<p>一行目<br>二行目</p>', '一行目\n二行目', { text: '1\n2' }, '<p>1<br>2</p>'],
-    [P, '太字後\n二', { html: '<i>斜め<br>2</i>' }, '<p>前<b><i>斜め</i></b></p><p><i>2</i><br>行</p><p>三</p>'],
+    [P, '太字後\n二', { html: '<i>斜め<br>2</i>' }, '<p>前<i>斜め</i></p><p><i>2</i><br>行</p><p>三</p>'],
     [TABLE, '金額\n2,640 円', { text: '費用\n3,000 円' }, TABLE.replace('金額', '費用').replace('2,640', '3,000')],
     [TABLE, '金額\n2,640 円', { text: '' }, TABLE.replace('金額', '<br>').replace('2,640 円', '<br>')],
     [T, '項目\n金額', { text: '名\n値' }, T.replace('項目', '名').replace('金額', '値')],
@@ -250,10 +251,93 @@ test('本文の範囲の置き換え: 書式・段落・箇条書き・表', asy
   }
   assert.match(put(L, 'う', { html: '<p>x</p>' }), /段落・箇条書きの項目・表の全体ではないため/);
   assert.match(put(T, '金額', { html: T }), /表のセルの中に、表は入れられません/);
-  assert.match(put(TABLE, '金額\n2,640 円', { text: 'x' }), /複数のセルにまたがっています。1 つのセルを 1 行にし、元と同じ 2 行で/);
+  assert.match(put(TABLE, '金額\n2,640 円', { text: 'x' }), /複数のセルにまたがっています。範囲の text の 1 行を 1 行に書き換え（空のセルは空の行）、元と同じ 2 行で書いてください$/);
   assert.match(put(T, '項目\n金額', { text: 'x' }), /元と同じ 2 行で/, '行を書き忘れた時に、表を消さない');
   assert.match(put('<p>前の一</p><p>二、後</p>', '一\n二', { html: '1</p><p>2' }), /元と同じ 2 行で/);
   for (const html of ['', ' ', '<img src="x">', '<p></p>', '<script>x</script>']) assert.match(put(L, 'う', { html }), /使える文字がありません。範囲の文を削除する時は/, html);
+});
+
+test('本文の範囲の置き換え: 変えていない行と文字の書式を残し、html は書いた書式だけにする', async (t) => {
+  const { tools } = await boot(t);
+  const put = (html, quote, to) => { const at = tools.text(html).indexOf(quote); assert.ok(at >= 0, quote); const r = tools.replace(html, at, at + quote.length, to); if (r.html) assert.ok(tools.sameOutside(html, at, at + quote.length, r.html), `${quote} の外は同じ`); return r.error || r.html; };
+  const B = '<p><b>注意</b>：電源を切る。</p>';
+  const RED = '三つ目は<span style="color: red;">赤い字</span>と<u>下線</u>。';
+  const THREE = `<p>一つ目の段落です。</p>${B}<p>${RED}</p>`;
+  const Q3 = tools.text(THREE).trim();
+  const CELLS = '<table class="rb-table"><thead><tr><th>h</th><th>i</th></tr></thead><tbody><tr><td>a</td><td></td></tr><tr><td><br></td><td>c</td></tr></tbody></table>';
+  const SPLIT = CELLS.replace('<td>a</td>', '<td><p>a</p><p>b</p></td>');
+  for (const [html, quote, to, want] of [
+    [THREE, Q3, { text: Q3.replace('です', '') }, THREE.replace('です', '')],
+    [THREE, Q3, { html: `一つ目の段落。<br><b>注意</b>：電源を切る。<br>${RED}` }, THREE.replace('です', '')],
+    [THREE, Q3, { text: Q3.split('\n').slice(1).join('\n') }, THREE.replace('<p>一つ目の段落です。</p>', '')],
+    [THREE, Q3, { text: Q3.split('\n').filter((x, i) => i !== 1).join('\n') }, THREE.replace(B, '')],
+    [THREE, Q3, { text: Q3.replace('\n注意', '\n足した行\n注意') }, THREE.replace(B, `<p>足した行</p>${B}`)],
+    [THREE, Q3, { text: `${Q3}\n最後の行` }, `${THREE}<p>最後の行</p>`],
+    ['<p>一<br><b>二</b><br>三、後</p>', '一\n二\n三', { text: '二\n三' }, '<p><b>二</b><br>三、後</p>'],
+    ['<ul><li>親<ul><li>子1</li><li>子2</li></ul></li></ul>', '親\n子1\n子2', { text: '子1\n子2' }, '<ul><li>子1<ul><li>子2</li></ul></li></ul>'],
+    [B, '注意：電源を切る。', { text: '注意：電源を止める。' }, B.replace('切る', '止める')],
+    [B, '注意：電源を切る。', { text: '警告：電源を切る。' }, B.replace('注意', '警告')],
+    [B, '注意：電源を切る。', { text: 'まず、主電源を切る' }, '<p>まず、主電源を切る</p>'],
+    [B, '注意：電源を切る。', { html: '<b>注意</b>：電源を止める。' }, B.replace('切る', '止める')],
+    [B, '注意', { html: '注意' }, '<p>注意：電源を切る。</p>'],
+    ['<p>前<u><b>太い<i>字</i></b>線</u>後</p>', 'い字', { html: '<i>い</i>字' }, '<p>前<u><b>太</b></u><i>い</i>字<u>線</u>後</p>'],
+    ['<p style="text-align: center;"><b>題</b>名</p>', '題名', { html: '<p>題名</p>' }, '<p style="text-align: center;">題名</p>'],
+    ['<ul><li style="text-align: right;"><b>あ</b></li></ul>', 'あ', { html: 'い' }, '<ul><li style="text-align: right;">い</li></ul>'],
+    ['<p>前😀後</p>', '前😀後', { text: '前😁後' }, '<p>前😁後</p>'],
+    ['<p>&nbsp;&nbsp;字下げ</p><p>　全角</p><p>氏名<u>　　</u></p><p>末</p>', '字下げ\n　全角\n氏名　　\n末', { text: '字下げ\n　全角文字\nお名前\n末' }, '<p>&nbsp;&nbsp;字下げ</p><p>　全角文字</p><p>お名前<u>　　</u></p><p>末</p>'],
+    ['<p>a b</p>', 'a b', { text: 'a  b' }, '<p>a &nbsp;b</p>'],
+    // 空のセル（改行がある物と、ない物）
+    [CELLS, 'a\n\n\nc', { text: 'a\n空欄\nb\nc' }, CELLS.replace('<td></td>', '<td>空欄</td>').replace('<br>', 'b')],
+    [CELLS, 'a\n\n\nc', { html: 'A<br><b>x</b><br><br>c' }, CELLS.replace('a</td>', 'A</td>').replace('<td></td>', '<td><b>x</b></td>')],
+    [CELLS, 'a\n\n\nc', { text: 'A\nC' }, CELLS.replace('>a<', '>A<').replace('>c<', '>C<')],
+    [SPLIT, 'a\nb\n\n\nc', { text: 'a\nB\n\n値\nc' }, SPLIT.replace('>b<', '>B<').replace('<br>', '値')],
+    // 前後に空の段落がある時の削除と、行の先頭に残る空白
+    ['<p><br></p><p>文</p><p>&nbsp;</p>', '文', { text: '' }, ''],
+    ['<p>氏名</p><p><u>　　</u></p>', '氏名', { text: '' }, '<p><u>　　</u></p>'],
+    ['<p>前</p><p><br></p><p>文</p><p>後</p>', '文', { text: '' }, '<p>前</p><p><br></p><p>後</p>'],
+    ['<p>頭 一</p><p>二 尾</p>', '一\n二', { text: '新' }, '<p>頭 新</p><p>尾</p>'],
+  ]) assert.equal(put(html, quote, to), want, `${html} の ${quote} → ${JSON.stringify(to)}`);
+  assert.match(put(SPLIT, 'a\nb\n\n\nc', { text: 'x' }), /元と同じ 5 行で書いてください$/);
+  assert.match(put(`<p>前</p>${TABLE}`, tools.text(`<p>前</p>${TABLE}`).trim(), { text: '要約' }), /html を使い、段落・箇条書き・表のタグを付けて、範囲の全体を書いてください$/);
+  assert.equal(put(`<p>前</p>${TABLE}`, tools.text(`<p>前</p>${TABLE}`).trim(), { html: '<p>要約</p>' }), '<p>要約</p>');
+});
+
+test('何も変わらない返事は、変わらなかったことを理由として返す', async (t) => {
+  const { tools } = await boot(t);
+  const lists = book();
+  find(lists, 'b').body = '<p><b>注意</b>：電源を切る。</p>';
+  const ranges = [pick(lists, 'r1', 'a', 'note', '情報システム課'), pick(lists, 'r2', 'b', 'body', '注意：電源を切る。', tools.text)];
+  const ops = [{ op: 'replaceRange', range: 'r1', text: '情報システム課' }, { op: 'replaceRange', range: 'r2', text: '注意：電源を切る。' }, { op: 'replaceRange', range: 'r2', html: '<strong>注意</strong>：電源を切る。' }, { op: 'updateStep', stepId: 'b', body: find(lists, 'b').body }];
+  const r = await Range.guard(tools).cut(ops, ranges, lists);
+  assert.deepEqual([r.operations, r.rejected.map((x) => x.replace(/^.*?: /, ''))], [[], ops.map(() => '返された内容が元と同じため、変更はありません')]);
+});
+
+test('updateStep で返した本文: 範囲の外の空白・空白の書式・空の行が変わる時は断る', async (t) => {
+  const { tools } = await boot(t);
+  const same = (html, after) => { const at = tools.text(html).indexOf('直す文'); return tools.sameOutside(html, at, at + 3, after); };
+  const N = '&nbsp;';
+  for (const [name, html, change] of [
+    ['下線を外す', '<p>氏名<u>　　　　</u></p><p>直す文</p>', (v) => v.replace(/<\/?u>/g, '')],
+    ['行頭の空白', `<p>${N}${N}${N}字下げ</p><p>直す文</p>`, (v) => v.replace(/&nbsp;/g, ' ')],
+    ['途中の空白', `<p>氏名${N}${N}${N}${N}印</p><p>直す文</p>`, (v) => v.replace(/&nbsp;/g, ' ')],
+    ['行末の空白', `<p>直す文</p><p>氏名${N}</p>`, (v) => v.replace(/&nbsp;/g, '')],
+    ['空白の背景色', '<p>氏名　　欄</p><p>直す文</p>', (v) => v.replace('　　', '<span style="background-color: yellow;">　　</span>')],
+    ['普通の空白の背景色', '<p>a b</p><p>直す文</p>', (v) => v.replace(' ', '<span style="background-color: yellow;"> </span>')],
+    ['空の行を消す', `<p>前</p><p>${N}</p><p>直す文</p>`, (v) => v.replace(`<p>${N}</p>`, '')],
+    ['改行だけの行を消す', '<p>直す文</p><p><br></p><p>後</p>', (v) => v.replace('<p><br></p>', '')],
+    ['範囲の前に空の行', '<p>前</p><p>直す文</p>', (v) => v.replace('前</p>', '前</p><p>　</p>')],
+    ['範囲の後に空の行', '<p>直す文</p><p>後</p>', (v) => v.replace('<p>後', '<p><br></p><p>後')],
+    ['最後に空の行', '<p>前</p><p>直す文</p>', (v) => `${v}<p>${N}</p>`],
+    ['最初に空の行', '<p>直す文</p><p>後</p>', (v) => `<p><br></p>${v}`],
+    ['同じ段落の改行の後に空の行', '<p>直す文<br>後</p>', (v) => v.replace('<br>', '<br><br>')],
+    ['範囲のすぐ前の空白', '<p>前 直す文</p>', (v) => v.replace(' ', '')],
+    ['範囲のすぐ前の nbsp', `<p>前${N}直す文</p>`, (v) => v.replace(N, ' ')],
+  ]) {
+    assert.equal(same(html, change(html)), false, name);
+    assert.equal(same(html, change(html).replace('直す文', '直した文')), false, `${name}（範囲も直した時）`);
+    assert.equal(same(html, html.replace('直す文', '直した<b>文</b>')), true, `${name}: 外が同じ時`);
+    assert.equal(same(html, html.replace('直す文', '直した文').replace(/<\/p>/g, '</p>\n  ')), true, `${name}: タグの間の改行だけの違い`);
+  }
 });
 
 test('updateStep で返した本文: 範囲の外の文字と書式が同じ時だけ受け付ける', async (t) => {
@@ -304,7 +388,7 @@ test('下書き: 表の複数のセルと、同じ本文のほかの範囲を、
     const unitIds = win.CLMApproval.allUnits(request);
     store.commit((s) => { find(s.checklists, 'c').body = TABLE.replace('金額', '金額（円）'); });
     const c = await draft.commit({ request, unitIds });
-    assert.deepEqual(clone([c.ok, c.record, c.lost]), [true, null, ['手順 3 の本文「金額」: 元の内容が変わりました。もう一度選んでください。']]);
+    assert.deepEqual(clone([c.ok, c.record, c.lost]), [true, null, ['「交通費」の手順 3 の本文「金額」: 元の内容が変わりました。もう一度選んでください。']], '手順書を開いていない時は、題を付ける');
     assert.equal(find(store.state.checklists, 'c').body, TABLE.replace('金額', '金額（円）'));
   } });
   assert.deepEqual([body, why], [TABLE.replace('金額', '費用'), ['2 件目（updateStep）: 選んだ範囲の外の変更のため、反映しませんでした']]);
@@ -363,6 +447,115 @@ function charsOf(win, html) {
   return out;
 }
 const letters = (text) => [...text].filter((ch) => ch.trim()).length;
+
+test('無作為: 範囲の外の空白・空白の書式・空の行の変更はすべて断り、外が同じ変更は受け付ける（7-2）', async (t) => {
+  const { win, tools } = await boot(t);
+  const WS = ['\u00a0', '\u3000', '\u00a0\u00a0\u00a0', ' \u00a0'];
+  const seen = {};
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
+    const n = rng(seed);
+    const ws = () => WS[n(WS.length)];
+    const line = () => [`${ws()}字${n(90)}`, `氏${ws()}名`, `欄<u>${ws()}</u>`, `欄<u>${ws()}</u>印`, `色<span style="background-color: yellow;">${ws()}</span>`, `末${ws()}`][n(6)];
+    const block = () => { const k = n(6); return k < 2 ? `<p>${line()}</p>` : k === 2 ? `<ul><li>${line()}</li><li>${line()}</li></ul>` : k === 3 ? `<p>${ws()}</p>` : k === 4 ? '<p><br></p>' : `<table class="rb-table"><tbody><tr><td>${line()}</td><td>${ws()}</td></tr></tbody></table>`; };
+    const list = (k) => Array.from({ length: k }, block);
+    const target = ['<p>直す文</p>', '<p>頭\u3000直す文\u00a0尾</p>', '<ul><li>直す文</li></ul>', '<p><b>直す</b>文</p>'][n(4)];
+    const html = tools.canon([...list(1 + n(2)), target, ...list(1 + n(2))].join(''));
+    const at = tools.text(html).indexOf('直す文');
+    const root = win.document.createElement('div');
+    root.innerHTML = html;
+    const walk = win.document.createTreeWalker(root, 4);
+    const blanks = [];
+    for (let x = walk.nextNode(); x; x = walk.nextNode()) if (/[\u00a0\u3000]/.test(x.data)) blanks.push(x);
+    const inline = blanks.filter((x) => /^(U|SPAN)$/.test(x.parentNode.tagName));
+    const empties = [...root.querySelectorAll('p')].filter((x) => !x.textContent.trim());
+    const put = (tag, content) => { const el = win.document.createElement(tag); el.append(content); return el; };
+    const kind = ['swap', 'cut', 'plain', 'color', 'remove', 'add', 'more'][n(7)];
+    const x = blanks[n(blanks.length)];
+    if (!x && ['swap', 'cut', 'color'].includes(kind)) continue;
+    if (kind === 'swap') x.data = x.data.replace(/[\u00a0\u3000]/, (c) => (c === '\u00a0' ? ' ' : '\u00a0'));
+    else if (kind === 'cut') x.data = x.data.replace(/[\u00a0\u3000]/, '');
+    else if (kind === 'plain') { if (!inline.length) continue; const box = inline[n(inline.length)].parentNode; box.replaceWith(...box.childNodes); } else if (kind === 'color') {
+      const i = x.data.search(/[\u00a0\u3000]/);
+      const mid = x.splitText(i);
+      mid.splitText(1);
+      const el = win.document.createElement('span');
+      el.setAttribute('style', 'background-color: red;');
+      mid.replaceWith(el);
+      el.append(mid);
+    } else if (kind === 'remove') { if (!empties.length) continue; empties[n(empties.length)].remove(); } else {
+      const kids = [...root.children];
+      kids[n(kids.length)][n(2) ? 'before' : 'after'](put('p', kind === 'add' ? ws() : win.document.createElement('br')));
+    }
+    const label = `種 ${seed} ${kind}: ${html} → ${root.innerHTML}`;
+    assert.equal(tools.sameOutside(html, at, at + 3, root.innerHTML), false, label);
+    assert.equal(tools.sameOutside(html, at, at + 3, root.innerHTML.replace(/直す/, '直した')), false, label);
+    assert.equal(tools.sameOutside(html, at, at + 3, html.replace(/直す/, '直した').replace(/(<\/(p|li|td|ul|table)>)/g, '$1\n ')), true, `種 ${seed}: ${html}`);
+    seen[kind] = (seen[kind] || 0) + 1;
+  }
+  assert.ok(Object.keys(seen).length === 7 && Object.values(seen).every((v) => v > 20), JSON.stringify(seen));
+});
+
+// 文字の書式を付けた、短い HTML
+const FORMATS = [(v) => v, (v) => `<b>${v}</b>`, (v) => `<u>${v}</u>`, (v) => `<span style="color: red;">${v}</span>`, (v) => `<b>${v}<i>斜</i></b>`];
+const rich = (n, k = 1 + n(3)) => Array.from({ length: k }, () => FORMATS[n(FORMATS.length)](['文', '電源', 'x y', '😀', '、'][n(5)] + n(1000))).join('');
+
+test('無作為: 文が元と同じ行は HTML が変わらない（行を直す・加える・削除する時）', async (t) => {
+  const { tools } = await boot(t);
+  const seen = { edit: 0, add: 0, remove: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
+    const n = rng(seed);
+    const kind = n(3);
+    const [open, close, a, b] = [['<p>', '</p>', '', ''], ['<li>', '</li>', '<ul>', '</ul>'], ['', '<br>', '<p>', '</p>']][kind];
+    const wrap = (l) => a + (kind === 2 ? l.join('<br>') : l.map((x) => open + x + close).join('')) + b;
+    const rows = Array.from({ length: 2 + n(4) }, (_, i) => `${rich(n)}行${i}`);
+    const [html, outer] = [wrap(rows), '<p>外</p>'];
+    const texts = rows.map((x) => tools.text(x));
+    const act = ['edit', 'add', 'remove'][n(3)];
+    const at = n(rows.length);
+    const [now, want] = [texts.slice(), rows.slice()];
+    if (act === 'edit') { now[at] = `新しい行${seed}`; want[at] = null; } else if (act === 'add') { now.splice(at, 0, '足した行'); want.splice(at, 0, '足した行'); } else { now.splice(at, 1); want.splice(at, 1); }
+    const r = tools.replace(html + outer, 0, texts.join('\n').length, { text: now.join('\n') });
+    const label = `種 ${seed} ${act} ${at}: ${html} → ${r.html || r.error}`;
+    if (act === 'edit') {
+      const got = tools.text(r.html).split('\n')[at];
+      assert.equal(got, now[at], label);
+      const [head, tail] = [wrap([...want.slice(0, at), '\u0001', ...want.slice(at + 1)]).split('\u0001')].flat();
+      assert.ok(r.html.startsWith(head) && r.html.endsWith(tail + outer), label);
+    } else assert.equal(r.html, wrap(want) + outer, label);
+    seen[act] += 1;
+  }
+  assert.ok(Object.values(seen).every((v) => v > 50), JSON.stringify(seen));
+});
+
+test('無作為: html の返事の書式は、書いたとおりになり、範囲の外の書式は変わらない', async (t) => {
+  const { win, tools } = await boot(t);
+  const boxes = [['<p>', '</p>'], ['<p style="text-align: center;">', '</p>'], ['<ul><li>', '</li></ul>'], ['<table class="rb-table"><thead><tr><th>見出し</th></tr></thead><tbody><tr><td>', '</td></tr></tbody></table>']];
+  // 文字と、文字にかかる書式（段落などの要素は除く）
+  const flat = (html) => charsOf(win, html).map((x) => x.replace(/>(P|UL|LI|TABLE|THEAD|TBODY|TR|TH|TD)[^>]*/g, '').replace(/\|>*/, '|'));
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
+    const n = rng(seed);
+    const [open, close] = boxes[n(boxes.length)];
+    const rows = Array.from({ length: 1 + n(3) }, () => rich(n));
+    const html = tools.canon(open + rows.join('<br>') + close);
+    const text = tools.text(html);
+    const chars = [...text.trimEnd()];
+    const p = n(chars.length);
+    const size = (k) => chars.slice(0, k).join('').length;
+    const [start, end] = Range.trimmed(text, size(p), size(Math.min(chars.length, p + 1 + n(chars.length))));
+    if (start >= end) continue;
+    const lines = Array.from({ length: text.slice(start, end).split('\n').length }, () => rich(n));
+    const r = tools.replace(html, start, end, { html: lines.join('<br>') });
+    const label = `種 ${seed}: ${html} の「${text.slice(start, end)}」→ ${lines.join('<br>')} = ${r.html || r.error}`;
+    assert.ok(r.html, label);
+    const was = flat(html);
+    const [head, tail] = [letters(text.slice(0, start)), letters(text.slice(end))];
+    assert.deepEqual(flat(r.html), [...was.slice(0, head), ...flat(lines.join('')), ...(tail ? was.slice(-tail) : [])], label);
+    const frame = (v) => v.replace(/<\/?(b|i|u|span)\b[^>]*>|[^<>]+(?=<|$)/g, '');
+    assert.equal(frame(r.html), frame(html), label);
+    assert.doesNotMatch(r.html, /<(b|i|u|span)\b[^>]*><\//, label);
+    assert.ok(tools.sameOutside(html, start, end, r.html), label);
+  }
+});
 
 test('無作為: どの操作を何回送っても、選んだ範囲の外の文字・書式・手順は変わらない（7-2）', async (t) => {
   const { A, win, tools } = await boot(t);

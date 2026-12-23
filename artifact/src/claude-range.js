@@ -15,7 +15,7 @@
 //   prompt(ranges, checklists, { only, fence, textOf })   依頼文の「選んだ範囲」の節。only: 変更できる場所を、範囲の中だけに限る時（既定）。
 //                                    fence(name, text)（データを囲む）と textOf(html)（本文の文字。rangeTools.text）は必ず渡す
 //   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists), copy() }。下書き 1 つにつき 1 つ作る
-//   keepUnits(request, unitIds, ranges, checklists)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文] }
+//   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文] }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMRange = factory();
@@ -26,6 +26,7 @@
     outside: '選んだ範囲の外の変更のため、反映しませんでした',
     gone: 'この範囲の文字は、先に削除したため、変更しませんでした',
     noRange: '範囲が見つかりません',
+    same: '返された内容が元と同じため、変更はありません',
   };
   const FIELD_LABEL = { text: '内容', caution: '注意', body: '本文', note: 'メモ' };
   const TEXT_FIELDS = Object.keys(FIELD_LABEL);
@@ -138,8 +139,10 @@
         '  {"op":"replaceRange","range":"範囲の ID","text":"新しい文"}',
         '  text には、範囲の文字と入れ替える文だけを書く。before と after の文は書かない。範囲の文を削除する時は "" と書く。',
         '  範囲の text に改行（\\n）がある時は、1 行が 1 つの段落・箇条書きの項目・表のセルにあたる。段落や項目を増減する指示でない限り、元と同じ行数で、同じ順に書く。アプリが、行ごとに元の段落・項目・セルに入れる。',
-        '  表の複数のセルにまたがる範囲は、必ず元と同じ行数で書く。',
-        '  field が body（本文）の範囲で、太字・色・箇条書き・表が必要な時は、text の代わりに "html" を書く。段落・箇条書き・表のタグは、範囲が段落・箇条書きの項目・表の全体の時だけ使える。',
+        '  表の複数のセルにまたがる範囲は、必ず元と同じ行数で書く。空のセルは空の行にあたる。空のセルに文を入れる時は、その行に書き、空のままにする時は、空の行のまま残す。',
+        '  text で書いた時は、変えていない行と、行の前後の変えていない文字の太字・色などが、そのまま残る。変えない行は、元の文のまま書く。',
+        '  field が body（本文）の範囲で、太字・色を変える時と、箇条書き・表が必要な時は、text の代わりに "html" を書く。html で書いた範囲は、書いた書式だけになる。残す太字・色のタグも書く。段落・箇条書き・表のタグは、範囲が段落・箇条書きの項目・表の全体の時だけ使える。',
+        '  表を含む範囲を要約する時など、表をなくす時も、範囲の全体を html で書く。',
         '  表の行やセルを増減できるのは、範囲が表の全体の時だけ。html に、表の全体を書く。');
     }
     if (kinds.has('image')) {
@@ -257,13 +260,16 @@
       if (range.field === 'body') {
         const r = tools.replace(x.value, span.start, span.end, isHtml ? { html: op.html } : { text: op.text });
         if (r.error) return r.error;
+        if (equal('body', x.value, r.html)) return TEXT.same;
         return tools.sameOutside(x.value, span.start, span.end, r.html) && write(x, r.html, range.id) ? '' : TEXT.outside;
       }
+      if (op.text === x.value.slice(span.start, span.end)) return TEXT.same;
       return write(x, x.value.slice(0, span.start) + op.text + x.value.slice(span.end), range.id) ? '' : TEXT.outside;
     }
     // updateStep で返した時は、範囲の外が元と同じ欄だけを受け付ける。戻り値は、受け付けなかった理由の並び
     function updateStep(op, fields, checklists) {
       const why = new Set();
+      let wrote = false;
       const step = stepIn(checklists, op.stepId);
       for (const k of STEP_KEYS) {
         if (op[k] === undefined || op[k] === null) continue;
@@ -276,9 +282,10 @@
         if (!live.length) { why.add(TEXT.gone); continue; }
         if (k === 'body') {
           if (live.length > 1) { why.add('同じ本文に範囲が 2 つ以上ある時は、replaceRange で範囲ごとに書き換えてください'); continue; }
-          if (!tools.sameOutside(x.value, live[0].start, live[0].end, op[k]) || !write(x, tools.canon(op[k]), live[0].id)) why.add(TEXT.outside);
-        } else if (!write(x, op[k])) why.add(TEXT.outside);
+          if (!tools.sameOutside(x.value, live[0].start, live[0].end, op[k]) || !write(x, tools.canon(op[k]), live[0].id)) why.add(TEXT.outside); else wrote = true;
+        } else if (!write(x, op[k])) why.add(TEXT.outside); else wrote = true;
       }
+      if (!wrote && !why.size) why.add(TEXT.same);
       return [...why];
     }
 
@@ -356,9 +363,9 @@
   }
 
   // ---- 反映の直前の確かめ（基準 7-3） -------------------------------------------------------
-  function keepUnits(request, unitIds, ranges, checklists) {
+  function keepUnits(request, unitIds, ranges, checklists, here = null) {
     assertRanges(ranges);
-    const bad = check(ranges, checklists).filter((x) => !x.ok);
+    const bad = check(ranges, checklists, here).filter((x) => !x.ok);
     const steps = new Set(bad.map((x) => x.range.stepId));
     const drop = new Set(request.units.filter((u) => u.stepIds.some((id) => steps.has(id))).map((u) => u.id));
     return { unitIds: unitIds.filter((id) => !drop.has(id)), lost: bad.map((x) => `${x.label}: ${x.reason}`) };
