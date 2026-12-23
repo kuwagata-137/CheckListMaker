@@ -250,6 +250,30 @@ namespace ClmRecorder
         public static extern bool PostThreadMessage(uint threadId, int msg, IntPtr w, IntPtr l);
         [DllImport("kernel32.dll")]
         public static extern uint GetCurrentThreadId();
+
+        // How this process was started: "none" (no console window), "hidden" (the caller asked to hide it) or "window"
+        // (a console window was shown until -WindowStyle Hidden took effect, and may have taken the keyboard focus).
+        [StructLayout(LayoutKind.Sequential)]
+        public struct STARTUPINFO
+        {
+            public int cb; public IntPtr reserved, desktop, title; public int x, y, w, h, cx, cy, fill, flags;
+            public short show, cbReserved2; public IntPtr reserved2, stdIn, stdOut, stdErr;
+        }
+        [DllImport("kernel32.dll")]
+        public static extern void GetStartupInfoW(out STARTUPINFO info);
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetConsoleWindow();
+        public static string LaunchWindow()
+        {
+            try
+            {
+                if (GetConsoleWindow() == IntPtr.Zero) return "none";
+                STARTUPINFO si;
+                GetStartupInfoW(out si);
+                return (si.flags & 1) != 0 && si.show == 0 ? "hidden" : "window"; // STARTF_USESHOWWINDOW, SW_HIDE
+            }
+            catch (Exception) { return ""; }
+        }
         [DllImport("user32.dll")]
         public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
@@ -1400,7 +1424,7 @@ namespace ClmRecorder
                 reader.IsBackground = true;
                 reader.Start();
                 Out.Line("{\"ev\":\"ready\",\"pictures\":" + Json.Str(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)) +
-                    ",\"dpiAware\":" + Json.Bool(dpiAware) + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
+                    ",\"window\":" + Json.Str(Native.LaunchWindow()) + ",\"dpiAware\":" + Json.Bool(dpiAware) + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
             };
             gadget.FormClosed += delegate { StopInput(); };
             Application.Run(gadget);

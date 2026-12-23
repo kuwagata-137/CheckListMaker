@@ -24,7 +24,7 @@ function fakeDesktop(root) {
     if (!s.startsWith(WIN_HOME)) throw new Error('EACCES: outside home ' + s);
     return path.join(root, ...s.slice(WIN_HOME.length).split('\\').filter(Boolean));
   };
-  const calls = { hide: 0, show: 0, opened: [] };
+  const calls = { hide: 0, show: 0, opened: [], exec: [] };
   const desktop = {
     calls,
     real,
@@ -43,7 +43,7 @@ function fakeDesktop(root) {
     window: { async hide() { calls.hide++; }, async show() { calls.show++; } },
     shell: { async openPath(p) { calls.opened.push(p); } },
     childProcess: {
-      async exec() { throw new Error('ENOSYS: not in this test'); },
+      async exec(cmd) { calls.exec.push(cmd); if (!desktop.pictures) throw new Error('ENOSYS: not in this test'); return { stdout: Buffer.from(desktop.pictures).toString('base64') + '\r\n', stderr: '', code: 0 }; },
     },
   };
   return desktop;
@@ -87,7 +87,7 @@ function fakeHost(desktop) {
     };
   };
   h.emit = (msg) => h.ctx.onMessage(msg);
-  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1 });
+  h.ready = () => h.emit({ ev: 'ready', pictures: WIN_HOME + '\\Pictures', dpiAware: true, pid: 1, window: 'none' });
   h.uia = (req, o) => h.emit({ ev: 'uia', req, ok: true, controlType: 50000, localizedType: '', className: '', frameworkId: 'Win32', windowTitle: 'メモ帳', appName: 'notepad.exe', elapsedMs: 3, error: '', ...o });
   // クリック（押す → UIA の返事 → 離す）
   h.click = (x, y, o = {}) => {
@@ -116,15 +116,17 @@ function setup() {
   let t = Date.parse('2026-12-17T10:00:00Z');
   const clock = { now: () => t, advance: (ms) => { t += ms; } };
   const notices = [];
-  const api = createRecorder({
+  const preparing = [];
+  const open = () => createRecorder({
     desktop, sep: '\\', userDataDir: WIN_HOME + '\\AppData\\Roaming\\CheckListMaker', homeDir: WIN_HOME,
-    csSource: '// cs', notify: (s) => notices.push(s), spawnHost: host.spawn, now: clock.now,
+    csSource: '// cs', notify: (s) => notices.push(s), onPreparing: (on) => preparing.push(on), spawnHost: host.spawn, now: clock.now,
   });
+  const api = open();
   const states = [];
   const done = [];
   api.onState((d) => states.push(d));
   api.onDone((d) => done.push(d));
-  return { root, desktop, host, clock, api, states, done, notices };
+  return { root, desktop, host, clock, api, open, states, done, notices, preparing };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 15));
@@ -388,6 +390,59 @@ test('何も撮らずに閉じた時は、空のセッションフォルダを�
   assert.deepEqual(fs.readdirSync(desktop.real(WIN_HOME + '\\Pictures\\CheckListMaker')), []);
 });
 
+test('保存先: PowerShell を別に起動して調べるのは、覚えていない時の 1 回だけ。録画ガジェットを開いた時は、その返事を覚える', async () => {
+  const file = WIN_HOME + '\\AppData\\Roaming\\CheckListMaker\\gadget-settings.json';
+  const saved = (d) => JSON.parse(fs.readFileSync(d.real(file), 'utf8'));
+  const a = setup();
+  await tick();
+  assert.deepEqual(a.desktop.calls.exec, [], '画面を開いただけでは、起動しない');
+  a.desktop.pictures = WIN_HOME + '\\OneDrive\\画像';
+  await Promise.all([a.api.listSessions(), a.api.listSessions()]); // ［画像インポート］を続けて押した時
+  await settle(a.api);
+  assert.equal(a.desktop.calls.exec.length, 1);
+  assert.match(a.desktop.calls.exec[0], / -WindowStyle Hidden /);
+  assert.equal(saved(a.desktop).picturesDir, a.desktop.pictures);
+  await fs.promises.mkdir(a.desktop.real(a.desktop.pictures), { recursive: true });
+  await a.open().listSessions(); // 画面を開き直した時
+  assert.equal(a.desktop.calls.exec.length, 1, '覚えた場所を使う');
+  fs.rmSync(a.desktop.real(a.desktop.pictures), { recursive: true });
+  await a.open().listSessions();
+  assert.equal(a.desktop.calls.exec.length, 2, '覚えた場所がなくなった時は、調べ直す');
+
+  // 録画ガジェットを開いた時
+  const b = setup();
+  await b.api.startRecording('手順');
+  await settle(b.api);
+  b.host.ready();
+  await settle(b.api);
+  await fs.promises.mkdir(b.desktop.real(WIN_HOME + '\\Pictures'), { recursive: true });
+  await b.api.listSessions();
+  await b.open().listSessions();
+  assert.deepEqual(b.desktop.calls.exec, []);
+  // 読めない設定のファイル（書いている途中・壊れた時）は、自動では書き換えない
+  fs.writeFileSync(b.desktop.real(file), '{"alwaysOnTop": fal');
+  b.host.ready();
+  await settle(b.api);
+  assert.equal(fs.readFileSync(b.desktop.real(file), 'utf8'), '{"alwaysOnTop": fal');
+});
+
+test('準備の間の通知: 起動した時に始め、録画ガジェットを表示した時と、失敗した時に終える', async () => {
+  const { host, api, preparing, notices } = setup();
+  await api.startRecording('手順');
+  assert.deepEqual(preparing, [true]);
+  await api.startRecording('手順'); // もう一度押した時
+  assert.deepEqual(preparing, [true]);
+  host.ready();
+  assert.deepEqual(preparing, [true, false]);
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+  assert.deepEqual(preparing, [true, false]);
+  await api.startRecording('手順');
+  host.emit({ ev: 'fatal', b64: Buffer.from('誤り').toString('base64') });
+  assert.deepEqual(preparing, [true, false, true, false]);
+  assert.equal(notices.length, 1);
+});
+
 test('常に手前に表示する: 既定はオン。外すと gadget-settings.json に覚え、次に開く時はその状態で開く', async () => {
   const { desktop, host, api } = setup();
   const file = WIN_HOME + '\\AppData\\Roaming\\CheckListMaker\\gadget-settings.json';
@@ -400,7 +455,7 @@ test('常に手前に表示する: 既定はオン。外すと gadget-settings.j
   assert.equal(init1.labels.title, '録画ガジェット');
   host.emit({ ev: 'button', id: 'ontop', on: false });
   await settle(api);
-  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { picturesDir: WIN_HOME + '\\Pictures', launchWindow: 'none', alwaysOnTop: false });
   host.emit({ ev: 'button', id: 'close' });
   await settle(api);
 
@@ -420,7 +475,7 @@ test('常に手前に表示する: 既定はオン。外すと gadget-settings.j
   host.ready();
   host.emit({ ev: 'button', id: 'ontop', on: true });
   await settle(api);
-  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: true, other: 1 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(desktop.real(file), 'utf8')), { alwaysOnTop: true, other: 1, picturesDir: WIN_HOME + '\\Pictures', launchWindow: 'none' });
   host.emit({ ev: 'button', id: 'close' });
   await settle(api);
 });

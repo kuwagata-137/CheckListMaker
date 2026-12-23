@@ -74,12 +74,14 @@ function fakeClaude({ db = fakeDb(), answers = [], maxPromptBytes = 262144, maxC
 }
 
 // Artifact 版として起動する（tools/build-artifact.js と同じ順で部品を読み込む）
-function bootArtifact(fake) {
+// setup(window): 本体の処理が動く前に、窓に物を置く時に渡す
+function bootArtifact(fake, setup) {
   return bootApp({
     html: buildHtml(),
     setup(w) {
       w.TextEncoder = TextEncoder;
       w.claude = fake.runtime;
+      if (setup) setup(w);
       w.eval(BOOT);
       for (const src of DXTM_SRC) w.eval(src);
       for (const src of PANEL_SRC) w.eval(src);

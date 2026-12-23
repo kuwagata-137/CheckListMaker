@@ -220,12 +220,19 @@
     const platform = await desktop.os.platform();
     const trim = (p) => String(p || '').trim().replace(/[\\/]+$/, '');
     if (platform === 'win32') {
+      // 決まった場所にデータがあれば、そこを使う。%APPDATA% を調べるための cmd.exe は、画面を開くたびには起動しない
+      // （起動の間に窓が手前に出て、利用者が打っている文字を奪う場合があるため。11.5）
+      const usual = trim(await desktop.os.homedir()) + '\\AppData\\Roaming';
+      const usualDir = usual + '\\CheckListMaker\\data';
+      try {
+        if (await desktop.fs.exists(usualDir + '\\checklists.json')) return { dir: usualDir, sep: '\\' };
+      } catch (_) { /* 下で調べる */ }
       let base = '';
       try {
         const r = await desktop.childProcess.exec('echo %APPDATA%', { timeout: 5000 });
         base = trim(r && r.stdout);
       } catch (_) { /* 下の既定の場所を使う */ }
-      if (!/^([A-Za-z]:\\|\\\\)/.test(base) || base.includes('%')) base = trim(await desktop.os.homedir()) + '\\AppData\\Roaming';
+      if (!/^([A-Za-z]:\\|\\\\)/.test(base) || base.includes('%')) base = usual;
       return { dir: base + '\\CheckListMaker\\data', sep: '\\' };
     }
     const home = trim(await desktop.os.homedir());
@@ -483,6 +490,7 @@
   const RECORDER_NEEDS_WINDOWS = 'Claude 版のキャプチャ撮影は Windows で使えます。';
   window.recorderUnavailableReason = RECORDER_NEEDS_FILES;
   let recorderPlan = null;
+  let preparingBar = null; // 録画ガジェットの準備の間の通知
   async function setupRecorder() {
     if (!recorderPlan) return;
     const { desktop, dir, sep } = recorderPlan;
@@ -500,6 +508,10 @@
         userDataDir: dir.slice(0, dir.lastIndexOf(sep)), // ...\CheckListMaker\data の 1 つ上
         homeDir,
         notify: (text) => noticeBar(text, { warn: true }),
+        onPreparing: (on) => {
+          if (preparingBar) preparingBar.bar.remove();
+          preparingBar = on ? noticeBar('録画ガジェットを準備しています。表示されるまで、数秒かかります。', { closable: false, cls: 'artifact-recorder-preparing' }) : null;
+        },
       });
     } catch (e) {
       console.error('キャプチャ撮影を準備できませんでした:', e);

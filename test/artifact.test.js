@@ -269,7 +269,33 @@ test('artifact-boot: Windows では %APPDATA%\\CheckListMaker\\data を使う', 
   assert.deepEqual(desktop.calls.exec, ['echo %APPDATA%']);
   const ref = await t.storeImage(require('./harness').PX_JPEG);
   assert.ok(fs.existsSync(path.join(root, 'CheckListMaker', 'data', 'images', ref.slice(4))));
+  app.window.__clmApp.store.commit((s) => { s.checklists.push({ id: 'w1', title: 'w', mode: 'template', sections: [] }); });
+  await app.window.__clmApp.store.flushPending();
   app.close();
+
+  // 2 回目から: 決まった場所にデータがあるため、cmd.exe を起動しない（起動の間に、利用者が打っている文字を奪わないように）
+  const fake2 = withDesktop(fakeClaude(), desktop);
+  const { createRecorder } = require('../artifact/src/recorder/recorder-page');
+  const again = bootArtifact(fake2, (w) => { w.CLMRecorder = { create: (o) => createRecorder(Object.assign({ csSource: '' }, o)) }; });
+  await again.api();
+  const w = again.window;
+  assert.equal(w.storageAPI.dir, WIN_APPDATA + '\\CheckListMaker\\data');
+  assert.ok(w.__clmApp.M.findChecklist(w.__clmApp.store.state, 'w1'));
+  assert.deepEqual(desktop.calls.exec, ['echo %APPDATA%']);
+
+  // 録画ガジェットの準備の間だけ、通知を表示する
+  const bar = () => again.document.querySelector('.artifact-recorder-preparing');
+  let exit = null;
+  desktop.childProcess.spawn = () => ({ stdout: { on() {} }, stderr: { on() {} }, stdin: { write: async () => {} }, on: (ev, fn) => { if (ev === 'exit') exit = fn; }, kill: async () => {} });
+  assert.equal(bar(), null);
+  await w.recorderAPI.startRecording('手順');
+  assert.equal(bar().textContent, '録画ガジェットを準備しています。表示されるまで、数秒かかります。');
+  assert.equal(bar().getAttribute('role'), 'status');
+  for (let i = 0; i < 100 && !exit; i++) await pause(10);
+  exit(1);
+  assert.equal(bar(), null, '失敗した時は、準備の通知を消して、失敗の通知を表示する');
+  assert.match(again.document.querySelector('.artifact-storage-notice.warn').textContent, /終了コード 1/);
+  again.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
 

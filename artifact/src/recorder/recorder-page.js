@@ -189,6 +189,7 @@ function spawnPowerShell({ desktop, csSource, workDir, sep, onMessage, onExit, o
 //   homeDir     … ピクチャのフォルダを調べられない時に使う
 //   csSource    … Recorder.cs の中身
 //   notify(text)… 画面の上に通知を表示する（起動に失敗した時など）
+//   onPreparing(on) … 録画ガジェットの準備を始めた時に true、表示した時・失敗した時に false で呼ぶ
 //   spawnHost   … 試験用。spawnPowerShell と同じ形の関数
 //   now         … 試験用の時計
 function createRecorder(opts) {
@@ -226,18 +227,25 @@ function createRecorder(opts) {
       return {}; // ない・読めない時は既定
     }
   }
-  async function saveGadgetOnTop(on) {
+  // 変わった項目だけを、ほかの項目を残して書く。読めない時（書いている途中・壊れた時）は、must の時だけ作り直す
+  let settingsChain = Promise.resolve();
+  function updateGadgetSettings(patch, must) {
     const p = settingsPath();
-    if (!p) return;
-    try {
-      const v = await readGadgetSettings();
-      v.alwaysOnTop = on;
-      await fs.mkdir(opts.userDataDir, { recursive: true });
-      await fs.writeFile(p, JSON.stringify(v, null, 2), 'utf8');
-    } catch (e) {
-      console.warn('[recorder] 録画ガジェットの設定を保存できませんでした', e);
-    }
+    if (!p) return Promise.resolve();
+    settingsChain = settingsChain.then(async () => {
+      try {
+        const v = await readGadgetSettings();
+        if (Object.keys(patch).every((k) => v[k] === patch[k])) return;
+        if (!must && !Object.keys(v).length && await fs.exists(p)) return;
+        await fs.mkdir(opts.userDataDir, { recursive: true });
+        await fs.writeFile(p, JSON.stringify(Object.assign(v, patch), null, 2), 'utf8');
+      } catch (e) {
+        console.warn('[recorder] 録画ガジェットの設定を保存できませんでした', e);
+      }
+    });
+    return settingsChain;
   }
+  const saveGadgetOnTop = (on) => updateGadgetSettings({ alwaysOnTop: on }, true);
   let recordName = '記録';
   let sess = null; // { dir, name, startedAt(Date), seq, last }
   let sessionPending = false; // セッションフォルダを作っている間
@@ -258,13 +266,27 @@ function createRecorder(opts) {
   const doneCbs = [];
 
   // ── ピクチャのフォルダ ─────────────────────────────────────
-  async function getPicturesDir() {
-    if (picturesDir) return picturesDir;
+  // 場所は、録画ガジェットの起動の返事で分かる（onReady）。gadget-settings.json に覚え、次からはそれを使う。
+  // PowerShell を別に起動して調べるのは、覚えていない時だけにする。起動の間に PowerShell の窓が手前に出て、
+  // 利用者が打っている文字を奪う場合があるため（仕様 11.5）。呼ばれるのは、利用者が［画像インポート］などを押した時だけ
+  const winDir = (p) => (/^([A-Za-z]:\\|\\\\)/.test(p || '') ? String(p).replace(/[\\]+$/, '') : '');
+  let picturesAsk = null;
+  function getPicturesDir() {
+    if (picturesDir) return Promise.resolve(picturesDir);
+    if (!picturesAsk) picturesAsk = findPicturesDir().finally(() => { picturesAsk = null; });
+    return picturesAsk;
+  }
+  async function findPicturesDir() {
+    const known = winDir((await readGadgetSettings()).picturesDir);
+    if (known && await fs.exists(known).catch(() => false)) return (picturesDir = picturesDir || known);
     try {
-      const cmd = 'powershell.exe -NoProfile -NonInteractive -Command "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath(\'MyPictures\')))"';
+      const cmd = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath(\'MyPictures\')))"';
       const r = await desktop.childProcess.exec(cmd, { timeout: 20000 });
-      const p = decodeB64Utf8(String(r.stdout || '').trim());
-      if (/^([A-Za-z]:\\|\\\\)/.test(p)) picturesDir = p.replace(/[\\]+$/, '');
+      const p = winDir(decodeB64Utf8(String(r.stdout || '').trim()));
+      if (p) {
+        picturesDir = p;
+        updateGadgetSettings({ picturesDir: p });
+      }
     } catch (_) { /* 下で決める */ }
     if (!picturesDir) picturesDir = join(opts.homeDir || '', 'Pictures');
     return picturesDir;
@@ -456,7 +478,9 @@ function createRecorder(opts) {
   function onReady(msg) {
     hostReady = true;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
-    if (msg.pictures && /^([A-Za-z]:\\|\\\\)/.test(msg.pictures)) picturesDir = String(msg.pictures).replace(/[\\]+$/, '');
+    picturesDir = winDir(msg.pictures) || picturesDir;
+    // launchWindow は、PowerShell が窓を作って起動したか（'window'・'hidden'・'none'）。Claude のアプリでの動きを、後から確かめるために残す（仕様 11.5）
+    updateGadgetSettings(Object.assign({}, winDir(msg.pictures) ? { picturesDir } : null, msg.window ? { launchWindow: msg.window } : null));
     keepAlive(host);
     send({ cmd: 'init', labels: LABELS, name: recordName, markerOn: clickMarkerOn, dragOn: dragRecordOn, onTop: gadgetOnTop, count: sessionShots });
     sendGadgetState();
@@ -500,7 +524,12 @@ function createRecorder(opts) {
   }
 
   // ── 状態 ─────────────────────────────────────────────
+  let preparing = false; // 起動してから、録画ガジェットが表示されるまでの間か
   function notifyState() {
+    if (preparing !== (gadgetOpen && !hostReady)) {
+      preparing = !preparing;
+      if (opts.onPreparing) opts.onPreparing(preparing);
+    }
     const d = { recording, active: gadgetOpen, count: sessionShots };
     for (const cb of stateCbs) {
       try { cb(d); } catch (_) { /* noop */ }

@@ -1,31 +1,41 @@
 'use strict';
-// 録画のプログラムを、Claude 版と同じ渡し方（recorder-page.js の spawnPowerShell）で起動する、間に立つプログラム。
+// 録画のプログラムなどを、Claude 版と同じ渡し方で起動する、間に立つプログラム（Claude のアプリの代わり）。
 // 自動チェックの Windows だけで使う（test/recorder-windows.test.js）。このプログラムを終わらせると、「親のプログラムが終わった時」になる。
-// 標準入力: { send: 指示 }・{ closeStdin: true }。標準出力: { msg }・{ stderr }・{ exit, error }。どれも 1 行 1 件の JSON
+//   node windows-host.js host <フォルダ> <hide|show>  … 録画のプログラム（recorder-page.js の spawnPowerShell）
+//       標準入力: { send: 指示 }・{ closeStdin: true }。標準出力: { msg }・{ stderr }・{ exit, error }。どれも 1 行 1 件の JSON
+//   node windows-host.js <ps|cmd|pdf> <フォルダ> <hide|show>  … 1 つだけ起動し、終わったら { exit, error, detail } を返す
+//       ps: 何もせずに終わる PowerShell、cmd: echo %APPDATA%、pdf: ［PDFに保存］の処理（artifact-pdf.js。本物の Edge を動かす）
+// hide は、起動するプログラムの窓を隠す（windowsHide）。Claude のアプリがどちらかは分からないため、両方を試す（仕様 11.5）
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const childProcess = require('child_process');
 
-// node --test が試験のファイルとして読み込んだ時は、何もしない
-if (process.argv[2] === 'host') {
-  const { spawnPowerShell } = require('../../../artifact/src/recorder/recorder-page');
-  const say = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
-  let child = null;
-  // claude.use('desktop') の形に合わせる（書き込みと終了は Promise を返す）
-  const desktop = {
-    fs: fs.promises,
-    childProcess: {
-      spawn(file, args) {
-        child = spawn(file, args);
-        child.stdin.on('error', () => {});
-        const { stdin } = child;
-        return { stdout: child.stdout, stderr: child.stderr, on: (...a) => child.on(...a), kill: async () => child.kill(), stdin: { write: async (s) => { stdin.write(s); } } };
-      },
+const [, , mode, dir, show] = process.argv;
+const SRC = path.join(__dirname, '..', '..', '..', 'artifact', 'src');
+const windowsHide = show !== 'show';
+const say = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+
+let child = null;
+// claude.use('desktop') の形に合わせる（fs・os・書き込みと終了は Promise を返す）
+const desktop = {
+  fs: Object.assign({}, fs.promises, { exists: async (p) => fs.existsSync(p) }),
+  os: { platform: async () => process.platform, homedir: async () => os.homedir(), tmpdir: async () => os.tmpdir() },
+  childProcess: {
+    spawn(file, args) {
+      child = childProcess.spawn(file, args, { windowsHide });
+      child.stdin.on('error', () => {});
+      const { stdin } = child;
+      return { stdout: child.stdout, stderr: child.stderr, on: (...a) => child.on(...a), kill: async (s) => child.kill(s), stdin: { write: async (s) => { stdin.write(s); } } };
     },
-  };
-  const host = spawnPowerShell({
-    desktop, sep: path.sep, workDir: process.argv[3],
-    csSource: fs.readFileSync(path.join(__dirname, '..', '..', '..', 'artifact', 'src', 'recorder', 'Recorder.cs'), 'utf8'),
+  },
+};
+
+function host() {
+  const { spawnPowerShell } = require(path.join(SRC, 'recorder', 'recorder-page'));
+  const h = spawnPowerShell({
+    desktop, sep: path.sep, workDir: dir,
+    csSource: fs.readFileSync(path.join(SRC, 'recorder', 'Recorder.cs'), 'utf8'),
     onMessage: (msg) => say({ msg }),
     onStderr: (t) => say({ stderr: t }),
     onExit: (code, err) => { say({ exit: code, error: err ? String(err.message || err) : '' }); process.stdin.unref(); },
@@ -36,9 +46,36 @@ if (process.argv[2] === 'host') {
     for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
       const o = JSON.parse(buf.slice(0, i));
       buf = buf.slice(i + 1);
-      if (o.send) host.send(o.send);
+      if (o.send) h.send(o.send);
       if (o.closeStdin && child) child.stdin.end();
     }
   });
-  process.stdin.on('end', () => host.kill());
+  process.stdin.on('end', () => h.kill());
 }
+
+const once = {
+  ps: () => new Promise((yes, no) => {
+    desktop.childProcess.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'exit']);
+    let slow = '';
+    const timer = setTimeout(() => { slow = '。標準入力を閉じるまで終わらなかった'; child.stdin.end(); }, 10000);
+    child.on('error', no);
+    child.on('exit', (code) => { clearTimeout(timer); yes(`終了コード ${code}${slow}`); });
+  }),
+  cmd: () => new Promise((yes, no) => { childProcess.exec('echo %APPDATA%', { windowsHide }, (e, out) => (e ? no(e) : yes(out.trim() ? '場所が分かった' : '返事がない'))); }),
+  async pdf() {
+    const page = { attributes: [], outerHTML: '<div id="print-root"><section>1</section></div>', innerHTML: '1' };
+    let size = 0;
+    const r = await require(path.join(SRC, 'artifact-pdf')).create({
+      getDesktop: () => desktop,
+      doc: { getElementById: () => page, querySelectorAll: () => [{ textContent: '@page { size: A4; }' }], documentElement: page, body: { className: '' } },
+      fileName: (t) => `${t}.pdf`,
+      download: async (name, blob) => { size = blob.size; return { saved: true }; },
+    }).savePdf({ title: 'test' });
+    if (!r.saved || size < 500) throw new Error(r.error || `PDF が小さい（${size} バイト）`);
+    return `PDF ${size} バイト`;
+  },
+};
+
+// node --test が試験のファイルとして読み込んだ時は、何もしない
+if (mode === 'host') host();
+else if (once[mode]) once[mode]().then((detail) => ({ exit: 0, error: '', detail }), (e) => ({ exit: 1, error: String(e.message || e) })).then(say);

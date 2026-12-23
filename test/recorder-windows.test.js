@@ -17,13 +17,15 @@ const ON_CI = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'tr
 // bad: 起こす不具合。時間は、待たずに進める
 function fakeWindows(bad = {}) {
   let clock = 0;
-  const w = { f9: 0, hooks: 0, text: '', changes: [], focused: true, alive: new Set(), typing: false };
+  const w = { f9: 0, hooks: 0, text: '', changes: [], focused: true, alive: new Set(), typing: false, deaf: null };
   const now = () => clock;
   const sleep = async (ms) => { clock += ms; await null; };
   const SELF = { self: true, process: 'InputWindow', title: '', cls: '', pid: 1 };
   const OTHER = { self: false, process: 'powershell', title: 'gadget', cls: 'WindowsForms10', pid: 9 };
   const steal = (x) => { w.focused = false; w.changes.push(Object.assign({ kind: 'foreground', ms: 5 }, x)); };
-  const put = (s) => { w.text += bad.lose && w.hooks ? s.replace('d', '') : bad.swap && w.hooks ? s.replace('ab', 'ba') : s; if (w.hooks) w.recorder.push(...[...s].map(() => ({ ev: 'key' }))); };
+  // 隠さずに起動すると、しばらくほかの窓が手前に出て、その間の字を失う
+  const deaf = () => { if (w.deaf === null) return false; if (clock < w.deaf) return true; w.deaf = null; w.changes.push(Object.assign({ kind: 'foreground', ms: clock }, SELF)); return false; };
+  const put = (s) => { if (deaf()) return; w.text += bad.lose && w.hooks ? s.replace('d', '') : bad.swap && w.hooks ? s.replace('ab', 'ba') : s; if (w.hooks) w.recorder.push(...[...s].map(() => ({ ev: 'key' }))); };
   const calls = {
     env: () => ({ interactive: true, desktop: !bad.noDesktop }),
     front: () => { w.focused = !bad.noFront; return { ok: w.focused, foreground: OTHER, under: OTHER }; },
@@ -44,8 +46,15 @@ function fakeWindows(bad = {}) {
     alive: ({ pid }) => ({ alive: w.alive.has(pid) }),
   };
   let pid = 100;
-  function launch() {
+  const shownBy = (hide) => { if (hide || bad.quiet) return; w.changes.push(Object.assign({ kind: 'foreground', ms: clock }, OTHER)); w.deaf = clock + 400; };
+  async function once(kind, hide) {
+    if (kind !== 'pdf' || bad.edgeWindow) shownBy(hide);
+    await sleep(900);
+    return kind === 'pdf' && bad.noPdf ? { exit: 1, error: 'Edge が見つからない' } : { exit: 0, error: '', detail: '' };
+  }
+  function launch(hide) {
     pid += 1;
+    shownBy(hide);
     const me = pid;
     const events = [];
     w.recorder = events;
@@ -55,7 +64,7 @@ function fakeWindows(bad = {}) {
       w.f9 = 1;
       if (bad.alwaysHooked) w.hooks = 1;
       if (bad.steal) steal(OTHER);
-      events.push({ ev: 'ready', pid: me, dpiAware: true });
+      events.push({ ev: 'ready', pid: me, dpiAware: true, window: bad.noReport ? '' : hide ? 'none' : 'window' });
     }
     const end = (leave) => { if (leave) return; w.alive.delete(me); w.hooks = 0; w.f9 = bad.f9Stays ? 1 : 0; rec.exited = { exit: 0 }; };
     rec.send = (o) => { if (o.cmd === 'record') w.hooks = o.on && !bad.neverHooked ? 1 : bad.keepsHook ? w.hooks : 0; if (o.cmd === 'exit') { end(false); if (bad.stealAtExit) steal(OTHER); } };
@@ -64,22 +73,26 @@ function fakeWindows(bad = {}) {
     rec.dispose = () => w.alive.delete(me);
     return rec;
   }
-  return { win: { call: async (name, args = {}) => calls[name](args) }, launch, now, sleep, log: () => {} };
+  return { win: { call: async (name, args = {}) => calls[name](args) }, launch, once, now, sleep, log: () => {} };
 }
 
 test('録画の Windows での試験: 判定は、起動・監視・入力先・文字・F9 の不具合を見つけ、確かめられない時は合格にしない', async () => {
   const judge = async (bad) => Object.fromEntries((await runChecks(fakeWindows(bad))).map((x) => [x.id, x]));
   const states = async (bad) => Object.fromEntries(Object.values(await judge(bad)).map((x) => [x.id, x.state]));
-  const good = { start: 'ok', hooks: 'ok', focus: 'ok', typing: 'ok', f9: 'ok' };
-  assert.deepEqual(await states(), good);
+  const good = { start: 'ok', hooks: 'ok', focus: 'ok', typing: 'ok', f9: 'ok', pdf: 'ok', shown: 'risk' };
+  const usual = await judge();
+  assert.deepEqual(await states(), good, '窓を隠さない時に字を失うことは、合格にも不合格にもしない');
+  assert.match(usual.shown.lines[0], /^録画のプログラム: Claude のアプリが窓を隠さない時に起きる。\d+ 字のうち \d+ 字を失った。手前に出た窓: powershell（\d+ ミリ秒）$|^cmd/);
+  assert.equal(usual.shown.lines.length, 3);
+  assert.deepEqual(await states({ quiet: true }), Object.assign({}, good, { shown: 'ok' }), '防げた時は合格にする');
   for (const [bad, id] of [[{ alwaysHooked: true }, 'hooks'], [{ keepsHook: true }, 'hooks'], [{ neverHooked: true }, 'hooks'], [{ staysAfterStdin: true }, 'hooks'], [{ staysAfterParent: true }, 'hooks'],
-    [{ steal: true }, 'focus'], [{ stealAtExit: true }, 'focus'], [{ lose: true }, 'typing'], [{ swap: true }, 'typing'], [{ f9Stays: true }, 'f9'], [{ f9Leaks: true }, 'f9'], [{ noWindow: true }, 'start']]) {
+    [{ steal: true }, 'focus'], [{ stealAtExit: true }, 'focus'], [{ lose: true }, 'typing'], [{ swap: true }, 'typing'], [{ f9Stays: true }, 'f9'], [{ f9Leaks: true }, 'f9'], [{ noWindow: true }, 'start'], [{ noReport: true }, 'start'], [{ noReport: true }, 'shown'], [{ edgeWindow: true }, 'pdf'], [{ noPdf: true }, 'pdf']]) {
     const r = await judge(bad);
     assert.equal(r[id].state, 'ng', `${JSON.stringify(bad)}: ${JSON.stringify(r[id])}`);
     assert.ok(r[id].lines[0].length > 5);
   }
   // 確かめられない時
-  for (const bad of [{ noDesktop: true }, { noFront: true }, { noInput: true }]) assert.deepEqual(await states(bad), { start: 'ok', hooks: 'unverified', focus: 'unverified', typing: 'unverified', f9: 'unverified' }, JSON.stringify(bad));
+  for (const bad of [{ noDesktop: true }, { noFront: true }, { noInput: true }]) assert.deepEqual(await states(bad), { start: 'ok', hooks: 'unverified', focus: 'unverified', typing: 'unverified', f9: 'unverified', pdf: 'unverified', shown: 'unverified' }, JSON.stringify(bad));
   const blind = await judge({ noDelay: true });
   assert.equal(blind.hooks.state, 'unverified');
   assert.match(blind.hooks.lines.join('\n'), /この計算機では、監視があるかを外から調べられない/);
@@ -87,7 +100,7 @@ test('録画の Windows での試験: 判定は、起動・監視・入力先・
   const fatal = await judge({ fatal: true });
   assert.equal(fatal.start.state, 'ng');
   assert.match(fatal.start.lines[0], /コンパイルの誤り/);
-  for (const id of ['hooks', 'focus', 'typing', 'f9']) assert.equal(fatal[id].state, 'unverified', id);
+  for (const id of ['hooks', 'focus', 'typing', 'f9', 'pdf', 'shown']) assert.equal(fatal[id].state, 'unverified', id);
   assert.match(difference('abc', 'ac'), /2 字目から違う/);
 });
 
@@ -138,8 +151,20 @@ async function openWindow(dir) {
 
 // 録画のプログラムを、間に立つプログラム（windows-host.js）から起動する。間に立つプログラムは、画面のない（コンソールのない）
 // プログラムとして動かす。Claude のアプリと同じように、PowerShell が自分の窓を新しく作る状態にするためである
-function launchRecorder(workDir) {
-  const p = spawn(process.execPath, [path.join(FX, 'windows-host.js'), 'host', workDir], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+const openHost = (mode, workDir, hide) => spawn(process.execPath, [path.join(FX, 'windows-host.js'), mode, workDir, hide ? 'hide' : 'show'], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+function runOnce(mode, workDir, hide) {
+  return new Promise((resolve) => {
+    const p = openHost(mode, workDir, hide);
+    const timer = setTimeout(() => { p.kill(); resolve({ exit: 1, error: '40 秒以内に終わらない' }); }, 40000);
+    const done = (o) => { clearTimeout(timer); resolve(o); };
+    p.on('error', (e) => done({ exit: 1, error: e.message }));
+    p.on('close', (code) => done({ exit: 1, error: `返事がないまま終わった（終了コード ${code}）` }));
+    lines(p.stderr, (s) => log(`間に立つプログラムの誤り: ${s}`));
+    lines(p.stdout, (s) => done(JSON.parse(s)));
+  });
+}
+function launchRecorder(workDir, hide) {
+  const p = openHost('host', workDir, hide);
   const rec = { events: [], exited: null };
   p.stdin.on('error', () => {});
   p.on('error', (e) => { rec.exited = { exit: null, error: e.message }; });
@@ -166,14 +191,15 @@ test('録画の Windows での試験（自動チェックの Windows だけ）',
   let results;
   // 終わらない時は、窓を閉じて止め、そこまでの結果を出す（自動チェックの上限は 5 分）
   const limit = setTimeout(() => { log('170 秒を超えたため止める'); win.close(); }, 170000);
-  try { results = await runChecks({ win, launch: () => launchRecorder(path.join(dir, "録画 o'neil")), log, sleep, now: () => performance.now() }); } finally { clearTimeout(limit); win.close(); }
+  try { results = await runChecks({ win, launch: (hide) => launchRecorder(path.join(dir, "録画 o'neil"), hide), once: (mode, hide) => runOnce(mode, dir, hide), log, sleep, now: () => performance.now() }); } finally { clearTimeout(limit); win.close(); }
 
-  const MARK = { ok: '合格', ng: '不合格', unverified: '確かめていない' };
+  const MARK = { ok: '合格', ng: '不合格', unverified: '確かめていない', risk: '防げていない' };
   const table = results.flatMap((x) => [`- ${MARK[x.state]}: ${x.title}`, ...x.lines.map((s) => `  - ${s.replace(/\r?\n/g, ' ')}`), ...(x.state !== 'ok' && x.checked.length ? [`  - 確かめた所: ${x.checked.join('、')}`] : [])]);
   console.log(['', '===== 結果 =====', ...table, ''].join('\n'));
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## 録画が、ほかのアプリのキー入力を妨げないこと（Windows）\n\n${table.join('\n')}\n`);
   for (const x of results) {
-    if (x.state === 'unverified') console.log(`::warning title=確かめていない::${x.title}。${x.lines.join(' / ').replace(/\r?\n/g, ' ')}`);
-    await t.test(x.title, (s) => { if (x.state === 'unverified') s.skip(`確かめていない: ${x.lines.join(' / ')}`); else assert.equal(x.state, 'ok', x.lines.join('\n')); });
+    const open = x.state === 'unverified' || x.state === 'risk';
+    if (open) console.log(`::warning title=${MARK[x.state]}::${x.title}。${x.lines.join(' / ').replace(/\r?\n/g, ' ')}`);
+    await t.test(x.title, (s) => { if (open) s.skip(`${MARK[x.state]}: ${x.lines.join(' / ')}`); else assert.equal(x.state, 'ok', x.lines.join('\n')); });
   }
 });
