@@ -190,22 +190,42 @@
   // ---- 画像の編集（editImage。3.5） -----------------------------------------
   // 位置と大きさは、画像の幅・高さを 100 とした割合（%）。線の太さ・文字の大きさは、手順書の画面で見える px。
   // 図形の種類は画像編集画面の図形と同じ（多角形は polygon と書く。画面のデータでは freeform）。
-  const SHAPE_TYPES = ['arrow', 'line', 'rect', 'ellipse', 'cross', 'polygon', 'text', 'callout'];
-  const SHAPE_LABEL = { arrow: '矢印', line: '直線', rect: '四角', ellipse: '丸', cross: '×印', polygon: '多角形', text: 'テキスト', callout: '吹き出し' };
+  const SHAPE_TYPES = ['arrow', 'line', 'rect', 'ellipse', 'cross', 'polygon', 'text', 'callout', 'number'];
+  const SHAPE_LABEL = { arrow: '矢印', line: '直線', rect: '四角', ellipse: '丸', cross: '×印', polygon: '多角形', text: 'テキスト', callout: '吹き出し', number: '番号' };
   const SHAPE_COORDS = {
     arrow: ['x1', 'y1', 'x2', 'y2'], line: ['x1', 'y1', 'x2', 'y2'],
     rect: ['x', 'y', 'w', 'h'], ellipse: ['x', 'y', 'w', 'h'], cross: ['x', 'y', 'w', 'h'],
-    polygon: [], text: ['x', 'y'], callout: ['x', 'y', 'tipX', 'tipY'],
+    polygon: [], text: ['x', 'y'], callout: ['x', 'y', 'tipX', 'tipY'], number: ['x', 'y'],
   };
+  // 図形の種類ごとに使える項目（書いても図形が変わらない項目を、変更したと報告しないため。v1.3.0）
+  const SHAPE_FIELDS = (() => {
+    const text = ['text', 'fontSize', 'bold', 'textColor'], style = ['color', 'width', 'opacity'], area = [...style, 'fill', 'rotation'];
+    const extra = {
+      arrow: style, line: style, rect: area, ellipse: area, cross: [...style, 'rotation'], polygon: ['points', 'closed', ...area],
+      text: [...text, ...area], callout: [...text, ...area], number: ['n', 'fontSize', 'color', 'opacity'],
+    };
+    return Object.fromEntries(SHAPE_TYPES.map((t) => [t, [...SHAPE_COORDS[t], ...extra[t]]]));
+  })();
+  const NUMBER_MAX = 999; // 番号の数の最大（画像編集画面と同じ）
   const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
   const pct = (v) => typeof v === 'number' && Number.isFinite(v) && v >= -100 && v <= 200;
   const inRange = (v, a, b) => typeof v === 'number' && Number.isFinite(v) && v >= a && v <= b;
   const round2 = (v) => Math.round(v * 100) / 100;
-  // 図形 1 つ。full=true は追加（種類と位置が要る）、false は変更（書いた項目だけ）。戻り値 { shape } か { error }
+  // 図形 1 つ。full=true は追加（種類と位置が要る）、false は変更（書いた項目だけ）。戻り値 { shape, ignored } か { error }。
+  // ignored は、その種類で使えないため反映しない項目の名前
   function normalizeShape(src, full, type) {
     if (!isObj(src)) return { error: '図形の形が正しくありません' };
     const t = full ? src.type : type;
     if (!SHAPE_TYPES.includes(t)) return { error: `図形の種類「${str(src.type)}」はありません（${SHAPE_TYPES.join('・')}）` };
+    // 番号の fill は、color がない時だけ丸の色とみなす（下）。種類の書き直しも、同じ種類なら反映しない項目に数えない
+    const usable = (k) => SHAPE_FIELDS[t].includes(k) || (t === 'number' && k === 'fill' && src.color === undefined);
+    const written = Object.keys(src).filter((k) => src[k] !== undefined && k !== 'id' && !(k === 'type' && (full || src.type === t)));
+    const refused = { rotation: ['arrow', 'line', 'number'] }; // 下で理由を書いて断る項目
+    const ignored = written.filter((k) => !usable(k) && !(refused[k] || []).includes(t));
+    if (!full && ignored.length === written.length) {
+      return { error: `${SHAPE_LABEL[t]}で使える項目がありません${written.length ? `（書かれた項目: ${written.join('・')}）` : ''}。${SHAPE_LABEL[t]}で使える項目は ${SHAPE_FIELDS[t].join('・')} です` };
+    }
+    src = Object.fromEntries(Object.entries(src).filter(([k]) => !ignored.includes(k)));
     const out = full ? { type: t } : {};
     for (const k of SHAPE_COORDS[t]) {
       if (src[k] === undefined) { if (full) return { error: `${SHAPE_LABEL[t]}の ${k} がありません` }; continue; }
@@ -229,17 +249,32 @@
         if (!str(src.text).trim()) return { error: `${SHAPE_LABEL[t]}の text が空です` };
         out.text = src.text;
       }
-      if (src.fontSize !== undefined) {
-        if (!inRange(src.fontSize, 8, 200)) return { error: 'fontSize は 8〜200 にしてください' };
-        out.fontSize = Math.round(src.fontSize);
-      }
       if (src.bold !== undefined) out.bold = !!src.bold;
+    }
+    // 番号: n を省いた追加は、描く時にその画像の番号の最大値＋1 を付ける
+    if (t === 'number' && src.n !== undefined) {
+      if (!Number.isInteger(src.n) || src.n < 1 || src.n > NUMBER_MAX) return { error: `番号の n は 1〜${NUMBER_MAX} の整数にしてください` };
+      out.n = src.n;
+    }
+    if ((t === 'text' || t === 'callout' || t === 'number') && src.fontSize !== undefined) {
+      if (!inRange(src.fontSize, 8, 200)) return { error: 'fontSize は 8〜200 にしてください' };
+      out.fontSize = Math.round(src.fontSize);
     }
     for (const k of ['color', 'fill', 'textColor']) {
       if (src[k] === undefined) continue;
-      if (src[k] === null || src[k] === 'none') { out[k] = null; continue; }
+      if (src[k] === null || src[k] === 'none') {
+        // 文字の色に「なし」はなく、画面では線の色か赤で表示される。変わらないことがあるため、変更では断る
+        if (k === 'textColor' && !full) return { error: 'textColor（文字の色）は "none" にできません' };
+        out[k] = null;
+        continue;
+      }
       if (typeof src[k] !== 'string' || !COLOR_RE.test(src[k])) return { error: `${k} は "#RRGGBB" か "none" で書いてください` };
       out[k] = src[k].toLowerCase();
+    }
+    if (t === 'number') { // 色は丸の色（color）だけ。fill に書いた色も丸の色とみなし、数字の色（textColor）は画面が決める
+      if (out.color === undefined && out.fill !== undefined) out.color = out.fill;
+      if (out.color === null) return { error: '番号の color（丸の色）は "none" にできません' };
+      delete out.fill;
     }
     if (src.width !== undefined) {
       if (!inRange(src.width, 1, 40)) return { error: 'width（線の太さ）は 1〜40 にしてください' };
@@ -251,10 +286,11 @@
     }
     if (src.rotation !== undefined) {
       if (t === 'arrow' || t === 'line') return { error: '矢印・直線は回転できません（両端の位置で向きを決めてください）' };
+      if (t === 'number') return { error: '番号は回転できません' };
       if (!inRange(src.rotation, -360, 720)) return { error: 'rotation は 0〜359 の角度にしてください' };
       out.rotation = ((Math.round(src.rotation) % 360) + 360) % 360;
     }
-    return { shape: out };
+    return { shape: out, ignored };
   }
   const rectOf = (r, name) => {
     if (!isObj(r) || !['x', 'y', 'w', 'h'].every((k) => pct(r[k]))) return { error: `${name}は {x, y, w, h}（画像の幅・高さを 100 とした数）で書いてください` };
@@ -263,13 +299,19 @@
     if (x2 - x < 1 || y2 - y < 1) return { error: `${name}が画像の外にあるか、小さすぎます` };
     return { rect: { x: round2(x), y: round2(y), w: round2(x2 - x), h: round2(y2 - y) } };
   };
-  // editImage の中身（imageId 以外）。shapes は今ある図形 [{ id, type }]（変更・削除の確かめに使う。type は SHAPE_TYPES の名前）
+  // editImage の中身（imageId 以外）。shapes は今ある図形 [{ id, type, n（番号だけ）}]（変更・削除の確かめに使う。type は SHAPE_TYPES の名前）
+  // edit.ignored（ある時だけ）は、反映しなかった項目 { 図形の種類: [項目の名前] }
   function normalizeImageEdit(op, shapes) {
     const list = Array.isArray(shapes) ? shapes : [];
     const ids = new Set(list.map((x) => x.id));
     const typeOf = (id) => (list.find((x) => x.id === id) || {}).type;
     const edit = { clear: false, remove: [], update: [], add: [], mosaic: [], crop: null };
     let n = 0;
+    const note = (type, keys) => {
+      if (!keys.length) return;
+      edit.ignored = edit.ignored || {};
+      edit.ignored[type] = [...new Set([...(edit.ignored[type] || []), ...keys])];
+    };
     if (op.clear !== undefined) { edit.clear = !!op.clear; if (edit.clear) n += 1; }
     if (op.remove !== undefined) {
       if (!Array.isArray(op.remove) || !op.remove.every((x) => typeof x === 'string')) return { error: 'remove は図形の ID の配列にしてください' };
@@ -283,6 +325,7 @@
         if (!isObj(u) || !ids.has(u.id)) return { error: `図形「${str(u && u.id)}」がこの画像に見つかりません` };
         const r = normalizeShape(u, false, typeOf(u.id));
         if (r.error) return { error: `図形「${u.id}」: ${r.error}` };
+        note(typeOf(u.id), r.ignored);
         edit.update.push(Object.assign({ id: u.id }, r.shape));
       }
       n += edit.update.length;
@@ -292,7 +335,16 @@
       for (const a of op.add) {
         const r = normalizeShape(a, true);
         if (r.error) return { error: r.error };
+        note(r.shape.type, r.ignored);
         edit.add.push(r.shape);
+      }
+      // n を省いた番号には、描く時に最大値＋1 を付ける。999 を超える時は置けない
+      const numbers = new Map(edit.clear ? [] : list.filter((x) => x.type === 'number' && !edit.remove.includes(x.id)).map((x) => [x.id, Number(x.n) || 0]));
+      for (const u of edit.update) if (u.n !== undefined && numbers.has(u.id)) numbers.set(u.id, u.n);
+      let last = Math.max(0, ...numbers.values());
+      for (const a of edit.add.filter((x) => x.type === 'number')) {
+        if (a.n === undefined && last >= NUMBER_MAX) return { error: `番号は ${NUMBER_MAX} までです。追加する番号の n を書いてください` };
+        last = Math.max(last, a.n === undefined ? last + 1 : a.n);
       }
       n += edit.add.length;
     }
@@ -325,7 +377,8 @@
     if (edit.remove.length) parts.push(`図形 ${edit.remove.length} つを削除`);
     if (edit.mosaic.length) parts.push(`モザイク ${edit.mosaic.length} か所`);
     if (edit.crop) parts.push('トリミング');
-    return parts.join('・');
+    const ignored = Object.entries(edit.ignored || {}).map(([t, keys]) => `${SHAPE_LABEL[t]}の ${keys.join('・')}`);
+    return parts.join('・') + (ignored.length ? `。使えない項目は反映していません: ${ignored.join('、')}` : '');
   }
 
   function checkText(v, max, name) {
@@ -669,7 +722,7 @@
           if (rec.aiAdd) { reject(i, op, '追加した画像の編集は、追加した後の次の変更で行ってください'); return; }
           if (rec.aiEdit) { reject(i, op, '同じ画像の editImage は、1 つの操作にまとめてください'); return; }
           const objs = rec.edit && rec.edit.v === 1 && Array.isArray(rec.edit.objects) ? rec.edit.objects : [];
-          const r = normalizeImageEdit(op, objs.filter(isObj).map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type })));
+          const r = normalizeImageEdit(op, objs.filter(isObj).map((o) => ({ id: o.id, type: o.type === 'freeform' ? 'polygon' : o.type, n: o.n })));
           if (r.error) { reject(i, op, r.error); return; }
           rec.aiEdit = r.edit;
           const st = findStep(f.stepId);
@@ -1135,14 +1188,15 @@
   const IMAGE_RULES = [
     '# 画像の編集（editImage）',
     '- 位置と大きさは、画像の左上を (0, 0)、右下を (100, 100) とした割合で書く（小数も使える）。画像の縦横の比は「手順書」の images の width・height で分かる。',
-    '- 図形の書き方（共通の項目: color 線の色・fill 塗りの色〔"#RRGGBB" か "none"〕・width 線の太さ 1〜40・opacity 透過率 0〜90・rotation 回転 0〜359〔矢印・直線以外〕）:',
+    '- 図形の書き方（共通の項目: color 線の色・fill 塗りの色〔"#RRGGBB" か "none"〕・width 線の太さ 1〜40・opacity 透過率 0〜90・rotation 回転 0〜359〔矢印・直線・番号以外〕）:',
     '  矢印 {"type":"arrow","x1":..,"y1":..,"x2":..,"y2":..}（矢の先が x2, y2）／直線 {"type":"line", 同じ}',
     '  四角 {"type":"rect","x":..,"y":..,"w":..,"h":..}／丸 {"type":"ellipse", 同じ}／×印 {"type":"cross", 同じ}',
     '  多角形 {"type":"polygon","points":[[x,y],...],"closed":true}',
     '  テキスト {"type":"text","x":..,"y":..,"text":"文字","fontSize":14,"textColor":"#RRGGBB","bold":true}（x, y は文字の左上）',
     '  吹き出し {"type":"callout","x":..,"y":..,"text":"文字","tipX":..,"tipY":..,"fontSize":14}（x, y は本体の左上、tipX, tipY は尻尾の先）',
+    '  番号 {"type":"number","x":..,"y":..,"n":1,"fontSize":14}（色の付いた丸に白い数字。x, y は丸の中心。color は丸の色で、fill・textColor・width は書かない。n は 1〜999 で、省くとその画像の番号の最大値＋1。操作の順番を示す時に使い、押す所を隠さないよう対象のすぐ脇に置く）',
     '- 既定は、線の色 #ff3b30（赤）・太さ 2・塗りなし・文字 14・文字の色 赤。吹き出しの塗りは白。利用者に指定がなければ既定のまま書かない。',
-    '- 既にある図形は、images の shapes に ID と位置が書いてある。直す時は update、消す時は remove に ID を書く。clear:true は図形とペン・マーカーの線をすべて消す。',
+    '- 既にある図形は、images の shapes に ID と位置が書いてある。直す時は update、消す時は remove に ID を書く。その種類の図形で使えない項目は反映されない（使える項目が 1 つもない update は誤りになる）。clear:true は図形とペン・マーカーの線をすべて消す。',
     '- mosaic はその範囲にモザイクをかける（元に戻せないため、個人名・メールアドレス・パスワードなど、隠すよう指示された所だけにかける）。crop は画像をその範囲だけにする。',
     '- 1 つの editImage の中では clear → remove → update → add → mosaic → crop の順に行う。位置はどれも、この操作をする前の画像での位置で書く。',
     '- 同じ画像の editImage は 1 つにまとめる。画像の中身が見えていない画像（添付されていない画像）には、図形を描かない。',
