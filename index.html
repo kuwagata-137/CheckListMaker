@@ -834,12 +834,12 @@
   .pl-steps h2 { margin: 0 6px 10px; font-size: 0.95rem; }
   .pl-steps h3 { margin: 16px 6px 4px; font-size: 0.85rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
   .pl-step {
-    display: grid; grid-template-columns: minmax(1.6em, max-content) minmax(0, 1fr); gap: 6px; width: 100%; padding: 7px 6px;
+    display: grid; grid-template-columns: 1em calc(var(--digits) * 0.68em) minmax(0, 1fr); column-gap: 6px; /* ✓・番号・内容。件数の桁数で幅を決め、内容の開始位置をそろえる */ width: 100%; padding: 7px 6px;
     border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 0.88rem; line-height: 1.45; text-align: left; cursor: pointer;
   }
   .pl-step:hover { background: var(--surface-2); }
-  .pl-step .no { font-variant-numeric: tabular-nums; }
-  .pl-step.done .no { color: color-mix(in srgb, #16a34a 75%, var(--text)); font-weight: 700; }
+  .pl-step .no { font-variant-numeric: tabular-nums; text-align: right; }
+  .pl-step .mk { color: color-mix(in srgb, #16a34a 75%, var(--text)); font-weight: 700; }
   .pl-step .tx { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
   .pl-step .tx.is-empty { color: var(--muted); }
   .pl-step.is-current { background: color-mix(in srgb, var(--primary) 15%, transparent); font-weight: 700; }
@@ -7933,7 +7933,7 @@
           const now = i === idx;
           return `${head}<button class="pl-step${now ? ' is-current' : ''}${done ? ' done' : ''}" data-pl="goto" data-i="${i}" type="button"${now ? ' aria-current="step"' : ''}
             tabindex="${now ? 0 : -1}" title="${word} ${i + 1}${done ? '（完了）' : ''}${text ? `: ${escapeHtml(text)}` : ''}">
-            <span class="no"${done ? ` role="img" aria-label="${i + 1} 完了"` : ''}>${done ? '✓' : i + 1}</span><span class="tx${text ? '' : ' is-empty'}">${text ? escapeHtml(text) : `（無題の${word}）`}</span></button>`;
+            <span class="mk"${done ? ' role="img" aria-label="完了"' : ''}>${done ? '✓' : ''}</span><span class="no">${i + 1}</span><span class="tx${text ? '' : ' is-empty'}">${text ? escapeHtml(text) : `（無題の${word}）`}</span></button>`;
         }).join('');
       }
       function stepHtml() {
@@ -7953,7 +7953,7 @@
           </div>
           <div class="pl-progress"><i style="width:${Math.round((idx / steps.length) * 100)}%"></i></div>
           <div class="pl-mid">
-          ${listShown ? `<nav class="pl-steps" aria-label="${listName}"><h2>${listName}</h2>${listHtml()}</nav>` : ''}
+          ${listShown ? `<nav class="pl-steps" aria-label="${listName}" style="--digits:${String(steps.length).length}"><h2>${listName}</h2>${listHtml()}</nav>` : ''}
           <div class="pl-view"><div class="pl-main${shot ? '' : ' no-image'}">
             ${shot}
             <div class="pl-pane">
