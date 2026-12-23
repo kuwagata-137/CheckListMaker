@@ -1,9 +1,10 @@
 'use strict';
 // 変更が多い時の反映の間と直後に、別の欄で打った文字が失われないことの試験（docs/spec-v1.3.0.md 0-7・0-8、docs/spec-ai-panel.md 8.1）。
-// 反映の間は画面が 1 秒ほど止まる。その間も一定の間隔でキーを送り、後で順番どおりに入ることを確かめる
+// 反映の間は画面が 1 秒ほど止まる。その間もキーを送り、後で順番どおりに入ることを確かめる
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const H = require('./keyboard-harness');
+const { cpuClock } = require('./browser-harness');
 const { wait, until } = H;
 
 let started = null;
@@ -59,9 +60,8 @@ for (const broken of [false, true]) {
       await many(s, 1000);
       await app.click(`#app .item[data-item="${ids[0]}"] [data-action="edit-note"]`);
       await wait(1500);
-      const cdp = await (page.context && page.context().newCDPSession ? page.context().newCDPSession(page) : page.createCDPSession());
-      await cdp.send('Performance.enable');
-      const styles = async () => (await cdp.send('Performance.getMetrics')).metrics.find((x) => x.name === 'RecalcStyleDuration').value * 1000;
+      const clock = await cpuClock(page); // CPU の時間で測る（ほかの処理の影響を受けない）
+      const styles = () => clock('RecalcStyleDuration');
       const before = await styles();
       for (const ch of 'abcdefgh') await page.keyboard.type(ch);
       const each = (await styles() - before) / 8;
@@ -89,12 +89,17 @@ for (const [n, where] of [[100, 'メモ'], [1000, 'メモ'], [1000, '本文'], [
         const common = { key: ch, code: `Key${ch.toUpperCase()}`, windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) };
         sent.push(cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, ...common }), cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...common }));
       };
+      let commits = 0; // 手順書の変更を始めた合図の数。画面が止まる前に届く
+      page.on('console', (m) => { if (m.text() === 'clm-commit') commits += 1; });
+      await app.evaluate(() => { const { store } = window.__clmApp; const real = store.commit; store.commit = function (...a) { console.debug('clm-commit'); return real.apply(this, a); }; });
       const during = async (done, label) => {
         let end = false;
         const watch = until(done, label, 90000).finally(() => { end = true; });
         for (let k = 0; !end; k += 1) {
           for (const ch of 'abcdefghijklmnop') { key(ch); await wait(60); }
-          for (const to = Date.now() + 1200; Date.now() < to && !(end && k);) await wait(20); // 1.2 秒止まる。1 秒で反映が始まるため、続きは反映の途中に届く
+          // 手を止めて、反映が始まるのを待つ。続きは、反映で画面が止まっている間に届く（時間の長さで決めると、パソコンが混んでいる時に、止まる前か後に届くため）
+          const from = commits;
+          for (const to = Date.now() + 4000; Date.now() < to && commits === from && !end;) await wait(5);
         }
         await watch;
         for (const ch of 'xyz') { key(ch); await wait(60); }

@@ -103,4 +103,12 @@ async function realClick(page, find, arg, times = 1) {
   await page.mouse.up({ clickCount: times });
 }
 
-module.exports = { browserPage, realClick };
+// 画面の処理が使った CPU の時間を測る。ほかの処理が CPU を使っていて待たされた時間は含まない（時計の時間で測ると、パソコンの混み具合で結果が変わるため）
+// 戻り値の関数は、名前（RecalcStyleDuration など。ThreadTime は全部の処理）の時間をミリ秒で返す
+async function cpuClock(page) {
+  const cdp = await (page.context && page.context().newCDPSession ? page.context().newCDPSession(page) : page.createCDPSession());
+  await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+  return async (name = 'ThreadTime') => (await cdp.send('Performance.getMetrics')).metrics.find((x) => x.name === name).value * 1000;
+}
+
+module.exports = { browserPage, realClick, cpuClock };
