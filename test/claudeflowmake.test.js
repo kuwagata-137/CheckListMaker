@@ -73,12 +73,12 @@ function fake(t, target, name, value) { const old = target[name]; target[name] =
 const okFigure = async (s) => ({ ok: true, svg: s, width: 400, height: 300, dataUrl: `${PX}AAAA`, imageWidth: 800, imageHeight: 600, dropped: [], recolored: false, problems: [], poor: [] });
 const okCompose = async (spec, load) => { for (const id of Compose.imageIds(spec)) await load(id); return { ok: true, dataUrl: `${PX}BBBB`, imageWidth: 10, imageHeight: 10, notes: [] }; };
 
-async function run({ answers, steps = [step(1), step(2), step(3)], caps = {}, images = null, job = {}, approve = 'all', limits, signal, loose, others = [], ...more }) {
+async function run({ answers, steps = [step(1), step(2), step(3)], caps = {}, images = null, job = {}, approve = 'all', limits, signal, loose, others = [], spots = null, ...more }) {
   const store = { state: { settings: {}, checklists: [{ id: 'c1', title: '見本', type: 'template', sections: [{ id: 'p1', title: '準備', items: steps }] }, ...others] } };
   const log = { prompts: [], progress: [], applied: [], approved: [], read: [], lists: ['c1'] };
   const result = await Flow.run({
     jobs: [{ scope: { target: 'current', checklistIds: ['c1'], checklistId: 'c1', selectedStepIds: [], label: 'この手順書' }, instruction: '直して', attachments: [], attachmentBlobs: [], attachedNames: [], ...job }],
-    bridge: { openDraft: () => draftOf(store, log) }, lists: ['c1'], limits, signal,
+    bridge: { openDraft: () => Object.assign(draftOf(store, log), spots ? { rangeImages: () => spots } : {}) }, lists: ['c1'], limits, signal,
     caps: { images: images || { ok: false, reason: 'unsupported', maxCount: 0 }, run: { ...ON }, figure: { ...ON }, compose: { ...ON }, ...caps },
     ask: async (prompt) => { log.prompts.push(prompt); assert.ok(answers.length, `返事を用意していない送信:\n${prompt.slice(-900)}`); const a = answers.shift(); return { text: typeof a === 'function' ? a(prompt) : a, truncated: false }; },
     images: { prepare: async (list, room) => { const items = list.slice(0, room).map((x) => ({ id: x.id || x, area: null })); return { blobs: items.map(() => ({})), ids: items.map((x) => x.id), items }; }, pixels: async () => null, encodeSheet: async () => null },
@@ -105,7 +105,7 @@ test('プログラム: 対象の手順書の全体を渡し、返った操作を
   assert.match(r.log.prompts[1], /手順 1: 時間 「10」 → 「20」/);
   assert.match(r.log.prompts[1], /# 実行したプログラム\n/);
   assert.ok(r.result.changes.every((c) => c.program === '時間を 2 倍'));
-  assert.equal(ResultText.summary(r.result), '「時間を 2 倍」として、3 件をまとめて編集しました。\n時間を直しました。');
+  assert.equal(ResultText.summary(r.result), '3 件をまとめて編集しました（時間を 2 倍）。\n時間を直しました。');
   assert.ok(r.log.progress.includes('まとめて編集しています'));
 });
 test('プログラム: 1 件でも受け付けない操作があれば、何も適用せず、理由を渡して直させる', async (t) => {
@@ -215,7 +215,7 @@ test('図: 読みにくい文字が残った時は、結果に書く。画像を
   fake(t, Figure, 'make', async (s) => ({ ...(await okFigure(s)), poor: ['薄い字'], problems: ['文字「薄い字」が、読みにくい色です。'] }));
   const op = { op: 'figure', stepId: 's1', title: '流れ', svg: svg() };
   const r = await run({ images: SEE, answers: [lines(op, DONE), (p) => { assert.match(p, /文字「薄い字」が、読みにくい色です。/); return lines({ image: 's1#0', ok: true }); }] });
-  assert.match(ResultText.notes(r.result, placeOf).join('\n'), /手順 1 の図「流れ」に、読みにくい可能性がある文字があります（「薄い字」）/);
+  assert.match(ResultText.notes(r.result, placeOf).join('\n'), /手順 1「（未入力）」の図「流れ」に、読みにくい可能性がある文字があります（「薄い字」）/);
   const no = await run({ answers: [lines(op, DONE), (p) => { assert.match(p, /図「流れ」を作りましたが、読みにくい所があります/); return lines(DONE); }] });
   assert.equal(no.items[0].images.length, 1);
   assert.match(ResultText.notes(no.result, placeOf).join('\n'), /作った図は、正しくできていることを確かめられませんでした/);
@@ -272,7 +272,7 @@ test('失敗の記録: 別の図の成功と、確認の段階の直しでは、
   // 書き直しをやめた時と、別の手順に別の図を作った時
   assert.deepEqual(headsOf(await run({ answers: [lines(bad, fig('s2', '図B'), DONE), lines(DONE)] })), ['図「図A」は追加していません']);
   const other = await run({ answers: [lines(bad, DONE), lines(fig('s2', '図B'), DONE)] });
-  assert.match(ResultText.missed(other.result)[0], /^図「図A」は追加していません。.*もう一度指示してください。ほかに追加した図がある時は、その図で足りるかを、先に確かめてください。$/);
+  assert.match(ResultText.missed(other.result)[0], /^図「図A」は追加していません。.*追加した図で足りる時は、このままで構いません。足りない時は、[^。]*もう一度指示してください。$/);
   // 同じ題でも、別の手順の図は、別の図
   assert.deepEqual(headsOf(await run({ answers: [lines(bad, DONE), lines(fig('s2', '図A'), DONE)] })), ['図「図A」は追加していません']);
 });
@@ -303,7 +303,7 @@ test('失敗の記録: 分けて送る長い手順書で、前の区切りの図
 test('失敗の記録: 別の題のプログラムと、別の合成の成功では消さない。同じ物の書き直しでは消す', async (t) => {
   fake(t, Sandbox, 'run', async (o) => (o.code === 'bad' ? { ok: false, error: { kind: 'runtime', message: 'x', name: 'E', line: 1, fixable: true } } : { ok: true, ms: 1, operations: [{ op: 'updateStep', stepId: 's1', note: o.code }] }));
   const run2 = await run({ answers: [lines(program('bad', '時間を 2 倍')), lines(program('番号', '番号を付ける')), lines(DONE)] });
-  assert.match(ResultText.missed(run2.result).join(), /^「時間を 2 倍」は、まとめて編集できませんでした。.*ほかにまとめて編集した所がある時は、その結果で足りるかを、先に確かめてください。$/);
+  assert.match(ResultText.missed(run2.result).join(), /^「時間を 2 倍」は、まとめて編集できませんでした。まとめて編集した結果で足りる時は、このままで構いません。足りない時は、対象の手順を減らすか、条件を具体的に書いて、もう一度指示してください。$/);
   assert.deepEqual(headsOf(await run({ answers: [lines(program('bad')), lines(program('ok')), lines(DONE)] })), []);
   fake(t, Compose, 'make', async (spec, load) => (spec.right === 1 ? { ok: false, error: { kind: 'format', message: 'x' } } : okCompose(spec, load)));
   const steps = () => [step(1, { images: [`${PX}a`] }), step(2, { images: [`${PX}b`] })];
@@ -472,4 +472,54 @@ test('見本の文: 変わった所の前後を書き、追加・削除・移動
   const list = (...steps) => [{ id: 'c', sections: [{ id: 's', steps }] }];
   const text = Make.sampleText(list(st('a', 1, { body: `${'あ'.repeat(400)}旧` }), st('b', 2)), list(st('a', 1, { body: `${'あ'.repeat(400)}新` }), st('n', 2)));
   assert.match(text, /^手順 1: 本文 「…あ+旧」 → 「…あ+新」\n手順 2（追加）: 「n」\n手順 2（変更前の番号。削除）: 「b」$/);
+});
+test('失敗の記録: 合成の手順の ID を直して作れた時は、記録を外す。使う画像か仕方が違う時は残す', async (t) => {
+  fake(t, Compose, 'make', okCompose);
+  const steps = () => [step(1, { images: [`${PX}a`] }), step(2, { images: [`${PX}b`] })];
+  const join = (stepId, more) => ({ op: 'compose', kind: 'join', stepId, images: ['s1#0', 's2#0'], direction: 'row', ...more });
+  const go = (first, second) => run({ images: SEE, steps: steps(), answers: [lines(first, DONE), (p) => { assert.match(p, /手順「ない」が見つかりません/); return lines(second, DONE); }, (p) => lines({ image: /画像 (s\d#\d) の全体/.exec(p)[1], ok: true })] });
+  assert.deepEqual(ResultText.missed((await go(join('ない'), join('s2'))).result), []);
+  assert.deepEqual(headsOf(await go(join('ない'), { op: 'compose', kind: 'pad', image: 's1#0', stepId: 's2', right: 10 })), ['合成した画像は追加していません']);
+  // 同じ返事の中の、正しい場所への同じ合成では外さない
+  const both = await run({ images: SEE, steps: steps(), answers: [lines(join('ない'), join('s2'), DONE), lines(DONE), (p) => lines({ image: /画像 (s\d#\d) の全体/.exec(p)[1], ok: true })] });
+  assert.deepEqual(headsOf(both), ['合成した画像は追加していません']);
+});
+
+// ---- 選んだ範囲との組み合わせ（6 章） ----------------------------------------------------
+const WORDS = { id: 'r1', kind: 'text', checklistId: 'c1', stepId: 's1', field: 'text', start: 0, end: 2, quote: '手順', value: '手順1' };
+const PICTURE = { id: 'r1', kind: 'image', checklistId: 'c1', stepId: 's1', index: 0, rect: { x: 1, y: 1, w: 50, h: 50 }, src: `${PX}photo`, full: null, edit: 'null', images: [`${PX}photo`] };
+test('範囲: 文章だけの範囲では、図・合成・プログラムを説明せず、書かれても作らず実行せずに断る', async (t) => {
+  let made = 0;
+  fake(t, Figure, 'make', async (s) => { made += 1; return okFigure(s); });
+  fake(t, Compose, 'make', async (...a) => { made += 1; return okCompose(...a); });
+  fake(t, Sandbox, 'run', async () => { made += 1; return { ok: true, ms: 1, operations: [] }; });
+  const r = await run({ images: SEE, draft: { ranges: [WORDS] }, job: { ranges: [WORDS] }, steps: [step(1, { images: [`${PX}photo`] })], answers: [
+    lines({ op: 'figure', stepId: 's1', title: '流れ', svg: svg() }, { op: 'compose', kind: 'pad', image: 's1#0', right: 20 }, program(), DONE),
+    (p) => { assert.match(p, /figure は使えません/); assert.match(p, /run[^\n]*選んだ範囲の中だけを変更するため、使えません/); return lines(DONE); }] });
+  assert.equal(made, 0);
+  assert.doesNotMatch(r.log.prompts[0], /"op":"(figure|compose|run)"|この画面では、(?:図|プログラム|画像の合成)/);
+  assert.equal(r.result.count, 0);
+  const text = ResultText.missed(r.result);
+  assert.deepEqual(text.sort(), ['「時間を 2 倍」は、まとめて編集できませんでした。文章の範囲を選んだ指示では使えません。対象を「この手順書」にして、もう一度指示してください。',
+    '図「流れ」と合成した画像は追加していません。選んだ範囲の外を変えるため、作れませんでした。対象を「この手順書」にして、もう一度指示してください。'].sort());
+});
+test('範囲: 画像の範囲では、選んだ図だけを直し、合成は選んだ画像のすぐ後ろだけに追加する。新しい図とほかの画像は断る', async (t) => {
+  let made = 0;
+  fake(t, Figure, 'make', async (s) => { made += 1; return okFigure(s); });
+  fake(t, Compose, 'make', okCompose);
+  const steps = () => [step(1, { images: [`${PX}photo`, `${PX}other`] }), step(2, { images: [`${PX}b`] })];
+  const go = (answers) => run({ images: SEE, draft: { ranges: [PICTURE] }, job: { ranges: [PICTURE] }, spots: [{ stepId: 's1', index: 0 }], steps: steps(), answers });
+  // 場所を書かない合成と、使う画像の順が違う合成
+  const a = await go([lines({ op: 'compose', kind: 'join', images: ['s2#0', 's1#0'], direction: 'row' }, DONE), lines({ image: 's1#1', ok: true })]);
+  assert.deepEqual([a.items[0].images[0], a.items[0].images[2], a.items[0].images.length, a.items[1].images.length], [`${PX}photo`, `${PX}other`, 3, 1]);
+  assert.match(a.log.prompts[0], /"op":"compose"/);
+  // 違う場所・新しい図・ほかの画像
+  for (const more of [{ stepId: 's2' }, { index: 0 }, { stepId: 's1', index: 2 }]) {
+    const b = await go([lines({ op: 'compose', kind: 'pad', image: 's1#0', right: 20, ...more }, DONE), (p) => { assert.match(p, /選んだ画像のすぐ後ろにだけ追加できます/); return lines(DONE); }]);
+    assert.deepEqual([b.items[0].images.length, b.items[1].images.length], [2, 1]);
+    assert.match(ResultText.missed(b.result).join(), /選んだ範囲の外を変えるため、作れませんでした。/);
+  }
+  const c = await go([lines({ op: 'figure', stepId: 's1', title: '新', svg: svg() }, { op: 'figure', imageId: 's2#0', title: '別', svg: svg() }, DONE), (p) => { assert.match(p, /新しい図は追加できません/); assert.match(p, /直せるのは、選んだ範囲の画像だけです/); return lines(DONE); }]);
+  assert.equal(made, 0);
+  assert.equal(c.result.count, 0);
 });

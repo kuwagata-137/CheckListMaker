@@ -9,6 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # 通常は 2 分前後。終わらなくなった時に、6 時間（初期値）待たないようにする
     env:
       # テストは Electron 本体を使わないため、バイナリのダウンロードを省略する
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'

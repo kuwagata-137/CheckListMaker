@@ -89,9 +89,17 @@ test('件数: チェックの一括の解除は 1 件、付いた手順の一括
   const sec = Approval.measure(p);
   assert.deepEqual([sec.deletes.length, fields(sec), Approval.total(sec), p.request.units.flatMap((u) => u.labels).length], [2, 'フェーズの削除 1', 3, 3]);
   assert.deepEqual(Approval.withoutDeletion(p.request, sec).excluded, { lists: 0, steps: 2, sections: 1, changes: 0 }, 'フェーズの削除も、削除に数える');
+  assert.deepEqual(sec.goneSections.map((x) => [x.id, x.title]), [['s2', '申請']], '手順と一緒に消えるフェーズは、削除の一覧に出す');
+  const moved = measure(before, [{ op: 'moveStep', stepId: 'd', sectionId: 's1' }, { op: 'moveStep', stepId: 'e', sectionId: 's1' }, { op: 'deleteSection', sectionId: 's2' }, { op: 'deleteStep', stepId: 'p' }]);
+  assert.deepEqual([moved.deletes.length, moved.goneSections.length], [1, 0], '手順を移した後に消したフェーズは、［削除以外を反映する］でも消えるため、変更として書く');
+  assert.equal(moved.emptiedSections, 1, '手順を移して空になったフェーズ');
+  assert.equal(sec.emptiedSections, 0);
   before.push(R.book('c3', '空', [{ id: 'z1', title: '', items: [] }]));
   const empty = measure(before, [{ op: 'deleteChecklist', checklistId: 'c3' }]);
   assert.deepEqual([empty.needs, empty.deletes.length, empty.deletingUnitIds.length], [true, 0, 1]);
+  before.push(R.book('c4', '二章', [{ id: 'y1', title: '', items: [] }, { id: 'y2', title: '空', items: [] }]));
+  const none = measure(before, [{ op: 'deleteSection', sectionId: 'y2' }, { op: 'deleteStep', stepId: 'p' }]);
+  assert.equal(none.emptiedSections, 0, '初めから空のフェーズは数えない');
 });
 
 test('件数: 手順の文字と画像をすべて消す操作は、手順の削除と同じに数え、確認する。画像だけを消す操作は数えない', () => {

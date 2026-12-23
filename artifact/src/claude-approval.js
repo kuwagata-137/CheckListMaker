@@ -61,14 +61,16 @@
   }
 
   // 戻り値: { needs, deletes, deletedLists, changed, fields, deletingUnitIds, byUnit }。
-  // byUnit は、unit の ID → その unit の、削除を除いた変更の件数。deletedSections は、フェーズを削除する unit の ID（1 件ずつ）。どちらも withoutDeletion が使う
+  // byUnit は、unit の ID → その unit の、削除を除いた変更の件数。deletedSections は、フェーズを削除する unit の ID（1 件ずつ）。どちらも withoutDeletion が使う。
+  // goneSections は、手順と一緒に消えるフェーズ { unitId, id, title, listId, listTitle }（確認のカードの「削除する手順とフェーズ」に出す）。
+  // emptiedSections は、手順を移して空にした後に消すフェーズの数（［削除以外を反映する］でも消えることを、確認のカードに書く）
   function measure(preview) {
     const { request, changes } = preview;
     const [a, b] = [indexOf(preview.before), indexOf(preview.after)];
     const units = new Map(request.units.flatMap((u) => u.keys.map((k) => [k, u.id])));
     const unitOf = (type, id, ...lists) => units.get(`${type}:${id}`) || lists.map((cid) => units.get(`list:${cid}`)).find(Boolean) || null;
     const idsOf = (kind, key) => new Set(changes.filter((c) => c.kind === kind).map((c) => c[key]));
-    const m = { needs: false, deletes: [], deletedLists: [], changed: 0, fields: [], deletingUnitIds: [], byUnit: {}, deletedSections: [] };
+    const m = { needs: false, deletes: [], deletedLists: [], changed: 0, fields: [], deletingUnitIds: [], byUnit: {}, deletedSections: [], goneSections: [], emptiedSections: 0 };
     const fields = new Map();
     const count = (unitId, labels) => {
       m.changed += 1;
@@ -128,7 +130,7 @@
 
     // フェーズ。作成・削除した手順書の中のフェーズは、手順書の 1 件に含める
     const movedSections = idsOf('moveSection', 'sectionId');
-    for (const [id, x] of a.sections) if (!b.sections.has(id) && b.lists.has(x.c.id)) { count(unitOf('section', id), [FIELD.sectionDelete]); m.deletedSections.push(unitOf('section', id)); }
+    for (const [id, x] of a.sections) if (!b.sections.has(id) && b.lists.has(x.c.id)) { count(unitOf('section', id), [FIELD.sectionDelete]); m.deletedSections.push(unitOf('section', id)); m.goneSections.push({ unitId: unitOf('section', id), id, title: text(x.s.title), listId: x.c.id, listTitle: text(x.c.title) }); }
     for (const [id, y] of b.sections) {
       const x = a.sections.get(id);
       if (!x) { if (a.lists.has(y.c.id)) count(unitOf('section', id), [FIELD.sectionAdd]); continue; }
@@ -175,6 +177,10 @@
 
     m.fields = FIELD_ORDER.filter((label) => fields.has(label)).map((label) => ({ label, n: fields.get(label) }));
     m.deletingUnitIds = [...new Set(m.deletes.concat(m.deletedLists).map((d) => d.unitId).filter(Boolean))];
+    // 手順を移した後に消したフェーズは、失われる物がないため、変更として見せる
+    const kept = m.goneSections.filter((s) => !m.deletingUnitIds.includes(s.unitId));
+    m.emptiedSections = kept.filter((s) => itemsOf(a.sections.get(s.id).s).some((it) => b.steps.has(it.id))).length;
+    m.goneSections = m.goneSections.filter((s) => !kept.includes(s));
     m.needs = m.deletes.length > 0 || m.deletedLists.length > 0 || m.changed >= MANY;
     return m;
   }

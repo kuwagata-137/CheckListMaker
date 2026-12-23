@@ -3,7 +3,7 @@
 // 仕様: docs/spec-ai-panel.md 3.2。比較はアプリが行い、Claude には送らない。
 //
 // 関数一覧
-//   describe(request, id)   変更箇所 [{ title, field, before, after } | { title, field, images: { before, after }, full: { before, after } } | { title, field, note }]
+//   describe(request, id)   変更箇所 [{ title, field, before, after } | { title, field, images: { before, after }, full: { before, after } } | { title, field, note }]。field が空の時は、見出しだけの変更
 //                           list（手順書の ID。手順書の全体の時はない）と stepId・removed（消えた手順か）も付ける。手順の番号は、変更の一覧の文と同じにする（反映の前は CLMChanges.foresee、後は renumber で決める）。request は CLMChanges.build の戻り値、id は unit の ID
 //   diffText(a, b)          違う語に印を付けた文字 { before: [{ text, hit }], after: [...] }
 (function (root, factory) {
@@ -64,10 +64,11 @@
     if (e.type === 'step') return stepRows(e, numbers);
     if (e.type === 'meta') return metaRows(e);
     if (e.type === 'list') return [{ title: `${fresh}手順書「${show((e.before || e.after).value.title) || '無題'}」`, field: '手順の一覧', before: listText(e.before), after: listText(e.after) }];
-    const title = `${fresh}フェーズ「${show(((early && e.before) || e.after || e.before).value.title) || '無題'}」${!e.before ? (early ? '' : '（追加）') : !e.after ? '（削除）' : ''}`;
-    const rows = [{ title, field: 'フェーズ名', before: e.before ? show(e.before.value.title) : '', after: e.after ? show(e.after.value.title) : '' }];
-    if (e.moved) rows.push({ title, field: '位置', note: `フェーズの位置を変更${early ? 'します' : 'しました'}。` });
-    return rows.filter((r) => r.note || r.before !== r.after || !e.before || !e.after);
+    const title = `フェーズ「${show(((early && e.before) || e.after || e.before).value.title) || '無題'}」`;
+    if (!e.before || !e.after) return [{ title: `${title}を${e.before ? '削除' : '追加'}`, field: '' }];
+    const rows = [{ title, field: 'フェーズ名', before: show(e.before.value.title), after: show(e.after.value.title) }];
+    if (e.moved) rows.push({ title, field: '位置', note: `${e.after.behind == null ? '先頭' : `フェーズ「${e.after.behind.trim() || '無題'}」の後ろ`}へ移動${early ? 'します' : 'しました'}。` });
+    return rows.filter((r) => r.note || r.before !== r.after);
   }
   function describe(request, id) {
     const u = request.units.find((x) => x.id === id);
@@ -77,7 +78,7 @@
       const e = { type: hits[0].type, before: hits[0].before, after: hits[hits.length - 1].after, moved: hits.some((h) => h.moved) };
       if (!e.before && !e.after) return []; // 同じ回の中で追加して削除した物は表示しない
       const early = !!(u.numbers && u.numbers.nameOf);
-      const more = { list: e.type === 'list' ? null : ((early && e.before) || e.after || e.before).cid, stepId: e.type === 'step' ? hits[0].id : null, removed: !e.after };
+      const more = { list: e.type === 'list' ? null : ((early && e.before) || e.after || e.before).cid, stepId: e.type === 'step' ? hits[0].id : null, sectionId: e.type === 'section' ? hits[0].id : null, removed: !e.after };
       return rowsOf(e, u.numbers).map((r) => Object.assign(r, more));
     });
   }

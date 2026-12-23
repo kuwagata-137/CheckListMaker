@@ -555,8 +555,12 @@ test('lists: 対象の手順書と、この変更案で作った手順書だけ�
   assert.equal(r.rejected.length, outside.length);
   const image = (x) => /（(removeImage|moveImage|editImage)）/.test(x);
   for (const x of r.rejected) assert.match(x, image(x) ? /対象の手順書にない画像です$/ : /手順書「二」は、この指示の対象ではないため、変更しませんでした/);
-  // 対象外の手順書からのコピーと複製は、元を変えないためできる。作った手順書は、続けて変更できる
-  const ok = run([{ op: 'copyImage', imageId: 'b#0', toStepId: 'a' }, { op: 'duplicateChecklist', checklistId: 'c2', ref: 'd' }, { op: 'addSection', checklistId: 'd', title: 'x', ref: 's' }, { op: 'addStep', sectionId: 's', text: 'x' }]);
+  // 対象外の手順書は、コピーと複製の元にもできない。MCP連携（lists なし）では、今までどおりできる
+  const copies = [{ op: 'copyImage', imageId: 'b#0', toStepId: 'a' }, { op: 'duplicateChecklist', checklistId: 'c2' }];
+  assert.deepEqual(run(copies).rejected, ['1 件目（copyImage）: 対象の手順書にない画像です', '2 件目（duplicateChecklist）: 手順書「二」は、この指示の対象ではないため、複製しませんでした']);
+  for (const all of [undefined, null]) assert.deepEqual(O.applyOperations(st, copies, { checklistId: 'c1', lists: all }).rejected, []);
+  // 対象の手順書と、この指示で作った手順書は、元にできる。作った手順書は、続けて変更できる
+  const ok = run([{ op: 'copyImage', imageId: 'a#0', toStepId: 'a' }, { op: 'duplicateChecklist', checklistId: 'c1', ref: 'd' }, { op: 'duplicateChecklist', checklistId: 'd', ref: 'e' }, { op: 'addSection', checklistId: 'd', title: 'x', ref: 's' }, { op: 'addStep', sectionId: 's', text: 'x' }]);
   assert.deepEqual(ok.rejected, []);
   assert.equal(run([{ op: 'updateStep', stepId: 'a', note: 'x' }], []).rejected.length, 1, '[] は、新しい手順書だけ');
   assert.equal(run([{ op: 'updateStep', stepId: 'b', note: 'x' }], null).changes.length, 1, 'null は、すべての手順書');

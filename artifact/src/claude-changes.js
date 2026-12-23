@@ -17,6 +17,8 @@
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
 //   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
 //   renumber(request, checklists, where)   反映した後の変更の文を、今の手順書に合わせて書き直す。文が変わった時は true（docs/spec-ai-panel.md 3.1）。where(手順書の ID, 題) は、手順の前に書く「「○○」の」
+//   numbered(checklists)                   手順の番号（checklist-ops.js の stepNumbers）。番号と同じ時点の手順書を、sayWith が引けるようにする
+//   sayWith(where, { forClaude })          受け付けなかった理由などを、今の手順書の番号と題で書く時の say（checklist-ops.js の reasonText）。forClaude は、図形の使えない項目を英語の名前のまま書く時
 //   foresee(request, checklists, where)    反映の前に見せる変更の文と見出しを、今の手順書の番号で書き直す。追加する手順は「新しい手順」と書く
 //   standing(checklists, request)   今の内容が、変更前と適用した後のどちらか（unit の id → 'before'・'after'・''）
 (function (root, factory) {
@@ -60,7 +62,7 @@
       if (whole.has(c.id)) { ix.list.set(c.id, { value: c, prev: checklists.slice(0, i).map((x) => x.id) }); return; }
       ix.meta.set(c.id, { cid: c.id, value: metaOf(c) });
       sectionsOf(c).forEach((s, si, all) => {
-        ix.section.set(s.id, { cid: c.id, value: omit(s, ['items']), prev: all.slice(0, si).map((x) => x.id), order: si });
+        ix.section.set(s.id, { cid: c.id, value: omit(s, ['items']), prev: all.slice(0, si).map((x) => x.id), order: si, behind: si ? String(all[si - 1].title || '') : null }); // behind: 前のフェーズの名前（変更箇所に、移動先を書く）
         itemsOf(s).forEach((it, k, items) => ix.step.set(it.id, { cid: c.id, sid: s.id, value: it, prev: items.slice(0, k).map((x) => x.id), order: k }));
       });
     });
@@ -79,13 +81,14 @@
     const b = indexOf(record.after, whole);
     const moved = new Set(record.changes.filter((c) => c.kind === 'moveStep').map((c) => `step:${c.stepId}`)
       .concat(record.changes.filter((c) => c.kind === 'moveSection').map((c) => `section:${c.sectionId}`)));
+    const rescued = new Set(record.before.filter((c) => whole.has(c.id)).flatMap(sectionsOf).flatMap(itemsOf).map((it) => it.id)); // 削除した手順書から移した手順も、移動とする
     const out = new Map();
     for (const type of ['list', 'meta', 'section', 'step']) {
       for (const id of new Set([...a[type].keys(), ...b[type].keys()])) {
         const x = a[type].get(id) || null;
         const y = b[type].get(id) || null;
         const key = `${type}:${id}`;
-        const move = !!x && !!y && (moved.has(key) || (type === 'step' && x.sid !== y.sid));
+        const move = !!x && !!y && (moved.has(key) || (type === 'step' && x.sid !== y.sid)) || (type === 'step' && !x && rescued.has(id));
         if (move || differs(type, x, y)) out.set(key, { type, id, before: clone(x), after: clone(y), moved: move });
       }
     }
@@ -417,7 +420,7 @@
     const first = new Map(); // 1 回分のすべてを戻した時に、最終更新日も戻すため
     for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
     // 手順の番号。変更の前は 1 回分の最初、変更の後は最後の手順書で数える
-    const numbers = { before: [ops().stepNumbers(list.length ? list[0].before : [])], after: [ops().stepNumbers(list.length ? list[list.length - 1].after : [])] };
+    const numbers = { before: [numbered(list.length ? list[0].before : [])], after: [numbered(list.length ? list[list.length - 1].after : [])] };
     const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), sources, units: [...units.values()], changes: records.flatMap((r) => r.changes) };
     for (const u of request.units) u.times = timesOf(layers, u);
     writeLabels(request.units, numbers);
@@ -448,8 +451,22 @@
   }
   // 追加・変更・移動した手順は今の番号、削除・統合した手順は指示の前の番号にする。今の手順書にない手順は、反映した時の番号のまま残す
   // where(手順書の ID, 題) は、手順の前に書く、どの手順書かの文（「「○○」の」。書かない時は空）
-  const withNow = (request, before, after, where) => ({ before: [...before, ...request.numbers.before], after: [ops().stepNumbers(after), ...request.numbers.after],
-    say: where ? (p) => (p.id ? null : where(p.list, p.title)) : null });
+  const withNow = (request, before, after, where) => ({ before: [...before, ...request.numbers.before], after: [numbered(after), ...request.numbers.after], say: where ? sayWith(where) : null });
+  // 手順の前に書く手順書の題は、番号を数えた時点で、その手順があった手順書にする（待つ間と反映した後に、利用者が別の手順書へ移した手順がある）
+  const listWith = (checklists, id) => checklists.find((c) => sectionsOf(c).some((s) => itemsOf(s).some((it) => it.id === id)));
+  const homes = new WeakMap(); // numbered の戻り値 → 手順の ID → { id, title }（手順書）
+  function numbered(checklists) {
+    const numbers = ops().stepNumbers(checklists);
+    homes.set(numbers, new Map(checklists.flatMap((c) => { const home = { id: c.id, title: c.title }; return sectionsOf(c).flatMap(itemsOf).map((it) => [it.id, home]); })));
+    return numbers;
+  }
+  // checklist-ops.js の labelText に渡す say。forClaude の時は、図形の使えない項目を、英語の名前のまま書く
+  const sayWith = (where, { forClaude = false } = {}) => (p, id, from) => {
+    if (p.id) return null;
+    if (p.screen) return forClaude ? null : p.screen;
+    const c = (id && from && homes.has(from) && homes.get(from).get(id)) || { id: p.list, title: p.title };
+    return where(c.id, c.title);
+  };
   function renumber(request, checklists, where) {
     const old = JSON.stringify(request.units.map((u) => u.labels));
     writeLabels(request.units, withNow(request, [], checklists, where));
@@ -465,7 +482,12 @@
       return `${x ? `手順 ${x.no}` : old.has(id) ? '削除された手順' : '新しい手順'}「${cut((x && x.text) || text) || '（未入力）'}」`;
     };
     writeLabels(request.units, Object.assign(withNow(request, [], checklists), { nameOf,
-      say: (p) => (p.id ? nameOf(p.id, p.text, ops().short) : where ? where(p.list, p.title) : null) }));
+      say: (p, id) => {
+        if (p.id) return nameOf(p.id, p.text, ops().short);
+        if (p.screen) return p.screen;
+        const c = (id && listWith(checklists, id)) || { id: p.list, title: p.title };
+        return where ? where(c.id, c.title) : null;
+      } }));
   }
   // 並び（親の ID → 子の ID の並び。手順書の並びは ''）
   function orderOf(lists) {
@@ -677,7 +699,7 @@
     const r = forward(checklists, request, ids, opts);
     const unitOf = (id) => request.units.find((u) => u.id === id);
     const used = new Set(r.done.flatMap((id) => unitOf(id).changes));
-    writeLabels(r.failed.map((f) => unitOf(f.id)), withNow(request, [ops().stepNumbers(checklists)], r.checklists));
+    writeLabels(r.failed.map((f) => unitOf(f.id)), withNow(request, [numbered(checklists)], r.checklists));
     return Object.assign(r, { changes: request.changes.filter((c) => used.has(c)),
       unapplied: r.failed.map((f) => ({ id: f.id, labels: unitOf(f.id).labels.slice(), reason: f.reason, changes: unitOf(f.id).changes, numbers: unitOf(f.id).numbers })) });
   }
@@ -710,7 +732,7 @@
     }));
   }
 
-  // まとめて編集した分 [{ title, n, mixed }]。n は変更の一覧の件数。mixed は、削除とほかの変更の両方があるか（番号や時間が、削除した後の値になる）
+  // まとめて編集した分 [{ title, n, mixed }]。n は変更の一覧の件数。mixed は、削除とほかの変更の両方があるか（削除だけをやめると、番号や時間が合わなくなることがある）
   const DELETES = ['deleteStep', 'clearCompleted', 'deleteSection', 'deleteChecklist', 'mergeSteps'];
   function programs(units, changes = null) {
     const out = new Map();
@@ -726,5 +748,5 @@
     return [...out.values()].map(({ title, n, deletes, edits }) => ({ title, n, mixed: deletes && edits }));
   }
 
-  return { programs, tidy, remade, build, undo, forward, carry, renumber, foresee, standing, TEXT, FORWARD_TEXT };
+  return { programs, tidy, remade, build, undo, forward, carry, renumber, foresee, standing, numbered, sayWith, TEXT, FORWARD_TEXT };
 });

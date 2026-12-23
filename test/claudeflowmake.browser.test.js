@@ -24,7 +24,7 @@ browserTest('プログラム: 送信から反映まで進み、件数と題を�
   const before = await t.state();
   await t.send('手順の先頭に番号を付けて', row(run('let n = 0; const out = []; for (const c of data.checklists) for (const s of c.sections) for (const x of s.steps) { n += 1; out.push({ op: "updateStep", stepId: x.id, text: `${n}. ${x.text}` }); } return out;', '番号を付ける')), row({ done: true, whole: true, summary: '番号を付けました。' }));
   const text = await t.idle();
-  assert.match(text, /「番号を付ける」として、4 件をまとめて編集しました。/);
+  assert.match(text, /4 件をまとめて編集しました（番号を付ける）。/);
   assert.doesNotMatch(text, /プログラム|としてまとめて編集/, '1 つのまとまりだけの時は、行ごとには書かない');
   assert.deepEqual((await t.items()).map((x) => x.text), ['1. 申請する', '2. 確認する', '3. 旧システムを開く', '4. 旧システムで印刷する']);
   assert.match((await t.sent())[1].prompt, /手順 4: 内容 「旧システムで印刷する」 → 「4. 旧システムで印刷する」/);
@@ -33,12 +33,48 @@ browserTest('プログラム: 送信から反映まで進み、件数と題を�
   assert.equal((await t.state()).json, before.json);
 });
 
+browserTest('プログラム: 誤りを直して反映した後は、同じ題なら失敗を書かず、題が違う時は、足りるかを先に確かめるように書く', async (s) => {
+  const t = await begin(s);
+  const good = 'return data.checklists[0].sections[0].steps.map((x) => ({ op: "updateStep", stepId: x.id, time: "5" }));';
+  await t.send('時間を割り当てて', row(run('return nai;', '時間の割り当て')), row(run(good, '時間の割り当て')), row(DONE));
+  assert.match(await t.idle(), /4 件をまとめて編集しました（時間の割り当て）。/);
+  assert.doesNotMatch(await last(t), /まとめて編集できませんでした|足りる時は/);
+  await t.undo();
+  await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); });
+  await t.send('時間を割り当てて', row(run('return nai;', '時間の割り当て')), row(run(good, '一律 5 分')), row(DONE));
+  await t.idle();
+  const text = await last(t);
+  assert.match(text, /4 件をまとめて編集しました（一律 5 分）。/);
+  assert.match(text, /「時間の割り当て」は、まとめて編集できませんでした。まとめて編集した結果で足りる時は、このままで構いません。足りない時は、対象の手順を減らすか、条件を具体的に書いて、もう一度指示してください。/);
+  assert.doesNotMatch(text, /プログラム/);
+});
+
+browserTest('対象が「すべての手順書」の時: 複製した手順書の画像を、同じ指示の中で見て、合成できる', async (s) => {
+  const t = await begin(s);
+  const a = await step(t, 'a');
+  await t.run(() => {
+    const box = document.getElementById('cp-target'); box.value = 'all'; box.dispatchEvent(new Event('change', { bubbles: true }));
+    const id = () => { const m = window.sent[window.sent.length - 1].prompt.match(/[\w-]+#0/g).filter((x) => !/^(?:a|b|new)#0$/.test(x)); return m[0]; }; // 複製した手順書の、最初の画像
+    const late = (make) => ({ replace: () => make(id()) });
+    window.answers.push('{"op":"duplicateChecklist","checklistId":"c1","title":"複製"}', late((x) => JSON.stringify({ op: 'look', images: [x] })),
+      late((x) => `${JSON.stringify({ op: 'compose', kind: 'pad', image: x, right: 30 })}\n{"done":true,"summary":"複製して合成しました。"}`),
+      { replace: () => { const m = /画像 ([\w-]+#1) の全体/.exec(window.sent[window.sent.length - 1].prompt); return `${JSON.stringify({ image: m[1], ok: true })}\n{"done":true}`; } });
+  });
+  await t.send('複製して、余白を付けて');
+  await t.idle();
+  const lists = await t.run(() => window.__test__.store.state.checklists.map((c) => ({ title: c.title, images: c.sections[0].items[0].images.length })));
+  assert.deepEqual(lists.find((c) => c.title === '複製'), { title: '複製', images: 2 }, await last(t));
+  assert.deepEqual(await step(t, 'a'), a);
+  assert.equal((await t.sent())[2].images, 1, '複製した手順書の画像を見せる');
+  assert.doesNotMatch(await last(t), /対象の手順書にない|追加していません/);
+});
+
 browserTest('プログラム: 削除を含む時は、反映の前に確認する。反映しなければ、手順書は変わらない', async (s) => {
   const t = await begin(s);
   const before = await t.state();
   await t.send('旧システムの手順を消して', row(run('return data.checklists[0].sections[0].steps.filter((x) => x.text.includes("旧システム")).map((x) => ({ op: "deleteStep", stepId: x.id }));', '旧システムの手順を削除')), row({ done: true, whole: true, summary: '消しました。' }));
   await t.card('.cc-approval');
-  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /手順を 2 件削除[^]*「旧システムの手順を削除」として、2 件をまとめて編集します。/);
+  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /手順を 2 件削除[^]*2 件をまとめて編集します（旧システムの手順を削除）。/);
   await shot(t, 'run-approval');
   await t.press('反映しない');
   await t.idle();
@@ -186,12 +222,32 @@ browserTest('図の元: 画像編集画面で図形を描いて保存すると�
   const save = () => realClick(t.page, () => document.querySelector('.ie-save'));
   const closed = async () => { await t.page.waitForFunction(() => !document.querySelector('.ie-save')); return (await step(t, 'c')).imageEdits[0]; };
   const drag = async (...a) => { await openEditor(...a); await save(); return closed(); };
-  const dialog = () => t.page.waitForFunction(() => [...document.querySelectorAll('.modal, [role="dialog"], [role="alertdialog"]')].some((x) => /この図は、保存した後は、Claude への指示で文字や形を直せません。直す所がある時は、先に直してください。/.test(x.textContent)));
+  const dialog = () => t.page.waitForFunction(() => [...document.querySelectorAll('.modal, [role="dialog"], [role="alertdialog"]')].some((x) => /モザイクかトリミングをした図は、保存した後は、Claude への指示で文字や形を直せません。直す所がある時は、先に直してください。/.test(x.textContent)));
   const press = (label) => t.press(label, 'body');
   const drawn = await drag('rect', [0.1, 0.1], [0.4, 0.8]);
   assert.equal(drawn.objects.length, 1);
   assert.match(drawn.figure.svg, /申請/);
   const kept = (await t.state()).json;
+  // 前の画像へ移る時の自動の保存でも確かめる
+  const prev = () => realClick(t.page, () => document.querySelector('.ie-prev'));
+  for (const [tool, a, b] of [['mosaic', [0.6, 0.3], [0.9, 0.7]], ['crop', [0.02, 0.05], [0.55, 0.95]]]) {
+    await openEditor(tool, a, b);
+    await prev();
+    if (tool === 'crop') { await t.page.waitForFunction(() => /トリミングを適用しますか/.test(document.body.textContent)); await press('適用する'); }
+    await dialog();
+    await press('編集に戻る');
+    assert.equal((await t.state()).json, kept, `${tool}: ［編集に戻る］では、保存も移動もしない`);
+    await prev();
+    await dialog();
+    await press('保存する');
+    await t.page.waitForFunction(() => /手順 2/.test(document.querySelector('.modal-overlay').textContent)); // 手順 b の画像に移った
+    assert.equal((await step(t, 'c')).imageEdits[0].figure, undefined);
+    await realClick(t.page, () => document.querySelector('.ie-cancel'));
+    await closed();
+    await t.undo();
+    assert.equal((await t.state()).json, kept);
+    await t.run(() => window.__clmApp.showStep('c1', 'c'));
+  }
   await openEditor('mosaic', [0.6, 0.3], [0.9, 0.7]);
   await save();
   await dialog();
@@ -223,7 +279,7 @@ browserTest('図の元: Claude が図にモザイクを付けた時も外れる�
   const t = await withFigure(s);
   const before = await t.state();
   await t.send('承認を隠して', row({ op: 'editImage', imageId: 'c#0', mosaic: [{ x: 60, y: 25, w: 38, h: 50 }] }, DONE), row({ op: 'editImage', imageId: 'c#0', redo: true, mosaic: [{ x: 62, y: 28, w: 35, h: 44 }] }), ok('c#0'));
-  assert.match(await t.idle(), /手順 3 の図「申請の流れ」は、モザイクかトリミングをしたため、この後は、Claude への指示で文字や形を直せません。/);
+  assert.match(await t.idle(), /手順 3「旧システムを開く」の図「申請の流れ」は、モザイクかトリミングをしたため、この後は、Claude への指示で文字や形を直せません。/);
   const c = await step(t, 'c');
   assert.equal(c.imageEdits[0] && c.imageEdits[0].figure, undefined);
   assert.doesNotMatch((await t.state()).json, /<svg/);
@@ -365,15 +421,15 @@ browserTest('合成し直し: 前の指示で合成した画像の削除と合�
   assert.equal((await step(t, 'b')).images.length, 2);
 });
 
-browserTest('確認のカード: 1 つのまとまりに削除とほかの変更がある時だけ、番号や時間が削除した後の値になることを書く', async (s) => {
+browserTest('確認のカード: 1 つのまとまりに削除とほかの変更がある時だけ、［削除以外を反映する］で番号や時間が合わなくなることを書く', async (s) => {
   const t = await begin(s);
   await t.send('旧システムの手順を消して、番号を付け直して', row(run('return [{ op: "deleteStep", stepId: "c" }, { op: "updateStep", stepId: "d", text: "3. 印刷する", time: "14" }];', '番号の付け直し')), row({ done: true, whole: true, summary: '直しました。' }));
   await t.card('.cc-approval');
-  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /「番号の付け直し」として、2 件をまとめて編集します。番号や時間は、削除した後の値になります。/);
+  assert.match(await t.run(() => document.querySelector('.cc-approval').textContent), /2 件をまとめて編集します（番号の付け直し）。［削除以外を反映する］を選ぶと、番号や時間が合わなくなることがあります。/);
   await shot(t, 'run-mixed');
   await t.press('削除以外を反映する');
   const text = await t.idle();
-  assert.match(text, /削除 1 件は反映していません。[^]*「番号の付け直し」として、1 件をまとめて編集しました。編?集?案?[^]*編集案の要約: 直しました。/);
+  assert.match(text, /削除 1 件は反映していません。削除しなかった手順と、同じ内容が重なっていないかを確かめてください。番号や時間が合っているかも確かめてください。[^]*1 件をまとめて編集しました（番号の付け直し）。[^]*編集案の要約: 直しました。/);
   assert.match(text, /手順の内容・所要時間を変更（所要時間 なし → 14 分）/);
 });
 

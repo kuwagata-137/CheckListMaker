@@ -221,7 +221,9 @@ browserTest('別の案を作る: 成功で入れ替え、失敗で前の案を�
 browserTest('窓を開いた直後から続けて押しても、0.5 秒を過ぎたら進む。すべて反映しない は、場所が 2 か所以上の時だけ表示し、Esc の案内にも書く', async ({ url, browser }) => {
   const ui = await open(url, browser);
   const { page } = ui;
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // ボタンを受け付けない時間は、画面の時計を試験が進めて確かめる（遅い計算機でも、同じ結果にするため）
+  await page.evaluate(() => { window.time = 1e6; performance.now = () => window.time; });
+  const wait = (ms) => page.evaluate((n) => { window.time += n; }, ms);
   const quit = () => page.evaluate(() => [...document.querySelectorAll('.cmp-dialog .btn')].map((b) => b.textContent)[0]);
   await page.evaluate((c) => { window.CLMCompare.LIMITS.hold = 500; return window.K.start(c); }, TEXTS.concat(PICS));
   await page.waitForSelector('.cmp-dialog');

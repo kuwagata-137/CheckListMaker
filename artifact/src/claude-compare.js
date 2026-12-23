@@ -141,7 +141,7 @@
         const radio = el('input', { type: 'radio', name: `${id}-plan`, value: String(p.no), id: `${id}-p${p.no}`, 'aria-describedby': `${id}-c${p.no}`, onchange: () => { mark(); syncGo(); } });
         radio.checked = p.no === chosen;
         const cells = cellsOf((r) => p.cells[r.id], `案 ${p.no}`);
-        if (p.notes.length) cells[cells.length - 1].append(el('p', { class: 'cmp-none', text: `この案のうち、反映できない変更: ${p.notes.join('、')}` }));
+        if (p.notes.length) cells[cells.length - 1].append(el('p', { class: 'cmp-none', text: `この案のうち、反映できない変更: ${p.notes.map(window.CLMResultText.rejection).join('、')}` }));
         const card = el('div', { class: 'cmp-card', 'data-no': String(p.no), id: `${id}-c${p.no}` }, el('div', { class: 'cmp-title' }, radio, el('label', { for: radio.id, text: `案 ${p.no}　${p.title}` })), ...cells);
         // 案のどこを押しても選べる。文字を選んでいる間は、選択を変えない
         card.addEventListener('click', (e) => {
@@ -186,7 +186,7 @@
       try { r = await more(order[at], ctrl.signal); } catch (e) { r = { ok: false, reason: (e && (e.text || e.message)) || '' }; }
       if (making !== ctrl) return;
       stopMaking();
-      if (!r || !r.ok) { say(`${TEXT.failed}${r && r.reason ? `（${r.reason}）` : ''}`, true); return; }
+      if (!r || !r.ok) { say(`${TEXT.failed}${r && r.reason ? `（${window.CLMResultText.rejection(r.reason)}）` : ''}`, true); return; }
       delete choice[order[at]];
       delete marked[order[at]];
       show();

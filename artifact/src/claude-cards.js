@@ -61,10 +61,10 @@
 
   // ---- 反映の前の確認（6-5） ------------------------------------------------------------
   // 内訳の文。欄は「本文を 2 件変更」、「手順の追加」などは「手順を 1 件追加」と書く。1 件の手順が 2 つの欄に入ることがある
-  function changeText(measure) {
-    const parts = measure.fields.map(({ label, n }) => {
+  function changeText(measure, fields = measure.fields) {
+    const parts = fields.map(({ label, n, empty }) => { // empty: 手順と一緒に消えるフェーズも別に書く時。同じ文が 2 回並ばないようにする
       const m = /^(.+)の(追加|移動|統合|削除|作成)$/.exec(label);
-      return m ? `${m[1]}を ${n} ${m[1] === '手順書' ? '冊' : '件'}${m[2]}` : `${label}を ${n} 件変更`;
+      return m ? `${empty ? '空の' : ''}${m[1]}を ${n} ${m[1] === '手順書' ? '冊' : '件'}${m[2]}` : `${label}を ${n} 件変更`;
     });
     return parts.length ? `${parts.join('・')}します。` : '';
   }
@@ -80,7 +80,8 @@
       return `${name}（${[lostText(d), `${gone}がすべて消え、空の手順が残ります`, d.lost.moved ? '画像はほかの手順に残ります' : ''].filter(Boolean).join('。')}）`;
     }
     const to = d.into && now(d.into.id);
-    const note = `${d.merged ? (d.into ? `${d.into.listId === d.listId ? '' : `「${d.into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') + (d.carried ? `。${d.carried}を移動` : '') : ''}${lostText(d)}`;
+    const into = to || d.into; // 待つ間に別の手順書へ移した手順は、今の手順書の題で書く
+    const note = `${d.merged ? (d.into ? `${into.listId === (x || d).listId ? '' : `「${into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') + (d.carried ? `。${d.carried}を移動` : '') : ''}${lostText(d)}`;
     return `${name}${note ? `（${note}）` : ''}`;
   }
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
@@ -101,12 +102,14 @@
   }
   function approval({ measure, request, canExclude, where, live, now, toTop }, diff, onDone) {
     const done = once(onDone);
-    const { deletes, deletedLists } = measure;
-    const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : ''].filter(Boolean).join('・');
-    const text = changeText(measure);
-    const gone = new Set(deletes.filter((d) => !d.merged && !d.emptied).map((d) => d.stepId));
+    const { deletes, deletedLists, goneSections } = measure;
+    const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : '', goneSections.length ? `フェーズを ${goneSections.length} 件削除` : ''].filter(Boolean).join('・');
+    // 手順と一緒に消えるフェーズは、削除の一覧に出し、変更の内訳と件数から除く
+    const text = changeText(measure, measure.fields.map((f) => (f.label === 'フェーズの削除' ? { label: f.label, n: f.n - goneSections.length, empty: goneSections.length > 0 } : f)).filter((f) => f.n));
+    const changed = measure.changed - goneSections.length;
+    const gone = new Set(deletes.filter((d) => !d.merged && !d.emptied).map((d) => d.stepId).concat(goneSections.map((s) => s.id)));
     const deleting = new Set(measure.deletingUnitIds);
-    const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id])); // 削除だけの物は、上の一覧に出している
+    const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id] > goneSections.filter((s) => s.unitId === u.id).length)); // 削除だけの物は、上の一覧に出している
     const groups = window.CLMChanges.programs(request.units);
     // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
     const unitNode = (u) => {
@@ -114,7 +117,7 @@
       return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: t }))));
     };
     const more = el('div', { class: 'cc-more', hidden: true });
-    const label = `${measure.changed} 件の変更を表示`;
+    const label = `${changed} 件の変更を表示`;
     const toggle = button(label, () => {
       if (!more.childNodes.length) more.append(...units.map(unitNode));
       more.hidden = !more.hidden;
@@ -124,16 +127,20 @@
     }, { 'aria-expanded': 'false' });
     const lists = [];
     if (deletedLists.length) lists.push(el('b', { text: '削除する手順書' }), ...longList(deletedLists.map(listText)));
-    if (deletes.length) lists.push(el('b', { text: '削除する手順' }), ...longList(deletes.map((d) => [where(d.listId, d.listTitle), live(el('span'), () => stepText(d, now))])));
+    if (deletes.length) {
+      lists.push(el('b', { text: goneSections.length ? '削除する手順とフェーズ' : '削除する手順' }), ...longList(goneSections.map((s) => [where(s.listId, s.listTitle), `フェーズ「${s.title.trim() || '無題'}」`])
+        .concat(deletes.map((d) => [where(d.listId, d.listTitle, d.stepId), live(el('span'), () => stepText(d, now))]))));
+    }
     if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
     const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
     if (removed) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
     acts.push(button('反映しない', () => done('discard')));
     const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
       el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
-      ...groups.flatMap((p) => [el('p', { class: 'cp-note', text: `「${p.title}」として、${p.n} 件をまとめて編集します。` }), removed && p.mixed ? el('p', { text: '番号や時間は、削除した後の値になります。' }) : null]),
-      ...lists, measure.changed && units.length ? el('div', null, toggle) : null, more,
+      ...groups.flatMap((p) => [el('p', { class: 'cp-note', text: `${p.n} 件をまとめて編集します（${p.title}）。` }), canExclude && removed && p.mixed ? el('p', { text: '［削除以外を反映する］を選ぶと、番号や時間が合わなくなることがあります。' }) : null]),
+      ...lists, changed && units.length ? el('div', null, toggle) : null, more,
       removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
+      removed && canExclude && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));
     box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
     return box;

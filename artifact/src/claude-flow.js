@@ -12,7 +12,7 @@
 //   probes            自己診断の関数の表（働きの名前 → 関数。14.10。PR 8 で登録する）
 //   parts             進行に差し込む働きの並び（14.10）。part(F) が、その指示で使う関数の表を返す。使わない指示では null
 //     caps（使える命令）・rules(F)（依頼文に加える節）・reply(F, { edits, commands })（返事の読み替え）・made()（選ばせる案がある場所の数）・
-//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
+//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-approval.js'), require('./claude-protocol.js'), require('./claude-verify.js'));
   else root.CLMFlow = factory(root.CLMJob, root.CLMApproval, root.CLMProtocol, root.CLMVerify);
@@ -158,12 +158,12 @@
       return Object.assign({}, opened, { apply: async (...args) => { const r = await opened.apply(...args); for (const [text, x] of r.reasons || []) reasons.set(text, x); return r; } });
     };
     const draft = openDraft();
-    const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
+    const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], lostRanges: 0, created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
       dedupe: null, chosen: null, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], missed: [], unable: [], figuresGone: [], reasons };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
-    const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), figuresGone: new Map(), wanted: new Set(), askAgain: false,
+    const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), figuresGone: new Map(), wanted: new Set(),
       region: null, viewing: null, regions: 1, retracted: [], alongside: 0, applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
@@ -204,7 +204,7 @@
     F.aside = (stop) => {
       const until = clock.now() + limits.aside;
       const G = Object.create(F);
-      Object.assign(G, { canAsk: false, askAgain: false, looks: [], retracted: [], region: null, viewing: null, decision: null, progress() {}, wait: (promise) => untilAbort(promise, stop),
+      Object.assign(G, { canAsk: false, looks: [], retracted: [], region: null, viewing: null, decision: null, progress() {}, wait: (promise) => untilAbort(promise, stop),
         pause: async (info) => { throw info.error && typeof info.error === 'object' ? info.error : Object.assign(new Error(info.reason), { text: info.reason }); } });
       G.ask = createAsk(G, { signal: stop, timeLeft: () => until - clock.now() });
       return G;
@@ -220,7 +220,12 @@
     const { limits } = F;
     let current = null;
     let queue = []; // まだ渡していない、求められた画像
-    const canAsk = (first) => (first || F.askAgain) && !F.answer && F.canAsk;
+    let shown = []; // 今の送信で見せている、求められた画像
+    // 質問できるのは、最初の区切りで、Claude の操作をまだ 1 件も下書きに入れていない間（書き直しと、画像を求めた後も）。1 つの指示で 1 回まで
+    let edited = false;
+    let badAsks = 0; // 形に誤りのある質問。書き直しは 1 回だけ受け付ける
+    let offered = false; // 今の依頼文に、質問の決まりを書いたか。受け付ける時も、これだけで判定する（依頼文と食い違わないようにするため）
+    const canAsk = (round) => F.canAsk && !F.answer && round === 1 && !edited && badAsks < 2;
 
     const idsText = (ids) => ids.map((x) => Protocol.plain(x, 80)).join(', ');
     async function takeImages(ctx) {
@@ -228,6 +233,7 @@
       if (!room) { const ids = queue.map((x) => x.id); queue = []; return { feedback: `求められた画像は、添付できませんでした（添付資料の画像で、1 回に送れる枚数に達しています）: ${idsText(ids)}` }; }
       const now = queue.slice(0, room);
       queue = queue.slice(room);
+      shown = now;
       const where = await F.stepsText(now.map((x) => x.id));
       F.viewing = () => (where() ? `画像を確認しています（${where()}）` : '画像を確認しています'); // 次の送信の間、表示する
       const got = await F.imagesOf(F.draft).prepare(now, room, limits.edge);
@@ -273,13 +279,16 @@
       return { operations: edits, rejected, failed, notes, originalOf: (x) => from.get(x) || x };
     };
 
-    async function askUser(q) {
+    async function askUser(q, ctx, seen) {
       const a = await F.wait(Promise.resolve(F.o.ui.ask(q)));
       const answer = !a || a.kind === 'auto' ? null : a.kind === 'option' ? q.options[a.index].label + (q.options[a.index].detail ? `（${q.options[a.index].detail}）` : '') : a.text;
       F.answer = { question: q.question, answer };
       F.result.question = { question: q.question, answer: answer == null ? null : a.kind === 'option' ? q.options[a.index].label : a.text };
       noteDropped(F, F.draft.rebase()); // 待っている間に編集された手順を、下書きに入れる
-      return { next: 'again' };
+      if (!seen.length) return { next: 'again' };
+      queue.unshift(...seen); // 質問の前に見せた画像を、編集する時にも見せる（求める回数には数えない）
+      const { feedback, images } = await takeImages(ctx);
+      return { next: 'again', feedback, images };
     }
 
     async function handle(parsed, ctx) {
@@ -288,15 +297,14 @@
       let again = false;
       let stuck = false; // 直させる誤りがある
       let broken = false; // 図・合成・プログラムの誤り。直す回数を使い切ったら、この区切りを終える
-      const mayAsk = canAsk(ctx.first);
-      const retry = F.askAgain; // 前の返事の質問の形に誤りがあり、書き直させた時
-      F.askAgain = false;
-      if (ask && mayAsk) {
+      const seen = shown;
+      shown = [];
+      if (ask && offered) {
         const q = Protocol.readAsk(ask);
-        if (!q.error) return askUser(q);
+        if (!q.error) return askUser(q, ctx, seen);
+        badAsks += 1;
         if (!all.length) {
-          F.askAgain = !retry; // 書き直した質問は、1 回だけ受け付ける
-          feedback.push(retry ? TEXT.askAgain : Protocol.errorLine(1, 'ask', q.error));
+          feedback.push(badAsks > 1 ? TEXT.askAgain : Protocol.errorLine(1, 'ask', q.error));
           again = true;
         }
       } else if (ask && !all.length) { feedback.push(TEXT.askAgain); again = true; }
@@ -321,6 +329,7 @@
         for (const d of applied.drawn || []) noteDrawn(F, d);
       }
       const changed = applied ? applied.changes.length : 0;
+      if (changed) edited = true;
       // 前の返事で 1 件も通らなかった操作を、この返事で書き直した。書き直さずに終えた時は、理由を結果に残す
       if (applied && current.pending) { F.retracted.push(...current.pending); current.pending = null; }
       F.alongside = changed; // 同じ返事の、ほかの操作で変えた件数（プログラムの誤りの文に使う）
@@ -329,9 +338,10 @@
       let failed = 0;
       let told = 0;
       for (const { no, cmd, command } of commands) {
-        const bad = !Protocol.usable(command, F.caps) ? 'この画面では使えません' : command.check(cmd, F);
+        const bad = !Protocol.usable(command, F.caps) ? ((F.caps[command.cap] || {}).reason === 'range' ? '選んだ範囲の中だけを変更するため、使えません' : 'この画面では使えません') : command.check(cmd, F);
         if (bad) { feedback.push(Protocol.errorLine(no, cmd.op, bad)); failed += 1; continue; }
         const r = (await command.run(cmd, F, ctx)) || {};
+        if (r.changed) edited = true; // プログラムの変更を下書きに入れた
         if (r.feedback) feedback.push(r.feedback);
         if (r.stop) return { next: 'stop' };
         if (r.again) again = true;
@@ -346,6 +356,7 @@
         if (r.ok) { told += 1; gained = true; }
         if (r.stop) return { next: 'end' };
       }
+      if (gained) edited = true; // 編集案を受け取った後は、質問させない
       if (failed && !told && !changed) again = true;
 
       let images;
@@ -396,9 +407,14 @@
         current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, pending: null };
         F.region = current;
         queue = [];
+        shown = [];
         F.looks = [];
       },
-      rules: ({ first }) => [Protocol.rules(F.caps, { canAsk: canAsk(first), answer: F.answer }), ...F.parts.map((p) => (p.rules ? p.rules(F) : ''))].filter(Boolean).join('\n\n'),
+      rules: ({ round }) => {
+        offered = canAsk(round);
+        F.mayAsk = offered; // 働きごとの依頼文でも、質問できるかをそろえる
+        return [Protocol.rules(F.caps, { canAsk: offered, answer: F.answer }), ...F.parts.map((p) => (p.rules ? p.rules(F) : ''))].filter(Boolean).join('\n\n');
+      },
       drawing: () => F.parts.map((p) => (p.drawing ? p.drawing(F) : '')).find(Boolean) || '',
       handle,
     };
@@ -490,20 +506,35 @@
     const { ops } = F.o.common;
     const want = new Set(imageIds.map((id) => String(id).replace(/#\d+$/, '')));
     const full = await F.draft.getMany(sc.target === 'all' ? undefined : sc.checklistIds || [], { stepIds: [] });
-    const lists = ((full && full.checklists) || []).map((c) => ({ title: c.title, steps: (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)) }));
+    const lists = ((full && full.checklists) || []).map((c) => ({ id: c.id, title: c.title, steps: (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)) }));
     return () => {
-      const numbers = F.o.now ? ops.stepNumbers(F.o.now()) : null;
+      const today = F.o.now ? F.o.now() : null;
+      const numbers = today && ops.stepNumbers(today);
       let left = 5; // 長くならないよう、5 件まで書く
-      const texts = lists.map((c) => {
+      const texts = placesOf(lists, today || []).map((c) => {
         const nos = c.steps.map((st) => (!numbers ? st.no : numbers.get(st.id))).filter(Boolean).sort((x, y) => x - y);
         const added = numbers && c.steps.some((st) => !numbers.has(st.id) && !F.known.has(st.id));
         const shown = nos.slice(0, Math.max(0, left));
         const names = [shown.length ? `手順 ${shown.join('・')}` : '', added && left > nos.length ? '新しい手順' : ''].filter(Boolean).join('・');
         left -= nos.length + (added ? 1 : 0);
-        return names ? `${sc.target === 'all' ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
+        return names ? `${sc.target === 'all' || (sc.target === 'range' && lists.length > 1) || !lists.some((x) => x.id === c.id) ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
       });
       return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
     };
+  }
+
+  // 手順を、今ある手順書ごとに分ける（待つ間に、利用者が別の手順書へ移した手順がある）。今の手順書にない手順は、元の手順書に入れる
+  function placesOf(lists, today) {
+    const home = new Map(today.flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it) => [it.id, c])));
+    const out = new Map(lists.map((c) => [c.id, { id: c.id, title: c.title, steps: [] }]));
+    for (const c of lists) {
+      for (const st of c.steps) {
+        const at = home.get(st.id) || c;
+        if (!out.has(at.id)) out.set(at.id, { id: at.id, title: at.title, steps: [] });
+        out.get(at.id).steps.push(st);
+      }
+    }
+    return [...out.values()];
   }
 
   // 結果の確認（結果を見て直す。基準 6-3）。pick: 確かめる画像を限る時の条件
@@ -637,6 +668,7 @@
       const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal });
       if (r.ok) {
         F.dropped.push(...(r.unapplied || []));
+        for (const p of F.parts) if (p.committed) p.committed(r);
         F.reflected = new Set(r.images || []);
         for (const [ref, x] of [...F.drawn, ...F.figuresGone]) x.stepId = (draft.imageIdOf(ref) || x.stepId).replace(/#\d+$/, ''); // 描いた後に、画像が別の手順へ移った時
         if (!r.record) return;

@@ -154,8 +154,13 @@ browserTest('待つ間に付けた完了のチェックは、手順を新しい�
   await t.page.close();
 });
 
+// 窓がボタンを受け付けない時間は、画面の時計を試験が進めて確かめる（遅い計算機でも、同じ結果にするため）
+const clock = (t) => t.run(() => { window.time = 1e6; performance.now = () => window.time; });
+const pass = (t, ms = 550) => t.run((n) => { window.time += n; }, ms);
+
 browserTest('窓の外と窓の字を押しても、後ろの手順書を編集できず、キーで選べる', async (s) => {
   const t = await open(s);
+  await clock(t);
   await t.run((c) => I.start(c), TWO);
   const before = await t.run(() => I.json());
   for (const [x, y] of [[5, 400], [683, 400], [500, 60]]) for (const key of ['Shift+Tab', 'Tab']) {
@@ -177,7 +182,7 @@ browserTest('窓の外と窓の字を押しても、後ろの手順書を編集�
   await t.page.click('.cmp-card.is-now');
   await t.page.keyboard.press('Escape');
   assert.match((await dialog(t)).msg, /やめる時は［すべて反映しない］を押してください/);
-  await new Promise((r) => setTimeout(r, 550));
+  await pass(t);
   await t.page.keyboard.press('Enter');
   assert.match((await dialog(t)).lead, /2 \/ 3 か所目/);
   await t.reset();
@@ -186,8 +191,9 @@ browserTest('窓の外と窓の字を押しても、後ろの手順書を編集�
 
 browserTest('ダブルクリックと、Enter の押し続けでは、見ていない場所を決めない。前の場所の選択は残る', async (s) => {
   const t = await open(s);
+  await clock(t);
   await t.run((c) => I.start(c), TWO);
-  const wait = () => new Promise((r) => setTimeout(r, 550));
+  const wait = () => pass(t);
   const at = async () => /（(\d)/.exec((await dialog(t)).lead)[1];
   await t.page.keyboard.press('Enter'); // 開いた直後
   assert.equal(await at(), '1');
@@ -196,7 +202,7 @@ browserTest('ダブルクリックと、Enter の押し続けでは、見てい�
   assert.equal(await at(), '2');
   await wait();
   await t.page.keyboard.down('Enter');
-  for (let i = 0; i < 20; i++) { await t.page.keyboard.down('Enter'); await new Promise((r) => setTimeout(r, 40)); } // 押し続けた時の、繰り返しの keydown
+  for (let i = 0; i < 20; i++) { await t.page.keyboard.down('Enter'); await pass(t, 40); } // 押し続けた時の、繰り返しの keydown
   await t.page.keyboard.up('Enter');
   assert.equal(await at(), '3');
   assert.equal(await t.run(() => I.result), null);

@@ -17,6 +17,7 @@
 //       rebase()                      今の手順書に合わせる。変える手順を利用者が直した案は除く（一部だけなら、反映できない変更を notes に加える）。戻り値は、案がなくなった場所の、反映できない変更
 //       redrawn(draft, drawn)         案の画像を描き直した時に、画像の記録を替える
 //       stepIds(id)                   その場所の手順の ID（［別の案を作る］で送る手順）
+//       rangesOf(id)                  その場所の案が書き換えた範囲（［別の案を作る］で送る範囲）。見分けられない時は、その場所の手順の範囲
 //       moreText(id)                  ［別の案を作る］の依頼文
 //       replace(id, commands, { signal })  その場所の案を入れ替える { ok, reason }。使える案がない時は、前の案を残す
 //       choose({ [id]: 案の番号 | null })  選んだ案をまとめた下書き（1 つも選んでいない時は null）。preview・rebase・commit・dispose は openDraft と同じ形
@@ -259,6 +260,9 @@
     const title = (e.before || e.after).value.title;
     const list = e.type === 'list' ? '' : where((e.before || e.after).cid);
     const top = e.type === 'section' ? `${list}${e.before ? '' : '新しい'}フェーズ「${clip(title, 20)}」` : e.type === 'meta' ? `${list || '手順書の'}題と表紙` : e.before ? `手順書「${clip(title, 20)}」` : '新しい手順書';
+    // フェーズの追加と削除は、手順の追加と削除と同じ形で見せる
+    if (e.type === 'section' && !e.after) return [{ id: 'gone', field: '削除', top: `${top}の削除`, label: top, now: textCell(title), then: { note: 'このフェーズを削除' } }];
+    if (e.type === 'section' && !e.before) return [{ id: 'new', field: '追加', top, label: top, now: { note: NONE }, then: { note: 'このフェーズを追加' } }];
     return lib().rows.describe({ layers, units: [{ id: key, keys: [key], numbers: EARLY }] }, key).map((d) => ({ id: d.field, field: d.field, top, label: d.field,
       now: d.note ? KEEP : textCell(d.before), then: d.note ? { note: d.note } : e.after ? textCell(d.after) : { note: '削除' } }));
   }
@@ -504,7 +508,7 @@
             const { dropped } = plan.draft.rebase(fromFor(plan.operations).from);
             const now = plan.draft.preview().before;
             // 反映の前に見せるため、今の手順一覧の番号で書く
-            lib().changes.foresee({ units: dropped, numbers: { before: [lib().ops.stepNumbers(old)], after: [] } }, now, (cid) => titleIn(now, cid, env.here, env.titles));
+            lib().changes.foresee({ units: dropped, numbers: { before: [lib().changes.numbered(old)], after: [] } }, now, (cid) => titleIn(now, cid, env.here, env.titles));
             plan.lost.push(...dropped);
             plan.notes = plan.notes.concat(dropped.map((u) => `${(u.labels || []).join('、')}: ${u.reason}`));
             return !dropped.length || plan.draft.preview().request.units.some((u) => u.keys.length);
@@ -538,6 +542,12 @@
           }
         }
         return [...out];
+      },
+      rangesOf(id) {
+        const mine = ranges.filter((r) => this.stepIds(id).includes(r.stepId));
+        const used = mine.filter((r) => find(id).plans.flatMap((p) => p.accepted).some((o) => (o.op === 'replaceRange' ? o.range === r.id
+          : r.kind === 'image' ? String(o.imageId) === `${r.stepId}#${r.index}` : o.op === 'updateStep' && o.stepId === r.stepId && o[r.field] !== undefined)));
+        return used.length ? used : mine;
       },
       view(id) {
         const place = find(id);

@@ -6,6 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { after } = require('node:test');
 const { JSDOM, VirtualConsole } = require('jsdom');
 
 const ROOT = path.join(__dirname, '..');
@@ -28,6 +29,12 @@ async function waitFor(cond, { timeout = 5000, interval = 20, label = '条件' }
   }
 }
 
+// 画面が後に回した処理（setTimeout など）が終わるまで待つ。1 回の待ちにすると、遅い計算機では、続けて後に回した処理より先に終わることがあるため、
+// 何回かに分けて待つ。待つ物が決まっている時は、waitFor を使う
+async function settle(ms = 10) {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, ms / 5));
+}
+
 // storage.js（メインプロセス側）を Electron 無しで初期化する。
 // 一時フォルダを userData に見立て、IPC ハンドラを直接呼べる形で返す。
 function createMainStorage() {
@@ -43,6 +50,10 @@ function createMainStorage() {
     cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }),
   };
 }
+
+// 試験が途中で不合格になっても、開いた画面をファイルの最後に閉じる。閉じないと、画面の中の繰り返しの処理が残り、試験の全体が終わらなくなる
+const opened = new Set();
+after(() => { for (const win of opened) win.close(); opened.clear(); });
 
 // index.html を起動する。
 //   storage      … createMainStorage() の戻り値（.ipc を持てば自作スタブも可）。
@@ -95,6 +106,7 @@ function bootApp({ storage = null, localStorage = null, logs = null, recorder = 
     },
   });
   const win = dom.window;
+  opened.add(win);
   return {
     dom,
     window: win,
@@ -105,4 +117,4 @@ function bootApp({ storage = null, localStorage = null, logs = null, recorder = 
   };
 }
 
-module.exports = { ROOT, PX_JPEG, PX_PNG, waitFor, createMainStorage, bootApp };
+module.exports = { ROOT, PX_JPEG, PX_PNG, waitFor, settle, createMainStorage, bootApp };
