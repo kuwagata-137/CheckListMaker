@@ -11,6 +11,7 @@ const { start } = require('./range-browser');
 const browserTest = browserPage(test, []);
 const COPY = '通報者の氏名と電話番号を聞き、漏れている場所と時刻を受付票に必ず書き写します';
 const SECTION = /# 手本の手順書/;
+const HELP = /^文体・説明の細かさ・枠の色と太さを、この手本にそろえます。$/;
 
 // 手本にする手順書（c3）を加え、手本に登録する
 async function begin(s, { example = true, shortcuts = [] } = {}) {
@@ -30,6 +31,9 @@ async function begin(s, { example = true, shortcuts = [] } = {}) {
     choose: (value) => t.page.selectOption('#cp-example', value),
     option: () => t.run(() => { const x = document.getElementById('cp-example'); return x.options[x.selectedIndex].textContent; }),
     bar: () => t.run(() => [...document.querySelectorAll('.cs-buttons .btn')].filter((b) => !b.hidden).map((b) => b.textContent)),
+    uses: () => t.run(() => { const x = document.getElementById('cs-uses'); return x.hidden ? '' : x.textContent; }),
+    gate: () => t.run(() => { const x = document.querySelector('.cp-gate'); return x.hidden ? '' : x.querySelector('.cp-gate-text').textContent; }),
+    done: (n) => t.page.waitForFunction((k) => document.querySelectorAll('.cp-entry').length === k && document.querySelector('.cp-status').hidden, n),
     status: () => t.run(() => document.querySelector('.cp-status-text').textContent),
     focus: () => t.run(() => { const a = document.activeElement; return a.id || a.dataset.action || a.className || a.tagName; }),
     all: () => t.run(() => JSON.stringify(window.__test__.store.state.checklists)),
@@ -46,7 +50,7 @@ async function reload(t) {
   await t.page.waitForSelector('#app .item.is-open');
   await t.page.waitForTimeout(200);
 }
-const saved = (id, name, steps, target = 'checklist') => ({ id, name, target, steps, updatedAt: '2026-12-23' });
+const saved = (id, name, steps, target = 'checklist', example) => Object.assign({ id, name, target, steps, updatedAt: '2026-12-23' }, example === undefined ? {} : { example });
 
 browserTest('手本: 登録・選択・依頼文・写しの書き直し・枠の色。手本の手順書は変わらず、開き直しても登録が残る（9-1・9-2・9-5）', async (s) => {
   const t = await begin(s, { example: false });
@@ -117,7 +121,7 @@ browserTest('手本と修正指示・代わりの方法・4 つのボタン・�
   await t.run(() => { const b = document.getElementById('cp-revise-mode'); if (b.checked) b.click(); window.__clmApp.showStep('c3', 'g'); });
   assert.match(await t.run(() => document.getElementById('cp-example-note').textContent), /編集中の手順書のため、手本として使いません/);
   await t.page.selectOption('#cp-target', 'new');
-  assert.equal(await t.run(() => document.getElementById('cp-example-note').hidden), true);
+  assert.match(await t.run(() => document.getElementById('cp-example-note').textContent), HELP);
   await t.order('点検の手順書を作って', row({ op: 'createChecklist', title: '点検', sections: [{ title: '準備', steps: [{ text: '道具をそろえます' }] }] }, DONE));
   await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 5 && document.querySelector('.cp-status').hidden);
   assert.match((await t.sent())[0].prompt, SECTION);
@@ -229,6 +233,7 @@ browserTest('手本と範囲の外の変更: ［対象を「この手順書」�
 
 browserTest('登録した指示: 登録 → ボタン → 順番の実行 → ［すべて元に戻す］1 回。打ちかけの指示と添付資料は変わらない（9-3・9-4・9-5）', async (s) => {
   const t = await begin(s);
+  await t.choose('c3');
   await t.order('文末をそろえて', row(note('c', '起動します'), DONE));
   await t.idle();
   assert.deepEqual(await t.bar(), ['登録・編集…']);
@@ -243,7 +248,8 @@ browserTest('登録した指示: 登録 → ボタン → 順番の実行 → �
   assert.match(await t.run(() => document.getElementById('toast-host').textContent), /指示を登録しました。/);
   await reload(t);
   assert.deepEqual(await t.bar(), ['受付手順の仕上げ', '登録・編集…']);
-  await t.choose('c3');
+  assert.equal(await t.option(), '使わない');
+  assert.equal(await t.uses(), '手本: ガス漏れ通報の受付手順 を使います', '手本も一緒に登録している。押す前に分かる');
   await t.page.fill('#cp-instr', '書きかけの指示');
   const before = await t.all();
   const undo = await t.run(() => window.__test__.store.undoStack.length);
@@ -370,11 +376,11 @@ browserTest('高さ: 1366×768 で、手本・登録した指示・範囲 5 件�
   { const x = await look(); assert.deepEqual([x.head, x.clear], ['選んだ範囲 2 か所', true]); }
   for (const w of ['片道', '払った', '合計']) await t.pick('.rb-body', w);
   const shot = async (n) => { if (process.env.CLM_SHOT) await t.page.screenshot({ path: path.join(process.env.CLM_SHOT, `${n}.png`) }); };
-  const check = async (where) => {
+  const check = async (where, rows = 2) => {
     const x = await look();
     if (process.env.CLM_SHOT) console.log(where, JSON.stringify(x));
     assert.equal(x.head, '選んだ範囲 5 か所', where);
-    assert.deepEqual([x.rows, x.buttons, x.reach], [2, [true, true], Array(5).fill(true)], where);
+    assert.deepEqual([x.rows, x.buttons, x.reach], [rows, [true, true], Array(5).fill(true)], where);
     return x;
   };
   await check('履歴が空の時');
@@ -388,10 +394,249 @@ browserTest('高さ: 1366×768 で、手本・登録した指示・範囲 5 件�
   await shot('高さ-履歴');
   await t.page.setViewportSize({ width: 1366, height: 600 });
   await t.page.waitForTimeout(200);
-  await check('高さ 600px の時');
+  await check('高さ 600px の時', 1); // 指示内容の欄を隠さないよう、一覧をさらに縮める
   await t.page.setViewportSize({ width: 1920, height: 1080 });
   await t.page.waitForTimeout(200);
   const big = await look();
   assert.ok(big.over <= 1, '1920×1080 では、入力の部分を送らずに、すべて見える');
+  await t.page.close();
+});
+
+const GAS = { id: 'c3', title: 'ガス漏れ通報の受付手順' };
+const click = (t, text, root = '.cp-panel') => realClick(t.page, ([l, r]) => [...document.querySelectorAll(`${r} button`)].filter((b) => b.getClientRects().length && b.textContent === l).pop(), [text, root]);
+browserTest('手本が「使わない」のまま、手本を使う指示を送らない: 止めて知らせ、［手本を選ぶ］［このまま送る］を選べる', async (s) => {
+  const t = await begin(s, { example: false });
+  await t.page.fill('#cp-instr', '手本にそろえてください');
+  await click(t, 'Claudeに送る');
+  assert.equal(await t.gate(), '手本が選ばれていません。');
+  assert.equal((await t.sent()).length, 0);
+  assert.equal(await t.run(() => document.querySelector('.cx-dialog')), null, '押すまで、窓を開かない');
+  await realClick(t.page, () => document.getElementById('cp-instr'));
+  await t.page.keyboard.press('Control+Enter');
+  assert.equal(await t.focus(), 'cp-instr', '止めた時に、入力先を移さない');
+  // 手本を登録していない時は、登録する窓を開く。1 冊登録すると、選んだ状態になる
+  await click(t, '手本を選ぶ');
+  await t.page.waitForFunction(() => document.querySelector('.cx-dialog') && !document.getElementById('cx-query').disabled);
+  await t.page.fill('#cx-query', 'ガス');
+  await click(t, '手本に登録', '.cx-dialog');
+  await t.page.waitForFunction(() => document.querySelectorAll('.cx-list li').length === 1);
+  await click(t, '閉じる', '.cx-dialog');
+  assert.equal(await t.option(), 'ガス漏れ通報の受付手順');
+  assert.match(await t.run(() => document.getElementById('cp-example-note').textContent), HELP);
+  assert.equal(await t.focus(), 'cp-example');
+  assert.equal(await t.gate(), '', '手本を選ぶと、知らせを消す');
+  assert.equal((await t.sent()).length, 0, '選んだだけでは送らない');
+  await t.run((v) => { window.answers.push(v); }, row(note('c', '起動します'), DONE));
+  await click(t, 'Claudeに送る');
+  await t.done(1);
+  assert.match((await t.sent())[0].prompt, SECTION);
+  // このまま送る
+  await t.run(() => { document.getElementById('cp-revise-mode').click(); window.sent.length = 0; });
+  await t.choose('');
+  await t.page.fill('#cp-instr', '手本と書いた所を直して');
+  await click(t, 'Claudeに送る');
+  assert.equal(await t.gate(), '手本が選ばれていません。');
+  await t.page.fill('#cp-instr', '見本を直して');
+  assert.equal(await t.gate(), '', '文を変えて、手本の指示でなくなった時');
+  await t.page.fill('#cp-instr', '手本と書いた所を直して');
+  await click(t, 'Claudeに送る');
+  await t.run((v) => { window.answers.push(v); }, row(note('c', '起動する'), DONE));
+  await click(t, 'このまま送る');
+  await t.done(2);
+  assert.doesNotMatch((await t.sent())[0].prompt, SECTION);
+  assert.equal((await t.step('c')).note, '起動する');
+  await t.page.close();
+});
+
+browserTest('手本の確かめ: 修正指示では「手本」の行を出して選べる。編集中の手順書を選んでいる時は、使えない理由を書く。4 つのボタンでは止めない', async (s) => {
+  const t = await begin(s);
+  await t.order('短くして', row(note('c', '起動します'), DONE));
+  await t.idle();
+  await t.run((v) => { window.sent.length = 0; window.answers.push(v); }, row(note('c', '起動しました'), DONE));
+  await t.page.fill('#cp-instr', '手本の書き方にして');
+  await click(t, '修正を指示する');
+  assert.equal(await t.gate(), '手本が選ばれていません。');
+  await click(t, '手本を選ぶ');
+  assert.equal(await t.focus(), 'cp-example');
+  assert.deepEqual(await t.run(() => ['#cp-example', '#cp-target'].map((q) => document.querySelector(q).getClientRects().length > 0)), [true, false]);
+  await t.choose('c3');
+  assert.equal(await t.gate(), '');
+  await click(t, '修正を指示する');
+  await t.done(2);
+  assert.match((await t.sent())[0].prompt, SECTION);
+  assert.match(await t.last(), /手本: ガス漏れ通報の受付手順/);
+  assert.equal(await t.run(() => document.getElementById('cp-example').getClientRects().length), 0, '次の修正指示では、また隠す');
+  // 4 つのボタン
+  await t.run((v) => { window.sent.length = 0; window.answers.push(v); document.querySelector('.item.is-open [data-claude-tool]').click(); }, row(DONE));
+  await t.done(3);
+  // 編集中の手順書
+  await t.run(() => { const b = document.getElementById('cp-revise-mode'); if (b.checked) b.click(); window.__clmApp.showStep('c3', 'g'); });
+  await t.page.fill('#cp-instr', '手本にそろえて');
+  await click(t, 'Claudeに送る');
+  assert.equal(await t.gate(), '編集中の手順書のため、手本として使いません。');
+  await t.page.close();
+});
+
+browserTest('登録した指示の手本: 登録した手本を使い、押す前に表示する。古い登録は今の選択を使う。手本が消えた時は送らない', async (s) => {
+  const t = await begin(s, { shortcuts: [saved('a', '仕上げ', ['直す'], 'checklist', GAS), saved('b', '短く', ['短くする'], 'checklist', null), saved('c', '古い登録', ['手本にそろえる'])] });
+  assert.equal(await t.uses(), '手本: ガス漏れ通報の受付手順 を使います（仕上げ）');
+  const run = async (name, n, answer = row(DONE)) => { await t.run((v) => { window.sent.length = 0; window.answers.length = 0; window.answers.push(v); }, answer); await t.run((x) => { const b = [...document.querySelectorAll('.cs-buttons button')].find((y) => y.textContent === x); b.hidden = false; }, name); await click(t, name, '.cs-buttons'); if (n) await t.done(n); };
+  await run('仕上げ', 1);
+  assert.match((await t.sent())[0].prompt, SECTION);
+  assert.match(await t.last(), /手本: ガス漏れ通報の受付手順/);
+  // 古い登録: 今の選択を使う。「手本」とあるのに選んでいない時は止める
+  await run('古い登録', 0);
+  assert.equal(await t.gate(), '手本が選ばれていません。');
+  await click(t, 'このまま送る');
+  await t.done(2);
+  assert.doesNotMatch((await t.sent())[0].prompt, SECTION);
+  await t.choose('c3');
+  assert.equal(await t.uses(), '手本: ガス漏れ通報の受付手順 を使います（仕上げ・古い登録）');
+  await run('古い登録', 3);
+  assert.match((await t.sent())[0].prompt, SECTION);
+  await run('短く', 4);
+  assert.doesNotMatch((await t.sent())[0].prompt, SECTION, '「使わない」で登録した指示は、選んである手本を使わない');
+  // 直す窓: 項目がない登録は、選び直すまで、そのまま残す。「手本」とあるのに「使わない」の時は知らせる
+  await click(t, '登録・編集…');
+  await t.page.waitForSelector('.cs-list');
+  assert.match(await t.run(() => document.querySelector('.cs-list').textContent), /手本: ガス漏れ通報の受付手順.*手本: 使わない.*手本: 押した時に選んでいる手本/);
+  await t.run(() => [...document.querySelectorAll('.cs-list button')].filter((b) => b.textContent === '直す')[2].click());
+  assert.equal(await t.run(() => document.getElementById('cs-example').selectedOptions[0].textContent), '押した時に、指示欄の「手本」で選んでいる手順書');
+  await t.page.selectOption('#cs-example', '');
+  assert.equal(await t.run(() => document.getElementById('cs-example-note').textContent), '指示に「手本」とあります。使う手本を選んでください。');
+  await click(t, '保存する', '.cs-dialog');
+  await t.page.waitForSelector('.cs-list');
+  await click(t, '閉じる', '.cs-dialog');
+  // 「使わない」で登録した、手本を使う指示: ［手本を選ぶ］で、登録した指示を直す
+  await run('古い登録', 0);
+  assert.equal(await t.gate(), '手本が選ばれていません。');
+  await click(t, '手本を選ぶ');
+  await t.page.waitForSelector('#cs-example');
+  assert.equal(await t.focus(), 'cs-example');
+  await t.page.selectOption('#cs-example', 'c3');
+  await click(t, '保存する', '.cs-dialog');
+  await t.page.waitForSelector('.cs-list');
+  await click(t, '閉じる', '.cs-dialog');
+  await run('古い登録', 5);
+  assert.match((await t.sent())[0].prompt, SECTION);
+  // 手本の手順書を開いている時は止め、消えた時は送らない
+  await t.run(() => window.__clmApp.showStep('c3', 'g'));
+  await run('仕上げ', 0);
+  assert.equal(await t.gate(), '手本「ガス漏れ通報の受付手順」は、編集する手順書のため使えません。');
+  await t.run(() => { window.__clmApp.showStep('c1', 'a'); window.__test__.store.commit((x) => { x.checklists = x.checklists.filter((c) => c.id !== 'c3'); }); });
+  await run('仕上げ', 0);
+  assert.equal((await t.sent()).length, 0);
+  assert.match(await t.run(() => document.querySelector('.cp-foot > .cp-msg').textContent), /^登録した手本「ガス漏れ通報の受付手順」の手順書が削除されているため、送っていません。/);
+  await t.page.close();
+});
+
+browserTest('残りの指示を続ける: どこまで済んだかを先に、理由を後に書く。反映した後の手順書から、終わっていない番号を始める', async (s) => {
+  const t = await begin(s, { shortcuts: [saved('k', '仕上げ', ['一', '二', '三'], 'checklist', GAS)] });
+  await t.run((list) => { window.answers.push(...list); }, [row(note('c', '甲'), DONE), { code: 'rate_limited' }]);
+  await click(t, '仕上げ', '.cs-buttons');
+  await t.card('.cc-limit');
+  await t.press('できた所までを反映する');
+  await t.done(1);
+  const alert = await t.run(() => document.querySelector('.cp-alert').textContent);
+  assert.match(alert, /^3 つの指示のうち、1 番目までを反映しました。\n短い時間に使いすぎたか/);
+  // 失敗した時は、もう一度続けられる
+  await t.page.fill('#cp-instr', '書きかけ');
+  await t.run(() => { window.sent.length = 0; window.answers.length = 0; window.answers.push({ code: 'rate_limited' }); });
+  await click(t, '残りの指示を続ける');
+  await t.done(2);
+  assert.match(await t.last(), /仕上げ（2 番目から）\n2\. 二\n3\. 三/);
+  await t.run((list) => { window.sent.length = 0; window.answers.length = 0; window.answers.push(...list); window.__clmApp.showStep('c2'); }, [row(note('c', '乙'), DONE), row(note('d', '丙'), DONE)]);
+  await click(t, '残りの指示を続ける');
+  await t.done(3);
+  const sent = await t.sent();
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].prompt, /今は 2 番目です/);
+  assert.match(sent[0].prompt, /前の指示:\n1\. 一/);
+  assert.match(sent[0].prompt, /甲/, '反映した後の手順書を渡す');
+  assert.match(sent[0].prompt, SECTION);
+  assert.deepEqual([(await t.step('c')).note, (await t.step('d')).note], ['乙', '丙']);
+  assert.doesNotMatch(await t.last(), /1\. 一/, '続けた分だけを書く');
+  assert.match(await t.run(() => document.querySelector('.cp-entry').innerText), /残りの指示を続けました。/);
+  assert.equal(await t.run(() => document.getElementById('cp-instr').value), '書きかけ');
+  await t.page.close();
+});
+
+browserTest('残りの指示を続ける: 前の指示の結果を元に戻した時と、対象の手順書がない時は続けない。番号の途中まで反映した時は、残りだけを頼む', async (s) => {
+  const t = await begin(s, { example: false, shortcuts: [saved('k', '仕上げ', ['一', '二'], 'checklist', null)] });
+  const stop = async (n) => { await t.run((list) => { window.sent.length = 0; window.answers.length = 0; window.answers.push(...list); }, [row(note('c', `甲${n}`), DONE), row(note('d', `乙${n}`)), { code: 'rate_limited' }]);
+    await click(t, '仕上げ', '.cs-buttons'); await t.card('.cc-limit'); await t.press('できた所までを反映する'); await t.done(n); };
+  await stop(1);
+  assert.match(await t.run(() => document.querySelector('.cp-alert').textContent), /^2 つの指示のうち、1 番目までと、2 番目の途中までを反映しました。/);
+  assert.equal(await t.run(() => [...document.querySelectorAll('.cp-log button')].some((b) => b.textContent === '残りの指示を続ける')), true);
+  await t.press('すべて元に戻す');
+  assert.equal(await t.run(() => [...document.querySelectorAll('.cp-log button')].some((b) => b.textContent === '残りの指示を続ける')), false);
+  await stop(2);
+  await t.run((v) => { window.sent.length = 0; window.answers.length = 0; window.answers.push(v); }, row(DONE));
+  await click(t, '残りの指示を続ける');
+  await t.done(3);
+  assert.match((await t.sent())[0].prompt, /済んでいる変更は繰り返さず、残りだけを行ってください/);
+  await stop(4);
+  await t.run(() => { window.sent.length = 0; window.__test__.store.commit((x) => { x.checklists = x.checklists.filter((c) => c.id !== 'c1'); }); });
+  await click(t, '残りの指示を続ける');
+  assert.equal((await t.sent()).length, 0);
+  assert.match(await t.run(() => document.querySelector('.cp-foot > .cp-msg').textContent), /対象の手順書が削除されたため/);
+  await t.page.close();
+});
+
+browserTest('書きかけの修正指示が新しい指示に変わる時は、1 行で知らせる。修正指示に戻すか、文を消すと、消える', async (s) => {
+  const t = await begin(s, { example: false, shortcuts: [saved('k', '仕上げ', ['一'], 'checklist', null)] });
+  const kept = () => t.run(() => { const x = document.getElementById('cp-draft-note'); return x.hidden ? '' : x.textContent; });
+  const answer = (n) => t.run((v) => { window.answers.push(v); }, row(note('c', `甲${n}`), DONE));
+  await answer(1);
+  await click(t, '仕上げ', '.cs-buttons');
+  await t.done(1);
+  assert.equal(await kept(), '');
+  await t.page.fill('#cp-instr', 'もう少し短く');
+  await answer(2);
+  await click(t, '仕上げ', '.cs-buttons');
+  await t.done(2);
+  assert.deepEqual([await kept(), await t.run(() => document.getElementById('cp-instr').value), await t.run(() => document.querySelector('.cp-send .btn.primary').textContent)], ['書きかけの文は残しています。新しい指示として送ります。', 'もう少し短く', 'Claudeに送る']);
+  await t.run(() => document.getElementById('cp-revise-mode').click());
+  assert.equal(await kept(), '');
+  // 4 つのボタンの後も同じ
+  await t.run((v) => { window.answers.push(v); document.querySelector('.item.is-open [data-claude-tool]').click(); }, row({ op: 'updateStep', stepId: 'a', caution: '税込み' }, DONE));
+  await t.done(3);
+  assert.notEqual(await kept(), '');
+  await t.page.fill('#cp-instr', '');
+  assert.equal(await kept(), '');
+  await t.page.close();
+});
+
+browserTest('高さ: 1366×768 の修正指示の状態では、登録した指示を 2 行まで出す。650px でも、入力の欄・送るボタン・手本の確かめが見える', async (s) => {
+  const names = ['受付手順の仕上げ', '月次の点検', '文末と枠の色をそろえる', '注意を短くする', '題をそろえる'];
+  const t = await begin(s, { shortcuts: names.map((n, i) => saved(`k${i}`, n, ['直す'])) });
+  const lines = () => t.run(() => new Set([...document.querySelector('.cs-buttons').children].filter((b) => !b.hidden).map((b) => b.offsetTop)).size);
+  const seen = () => t.run(() => { const form = document.querySelector('.cp-form').getBoundingClientRect(); const b = document.getElementById('cp-instr').getBoundingClientRect();
+    const at = (x) => { const r = x.getBoundingClientRect(); return x.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); };
+    return { instr: b.top >= form.top - 1 && b.bottom <= form.bottom + 1, send: [...document.querySelectorAll('.cp-send .btn')].filter((x) => x.getClientRects().length).every(at), gate: document.querySelector('.cp-gate').hidden || [...document.querySelectorAll('.cp-gate .btn')].every(at) }; });
+  const shot = async (n) => { if (process.env.CLM_SHOT) await t.page.screenshot({ path: path.join(process.env.CLM_SHOT, `${n}.png`) }); };
+  const OK = { instr: true, send: true, gate: true };
+  const size = async (h) => { await t.page.setViewportSize({ width: 1366, height: h }); await t.page.waitForTimeout(200); };
+  assert.equal(await lines(), 1);
+  await t.choose('c3');
+  for (const h of [650, 768]) { await size(h); assert.deepEqual(await seen(), OK, `手本を選んだ時 ${h}`); }
+  await t.order('直して', row(note('c', '起動します'), DONE));
+  await t.idle();
+  assert.equal(await lines(), 2);
+  await shot('修正指示-768');
+  await size(650);
+  assert.deepEqual(await seen(), OK, '修正指示 650');
+  await shot('修正指示-650');
+  await t.run(() => document.getElementById('cp-revise-mode').click());
+  await size(768);
+  assert.equal(await lines(), 1);
+  for (const w of ['往復', '付ける', '片道']) await t.pick('.rb-body', w);
+  for (const h of [768, 650]) { await size(h); await t.run(() => { document.querySelector('.cp-form').scrollTop = 0; }); await shot(`範囲と手本-${h}`); assert.deepEqual(await seen(), OK, `範囲と履歴と手本 ${h}`); }
+  await t.choose('');
+  await t.page.fill('#cp-instr', '手本にそろえて');
+  await click(t, 'Claudeに送る');
+  assert.notEqual(await t.gate(), '');
+  await shot('確かめ-650');
+  assert.deepEqual(await seen(), OK, '手本の確かめ 650');
   await t.page.close();
 });

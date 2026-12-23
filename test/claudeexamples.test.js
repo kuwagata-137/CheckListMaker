@@ -193,6 +193,7 @@ function screen(t, s) {
     box: () => d.querySelector('.cx-dialog'), rows: () => [...d.querySelectorAll('.cx-list li span')].map((x) => x.textContent), by: (label) => [...d.querySelectorAll('.cx-dialog button')].find((b) => b.textContent === label), s };
 }
 
+const HELP = '文体・説明の細かさ・枠の色と太さを、この手本にそろえます。';
 test('選択欄: 手本を選ぶ。消えた・外した手本は「使わない」に戻して知らせる', async (t) => {
   const s = store();
   const g = screen(t, s);
@@ -213,7 +214,7 @@ test('選択欄: 手本を選ぶ。消えた・外した手本は「使わない
   assert.match(p.note.textContent, /編集中の手順書のため/);
   now = 'travel';
   assert.equal(p.read().id, 'gas');
-  assert.equal(p.note.hidden, true);
+  assert.equal(p.note.textContent, HELP);
   s.db.lists = [TRAVEL()];
   assert.equal(p.read(), null);
   assert.equal(p.select.value, '');
@@ -222,9 +223,43 @@ test('選択欄: 手本を選ぶ。消えた・外した手本は「使わない
   s.db.lists.push(GAS());
   p.sync();
   g.choose(p.select, 'gas');
-  assert.equal(p.note.hidden, true);
+  assert.equal(p.note.textContent, HELP);
   await s.api.remove('gas');
   assert.match(p.note.textContent, /を外したため/);
+});
+
+test('選択欄: 窓で 1 冊だけ登録した時は、その手本を選ぶ。2 冊以上の時・選んである時・編集中の手順書の時は、選ばずに知らせる', async (t) => {
+  const s = store();
+  s.db.lists.push(Object.assign(GAS(), { id: 'more', title: '点検の手順' }));
+  const g = screen(t, s);
+  let changed = 0;
+  const p = s.api.picker({ currentId: () => 'travel', onChange: () => { changed += 1; } });
+  g.d.body.append(p.node);
+  const session = async (add, remove = []) => {
+    g.choose(p.select, '\u0000open');
+    await waitFor(() => g.box() && !g.box().querySelector('.cx-add input').disabled);
+    for (const id of add) { const c = g.box().querySelector('.cx-add select'); c.value = id; g.fire(c, 'change'); g.by('手本に登録').click(); await waitFor(() => s.api.list().some((r) => r.checklistId === id) && /登録しました/.test(g.box().textContent)); }
+    for (const title of remove) { [...g.box().querySelectorAll('.cx-list li')].find((x) => x.textContent.includes(title)).querySelector('button').click(); await waitFor(() => /外しました/.test(g.box().textContent)); }
+    g.by('閉じる').click();
+  };
+  await session([]);
+  assert.deepEqual([p.select.value, p.note.hidden], ['', true], '何も登録しない時は、変えない');
+  await session(['gas']);
+  assert.deepEqual([p.select.value, p.read().id, p.note.textContent], ['gas', 'gas', HELP]);
+  assert.ok(changed > 0);
+  await session(['more']);
+  assert.equal(p.select.value, 'gas', '選んである手本は、変えない');
+  g.choose(p.select, '');
+  for (const id of ['gas', 'more']) await s.api.remove(id);
+  await session(['gas', 'more']);
+  assert.deepEqual([p.select.value, p.note.textContent], ['', '「手本」で選ぶと使えます。']);
+  for (const id of ['gas', 'more']) await s.api.remove(id);
+  await session(['gas', 'more'], ['点検の手順']);
+  assert.equal(p.select.value, 'gas', '登録して外した物は、数えない');
+  g.choose(p.select, '');
+  await session(['travel']);
+  assert.equal(p.select.value, '');
+  assert.match(p.note.textContent, /^編集中の手順書は、手本に使えません。/);
 });
 
 test('窓: 開く・登録する・外す・閉じる。閉じた後は元の部品に戻る', async (t) => {

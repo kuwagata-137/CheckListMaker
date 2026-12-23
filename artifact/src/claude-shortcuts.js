@@ -1,23 +1,23 @@
 // claude-shortcuts.js — 登録した指示（CLMShortcuts）。記録、指示欄に並べるボタン、登録と編集の窓、続けて行う指示の順番の実行
 //
 // 仕様: docs/design-ai-editing.md 10 章・10.2・14.10・15 章、docs/spec-v1.3.0.md 4.9（基準 9-3・9-4・9-5）。
-// 記録は 1 件 { id, name, target（checklist: 手順書全体、step: 表示中の手順）, steps（指示の文の配列）, updatedAt }。
+// 記録は 1 件 { id, name, target（checklist: 手順書全体、step: 表示中の手順）, steps（指示の文の配列）, example（手本 { id, title }。null は使わない。項目がない古い登録は、押した時に指示欄で選んでいる手本を使う）, updatedAt }。
 // 手順書の出力・共有リンク・［元に戻す］の対象にしない。
 //
 // 関数一覧（画面に依存しない処理）
 //   clean(entries)            形の正しい行だけの配列（ボタンを並べる順）
 //   check(input, rows)        入力の確かめ { value } か { error, field }（field は name か指示の番号 0〜）
-//   initialOf({ texts, target, selected, only })  ［この指示を登録］から開いた時の、初めの値 { name, target, steps, note }
+//   initialOf({ texts, target, selected, only, example })  ［この指示を登録］から開いた時の、初めの値 { name, target, steps, note }
 //   resolve(shortcut, { checklistId, stepId })    今の画面での対象 { ok, scope, only } か { ok: false, reason }
 //   titleText(shortcut)       会話の履歴に表示する、送った指示の文
-//   run({ shortcut, context, flow, jobOf })       指示を順番に行う。1 つの下書きに編集し、反映は最後の 1 回だけ
+//   run({ shortcut, from, part, context, flow, jobOf })  指示を順番に行う。from は、始める番号（残りの指示を続ける時）。part は、その番号の指示を途中まで反映してあるか。1 つの下書きに編集し、反映は最後の 1 回だけ
 //     flow: CLMFlow.run に渡す物（jobs を除く）。jobOf({ text, n, total }) → その指示の jobs の項目（knowledge・wantsImages など）
-//     戻り値: CLMFlow.run の結果に steps（[{ n, text, state（done・part・none）, changes, summary }]）を加えた物。summaries は番号付きにする
-//   create({ get(name), save(name, record), now(), timeoutMs }) の戻り値
+//     戻り値: CLMFlow.run の結果に steps（[{ n, text, state（done・part・none）, changes, summary }]）を加えた物。summaries は番号付きにする。途中までを反映した時は、where（どこまで反映したか）と next（続ける時の { from, part }）を加える
+//   create({ get(name), save(name, record), examples()（選べる手本 [{ id, title }]）, chosen()（指示欄で選んでいる手本）, findExample(id)（今の手順書。消えた時は null）, now(), timeoutMs }) の戻り値
 //     load()・list()・subscribe(fn)
 //     add(value)・update(id, value)・remove(id)・move(id, by)  登録する・直す・消す・並べ替える（by は -1 か 1）
-//     open({ initial, onSaved, onClose })  登録と編集の窓。initial があれば、登録する欄から始め、登録すると窓を閉じて onSaved を呼ぶ
-//     bar({ context(), onRun(shortcut) })  指示欄の「登録した指示」の行 { node, sync() }。context は { checklistId, stepId, busy }
+//     open({ initial, editId, onSaved, onClose })  登録と編集の窓。initial があれば、登録する欄から始め、登録すると窓を閉じて onSaved を呼ぶ。editId があれば、その指示の手本を選び直す欄から始める
+//     bar({ context(), onRun(shortcut) })  指示欄の「登録した指示」の行 { node, sync() }。context は { checklistId, stepId, busy, revise（修正指示の状態）, exampleOf(shortcut)（使う手本の題。使わない時は ''） }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-records.js'), require('./claude-job.js'), require('./claude-flow.js'));
   else root.CLMShortcuts = factory(root.CLMRecords, root.CLMJob, root.CLMFlow);
@@ -33,6 +33,8 @@
   const NOT_FOUND = 'この指示は、ほかの画面で削除されています。';
   const NO_LIST = '登録した指示は、手順書を開くと使えます。';
   const NO_STEP = '対象が「表示中の手順」の指示は、手順を 1 件だけ表示している時に使えます。';
+  const NO_EXAMPLE = '手本の手順書が削除されています。「手本」を選び直してください。';
+  const MENTION = /手本/; // 手本を使う指示とみなす語
   const str = (v) => (typeof v === 'string' ? v : '');
   const number = (n) => n.toLocaleString('ja-JP');
   const fold = (v) => str(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
@@ -40,6 +42,12 @@
   let seq = 0;
 
   // ---- 記録 ---------------------------------------------------------------------------
+  // 手本の項目。ない時（古い登録）は、ないまま残す
+  function exampleIn(e) {
+    if (e.example === null) return { example: null };
+    const id = str(e.example && e.example.id).trim();
+    return id && id.length <= 200 ? { example: { id, title: str(e.example.title).trim().slice(0, 200) } } : {};
+  }
   function clean(entries) {
     const seen = new Set();
     const out = [];
@@ -49,12 +57,12 @@
       const name = oneLine(e && e.name).slice(0, LIMIT.name);
       if (!id || id.length > 60 || seen.has(id) || !steps.length || !name) continue;
       seen.add(id);
-      out.push({ id, name, target: e.target === 'step' ? 'step' : 'checklist', steps, updatedAt: str(e.updatedAt).slice(0, 40) });
+      out.push(Object.assign({ id, name, target: e.target === 'step' ? 'step' : 'checklist', steps, updatedAt: str(e.updatedAt).slice(0, 40) }, exampleIn(e)));
     }
     return out;
   }
   // rows は、ほかに登録した指示（同じ名前を断るため）
-  function check({ name, target, steps }, rows = []) {
+  function check({ name, target, steps, example }, rows = []) {
     const list = (Array.isArray(steps) ? steps : []).map((x) => str(x).trim());
     const filled = list.filter(Boolean);
     if (!filled.length) return { error: '指示 1 を入力してください。', field: 0 };
@@ -64,14 +72,14 @@
     const label = oneLine(name) || oneLine(filled[0]).slice(0, LIMIT.autoName);
     if (label.length > LIMIT.name) return { error: `ボタンの名前は ${LIMIT.name} 字までです（今は ${label.length} 字）。`, field: 'name' };
     if (rows.some((r) => fold(r.name) === fold(label))) return { error: `「${label}」という名前の指示は、登録されています。別の名前にしてください。`, field: 'name' };
-    return { value: { name: label, target: target === 'step' ? 'step' : 'checklist', steps: filled } };
+    return { value: Object.assign({ name: label, target: target === 'step' ? 'step' : 'checklist', steps: filled }, exampleIn({ example })) };
   }
 
-  function initialOf({ texts = [], target = 'current', selected = 0, only = null } = {}) {
+  function initialOf({ texts = [], target = 'current', selected = 0, only = null, example } = {}) {
     const all = texts.map((x) => str(x).trim()).filter(Boolean);
     const steps = all.length > LIMIT.steps ? all.slice(0, LIMIT.steps - 1).concat(all.slice(LIMIT.steps - 1).join('\n')) : all;
     const was = target === 'all' ? '「すべての手順書」' : target === 'range' ? '「選んだ範囲」' : target === 'new' ? '「新しい手順書を作る」' : selected > 0 && !only ? '選択中の手順だけ' : '';
-    return { name: '', target: only ? 'step' : 'checklist', steps: steps.length ? steps : [''], note: was ? `この指示の対象は、${was}でした。登録した指示は、押した時に開いている手順書を編集します。` : '' };
+    return { name: '', target: only ? 'step' : 'checklist', steps: steps.length ? steps : [''], example: example ? { id: example.id, title: example.title } : null, note: was ? `この指示の対象は、${was}でした。登録した指示は、押した時に開いている手順書を編集します。` : '' };
   }
 
   // ---- 対象 ---------------------------------------------------------------------------
@@ -83,11 +91,11 @@
       only: one ? { ops: STEP_OPS.slice(), steps: [stepId] } : null };
   }
   const numbered = (list) => list.map((x, i) => `${i + 1}. ${x}`).join('\n');
-  const titleText = (s) => `${s.name}\n${s.steps.length > 1 ? numbered(s.steps) : s.steps[0]}`;
+  const titleText = (s, from = 1) => `${s.name}${from > 1 ? `（${from} 番目から）` : ''}\n${s.steps.length > 1 ? s.steps.map((x, i) => `${i + 1}. ${x}`).slice(from - 1).join('\n') : s.steps[0]}`;
 
   // ---- 順番の実行 -----------------------------------------------------------------------
   // CLMFlow.run は、jobs を前から 1 つずつ行い、最後に 1 回だけ、確認と反映をする。ここでは、何番目かの表示、前の指示の結果の引き継ぎ、途中で終わった時の説明を加える
-  async function run({ shortcut, context, flow, jobOf = () => ({}) }) {
+  async function run({ shortcut, from = 1, part = false, context, flow, jobOf = () => ({}) }) {
     const total = shortcut.steps.length;
     const target = resolve(shortcut, context);
     if (!target.ok) throw Records.failure('no_target', target.reason);
@@ -126,17 +134,18 @@
     });
     // 前の指示の結果は、下書きの手順書として次の指示に渡る。前の指示の文も添える（「付けた枠を青に」のような指示のため）
     const chain = (n) => (total < 2 ? '' : ['# 続けて行う指示', `利用者は、${total} つの指示を順番に行うように登録しています。今は ${n} 番目です。今の指示だけを行ってください。`,
-      n > 1 ? `前の指示の結果は、上の「手順書」に入っています。前の指示をもう一度行わず、前の指示で変えた所を、今の指示に関係なく元に戻さないでください。\n前の指示:\n${numbered(shortcut.steps.slice(0, n - 1).map(oneLine))}` : ''].filter(Boolean).join('\n'));
+      n > 1 ? `前の指示の結果は、上の「手順書」に入っています。前の指示をもう一度行わず、前の指示で変えた所を、今の指示に関係なく元に戻さないでください。\n前の指示:\n${numbered(shortcut.steps.slice(0, n - 1).map(oneLine))}` : '',
+      n === from && part ? '今の指示も、途中まで行った結果が「手順書」に入っています。済んでいる変更は繰り返さず、残りだけを行ってください。' : ''].filter(Boolean).join('\n'));
     const jobs = shortcut.steps.map((text, i) => () => {
       const extra = jobOf({ text, n: i + 1, total }) || {};
       return Object.assign({ attachments: [], attachmentBlobs: [], attachedNames: [] }, extra, { instruction: text, only: target.only,
         scope: Object.assign({}, target.scope, { checklistIds: [...new Set([checklistId, ...made])] }), selectedImages: target.only ? pictures.slice() : [],
         knowledge: [extra.knowledge, chain(i + 1)].filter(Boolean).join('\n\n') });
     });
-    const order = { length: total, * [Symbol.iterator]() {
+    const order = { length: total - from + 1, * [Symbol.iterator]() {
       let job = null;
-      for (let i = 0; i < total; i++) {
-        if (i) { steps[i - 1].state = 'done'; const r = draft.rebase(); early.push(...((r && r.dropped) || [])); } // 前の指示の間に、利用者が直した内容を渡す
+      for (let i = from - 1; i < total; i++) {
+        if (i >= from) { steps[i - 1].state = 'done'; const r = draft.rebase(); early.push(...((r && r.dropped) || [])); } // 前の指示の間に、利用者が直した内容を渡す
         at = i + 1;
         steps[i].state = 'part';
         job = jobs[i]();
@@ -144,11 +153,11 @@
       }
       steps[total - 1].state = 'done';
       at = 0;
-      job.instruction = total > 1 ? numbered(shortcut.steps) : shortcut.steps[0]; // 結果の確認は、すべての指示を見て行う
+      job.instruction = total > 1 ? numbered(shortcut.steps.slice(from - 1)) : shortcut.steps[0]; // 結果の確認は、すべての指示を見て行う
     } };
 
     const many = total > 1;
-    const before = () => steps.slice(0, Math.max(0, at - 1));
+    const before = () => steps.slice(from - 1, Math.max(from - 1, at - 1));
     const changesOf = (list) => list.reduce((sum, x) => sum + x.changes, 0);
     // どこまで済んだか
     function where(failed) {
@@ -156,7 +165,7 @@
       if (!at) return 'すべての指示の編集は終わっています。';
       const now = steps[at - 1].changes;
       return [failed ? `${at} 番目の指示で失敗しました。` : `${at} 番目の指示の途中です。`,
-        at > 1 ? (changesOf(before()) ? `${at - 1} 番目までは編集できています。` : `${at - 1} 番目までは終わっていますが、変更はありません。`) : '',
+        at > from ? (changesOf(before()) ? `${at - 1} 番目までは編集できています。` : `${at - 1} 番目までは終わっていますが、変更はありません。`) : '',
         now ? `${at} 番目は、${now} 件まで編集できています。` : ''].join('');
     }
     const ui = Object.assign({}, flow.ui, {
@@ -182,24 +191,30 @@
       return r;
     };
     const errorText = (e) => (e && e.code === 'no_target' ? e.text : flow.errorText ? flow.errorText(e) : String((e && e.message) || e));
-    const limits = Object.assign({}, flow.limits, { time: ((flow.limits && flow.limits.time) || Flow.LIMITS.time) * total });
+    const limits = Object.assign({}, flow.limits, { time: ((flow.limits && flow.limits.time) || Flow.LIMITS.time) * (total - from + 1) });
     const result = await Flow.run(Object.assign({}, flow, { jobs: order, bridge, ui, ask, onProgress, errorText, limits }));
 
     if (result.error && result.error.code === 'no_target') result.error = result.error.text;
 
     // 要約に番号を付ける
-    let from = 0;
+    let next = 0;
     for (const s of result.summaries) {
-      const i = said.findIndex((x, k) => k >= from && x.summary === s);
+      const i = said.findIndex((x, k) => k >= next && x.summary === s);
       if (i < 0) continue;
-      from = i + 1;
+      next = i + 1;
       const step = steps[said[i].n - 1];
       step.summary = [step.summary, s].filter(Boolean).join(' ');
     }
     if (many) {
       const tail = { done: '', part: '（途中まで）', none: '（行っていません）' };
       const idle = (s) => s.state === 'none' || (s.state === 'part' && !s.changes && !s.summary); // 始めた後に、1 件も編集できずに終わった指示も、行っていないと書く
-      result.summaries = steps.map((s) => `${s.n}. ${s.summary || (idle(s) ? oneLine(s.text) : s.changes ? `${s.changes} 件を編集しました。` : '変更はありません。')}${tail[idle(s) ? 'none' : s.state]}`);
+      result.summaries = steps.slice(from - 1).map((s) => `${s.n}. ${s.summary || (idle(s) ? oneLine(s.text) : s.changes ? `${s.changes} 件を編集しました。` : '変更はありません。')}${tail[idle(s) ? 'none' : s.state]}`);
+      if (result.partial && result.ended === 'applied') {
+        const some = at > 0 && steps[at - 1].changes > 0; // 途中まで編集した指示も、反映している
+        const parts = [at > 1 ? `${at - 1} 番目まで` : '', some ? `${at} 番目の途中まで` : ''].filter(Boolean);
+        result.where = at ? `${total} つの指示のうち、${parts.join('と、')}を反映しました。` : 'すべての指示の編集を反映しました。';
+        if (at) result.next = { from: at, part: some || (at === from && part) };
+      }
       if (at && result.ended === 'cancelled') result.notices.unshift(`${at} 番目の指示の途中で止めました。`);
       if (at && result.ended === 'failed') result.notices.unshift(where(true));
     }
@@ -207,13 +222,16 @@
   }
 
   // ---- 記録と、画面の部品をまとめた物 --------------------------------------------------------
-  function create({ get, save, now = () => new Date().toISOString(), timeoutMs }) {
+  function create({ get, save, examples = () => [], chosen = () => null, findExample = (id) => examples().find((x) => x.id === id) || null, now = () => new Date().toISOString(), timeoutMs }) {
     const table = Records.createTable({ get, save, now, timeoutMs,
       tables: { shortcuts: { record: RECORD, clean, limit: LIMIT.entries, full: FULL, maxBytes: Records.MAX_BYTES } } });
     const valid = (value, rows) => { const r = check(value, rows); if (r.error) throw Object.assign(Records.failure('invalid', r.error), { field: r.field }); return r.value; };
     const need = (rows, id) => { const i = rows.findIndex((r) => r.id === id); if (i < 0) throw Records.failure('gone', NOT_FOUND); return i; };
     const api = {
       load: table.load,
+      examples,
+      chosen,
+      findExample,
       subscribe: table.subscribe,
       list: () => table.lists.shortcuts,
       add: (value) => table.change('shortcuts', (rows) => {
@@ -240,6 +258,9 @@
 
   const CSS = `
   .cs-row { grid-template-columns: minmax(0, 1fr); }
+  .cs-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .cs-head .cp-label { flex: none; }
+  .cs-uses { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cs-buttons { min-width: 0; padding: 4px; margin: -4px; display: flex; flex-wrap: wrap; gap: 6px; }
   .cs-buttons .btn { padding: 4px 10px; font-size: 0.84rem; background: var(--surface); max-width: 100%; }
   .cs-buttons .cs-run { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -282,25 +303,42 @@
     injectCss();
     const box = el('div', { class: 'cs-buttons', role: 'group', 'aria-labelledby': 'cs-label' });
     const note = el('p', { class: 'cp-note', id: 'cs-note', hidden: true });
-    const node = el('div', { class: 'cp-row cs-row' }, el('span', { class: 'cp-label', id: 'cs-label', text: '登録した指示' }), box, note);
+    const uses = el('p', { class: 'cp-note cs-uses', id: 'cs-uses', hidden: true });
+    const node = el('div', { class: 'cp-row cs-row' }, el('div', { class: 'cs-head' }, el('span', { class: 'cp-label', id: 'cs-label', text: '登録した指示' }), uses), box, note);
     const more = button('', () => { wide = !wide; fit(); }, { class: 'btn cs-toggle' });
     const edit = button('登録・編集…', () => api.open({ onClose: sync }), { class: 'btn cs-edit' });
     let wide = false; // すべてのボタンを表示している
     let drawn = null;
+    let low = false;
     function sync() {
       const at = context() || {};
       const rows = api.list();
       const key = JSON.stringify(rows);
       if (key !== drawn) {
         drawn = key;
-        box.replaceChildren(...rows.map((r) => button(r.name, () => press(r.id), { class: 'btn cs-run', 'data-id': r.id, title: `${titleText(r)}\n対象: ${TARGETS[r.target]}` })), more, edit);
+        box.replaceChildren(...rows.map((r) => button(r.name, () => press(r.id), { class: 'btn cs-run', 'data-id': r.id })), more, edit);
       }
       const why = rows.map((r) => resolve(r, at));
-      [...box.querySelectorAll('.cs-run')].forEach((b, i) => { b.disabled = !!at.busy || !why[i].ok; });
+      const used = rows.map((r) => (at.exampleOf && at.exampleOf(r)) || '');
+      [...box.querySelectorAll('.cs-run')].forEach((b, i) => {
+        b.disabled = !!at.busy || !why[i].ok;
+        const tip = `${titleText(rows[i])}\n対象: ${TARGETS[rows[i].target]}\n手本: ${used[i] || '使わない'}`;
+        if (b.title !== tip) b.title = tip;
+      });
+      drawUses(rows, used);
+      low = !!at.revise; // 修正指示の状態は、ほかの行が少ないため、低い画面でも 2 行まで出す
       const text = (why.find((x) => !x.ok) || {}).reason || '';
       if (note.textContent !== text) note.textContent = text;
       note.hidden = !text;
       fit();
+    }
+    // 押す前に、使う手本が分かるようにする。使う手本が指示によって違う時は、指示の名前も書く
+    function drawUses(rows, used) {
+      const titles = [...new Set(used.filter(Boolean))];
+      const all = titles.length === 1 && used.every(Boolean);
+      const text = !titles.length ? '' : `手本: ${titles.map((t) => `${t} を使います${all ? '' : `（${rows.filter((_, i) => used[i] === t).map((r) => r.name).join('・')}）`}`).join('、')}`;
+      if (uses.textContent !== text) { uses.textContent = text; uses.title = text; }
+      uses.hidden = !text;
     }
     // 2 行（低い画面では 1 行）に入らないボタンをたたみ、件数を付けた［ほか ○ 件を表示］で開く
     function fit() {
@@ -314,7 +352,7 @@
       more.hidden = true;
       box.classList.remove('is-wide');
       const lines = () => new Set([...box.children].filter((b) => !b.hidden).map((b) => b.offsetTop)).size;
-      const max = window.innerHeight < 800 ? 1 : 2;
+      const max = window.innerHeight < 800 && !low ? 1 : 2;
       if (lines() <= max) return;
       more.hidden = false;
       more.setAttribute('aria-expanded', String(wide));
@@ -346,7 +384,7 @@
   }
 
   // ---- 登録と編集の窓 ---------------------------------------------------------------------
-  function openDialog(api, { initial = null, onSaved = () => {}, onClose = () => {} } = {}) {
+  function openDialog(api, { initial = null, editId = null, onSaved = () => {}, onClose = () => {} } = {}) {
     injectCss();
     const back = document.activeElement;
     const title = el('h3', { id: 'cs-title' });
@@ -382,7 +420,7 @@
       const rows = api.list();
       const small = (text, id, onclick, more) => button(text, onclick, Object.assign({ 'data-id': id, 'aria-label': `「${rows.find((r) => r.id === id).name}」を${text}` }, more));
       const row = (r, i) => el('li', null,
-        el('div', null, el('b', { text: r.name }), el('p', { class: 'cp-note', text: `対象: ${TARGETS[r.target]}　指示 ${r.steps.length} つ: ${oneLine(r.steps[0]).slice(0, 60)}${r.steps.length > 1 || oneLine(r.steps[0]).length > 60 ? ' …' : ''}` })),
+        el('div', null, el('b', { text: r.name }), el('p', { class: 'cp-note', text: `対象: ${TARGETS[r.target]}　手本: ${exampleName(r)}　指示 ${r.steps.length} つ: ${oneLine(r.steps[0]).slice(0, 60)}${r.steps.length > 1 || oneLine(r.steps[0]).length > 60 ? ' …' : ''}` })),
         asking === r.id ? el('div', { class: 'cs-confirm' }, el('p', { text: `「${r.name}」を削除します。元に戻せません。` }), button('削除しない', () => { asking = null; showList(r.id, '削除'); }),
           button('指示を削除する', () => removeRow(r, i), { class: 'btn danger' }))
           : el('div', { class: 'cs-small' }, small('直す', r.id, () => showForm(r)), small('上へ移動', r.id, () => moveRow(r, -1), { disabled: i === 0 }), small('下へ移動', r.id, () => moveRow(r, 1), { disabled: i === rows.length - 1 }),
@@ -405,8 +443,34 @@
     }
 
     // -- 登録する欄 --
+    const NOW = '\u0000now'; // 手本の項目がない古い登録
+    function exampleName(r) {
+      if (!('example' in r)) return '押した時に選んでいる手本';
+      if (!r.example) return '使わない';
+      const c = api.findExample(r.example.id);
+      return c ? c.title || '無題' : `${r.example.title}（削除された手順書）`;
+    }
+    function exampleSelect(start, old) {
+      const now = start.example;
+      const rows = api.examples().map((x) => [x.id, x.title]);
+      if (now && !rows.some(([id]) => id === now.id)) rows.push([now.id, exampleName({ example: now })]); // 手本から外した手順書と、削除された手順書
+      const select = el('select', { id: 'cs-example', 'aria-describedby': 'cs-example-note', onchange: () => hint() }, ...[['', '使わない'], ...(old ? [[NOW, '押した時に、指示欄の「手本」で選んでいる手順書']] : []), ...rows].map(([value, text]) => el('option', { value, text })));
+      select.value = old ? NOW : now ? now.id : '';
+      return select;
+    }
+    const exampleValue = () => {
+      const id = form.example.value;
+      if (id === NOW) return undefined;
+      return id ? { id, title: (api.findExample(id) || {}).title || form.example.selectedOptions[0].textContent } : null;
+    };
+    // 手本を使う指示なのに、手本を選んでいない時の知らせ
+    function hint() {
+      const text = form.example.value === '' && areas().some((x) => MENTION.test(x.value)) ? `指示に「手本」とあります。${api.examples().length ? '使う手本を選んでください。' : '手本は、指示欄の「手本」から登録できます。'}` : '';
+      if (form.hint.textContent !== text) form.hint.textContent = text;
+      form.hint.hidden = !text;
+    }
     function showForm(row, from) {
-      const start = row || from || { name: '', target: 'checklist', steps: [''] };
+      const start = row || from || { name: '', target: 'checklist', steps: [''], example: api.chosen() };
       asking = null;
       fail('');
       said.textContent = '';
@@ -414,7 +478,8 @@
       lead.textContent = '登録した指示は、指示欄のボタンを押すだけで送れます。';
       form = { id: row ? row.id : null, note: str(start.note), steps: start.steps.slice(),
         name: el('input', { type: 'text', id: 'cs-name', maxlength: String(LIMIT.name), autocomplete: 'off', placeholder: '例: 受付手順の仕上げ（空欄の時は、指示 1 の初めの文字）' }),
-        target: el('select', { id: 'cs-target' }, ...Object.entries(TARGETS).map(([value, text]) => el('option', { value, text }))) };
+        target: el('select', { id: 'cs-target' }, ...Object.entries(TARGETS).map(([value, text]) => el('option', { value, text }))),
+        example: exampleSelect(start, !!row && !('example' in row)), hint: el('p', { class: 'cp-note', id: 'cs-example-note', hidden: true }) };
       form.name.value = start.name;
       form.target.value = start.target;
       drawForm();
@@ -423,13 +488,13 @@
       form.name.focus();
     }
     const areas = () => [...body.querySelectorAll('textarea')];
-    const read = () => ({ name: form.name.value, target: form.target.value, steps: areas().map((x) => x.value) });
+    const read = () => ({ name: form.name.value, target: form.target.value, steps: areas().map((x) => x.value), example: exampleValue() });
     const snapshot = () => JSON.stringify(read());
     function drawForm(focusAt) {
       const n = form.steps.length;
       const swap = (i, k) => (list) => { const a = list.slice(); [a[i], a[k]] = [a[k], a[i]]; return a; };
       const field = (text, i) => {
-        const area = el('textarea', { id: `cs-step-${i}`, rows: '2' });
+        const area = el('textarea', { id: `cs-step-${i}`, rows: '2', oninput: () => hint() });
         area.value = text;
         const tool = (label, next, at, more) => button(label, () => { form.steps = next(areas().map((x) => x.value)); drawForm(at); }, Object.assign({ 'aria-label': `指示 ${i + 1} を${label}` }, more));
         return [el('label', { for: `cs-step-${i}`, text: `指示 ${i + 1}` }), el('div', null, area, n > 1 ? el('div', { class: 'cs-small' },
@@ -437,21 +502,22 @@
       };
       const add = button('＋ 続けて行う指示を追加', () => { form.steps = areas().map((x) => x.value).concat(''); drawForm(n); }, { disabled: n >= LIMIT.steps });
       body.replaceChildren(...(form.note ? [el('p', { class: 'cp-note', text: form.note })] : []),
-        el('div', { class: 'cs-form' }, el('label', { for: 'cs-name', text: 'ボタンの名前' }), form.name, el('label', { for: 'cs-target', text: '対象' }), form.target, ...form.steps.flatMap(field)),
+        el('div', { class: 'cs-form' }, el('label', { for: 'cs-name', text: 'ボタンの名前' }), form.name, el('label', { for: 'cs-target', text: '対象' }), form.target, el('label', { for: 'cs-example', text: '手本' }), el('div', null, form.example, form.hint), ...form.steps.flatMap(field)),
         el('div', { class: 'cs-more' }, add, el('span', { class: 'cp-note', text: n >= LIMIT.steps ? `続けて行う指示は ${LIMIT.steps} つまでです。` : n > 1 ? '上から順に行い、最後にまとめて反映します。' : '' })));
+      hint();
       if (focusAt !== undefined) { const a = areas()[focusAt]; a.focus(); if (a.scrollIntoView) a.scrollIntoView({ block: 'nearest' }); }
     }
     function mark(field) {
       if (!form) return;
-      const at = field === 'name' ? form.name : areas()[field];
-      for (const x of [form.name, ...areas()]) x.removeAttribute('aria-invalid');
+      const at = field === 'name' ? form.name : field === 'example' ? form.example : areas()[field];
+      for (const x of [form.name, form.example, ...areas()]) x.removeAttribute('aria-invalid');
       if (at) { at.setAttribute('aria-invalid', 'true'); at.focus(); }
     }
     async function submit() {
       const { id } = form;
       const value = read();
       mark();
-      const r = check(value, api.list().filter((x) => x.id !== id));
+      const r = value.example && !api.findExample(value.example.id) ? { error: NO_EXAMPLE, field: 'example' } : check(value, api.list().filter((x) => x.id !== id));
       if (r.error) { fail(r.error); mark(r.field); return; }
       const ok = await change(() => (id ? api.update(id, value) : api.add(value)), `「${r.value.name}」を${id ? '保存' : '登録'}しました。`);
       if (!ok || !overlay.isConnected) return;
@@ -475,6 +541,8 @@
         return;
       }
       if (!overlay.isConnected) return;
+      const row = editId && api.list().find((x) => x.id === editId);
+      if (row) { showForm(row); form.example.focus(); return; }
       if (initial && api.list().length < LIMIT.entries) showForm(null, initial);
       else if (!initial && !api.list().length) showForm(null);
       else { showList(); }
@@ -495,5 +563,5 @@
     return load();
   }
 
-  return { create, clean, check, initialOf, resolve, titleText, run, RECORD, LIMIT, TARGETS, STEP_OPS };
+  return { create, clean, check, initialOf, resolve, titleText, run, RECORD, LIMIT, TARGETS, STEP_OPS, MENTION };
 });

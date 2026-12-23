@@ -19,8 +19,8 @@
 //     load()・list()          読む・今の手順書と合わせた行 [{ checklistId, title, count, gone }]
 //     add(id)・remove(id)     手本に登録する・外す
 //     subscribe(fn)           行が変わった時に呼ぶ
-//     open({ onClose })       「手本の手順書」の窓を表示する
-//     picker({ currentId() か edited(id), onChange })  指示欄の「手本」の選択欄 { node, select, sync(), read() }
+//     open({ onClose(added) })  「手本の手順書」の窓を表示する。added は、窓を開いている間に登録した手順書の ID（外した物を除く）
+//     picker({ currentId() か edited(id), onChange })  指示欄の「手本」の選択欄 { node, select, sync(), read(), why()（選んだ手本を使えない理由の文）, pick()（選ぶ操作を始める） }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-records.js'), require('./claude-protocol.js'), () => require('../../checklist-ops.js'));
   else root.CLMExamples = factory(root.CLMRecords, root.CLMProtocol, () => root.CLMOps); // CLMOps は、読み込みの順序に左右されないよう、使う時に参照する
@@ -32,6 +32,9 @@
   const FAILED = '保存できませんでした。もう一度押してください。';
   const UNREAD = '手本の一覧を読めませんでした。［もう一度読み込む］を押してください。';
   const GONE = '（削除された手順書）';
+  const HELP = '文体・説明の細かさ・枠の色と太さを、この手本にそろえます。';
+  const HINT = '登録した手順書に、文体・説明の細かさ・枠の色と太さをそろえます。手本の内容は写しません。';
+  const CHOOSE = '「手本」で選ぶと使えます。';
 
   const str = (v) => (typeof v === 'string' ? v : '');
   const rowsOf = (v) => (Array.isArray(v) ? v : []);
@@ -320,6 +323,7 @@
   .cx-add-foot { display: flex; align-items: center; gap: 10px; }
   .cx-add-foot .cp-note { flex: 1; margin: 0; }
   .cx-dialog .modal-actions { flex: 0 0 auto; }
+  .cp-panel.is-revise.is-pick .cx-row { display: grid; } /* 修正指示で［手本を選ぶ］を押した後 */
   .cx-dialog .cx-said { margin: 8px 0 0; min-height: 1.4em; }
   `;
   function injectCss() {
@@ -340,20 +344,23 @@
     const OPEN = '\u0000open';
     let chosen = null; // { id, title }。選んでいない時は null
     let told = '';
-    const select = el('select', { id: 'cp-example', 'aria-describedby': 'cp-example-note' });
+    injectCss();
+    const select = el('select', { id: 'cp-example', 'aria-describedby': 'cp-example-note', title: HINT });
     const note = el('p', { class: 'cp-note', id: 'cp-example-note', role: 'status', hidden: true });
-    const node = el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-example', text: '手本' }), select, note);
+    const node = el('div', { class: 'cp-row cp-target-row cx-row', title: HINT }, el('label', { class: 'cp-label', for: 'cp-example', text: '手本' }), select, note);
     const unusable = (r) => (edited(r.checklistId) ? '編集中の手順書' : r.count ? '' : '手順がありません');
+    const whyText = (r) => { const why = r ? unusable(r) : ''; return !why ? '' : why === '編集中の手順書' ? '編集中の手順書のため、手本として使いません。' : '手本に手順がないため、使いません。'; };
     function sync() {
       const rows = api.list();
       const live = rows.filter((r) => !r.gone);
+      let lost = false;
       if (chosen) {
         const row = live.find((r) => r.checklistId === chosen.id);
         if (row) chosen.title = row.title;
         else {
           told = `手本「${chosen.title}」${rows.some((r) => r.checklistId === chosen.id) ? 'が削除された' : 'を外した'}ため、「使わない」に戻しました。`;
           chosen = null;
-          onChange();
+          lost = true;
         }
       }
       const twice = (t) => live.filter((r) => r.title === t).length > 1;
@@ -366,15 +373,28 @@
       }
       select.value = chosen ? chosen.id : '';
       const row = chosen && live.find((r) => r.checklistId === chosen.id);
-      const why = row && unusable(row);
-      const text = why ? (why === '編集中の手順書' ? '編集中の手順書のため、手本として使いません。' : '手本に手順がないため、使いません。') : told;
+      const why = whyText(row);
+      const text = why || (row ? HELP : told);
       if (note.textContent !== text) note.textContent = text;
       note.hidden = !text;
+      note.classList.toggle('is-help', !why && !!row); // 低い画面では、この説明を出さない（マウスを重ねた時の説明は残る）
+      if (lost) onChange();
     }
+    // 窓を閉じた時。登録しただけで、使っているつもりになるのを防ぐ: 1 冊だけ登録した時は、その手本を選ぶ
+    function closed(added) {
+      if (added.length && !chosen) {
+        const row = added.length === 1 ? api.list().find((r) => r.checklistId === added[0] && !r.gone) : null;
+        if (row && !unusable(row)) chosen = { id: row.checklistId, title: row.title };
+        else told = row && edited(row.checklistId) ? '編集中の手順書は、手本に使えません。ほかの手順書を開いて、「手本」で選んでください。' : CHOOSE;
+      }
+      sync();
+      onChange();
+    }
+    const openList = () => api.open({ onClose: closed });
     select.addEventListener('change', () => {
       if (select.value === OPEN) {
         select.value = chosen ? chosen.id : '';
-        api.open({ onClose: sync });
+        openList();
         return;
       }
       told = '';
@@ -391,7 +411,15 @@
       const c = chosen && api.find(chosen.id);
       return c && !edited(c.id) && stepsOf(c).length ? c : null;
     }
-    return { node, select, note, sync, read };
+    // 選んでいるのに使えない理由。使える時と、選んでいない時は ''
+    const why = () => whyText(chosen && api.list().find((r) => r.checklistId === chosen.id));
+    // ［手本を選ぶ］を押した時。手本を登録していない時は、登録する窓を開く
+    function pick() {
+      if (select.scrollIntoView) select.scrollIntoView({ block: 'nearest' });
+      select.focus({ preventScroll: true });
+      if (!api.list().some((r) => !r.gone)) openList();
+    }
+    return { node, select, note, sync, read, why, pick };
   }
 
   // ---- 「手本の手順書」の窓 ------------------------------------------------------------------
@@ -401,6 +429,7 @@
     const button = (label, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text: label, onclick }, attrs));
     let state = 'loading'; // loading（読み込み中）・ready・failed（読めない）
     let busy = false;
+    const added = new Set(); // この窓で登録した手順書
     const list = el('div', { class: 'cx-list', role: 'group', 'aria-label': '登録した手本', tabindex: '0' });
     const query = el('input', { type: 'search', id: 'cx-query', placeholder: '手順書の名前か分類で検索', autocomplete: 'off', oninput: () => drawChoices() });
     const choices = el('select', { size: '6', 'aria-label': '追加する手順書の一覧', onchange: () => drawAdd(), ondblclick: () => { if (choices.value) add(); } });
@@ -413,27 +442,29 @@
     const fail = (t) => { msg.textContent = t; msg.hidden = !t; };
 
     async function change(work, done) {
-      if (busy || state !== 'ready') return;
+      if (busy || state !== 'ready') return false;
       busy = true;
       fail('');
       said.textContent = '保存しています…';
       drawAdd();
-      try { await work(); said.textContent = done; } catch (e) { said.textContent = ''; fail((e && e.text) || FAILED); }
+      let ok = false;
+      try { await work(); ok = true; said.textContent = done; } catch (e) { said.textContent = ''; fail((e && e.text) || FAILED); }
       busy = false;
       draw();
+      return ok;
     }
     async function add() {
       const c = api.find(choices.value);
       if (!c) { drawChoices(); return; }
       const inList = document.activeElement === choices;
-      await change(() => api.add(c.id), `「${titleOf(c)}」を手本に登録しました。`);
+      if (await change(() => api.add(c.id), `「${titleOf(c)}」を手本に登録しました。`)) added.add(c.id);
       if (query.value && msg.hidden && !choices.options.length) { query.value = ''; drawChoices(); } // 探した手順書をすべて登録した時は、次を探せるように語を消す
       const last = list.querySelector('li:last-child');
       if (last && msg.hidden && last.scrollIntoView) last.scrollIntoView({ block: 'nearest' });
       if (overlay.isConnected && !typingIn(overlay)) (inList && !choices.disabled ? choices : query).focus();
     }
     async function remove(row, at) {
-      await change(() => api.remove(row.checklistId), `「${row.title}」を手本から外しました。`);
+      if (await change(() => api.remove(row.checklistId), `「${row.title}」を手本から外しました。`)) added.delete(row.checklistId);
       if (!overlay.isConnected || typingIn(overlay)) return;
       const rest = list.querySelectorAll('button');
       (rest[Math.min(at, rest.length - 1)] || query).focus();
@@ -497,7 +528,7 @@
       stop();
       overlay.remove();
       if (back && back.isConnected) back.focus();
-      onClose();
+      onClose([...added]);
     }
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cx-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cx-title' },
       el('h3', { id: 'cx-title', text: '手本の手順書' }), el('p', { text: '手本に登録した手順書に、文体・説明の細かさ・枠の色と太さをそろえます。' }),

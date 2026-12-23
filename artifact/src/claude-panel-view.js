@@ -109,7 +109,12 @@
   .ck-source { white-space: nowrap; color: var(--muted); }
   .ck-space { flex: 1; }
   /* 処理中と回答を待つ間は、入力の部分を隠し、処理の状況と［止める］だけを残す（docs/design-ai-editing.md 15 章の 1） */
-  .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
+  .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-gate, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
+  .cp-gate { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 10px 0; padding: 6px 8px; border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 8px; background: var(--surface); }
+  .cp-gate[hidden] { display: none; }
+  .cp-gate-text { flex: 1 1 auto; margin: 0; font-size: 0.84rem; font-weight: 600; }
+  .cp-gate .btn { padding: 4px 7px; font-size: 0.8rem; }
+  .cp-alert { white-space: pre-line; }
   .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
@@ -117,6 +122,17 @@
   .cp-panel.is-empty .cp-foot { max-height: none; }
   .cp-send { flex: none; } /* 入りきらない時は、入力の部分（.cp-form）の中で送り、送るボタンと［添付資料追加］は、いつも見せる */
   .cp-panel.is-empty .cp-log { min-height: 0; }
+  /* 指示欄の高さが足りない時（画面の高さ 650px・上に知らせがある 768px など）は、指示内容の欄を隠さないよう、一覧・説明・履歴を先に縮める */
+  .cp-panel { container: clm-panel / size; }
+  @container clm-panel (max-height: 620px) {
+    .cp-panel .crv-box .crv-list.crv-list { max-height: 62px; }
+    #cp-example-note.is-help { display: none; }
+    .cp-log { min-height: 48px; }
+    .cp-foot:has(.cp-gate:not([hidden])) #cp-sel-note { display: none; }
+    .cp-foot:has(.cp-gate:not([hidden])) .crv-box .crv-list.crv-list { max-height: 34px; }
+    .cp-log:has(~ .cp-foot .cp-gate:not([hidden])) { min-height: 0; }
+    .cp-form #cp-instr { min-height: 56px; }
+  }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
   .cc-card > * { min-width: 0; }
   .cc-card:focus { outline: none; }
@@ -213,16 +229,21 @@
       statusText: el('span', { class: 'cp-status-text', tabindex: '-1', 'aria-live': 'polite' }),
       time: el('span', { class: 'cp-time', title: '経過した時間（回答を待った時間を除く）' }), // 1 秒ごとに変わるため、読み上げの対象にしない
       msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
+      draftNote: el('p', { class: 'cp-note', id: 'cp-draft-note', role: 'status', hidden: true }), // 書きかけの修正指示が、新しい指示に変わった時の知らせ
+      gateText: el('p', { class: 'cp-gate-text', role: 'alert' }),
+      gatePick: button('手本を選ぶ'),
+      gateGo: button('このまま送る'),
     };
+    u.gate = el('div', { class: 'cp-gate', hidden: true }, u.gateText, u.gatePick, u.gateGo); // 手本を使う指示なのに、手本がない時
     u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
     u.reviseNote = el('p', { class: 'cp-note', id: 'cp-revise-note', hidden: true }); // 前回選んだ範囲だけを直す時の知らせ
     u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する', u.dedupeWhy);
     u.status = el('div', { class: 'cp-status', hidden: true }, u.spin, u.statusText, u.time, u.stopBtn);
     u.form = el('div', { class: 'cp-form' },
       el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), u.target, u.selNote),
-      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.reviseNote, u.instr, u.reviseRow, u.dedupeRow),
+      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.reviseNote, u.instr, u.draftNote, u.reviseRow, u.dedupeRow),
       attachments.box);
-    const foot = el('div', { class: 'cp-foot' }, u.status, u.msg, u.form, el('div', { class: 'cp-send' }, attachments.addBtn, u.sendBtn));
+    const foot = el('div', { class: 'cp-foot' }, u.status, u.msg, u.form, u.gate, el('div', { class: 'cp-send' }, attachments.addBtn, u.sendBtn));
     u.root = el('aside', { class: 'cp-panel', id: 'cp-panel', 'aria-labelledby': 'cp-title', hidden: true },
       el('div', { class: 'cp-head' }, el('h2', { id: 'cp-title', text: 'Claudeに指示する' }), u.reviewBtn, u.closeBtn), knowledgeBar, u.log, foot);
     return u;
@@ -342,7 +363,9 @@
         el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), first ? notice : '');
     }
     if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
-    if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
+    if (entry.alert) result.append(el('p', { class: 'cp-msg is-error cp-alert', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
+    const rest = act.rest(entry); // 登録した指示を途中まで反映した時
+    if (rest) result.append(el('div', { class: 'cp-acts' }, rest.asked ? el('span', { class: 'cp-note', text: '残りの指示を続けました。' }) : button('残りの指示を続ける', rest.run, { 'data-claude-send': true, disabled: act.busy(), title: rest.title })));
     if (entry.skipped) result.append(el('p', { class: 'cp-msg is-error cp-skipped', text: entry.skipped }));
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     result.append(...notesNode(entry));

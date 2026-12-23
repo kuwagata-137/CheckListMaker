@@ -59,12 +59,23 @@ test('記録: 入力の誤りと上限は、理由を示して登録しない。
 });
 
 test('［この指示を登録］の初めの値: 送った指示と修正指示を順に入れ、登録できない対象の時は、そのことを知らせる', () => {
-  assert.deepEqual(S.initialOf({ texts: ['直す', '枠も付ける'], target: 'current' }), { name: '', target: 'checklist', steps: ['直す', '枠も付ける'], note: '' });
+  assert.deepEqual(S.initialOf({ texts: ['直す', '枠も付ける'], target: 'current' }), { name: '', target: 'checklist', steps: ['直す', '枠も付ける'], example: null, note: '' });
+  assert.deepEqual(S.initialOf({ texts: ['直す'], example: { id: 'g', title: '題', unused: '' } }).example, { id: 'g', title: '題' });
   assert.match(S.initialOf({ texts: ['直す'], target: 'all' }).note, /「すべての手順書」でした/);
   assert.match(S.initialOf({ texts: ['直す'], target: 'current', selected: 2 }).note, /選択中の手順だけ/);
   assert.equal(S.initialOf({ texts: ['直す'], only: { ops: [] }, selected: 1 }).target, 'step');
   assert.deepEqual(S.initialOf({ texts: ['1', '2', '3', '4', '5', '6'] }).steps, ['1', '2', '3', '4', '5\n6'], '5 つを超えた分は、失わずに 5 つ目へまとめる');
   assert.deepEqual(S.initialOf({}).steps, ['']);
+});
+
+test('手本の項目: 使わない（null）・選んだ手本・項目がない古い登録を区別して残す', () => {
+  const of = (example) => S.clean([Object.assign({ id: 'a', name: 'n', steps: ['x'] }, example === undefined ? {} : { example })])[0];
+  assert.equal('example' in of(undefined), false);
+  assert.equal(of(null).example, null);
+  assert.deepEqual(of({ id: 'g', title: '題' }).example, { id: 'g', title: '題' });
+  for (const bad of ['g', {}, { id: 3 }, { id: 'x'.repeat(201) }]) assert.equal('example' in of(bad), false);
+  assert.deepEqual(S.check({ name: 'n', target: 'step', steps: ['x'], example: { id: 'g', title: '題' } }).value.example, { id: 'g', title: '題' });
+  assert.equal('example' in S.check({ name: 'n', steps: ['x'] }).value, false);
 });
 
 test('対象: 一覧の画面と、手順を表示していない時は、使えない理由を返す', () => {
@@ -344,11 +355,11 @@ test('指示欄の行: 登録した順にボタンを並べる。対象が今の
   click(buttons()[1]);
   at = { checklistId: 'c1', stepId: null }; bar.sync();
   assert.deepEqual(buttons().map((b) => b.disabled), [false, true]);
-  assert.match(bar.node.querySelector('.cp-note').textContent, /手順を 1 件だけ表示/);
+  assert.match(bar.node.querySelector('#cs-note').textContent, /手順を 1 件だけ表示/);
   at = {}; // 画面の移動を知る前に押された時も、送らない
   click(buttons()[0]);
   assert.deepEqual(ran, ['1 件']);
-  assert.match(bar.node.querySelector('.cp-note').textContent, /手順書を開くと使えます/);
+  assert.match(bar.node.querySelector('#cs-note').textContent, /手順書を開くと使えます/);
   at = { checklistId: 'c1', stepId: 'x', busy: true }; bar.sync();
   assert.ok(buttons().every((b) => b.disabled));
 });
