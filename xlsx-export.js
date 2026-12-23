@@ -17,7 +17,7 @@ const COLOR_META = 'FF5B6472'; // メタ行の文字色
 
 const THIN = { style: 'thin', color: { argb: COLOR_LINE } };
 const BORDER_ALL = { top: THIN, left: THIN, bottom: THIN, right: THIN };
-const COL_COUNT = 6; // No / 項目 / チェック / 標準時間(分) / メモ / 詳細
+const COL_COUNT = 6; // No / 手順の内容 / チェック / 所要時間(分) / メモ / 本文
 
 // dataURL から exceljs 用の { base64, extension } を作る。非対応形式は null。
 function imageFromDataUrl(dataUrl) {

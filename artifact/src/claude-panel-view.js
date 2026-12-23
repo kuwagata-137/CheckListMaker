@@ -69,7 +69,7 @@
   .cp-tag { font-size: 0.74rem; border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; color: var(--muted); flex: none; }
   .cp-att-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .cp-att-state { color: var(--muted); font-size: 0.78rem; flex: none; }
-  .cp-x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 1rem; padding: 2px 6px; }
+  .cp-x { border: 0; background: none; color: var(--muted); cursor: pointer; white-space: nowrap; font-size: 0.8rem; padding: 2px 6px; }
   .cp-panel.is-drag .cp-foot { outline: 2px dashed var(--primary); outline-offset: -4px; }
   .cp-send { display: flex; justify-content: space-between; gap: 8px; padding: 6px 14px 12px; }
   .cp-send .btn:not(.primary) { background: var(--surface); }

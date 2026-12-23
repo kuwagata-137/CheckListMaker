@@ -970,14 +970,15 @@
   .iw-thumb { width: 132px; height: 88px; flex: none; border-radius: 6px; background: var(--surface-2); display: flex; align-items: center; justify-content: center; overflow: hidden; color: var(--muted); font-size: 0.78rem; }
   .iw-thumb img { width: 100%; height: 100%; object-fit: contain; }
   .iw-main { flex: 1; min-width: 0; display: grid; gap: 6px; align-content: start; }
-  .iw-row-head { display: flex; align-items: center; gap: 8px; }
+  .iw-row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .iw-seq { font-weight: 600; color: var(--muted); min-width: 1.6em; }
   .iw-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .iw-seg button { font: inherit; font-size: 0.78rem; padding: 3px 8px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
   .iw-seg button.active { background: var(--primary); color: #fff; }
   .iw-seg button:disabled { opacity: 0.4; cursor: default; }
-  .iw-tools { margin-left: auto; display: inline-flex; gap: 4px; }
+  .iw-tools { margin-left: auto; display: inline-flex; gap: 4px; flex-wrap: wrap; }
   .iw-tools button { font: inherit; font-size: 0.8rem; padding: 3px 7px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; }
+  .iw-tools button.danger { color: var(--danger); }
   .iw-tools button:hover:not(:disabled) { background: var(--surface-2); }
   .iw-tools button:disabled { opacity: 0.35; cursor: default; }
   .iw-text { width: 100%; font: inherit; font-size: 0.9rem; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); resize: vertical; }
@@ -1380,6 +1381,8 @@
     font: inherit; font-size: 0.9rem; padding: 4px 6px;
     border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text);
   }
+  .pp-out .pp-help { flex-basis: 100%; display: grid; gap: 4px; }
+  .pp-out .pp-help[hidden], .pp-out .pp-hint[hidden] { display: none; }
   .pp-out .pp-hint { color: var(--muted); font-size: 0.75rem; flex-basis: 100%; }
   .pp-out .pp-hint.pp-over-hint { color: #b42318; }
   .print-preview-body {
@@ -1467,7 +1470,7 @@
   .modal.cover-editor { max-width: 1040px; width: min(1040px, 98vw); padding: 0; display: flex; flex-direction: column; max-height: 94vh; }
   .cover-editor .ce-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 10px; }
   .cover-editor .ce-head h3 { margin: 0; font-size: 1.05rem; }
-  .cover-editor .ce-x { border: none; background: transparent; font-size: 18px; color: var(--muted); cursor: pointer; }
+  .cover-editor .ce-x { border: none; background: transparent; font: inherit; font-size: 0.85rem; color: var(--muted); cursor: pointer; white-space: nowrap; }
   .cover-editor .ce-enable { display: flex; align-items: center; gap: 10px; padding: 0 20px 12px; border-bottom: 1px solid var(--border); color: var(--text); }
   .cover-editor .ce-enable small { color: var(--muted); }
   .ce-switch { width: 40px; height: 22px; border-radius: 11px; background: var(--border); position: relative; cursor: pointer; flex: none; transition: background .15s; }
@@ -1503,7 +1506,7 @@
   table.ce-rev th { text-align: left; color: var(--muted); font-weight: 600; padding: 2px 5px; }
   table.ce-rev td { padding: 3px 4px; vertical-align: middle; }
   table.ce-rev input { width: 100%; font: inherit; font-size: 0.78rem; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
-  table.ce-rev .ce-rev-del { border: none; background: transparent; color: var(--danger); cursor: pointer; font-size: 14px; }
+  table.ce-rev .ce-rev-del { border: none; background: transparent; color: var(--danger); cursor: pointer; font: inherit; font-size: 0.75rem; white-space: nowrap; }
   .ce-addrow { margin-top: 8px; border: 1px dashed var(--border); background: var(--surface); border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; color: var(--cover-accent, #3b6ea5); cursor: pointer; width: 100%; }
   .ce-preview .ce-plbl { font-size: 0.8rem; font-weight: 700; }
   .ce-preview .ce-note { font-size: 0.72rem; color: var(--muted); }
@@ -1556,7 +1559,7 @@
   /* 行列コントロール（フローティング・近接時のみ表示） */
   #rb-tctl { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
   #rb-tctl[hidden] { display: none; }
-  .rb-tctl { position: fixed; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--border); background: #fff; color: var(--primary); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 0.8rem; line-height: 1; padding: 0; pointer-events: auto; }
+  .rb-tctl { position: fixed; width: 76px; height: 20px; border-radius: 10px; white-space: nowrap; border: 1px solid var(--border); background: #fff; color: var(--primary); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 0.7rem; line-height: 1; padding: 0; pointer-events: auto; }
   .rb-tctl.rb-tctl-del { color: var(--muted); }
   /* 色パレット */
   /* Excel/Office 風カラーパレット（モーダル(z=100)の上にも出すため z を高く） */
@@ -2948,12 +2951,20 @@
       const s = String(value == null ? '' : value);
       return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     }
+    // CSV・Excel の列の見出し。画面の欄名と同じ言葉にする（v1.3.0。docs/spec-ui-wording.md）
+    const exportWords = (checklist) => ({
+      section: thumbUnit(checklist),
+      text: `${stepWordOf(checklist)}の内容`,
+      time: '所要時間(分)',
+      body: '本文',
+    });
     // CSV の完成文字列（BOM 付き UTF-8・CRLF）。データ行のみで、タイトル・
     // メタ・合計行は入れない（フィルタ・ピボット・他システム取込を想定）。
     // ToDo は画面に無い列（時間・メモ・詳細）を空欄にする。
     function buildCsvText(checklist) {
       const isTemplate = checklist.type === MODES.TEMPLATE;
-      const rows = [['セクション', 'No', '項目', 'チェック', '標準時間(分)', 'メモ', '詳細']];
+      const w = exportWords(checklist);
+      const rows = [[w.section, 'No', w.text, 'チェック', w.time, 'メモ', w.body]];
       let no = 0;
       checklist.sections.forEach((s) => {
         s.items.forEach((it) => {
@@ -2999,7 +3010,7 @@
         modeLabel(checklist.type),
         `進捗 ${p.done} / ${p.total} 完了（${p.percent}%）`,
       ];
-      if (totalMin) metaParts.push(`標準時間合計 ${totalMin}分`);
+      if (totalMin) metaParts.push(`所要時間の合計 ${totalMin}分`);
       metaParts.push(`出力日 ${new Date().toLocaleDateString('ja-JP')}`);
       if (cover && cover.docNumber) metaParts.push(`文書番号 ${cover.docNumber}`);
       if (cover && cover.version) metaParts.push(`版数 ${cover.version}`);
@@ -3062,11 +3073,11 @@
           : null,
         columns: [
           { header: 'No', width: 6 },
-          { header: '項目', width: 40 },
+          { header: exportWords(checklist).text, width: 40 },
           { header: 'チェック', width: 9 },
-          { header: '標準時間(分)', width: 13 },
+          { header: exportWords(checklist).time, width: 13 },
           { header: 'メモ', width: 25 },
-          { header: '詳細', width: 50 },
+          { header: exportWords(checklist).body, width: 50 },
         ],
         rows,
       };
@@ -3713,6 +3724,8 @@
     // 区切りの呼び名。テンプレート型は「フェーズ」、ToDo 型は「セクション」（本文の
     // 表記に合わせる）。サイドバーは両方の型で出すので、文言だけを型で切り替える。
     const thumbUnit = (checklist) => (checklist && checklist.type === MODES.TODO ? 'セクション' : 'フェーズ');
+    // 1 件の呼び名。テンプレート型は「手順」、ToDo 型は「項目」
+    const stepWordOf = (checklist) => (checklist && checklist.type === MODES.TODO ? '項目' : '手順');
     // チェックリスト → サイドバーの表示モデル。通し番号は本文と同じくフェーズを
     // またいで 1..N。フェーズ名が空だと区切りが読めないので連番で補う。
     function thumbStepModel(checklist) {
@@ -4955,10 +4968,10 @@
       rbTctlEl.id = 'rb-tctl';
       rbTctlEl.hidden = true;
       rbTctlEl.innerHTML =
-        '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-col" title="ここに列を挿入">＋</button>' +
-        '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-row" title="ここに行を挿入">＋</button>' +
-        '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-col" title="この列を削除">−</button>' +
-        '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-row" title="この行を削除">−</button>';
+        '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-col" title="ここに列を挿入">＋ 列を挿入</button>' +
+        '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-row" title="ここに行を挿入">＋ 行を挿入</button>' +
+        '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-col" title="この列を削除">− 列を削除</button>' +
+        '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-row" title="この行を削除">− 行を削除</button>';
       document.body.appendChild(rbTctlEl);
     }
     function rbHideTctl() { if (rbTctlEl) rbTctlEl.hidden = true; rbCtx = null; }
@@ -4982,17 +4995,18 @@
       if (inHead) rbCtx.insRowRef = bodyRows[0] || null;                 // 見出しの下＝先頭行の前
       else rbCtx.insRowRef = rowBottom ? tr.nextElementSibling : tr;     // 境界の直後の行の前（null＝末尾）
       const b = rbTctlEl.children;
+      const TCTL_W = 76; // .rb-tctl の幅
       const place = (el, x, y) => {
         const show = Math.hypot(e.clientX - x, e.clientY - y) <= RB_TCTL_NEAR;
         el.style.display = show ? '' : 'none';
-        if (show) { el.style.left = (x - 10) + 'px'; el.style.top = (y - 10) + 'px'; }
+        if (show) { el.style.left = Math.max(2, x - TCTL_W / 2) + 'px'; el.style.top = (y - 10) + 'px'; }
         return show;
       };
       let any = false;
       any = place(b[0], insColX, t.top) || any;                    // 列挿入＝境界の上端
       any = place(b[1], t.left, insRowY) || any;                   // 行挿入＝境界の左端
       any = place(b[2], c.left + c.width / 2, t.top - 22) || any;  // 列削除＝列中央・表の少し上
-      any = place(b[3], t.left - 22, c.top + c.height / 2) || any; // 行削除＝行中央・表の少し左
+      any = place(b[3], t.left - TCTL_W / 2 - 2, c.top + c.height / 2) || any; // 行削除＝行中央・表の少し左
       rbTctlEl.hidden = !any;
     }
     function rbHandleTctl(action) {
@@ -6178,7 +6192,7 @@
         </p>
         <div class="iw-bulk">
           <input class="iw-find" placeholder="検索する文字列" />→
-          <input class="iw-repl" placeholder="置換後" />
+          <input class="iw-repl" placeholder="置換後の文字列" />
           <button class="btn" data-iw-replace type="button">一括置換</button>
         </div>
         <div class="iw-list"></div>
@@ -6195,7 +6209,7 @@
             </span>
           </div>
           <div class="iw-dest-row" data-iw-row="title">
-            <span class="iw-lbl">セクション名</span>
+            <span class="iw-lbl">フェーズ名</span>
             <input class="iw-title" value="${escapeHtml(defaultTitle)}" />
           </div>
           <div class="iw-dest-row" data-iw-row="phase" hidden>
@@ -6359,10 +6373,10 @@
                   ${seg ? `<span class="iw-seg">${seg}</span>` : ''}
                   ${isFile && st.shots[0].name ? `<span class="iw-name" title="${escapeHtml(st.shots[0].name)}">${escapeHtml(st.shots[0].name)}</span>` : ''}
                   <span class="iw-tools">
-                    <button type="button" data-iw="up" ${i === 0 ? 'disabled' : ''} title="上へ">↑</button>
-                    <button type="button" data-iw="down" ${i === steps.length - 1 ? 'disabled' : ''} title="下へ">↓</button>
-                    <button type="button" data-iw="merge" ${i === 0 ? 'disabled' : ''} title="上のステップと統合">⇧統合</button>
-                    <button type="button" data-iw="del" title="このステップを取り込まない">✕</button>
+                    <button type="button" data-iw="up" ${i === 0 ? 'disabled' : ''} title="1つ上と入れ替える">↑ 上へ移動</button>
+                    <button type="button" data-iw="down" ${i === steps.length - 1 ? 'disabled' : ''} title="1つ下と入れ替える">↓ 下へ移動</button>
+                    <button type="button" data-iw="merge" ${i === 0 ? 'disabled' : ''} title="上の手順と1つにまとめる">上の手順と統合</button>
+                    <button type="button" class="danger" data-iw="del" title="この手順を取り込まない">削除</button>
                   </span>
                 </div>
                 <textarea class="iw-text" rows="2" placeholder="手順の内容">${escapeHtml(st.text)}</textarea>
@@ -6428,7 +6442,7 @@
 
       const importBtn = overlay.querySelector('[data-iw-import]');
       importBtn.addEventListener('click', async () => {
-        if (!steps.length) { showToast('取り込むステップがありません。', { type: 'error' }); return; }
+        if (!steps.length) { showToast('取り込む手順がありません。', { type: 'error' }); return; }
         importBtn.disabled = true;
         try {
           // 画像を原寸で読み直し → 既存パイプラインで圧縮 → （Electronでは）参照化。
@@ -6557,6 +6571,7 @@
       if (!checklist || !st) return null;
       return {
         title: checklist.title || '',
+        word: stepWordOf(checklist),
         sectionTitle: st.sectionTitle || '',
         index: idx + 1,
         total: steps.length,
@@ -6574,9 +6589,10 @@
       const checklist = M.findChecklist(store.state, checklistId);
       const steps = playerSteps(checklist, sectionId);
       if (!steps.length) {
-        showToast('実行できる項目がありません。');
+        showToast(`実行できる${stepWordOf(checklist)}がありません。`);
         return;
       }
+      const word = stepWordOf(checklist);
       const overlay = document.createElement('div');
       overlay.className = 'player-overlay';
       document.body.appendChild(overlay);
@@ -6733,7 +6749,7 @@
             : '';
         return `<figure class="pl-shot" style="margin:0">
           <img class="pl-img" src="${resolveImageSync(src)}"${isImgRef(src) ? ` data-img-ref="${src}"` : ''}
-               alt="ステップ画像" />
+               alt="${word}の画像" />
           ${thumbs}
         </figure>`;
       }
@@ -6747,19 +6763,19 @@
           <div class="pl-top">
             <span class="pl-list">${escapeHtml(checklist.title)}</span>
             ${st.sectionTitle ? `<span class="pl-sec">▸ ${escapeHtml(st.sectionTitle)}</span>` : ''}
-            <span class="pl-counter">ステップ <b>${idx + 1}</b> / ${steps.length}</span>
+            <span class="pl-counter">${word} <b>${idx + 1}</b> / ${steps.length}</span>
             <button class="btn" data-pl="exit" type="button">✕ 終了</button>
           </div>
           <div class="pl-progress"><i style="width:${Math.round((idx / steps.length) * 100)}%"></i></div>
           <div class="pl-main${shot ? '' : ' no-image'}">
             ${shot}
             <div class="pl-pane">
-              <p class="pl-text${item.text ? '' : ' empty'}">${item.text ? escapeHtml(item.text) : '（無題の手順）'}</p>
+              <p class="pl-text${item.text ? '' : ' empty'}">${item.text ? escapeHtml(item.text) : `（無題の${word}）`}</p>
               ${body ? `<div class="pl-bodyview">${body}</div>` : ''}
               ${item.note ? `<div class="pl-note">💬 ${escapeHtml(item.note)}</div>` : ''}
               <div class="pl-times">
                 <span><span class="k">実測</span><span class="v" data-pl-elapsed>${formatPlayerTime(results[idx].seconds)}</span></span>
-                <span><span class="k">標準時間</span><span class="v">${stdMin ? formatPlayerTime(stdMin * 60) : '—'}</span></span>
+                <span><span class="k">所要時間</span><span class="v">${stdMin ? formatPlayerTime(stdMin * 60) : '—'}</span></span>
               </div>
             </div>
           </div>
@@ -6790,7 +6806,7 @@
                   : '<span class="pl-chip">未実施</span>';
             return `<tr>
               <td>${i + 1}</td>
-              <td>${st.item.text ? escapeHtml(st.item.text) : '（無題の手順）'}</td>
+              <td>${st.item.text ? escapeHtml(st.item.text) : `（無題の${word}）`}</td>
               <td>${chip}</td>
               <td class="num${over ? ' over' : ''}">${r.status === 'pending' ? '—' : formatPlayerTime(r.seconds)}</td>
               <td class="num">${stdSec ? formatPlayerTime(stdSec) : '—'}</td>
@@ -6800,7 +6816,7 @@
         return `
           <div class="pl-top">
             <span class="pl-list">${escapeHtml(checklist.title)}</span>
-            <span class="pl-counter">${steps.length} ステップ</span>
+            <span class="pl-counter">${word} ${steps.length}件</span>
             <button class="btn" data-pl="exit" type="button">✕ 終了</button>
           </div>
           <div class="pl-progress"><i style="width:100%"></i></div>
@@ -6809,19 +6825,19 @@
             <div class="pl-stats">
               <div class="pl-stat"><div class="k">完了</div><div class="v">${sum.done} / ${sum.total}</div></div>
               <div class="pl-stat"><div class="k">スキップ</div><div class="v">${sum.skipped}</div></div>
-              <div class="pl-stat"><div class="k">合計実測</div><div class="v">${formatPlayerTime(sum.seconds)}</div></div>
-              <div class="pl-stat"><div class="k">合計標準</div><div class="v">${sum.stdSeconds ? formatPlayerTime(sum.stdSeconds) : '—'}</div></div>
+              <div class="pl-stat"><div class="k">実測の合計</div><div class="v">${formatPlayerTime(sum.seconds)}</div></div>
+              <div class="pl-stat"><div class="k">所要時間の合計</div><div class="v">${sum.stdSeconds ? formatPlayerTime(sum.stdSeconds) : '—'}</div></div>
             </div>
             <div style="overflow-x:auto">
               <table class="pl-table">
-                <thead><tr><th>#</th><th>ステップ</th><th>結果</th><th style="text-align:right">実測</th><th style="text-align:right">標準</th></tr></thead>
+                <thead><tr><th>#</th><th>${word}</th><th>結果</th><th style="text-align:right">実測</th><th style="text-align:right">所要時間</th></tr></thead>
                 <tbody>${rows}</tbody>
               </table>
             </div>
             <div style="display:flex; gap:10px; flex-wrap:wrap">
               <button class="btn primary" data-pl="exit" type="button">リストに戻る</button>
               <button class="btn" data-pl="again" type="button">もう一度実行</button>
-              <button class="btn" data-pl="prev" type="button">← 最後のステップに戻る</button>
+              <button class="btn" data-pl="prev" type="button">← 最後の${word}に戻る</button>
             </div>
           </div>`;
       }
@@ -7819,14 +7835,24 @@
               <option value="landscape">横</option>
             </select>
           </span>
+          <button type="button" class="btn small" data-pp-help aria-expanded="false" aria-controls="pp-help">説明を表示</button>
+          <span class="pp-help" id="pp-help" hidden>
           <span class="pp-hint">手順の配置：縦の数で、ページを上から等分します（縦2なら上と下、縦3なら3つ）。手順は上の区切りから入れ、手順の箱で左右いっぱいを使います（横の数は1段に並べる手順の数）。縦1は1ページに1段で、手順を上に詰めて置きます。縦が「自動」なら、ページを上半分と下半分に分け、入るだけの手順を並べてすき間をそろえます（横も「自動」なら1列）。横が「自動」なら、画像の形に合わせた幅で並べます。</span>
           <span class="pp-hint">倍率は印刷と PDF の文字と画像の大きさに効きます${
             window.printAPI ? '。ページ範囲は PDF だけ（空欄で最初／最後まで）' : ''}</span>
+          </span>
           <span class="pp-hint pp-over-hint" hidden>赤い枠の手順は、文が長くて手順の箱に入りきっていません（はみ出した部分は印刷されません）。縦の段を減らすか、倍率を下げてください。</span>
         </div>
         <div class="print-preview-body"><div class="print-preview-stage"><div class="pp-sheets"></div></div></div>
       `);
       overlay.querySelector('.modal').classList.add('print-preview');
+      const helpBtn = overlay.querySelector('[data-pp-help]');
+      helpBtn.addEventListener('click', () => {
+        const help = overlay.querySelector('.pp-help');
+        help.hidden = !help.hidden;
+        helpBtn.textContent = help.hidden ? '説明を表示' : '説明を隠す';
+        helpBtn.setAttribute('aria-expanded', String(!help.hidden));
+      });
       const sheetsEl = overlay.querySelector('.pp-sheets');
       const stage = overlay.querySelector('.print-preview-stage');
       const previewBody = overlay.querySelector('.print-preview-body');
@@ -8029,7 +8055,7 @@
       overlay.className = 'modal-overlay';
       overlay.innerHTML = `
         <div class="modal cover-editor" role="dialog" aria-modal="true">
-          <div class="ce-head"><h3>🪧 表紙を編集</h3><button class="ce-x" data-close title="閉じる">✕</button></div>
+          <div class="ce-head"><h3>🪧 表紙を編集</h3><button class="ce-x" data-close>✕ 閉じる</button></div>
           <div class="ce-enable">
             <span class="ce-switch" data-ce="toggle"></span>
             <span>この手順書に表紙を付ける</span>
@@ -8074,7 +8100,7 @@
               </div>
               <div class="ce-grp">
                 <div class="ce-lbl">改訂履歴 <span class="hint">（行の追加/削除）</span></div>
-                <table class="ce-rev"><thead><tr><th style="width:64px">版</th><th style="width:104px">日付</th><th style="width:80px">作成者</th><th>内容</th><th style="width:26px"></th></tr></thead>
+                <table class="ce-rev"><thead><tr><th style="width:64px">版</th><th style="width:104px">日付</th><th style="width:80px">作成者</th><th>内容</th><th style="width:44px"></th></tr></thead>
                   <tbody data-ce="rev-body"></tbody></table>
                 <button class="ce-addrow" data-ce="rev-add">＋ 行を追加</button>
               </div>
@@ -8108,7 +8134,7 @@
             <td><input type="date" data-rev="date" value="${escapeHtml(toIsoDate(r.date))}" /></td>
             <td><input data-rev="author" value="${escapeHtml(r.author || '')}" /></td>
             <td><input data-rev="note" value="${escapeHtml(r.note || '')}" /></td>
-            <td><button class="ce-rev-del" data-rev-del title="削除">🗑</button></td>
+            <td><button class="ce-rev-del" data-rev-del title="この行を削除">削除</button></td>
           </tr>`).join('');
       }
       function refresh() {

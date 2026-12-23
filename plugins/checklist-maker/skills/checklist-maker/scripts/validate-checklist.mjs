@@ -127,7 +127,7 @@ function validateItem(item, where, isTodo, seenIds) {
       warn(`${where}.time`, `"${item.time}" は parseInt で解釈されます。半角数字（分）だけにしてください`);
     }
     if (isTodo) {
-      warn(`${where}.time`, 'type が "todo" のチェックリストでは 標準時間 は Word/Excel に出力されません');
+      warn(`${where}.time`, 'type が "todo" のチェックリストでは 所要時間 は Word/Excel に出力されません');
     }
   }
 

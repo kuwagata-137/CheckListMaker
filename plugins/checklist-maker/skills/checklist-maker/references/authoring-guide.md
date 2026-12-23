@@ -67,7 +67,7 @@ CheckListMaker 自身の実例（`docs/templates/exe作成手順.checklist.json`
 <tr><td>失敗</td><td><strong>中止</strong>して再取得を依頼する</td></tr></tbody></table>
 ```
 
-### `time` — 標準時間（分）
+### `time` — 所要時間（分）
 
 - 半角数字の**文字列**（`"5"`）。アプリの入力候補は 1〜60 分
 - 入れるとフェーズ見出し・Word・Excel に合計が出る。**所要時間の見積りが要る手順書では必ず入れる**

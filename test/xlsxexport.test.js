@@ -15,7 +15,7 @@ const COLUMNS = [
   { header: 'No', width: 6 },
   { header: '項目', width: 40 },
   { header: 'チェック', width: 9 },
-  { header: '標準時間(分)', width: 13 },
+  { header: '所要時間(分)', width: 13 },
   { header: 'メモ', width: 25 },
   { header: '詳細', width: 50 },
 ];
@@ -27,7 +27,7 @@ function sampleData({ cover = null } = {}) {
     columns: COLUMNS,
     rows: [
       { kind: 'title', text: 'サーバー点検' },
-      { kind: 'meta', text: 'テンプレート ／ 進捗 1 / 2 完了（50%） ／ 標準時間合計 5分 ／ 出力日 2026-07-14' },
+      { kind: 'meta', text: 'テンプレート ／ 進捗 1 / 2 完了（50%） ／ 所要時間の合計 5分 ／ 出力日 2026-07-14' },
       { kind: 'header' },
       { kind: 'section', text: '1. 準備', meta: '⏱5分' },
       { kind: 'item', no: 1, text: '手順1', check: '✓', time: '5', note: 'メモ', detail: '詳細1\n詳細2' },
