@@ -308,6 +308,8 @@ test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ
   const [A, B, C] = ['<b>電源</b>を切る', 'カバーを<u>外す</u>', '<span style="color: red;">清掃</span>する'];
   const ul = (...l) => `<ul>${l.map((x) => `<li>${x}</li>`).join('')}</ul>`;
   const L = ul(A, B, C);
+  const MID = ' style="text-align: center;"';
+  const CELL = '<table class="rb-table"><thead><tr><th>甲</th><th>乙</th></tr></thead><tbody></tbody></table>';
   for (const [html, text, want, quote] of [
     [L, 'カバーを外す\n電源を切る\n清掃する', ul(B, A, C)],
     [L, '清掃する\nカバーを外す\n電源を切る', ul(C, B, A)],
@@ -331,6 +333,19 @@ test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ
     // 範囲の外に続く文は動かさない
     [`<p>前の${A}</p><p>${B}、後</p>`, 'カバーを外す\n電源を切る', `<p>前の${B}</p><p>${A}、後</p>`, '電源を切る\nカバーを外す'],
     ['<p>氏名<u>　　</u></p><p>電話</p>', '電話\n氏名', '<p>電話</p><p>氏名<u>　　</u></p>'],
+    // 範囲の外の字下げ・記入欄・空の行がある段落では、寄せを移さず、文字の書式だけを移す
+    [`<p>　はじめの<b>文</b></p><p${MID}>中央の文</p><p>終わり</p>`, '中央の文\nはじめの文\n終わり', `<p>　中央の文</p><p${MID}>はじめの<b>文</b></p><p>終わり</p>`, 'はじめの文\n中央の文\n終わり'],
+    [`<p>甲の文</p><p${MID}><i>氏名</i><u>　　</u></p>`, '氏名\n甲の文', `<p><i>氏名</i></p><p${MID}>甲の文<u>　　</u></p>`, '甲の文\n氏名'],
+    [`<p${MID}>題名</p><p>乙の文<br><br></p>`, '乙の文\n題名', `<p${MID}>乙の文</p><p>題名<br><br></p>`, '題名\n乙の文'],
+    [`<p>甲</p><p${MID}>乙&nbsp;&nbsp;</p>`, '乙\n甲', `<p>乙</p><p${MID}>甲&nbsp;&nbsp;</p>`, '甲\n乙'],
+    [`<p${MID}>　甲の文</p><p>乙の文</p>`, '乙の文\n新しい', `<p${MID}>　乙の文</p><p>新しい</p>`, '甲の文\n乙の文'],
+    [`<p${MID}>　甲の文</p><p>乙の文</p>`, '新しい\n甲の文\n乙の文', `<p${MID}>　新しい</p><p>甲の文</p><p>乙の文</p>`, '甲の文\n乙の文'],
+    [`<p>甲の文</p><p${MID}>乙の文<u>　</u></p>`, '甲の文\n乙の文\n新しい', `<p>甲の文</p><p${MID}>乙の文</p><p${MID}>新しい<u>　</u></p>`, '甲の文\n乙の文'],
+    [`<p> 甲の文 </p><p${MID}>乙の文 </p>`, '乙の文\n甲の文', `<p${MID}> 乙の文</p><p>甲の文  </p>`, '甲の文 \n乙の文'],
+    // 段落と 1 つのセル: 表の外の行どうしは組にし、セルは位置のとおりに入れる
+    [`<p>${A}</p><p>${B}</p>${CELL}`, 'カバーを外す\n電源を切る\n甲', `<p>${B}</p><p>${A}</p>${CELL}`, '電源を切る\nカバーを外す\n甲'],
+    [`${CELL}<p>${A}</p><p>${B}</p>`, '乙\nカバーを外す\n電源を切る', `${CELL}<p>${B}</p><p>${A}</p>`, '乙\n電源を切る\nカバーを外す'],
+    [`<p>${A}</p>${CELL}`, '甲\n電源を切る', `<p>甲</p>${CELL.replace('甲', '電源を切る')}`, '電源を切る\n甲'],
     // 表のセルは、位置のとおりに入れる
     [`<table class="rb-table"><thead><tr><th>${A}</th><th>${B}</th></tr></thead><tbody></tbody></table>`, 'カバーを外す\n電源を切る', '<table class="rb-table"><thead><tr><th>カバーを外す</th><th>電源を切る</th></tr></thead><tbody></tbody></table>'],
   ]) assert.equal(put(html, text, quote), want, `${html} → ${text}`);
@@ -581,6 +596,41 @@ test('無作為: 並べ替えた行は、文字も書式もそのまま移り、
     const flat = (v) => v.replace(/<(b|u|span|i)\b[^>]*>(★\d+☆)<\/\1>/g, '$2'); // その場所で直した行は、元の行の書式に合わせてよい
     assert.equal(flat(r.html), wrap(added), label);
   }
+});
+
+test('無作為: 字下げ・記入欄・空の行のある段落を、寄せの違う行と並べ替えても断らない', async (t) => {
+  const { tools } = await boot(t);
+  const seen = { move: 0, change: 0, add: 0, cut: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
+    const n = rng(seed);
+    const rows = Array.from({ length: 2 + n(4) }, (_, i) => `${rich(n)}行${i}`);
+    const align = () => ['', '', ' style="text-align: center;"', ' style="text-align: right;"'][n(4)];
+    const front = ['　', '&nbsp;&nbsp;', '<u>　　</u>', '<br>', ' ', '<b>　</b>', ''][n(7)];
+    const back = ['　', '&nbsp;', '<u>　　</u>', '<br><br>', ' ', '<span style="background-color: yellow;">&nbsp;</span>', '<u> </u>', ''][n(8)];
+    const html = tools.canon(rows.map((x, i) => {
+      const [a, b] = [i ? '' : front, i < rows.length - 1 ? '' : back];
+      const tag = ['p', 'p', 'div', 'li'][n(4)];
+      return tag === 'li' ? `<ul><li${align()}>${a}${x}${b}</li></ul>` : `<${tag}${align()}>${a}${x}${b}</${tag}>`;
+    }).join(''));
+    const text = tools.text(html);
+    const texts = rows.map((x) => tools.text(x));
+    const [start, end] = [text.indexOf(texts[0]), text.lastIndexOf(texts[texts.length - 1]) + texts[texts.length - 1].length];
+    const order = rows.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) { const j = n(i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+    const act = ['move', 'change', 'add', 'cut'][n(4)];
+    const at = n(order.length);
+    const now = order.map((i) => texts[i]);
+    const keep = order.map((i) => rows[i]);
+    if (act === 'change') { now[at] = '★☆'; keep[at] = null; } else if (act === 'add') now.splice(at, 0, '★☆'); else if (act === 'cut') { now.splice(at, 1); keep[at] = null; }
+    const r = tools.replace(html, start, end, { text: now.join('\n') });
+    const label = `種 ${seed} ${act}: ${html} → ${JSON.stringify(now)} = ${r.html || r.error}`;
+    assert.ok(r.html && tools.sameOutside(html, start, end, r.html), label);
+    const solid = (v) => v.replace(/\s/g, '');
+    assert.equal(solid(tools.text(r.html)), solid(now.join('')), label);
+    for (const x of keep.filter(Boolean)) assert.ok(r.html.includes(x), `${label} の ${x}`);
+    seen[act] += 1;
+  }
+  assert.ok(Object.values(seen).every((v) => v > 50), JSON.stringify(seen));
 });
 
 test('無作為: html の返事の書式は、書いたとおりになり、範囲の外の書式は変わらない', async (t) => {
