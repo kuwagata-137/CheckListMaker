@@ -50,13 +50,22 @@
     }
     return ix;
   }
+  // list と other の両方にある物の並びの中で、id の 1 つ前の物。位置の表は並びごとに 1 回だけ作る（手順ごとに並びの全体を探すと、手順の数の 2 乗の時間がかかるため）
+  const places = new WeakMap(); // 並び → ID → 位置
+  const placesOf = (list) => { if (!places.has(list)) places.set(list, new Map(list.map((v, i) => [v, i]))); return places.get(list); };
+  function near(list, other, id) {
+    const there = placesOf(other);
+    if (!there.has(id)) return undefined;
+    let i = placesOf(list).get(id) - 1;
+    while (i >= 0 && !there.has(list[i])) i -= 1;
+    return list[i];
+  }
   // 位置が変わったか。別のフェーズへ移ったか、移動の操作（flagged）で、前後の両方にある物の並びの中の位置が変わった時
   function movedIn(a, b, id, x, y, flagged) {
     if (x.home !== y.home) return true;
     if (!flagged.has(id)) return false;
     const [was, is] = [a.order.get(x.home), b.order.get(y.home)];
-    const near = (list, other) => { const both = list.filter((v) => other.includes(v)); return both[both.indexOf(id) - 1]; };
-    return near(was, is) !== near(is, was);
+    return near(was, is, id) !== near(is, was, id);
   }
 
   // 戻り値: { needs, deletes, deletedLists, changed, fields, deletingUnitIds, byUnit }。
