@@ -1,0 +1,162 @@
+// claude-cards.js — 指示欄に表示する、質問・承認・上限・対応できなかった要望のカード（CLMCards）
+//
+// 仕様: docs/design-ai-editing.md 5 章・14.5・15 章（承認された画面案）。
+// カードは、会話の履歴の中に置く。窓（.modal-overlay）を使わないため、待っている間も手順書を編集できる。
+// Claude の書いた文は、文字だけで表示する（el の text。リンクや HTML にしない）。
+//
+// 関数一覧
+//   question({ question, options }, done)   質問。done({ kind: 'option', index } か { kind: 'text', text } か { kind: 'auto' })
+//   answerText({ answer })                  答えた後に残す文
+//   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
+//                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
+//                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
+//   limit({ kind, reason, changed, canContinue }, done)      上限と失敗。done('apply'・'continue'・'discard')
+//   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
+//   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.CLMCards = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+  const el = (...a) => window.CLMPanelView.el(...a);
+  const button = (text, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text, onclick }, attrs));
+  let seq = 0;
+  // 答えたボタンを続けて押しても、1 回だけ働かせる
+  const once = (fn) => { let used = false; return (v) => { if (!used) { used = true; fn(v); } }; };
+  function card(cls, title, ...kids) {
+    seq += 1;
+    const id = `cc-title-${seq}`;
+    return el('div', { class: `cc-card ${cls}`, role: 'group', 'aria-labelledby': id, tabindex: '-1' }, el('h3', { id, text: title }), ...kids);
+  }
+
+  // ---- 質問（6-4） -------------------------------------------------------------------
+  function question(q, onDone) {
+    const done = once(onDone);
+    const name = `cc-answer-${seq + 1}`;
+    const free = el('input', { type: 'text', placeholder: '答えを入力してください', 'aria-label': 'ほかの答え', autocomplete: 'off' });
+    const error = el('p', { class: 'cp-errors', role: 'alert', hidden: true });
+    const row = (value, label, detail, extra) => el('label', { class: 'cc-option' }, el('input', { type: 'radio', name, value }),
+      el('span', null, label, detail ? el('small', { text: detail }) : null, extra || null));
+    const rows = q.options.map((o, i) => row(String(i), o.label, o.detail)).concat(row('free', 'ほかの答えを書く', '', free));
+    const radio = (v) => box.querySelector(`input[type="radio"][value="${v}"]`);
+    // Tab で通っただけでは、選んだ答えを変えない。入力欄を押した時と、文字を入力した時だけ、「ほかの答えを書く」にする
+    for (const type of ['pointerdown', 'input']) free.addEventListener(type, () => { radio('free').checked = true; });
+    function submit() {
+      const v = box.querySelector('input[type="radio"]:checked').value;
+      if (v !== 'free') return done({ kind: 'option', index: Number(v) });
+      const text = free.value.trim();
+      if (text) return done({ kind: 'text', text });
+      error.textContent = '答えを入力してください。';
+      error.hidden = false;
+      return free.focus();
+    }
+    free.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
+    const box = card('cc-question', '編集の前に確認したいことがあります', el('p', { class: 'cc-text', text: q.question }), ...rows,
+      el('div', { class: 'cp-acts' }, error, button('回答して編集を始める', submit, { class: 'btn primary' }), button('おまかせで編集する', () => done({ kind: 'auto' }))));
+    radio('0').checked = true;
+    box.addEventListener('change', (e) => { if (e.target.value === 'free') free.focus(); });
+    return box;
+  }
+  const answerText = ({ answer }) => `回答: ${answer == null ? 'おまかせ' : answer}`;
+
+  // ---- 反映の前の確認（6-5） ------------------------------------------------------------
+  // 内訳の文。欄は「本文を 2 件変更」、「手順の追加」などは「手順を 1 件追加」と書く。1 件の手順が 2 つの欄に入ることがある
+  function changeText(measure) {
+    const parts = measure.fields.map(({ label, n }) => {
+      const m = /^(.+)の(追加|移動|統合|削除|作成)$/.exec(label);
+      return m ? `${m[1]}を ${n} ${m[1] === '手順書' ? '冊' : '件'}${m[2]}` : `${label}を ${n} 件変更`;
+    });
+    return parts.length ? `${parts.join('・')}します。` : '';
+  }
+  // 消える中身。統合の時は、統合先へ移らない物を書く
+  const lostText = (d) => (d.merged ? (d.lost.texts.length ? `。${d.lost.texts.join('・')}は残りません` : '')
+    : [d.lost.images ? `画像 ${d.lost.images} 枚` : '', d.lost.texts.length ? `${d.lost.texts.join('・')}あり` : ''].filter(Boolean).join('・'));
+  // now は、手順の今の番号と名前を返す（待つ間に削除された手順は null）
+  function stepText(d, now) {
+    const x = now(d.stepId);
+    const name = `${x ? `手順 ${x.no}` : '削除された手順'}　${(x && x.text) || d.text || '（未入力）'}`;
+    if (d.emptied) {
+      const gone = [d.text.trim() || d.lost.texts.length ? '文字' : '', d.lost.images ? '画像' : ''].filter(Boolean).join('と');
+      return `${name}（${[lostText(d), `${gone}がすべて消え、空の手順が残ります`, d.lost.moved ? '画像はほかの手順に残ります' : ''].filter(Boolean).join('。')}）`;
+    }
+    const to = d.into && now(d.into.id);
+    const note = `${d.merged ? (d.into ? `${d.into.listId === d.listId ? '' : `「${d.into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
+    return `${name}${note ? `（${note}）` : ''}`;
+  }
+  const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
+  // 削除の一覧。長い時は、続きの件数をボタンに書く
+  const LIST_MAX = 6;
+  function longList(texts) {
+    const list = el('ul', { class: 'cc-list' }, ...texts.map((t) => el('li', null, ...[].concat(t))));
+    if (texts.length <= LIST_MAX) return [list];
+    const rest = [...list.children].slice(LIST_MAX - 1);
+    rest.forEach((li) => { li.hidden = true; });
+    const more = button(`ほか ${rest.length} 件も表示`, () => {
+      const open = rest[0].hidden;
+      rest.forEach((li) => { li.hidden = !open; });
+      more.textContent = open ? '一覧を短くする' : `ほか ${rest.length} 件も表示`;
+      more.setAttribute('aria-expanded', String(open));
+    }, { class: 'btn cc-rest', 'aria-expanded': 'false' });
+    return [list, more];
+  }
+  function approval({ measure, request, canExclude, where, live, now, toTop }, diff, onDone) {
+    const done = once(onDone);
+    const { deletes, deletedLists } = measure;
+    const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : ''].filter(Boolean).join('・');
+    const text = changeText(measure);
+    const gone = new Set(deletes.filter((d) => !d.merged && !d.emptied).map((d) => d.stepId));
+    const deleting = new Set(measure.deletingUnitIds);
+    const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id])); // 削除だけの物は、上の一覧に出している
+    // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
+    const unitNode = (u) => {
+      const d = diff(request, u, gone);
+      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: t }))));
+    };
+    const more = el('div', { class: 'cc-more', hidden: true });
+    const label = `${measure.changed} 件の変更を表示`;
+    const toggle = button(label, () => {
+      if (!more.childNodes.length) more.append(...units.map(unitNode));
+      more.hidden = !more.hidden;
+      toggle.textContent = more.hidden ? label : '変更を閉じる';
+      toggle.setAttribute('aria-expanded', String(!more.hidden));
+      if (!more.hidden) toTop(toggle); // ボタンの行に隠れず、変更の先頭から読めるようにする
+    }, { 'aria-expanded': 'false' });
+    const lists = [];
+    if (deletedLists.length) lists.push(el('b', { text: '削除する手順書' }), ...longList(deletedLists.map(listText)));
+    if (deletes.length) lists.push(el('b', { text: '削除する手順' }), ...longList(deletes.map((d) => [where(d.listId, d.listTitle), live(el('span'), () => stepText(d, now))])));
+    if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
+    const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
+    if (removed) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
+    acts.push(button('反映しない', () => done('discard')));
+    const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
+      el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
+      ...lists, measure.changed && units.length ? el('div', null, toggle) : null, more,
+      removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
+      el('div', { class: 'cp-acts' }, ...acts));
+    box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
+    return box;
+  }
+
+  // ---- 上限と失敗（6-8） ---------------------------------------------------------------
+  function limit({ kind, reason, changed, canContinue }, onDone) {
+    const done = once(onDone);
+    const acts = [];
+    if (changed) acts.push(button('できた所までを反映する', () => done('apply'), { class: 'btn primary' }));
+    if (canContinue) acts.push(button('続ける', () => done('continue'), changed ? {} : { class: 'btn primary' }));
+    acts.push(button('反映しない', () => done('discard')));
+    return card('cc-limit', kind === 'limit' ? '処理の上限に達しました' : '途中で失敗しました', el('p', { class: 'cc-text', text: reason }),
+      el('p', { text: changed ? `ここまでに ${changed} 件を編集しました。手順書には、まだ反映していません。` : 'ここまでに編集したものはありません。手順書は変更していません。' }),
+      canContinue ? el('p', { class: 'cp-note', text: kind === 'limit' ? '［続ける］を押すと、続きを処理します。' : '［続ける］を押すと、失敗した所からもう一度送ります。' }) : null,
+      el('div', { class: 'cp-acts' }, ...acts));
+  }
+
+  // ---- 対応できなかった要望（6-7） --------------------------------------------------------
+  function cannot(item, { busy, onRequest }) {
+    const acts = item.asked ? el('span', { class: 'cp-note', text: '代わりの方法で依頼しました。' })
+      : item.alternative ? button('代わりの方法で依頼', onRequest, { 'data-claude-send': true, disabled: busy }) : null;
+    return card('cc-cannot', '対応できなかった要望', el('p', { class: 'cc-text', text: item.request }), el('p', { class: 'cp-note', text: `理由: ${item.reason}` }),
+      item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
+  }
+
+  return { question, answerText, approval, limit, cannot, changeText };
+});

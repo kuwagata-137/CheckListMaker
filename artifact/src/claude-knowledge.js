@@ -1,8 +1,7 @@
 // claude-knowledge.js — 名寄せ辞書と Claudeメモリの読み込み・登録・取り消し（CLMKnowledge。画面に依存しない処理）
 //
 // 仕様: docs/spec-ai-knowledge.md 2.1・5・6 章。kind は 'memory'（Claudeメモリ）か 'names'（名寄せ辞書）。
-// 登録と変更は、保存先を読み直してから全体を書く。同時に行うと一部の行が失われるため、アプリの中では 1 件ずつ順番に行う。
-// 読めない時は、登録済みの行を消さないよう、書かずに例外を投げる。保存先が返事をしない時は、timeoutMs で打ち切り、次の処理へ進む。
+// 保存先を読み直してから書く処理は、claude-records.js の createTable を使う。
 //
 // create({ get(name), save(name, record), now(), timeoutMs }) の戻り値
 //   load()                        両方を読む
@@ -17,58 +16,20 @@
 //   register(row)・cancel(row)・adopt(row)  結果の［登録］・［取消］・［新しい内容を採用］
 //   subscribe(fn)                 行が変わった時に呼ぶ
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-memory.js'), require('./claude-dictionary.js'));
-  else root.CLMKnowledge = factory(root.CLMMemory, root.CLMDictionary);
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (Memory, Dictionary) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-memory.js'), require('./claude-dictionary.js'), require('./claude-records.js'));
+  else root.CLMKnowledge = factory(root.CLMMemory, root.CLMDictionary, root.CLMRecords);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Memory, Dictionary, Records) {
   'use strict';
   const RECORD = { memory: 'claude_memory', names: 'name_dictionary' };
   const RULES = { memory: Memory, names: Dictionary };
-  const TIMEOUT_MS = 20000;
-  const failure = (code, text) => Object.assign(new Error(code), { code, text });
-  const full = (kind) => failure('full', `登録できる件数の上限（${RULES[kind].LIMIT.entries} 件）に達しているため、登録できませんでした。使わない行を削除してください。`);
+  const full = (kind) => `登録できる件数の上限（${RULES[kind].LIMIT.entries} 件）に達しているため、登録できませんでした。使わない行を削除してください。`;
   const FAILED = '登録内容を保存できませんでした。もう一度押してください。';
   const same = (kind, a, b) => RULES[kind].keyOf(a) === RULES[kind].keyOf(b) && (kind === 'memory' || a.right === b.right);
   const idOf = (kind, item) => `${kind}\n${RULES[kind].keyOf(item)}${kind === 'names' ? `\n${item.right}` : ''}`;
 
-  function within(ms, work) {
-    let timer = 0;
-    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(failure('timeout', '保存先から返事がありませんでした。通信の状態を確かめて、もう一度押してください。')), ms); });
-    return Promise.race([work, late]).finally(() => clearTimeout(timer));
-  }
-
-  // 保存先と、最後に読んだ行
-  function createTable({ get, save, now, timeoutMs }) {
-    const lists = { memory: [], names: [] };
-    const listeners = new Set();
-    let tail = Promise.resolve();
-    const notify = () => listeners.forEach((fn) => fn());
-    const inOrder = (work) => {
-      const task = tail.then(work);
-      tail = task.catch(() => {});
-      return task;
-    };
-    const read = async (kind) => { const r = await within(timeoutMs, get(RECORD[kind])); return RULES[kind].clean(r && r.entries); };
-    return {
-      lists,
-      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-      load: () => inOrder(async () => {
-        const [memory, names] = await Promise.all([read('memory'), read('names')]);
-        Object.assign(lists, { memory, names });
-        notify();
-      }),
-      change: (kind, edit) => inOrder(async () => {
-        const rows = edit(await read(kind));
-        if (rows.length > RULES[kind].LIMIT.entries) throw full(kind);
-        const next = RULES[kind].clean(rows);
-        await within(timeoutMs, save(RECORD[kind], { entries: next, updatedAt: now() }));
-        lists[kind] = next;
-        notify();
-      }),
-    };
-  }
-
-  function create({ get, save, now = () => new Date().toISOString(), timeoutMs = TIMEOUT_MS }) {
-    const table = createTable({ get, save, now, timeoutMs });
+  function create({ get, save, now = () => new Date().toISOString(), timeoutMs = Records.TIMEOUT_MS }) {
+    const tables = Object.fromEntries(Object.keys(RECORD).map((k) => [k, { record: RECORD[k], clean: RULES[k].clean, limit: RULES[k].LIMIT.entries, full: full(k) }]));
+    const table = Records.createTable({ get, save, now, timeoutMs, tables });
     const { lists, change } = table;
     const displaced = new Map(); // 登録した時に取り除いた行。［取消］で戻す（結果の行ごとに持つと、古い結果の［取消］で失われる）
     const declined = new Set(); // 利用者が取り消した・削除した名寄せの組。アプリを閉じるまで、自動で登録しない

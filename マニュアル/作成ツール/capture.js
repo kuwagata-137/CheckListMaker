@@ -1181,7 +1181,7 @@ CH.m11 = async () => {
       { box: ['.ck-bar .btn:first-child', '.ck-bar .btn:last-child'], n: 7, pad: 2, at: 'r' },
     ],
   });
-  // 送った後の結果（見本の返事: 手順の説明文とメモを書き換える）
+  // 送った後の結果（見本の返事: 手順の本文とメモを書き換える）
   await ev(() => {
     window.__mnlAnswers.push({
       summary: '議事メモで決まった申請の期限・経路の画面・承認の決まりを、該当する手順の本文とメモに反映しました。',
@@ -1202,7 +1202,7 @@ CH.m11 = async () => {
       { box: { sel: '#thumbs .tsb-changed', i: 0 }, n: 3, pad: 2, at: 'r' },
     ],
   });
-  // 変更箇所の表示（説明文を書き換えた手順）
+  // 変更箇所の表示（本文を書き換えた手順）
   await ev(() => {
     document.querySelectorAll('.cp-changes > li')[1].querySelector('.btn').click();
     document.querySelector('.cp-foot').hidden = true; // 1 回分の全体が画面に入るよう、撮る間だけ入力欄を隠す
@@ -1290,7 +1290,7 @@ CH.m11 = async () => {
       { box: { sel: '.cp-entry:last-child .cp-kind', text: '適用ルール' }, n: 3, pad: 2, at: 'r' },
     ],
   });
-  await click('.ck-bar .btn:last-child');
+  await click({ sel: '.ck-bar .btn', text: 'Claudeメモリ' });
   await page.waitForFunction(() => document.querySelector('.ck-dialog'));
   await sleep(300);
   await shot('m11_claude_memory', {

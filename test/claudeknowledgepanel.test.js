@@ -36,12 +36,12 @@ const done = (stepId, last) => [JSON.stringify({ op: 'updateStep', stepId, note:
 
 test('学習: 指示から取り出したルールと表記を登録し、次の依頼で送る。［取消］で取り消し、［登録］で登録し直す', async () => {
   const t = await start();
-  assert.deepEqual(t.bar(), ['名寄せ辞書（0 件）', 'Claudeメモリ（0 件）']);
+  assert.deepEqual(t.bar(), ['名寄せ辞書（0 件）', 'Claudeメモリ（0 件）', '対応できなかった要望']);
   await t.ask('今後は敬体で書いて。ジオスは GIOS の誤り', done(t.ids[0], { memory: [{ scope: '共通', text: '敬体で書く', quote: '今後は敬体で書いて' }], nameRules: [{ from: 'ジオス', to: 'GIOS' }] }), 1);
   assert.match(t.fake.prompts[0].prompt, /"memory":\[/);
   await t.learned();
   assert.deepEqual(t.saved('claude_memory').map((e) => [e.text, e.source]), [['今後は敬体で書いて。', '自動']]);
-  assert.deepEqual(t.bar(), ['名寄せ辞書（1 件）', 'Claudeメモリ（1 件）']);
+  assert.deepEqual(t.bar(), ['名寄せ辞書（1 件）', 'Claudeメモリ（1 件）', '対応できなかった要望']);
   assert.match(t.last().textContent, /学習した内容.*［共通］今後は敬体で書いて。.*ジオス → GIOS/);
   assert.doesNotMatch(t.last().textContent, /適用ルール/, '登録する前の依頼には適用していない');
   await t.ask('メモを直して', done(t.ids[0]), 2);

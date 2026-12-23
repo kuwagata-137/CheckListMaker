@@ -2,8 +2,10 @@
 //
 // 仕様: docs/spec-claude-edition-mcp.md 5.2・12.7.2
 //   create({ bridge(), limits })  limits は sample.limits() の images（送れない画面では null）
-//     prepare(ids, room, maxEdge)  縮小した画像 { blobs, ids }。読めない画像は含めない
+//     prepare(list, room, maxEdge)  縮小した画像 { blobs, ids, items: [{ id, area }] }。読めない画像は含めない。list は、画像の ID か { id, area, grid }
+//                                  （area は切り出す範囲、grid は位置の目盛り。docs/design-ai-editing.md 14.7）
 //     pixels(id)                   重複の画像を比べるための原寸の画素。読めない時は null
+//     on(other)                    画像を other（下書きなど）から読む、同じ形の物
 //     encodeSheet(img)             違う所を切り出した画像を、送れる形式のファイルにする。送れない時は null
 (function () {
   'use strict';
@@ -17,17 +19,19 @@
   }
   function create({ bridge, limits }) {
     const sendable = (blob) => !!blob && limits.mediaTypes.includes(blob.type) && (!limits.maxInputBytes || blob.size <= limits.maxInputBytes);
-    async function prepare(idList, room, maxEdge) {
-      const out = { blobs: [], ids: [] };
+    async function prepare(list, room, maxEdge) {
+      const out = { blobs: [], ids: [], items: [] };
       if (!limits || room <= 0) return out;
-      for (const id of idList) {
+      for (const entry of list) {
+        const { id, area = null, grid = false } = typeof entry === 'string' ? { id: entry } : entry;
         if (out.blobs.length >= room) break;
         try {
-          const r = await bridge().image(id, maxEdge);
+          const r = await (area || grid ? bridge().image(id, maxEdge, { area, grid }) : bridge().image(id, maxEdge));
           const blob = dataUrlToBlob(`data:${r.mimeType};base64,${r.data}`);
           if (!sendable(blob)) continue;
           out.blobs.push(blob);
           out.ids.push(id);
+          out.items.push({ id, area: r.area || null });
         } catch (_) { /* 読めない画像は送らない */ }
       }
       return out;
@@ -54,7 +58,7 @@
       } catch (_) { /* canvas を使えない画面では、画像を作らない（その組は残す） */ }
       return null;
     }
-    return { prepare, pixels, encodeSheet };
+    return { prepare, pixels, encodeSheet, on: (other) => create({ bridge: () => other, limits }) };
   }
   window.CLMImages = { create };
 })();

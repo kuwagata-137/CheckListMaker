@@ -90,7 +90,7 @@ function bootArtifact(fake) {
 const click = (el) => el.dispatchEvent(new el.ownerDocument.defaultView.MouseEvent('click', { bubbles: true }));
 const setValue = (el, v) => { el.value = v; el.dispatchEvent(new el.ownerDocument.defaultView.Event('input', { bubbles: true })); };
 // 依頼文の「# 手順書」の JSON（outline）
-const outlineOf = (prompt) => JSON.parse(/\n# 手順書\n(.+)\n/.exec(prompt)[1]);
+const outlineOf = (prompt) => JSON.parse(/\n# 手順書\n(?:-----.*-----\n)?(.+)\n/.exec(prompt)[1]);
 // 重複の整理の依頼文（12.7.3）の「# 続いて並ぶ、文章が重なる手順の組」の組（1 行 1 組の JSON）
 const dedupeGroupsOf = (prompt) => prompt.split('\n# 続いて並ぶ、文章が重なる手順の組\n')[1].split('\n').map((line) => JSON.parse(line));
 const ELAPSED = /^処理時間 \d+\.\d 秒$/;
