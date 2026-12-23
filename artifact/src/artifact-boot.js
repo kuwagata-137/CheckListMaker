@@ -64,12 +64,12 @@
   // 1 件目を書き終えてから、前の分（old）の 2 件目以降を消す（途中で止まっても、前の内容か新しい内容のどちらかを読めるように）。
   // 途中で止まって残った 2 件目以降を後で片付けられるよう、書く前に writes/<ID> へ名前を書き、終わったら消す（sweepWrites）。
   // set(path, 値) は 1 件目の書き方（手順書は、鍵を確かめてから書く）。retry は、同じ key で書き直す時（記録は、前の回の物を残す）
-  async function writeChunked(d, path, key, text, extra, old, { set = (p, v) => d.doc(p).set(v), retry = false } = {}) {
+  async function writeChunked(d, path, key, text, extra, old, { set = (p, v) => d.doc(p).set(v), retry = false, beat = async () => {} } = {}) {
     const parts = split(text);
     const oldN = (old && old.n) || 1;
     const note = !retry && (parts.length > 1 || oldN > 1) ? d.doc(`writes/${key}`) : null;
     if (note) await note.set({ at: Date.now(), path, keys: [{ key, n: parts.length }].concat(oldN > 1 ? [{ key: old.key, n: oldN }] : []) });
-    await each(parts.length - 1, (i) => d.doc(`chunks/${key}~${i + 1}`).set({ c: parts[i + 1] }));
+    await each(parts.length - 1, async (i) => { if (i % 4 === 0) await beat(); await d.doc(`chunks/${key}~${i + 1}`).set({ c: parts[i + 1] }); });
     await set(path, Object.assign({}, extra || {}, { n: parts.length, c0: parts[0] }));
     if (oldN > 1) await each(oldN - 1, async (i) => { if (old.key !== key || i + 1 >= parts.length) await d.doc(`chunks/${old.key}~${i + 1}`).delete(); });
     if (note) note.delete().catch(() => {});
@@ -206,6 +206,9 @@
     const meta = await all('meta');
     if (!meta) return null;
     for (const x of meta) D.imageNames(JSON.stringify(x.data())).forEach((n) => out.add(n));
+    const copies = await all('safe'); // 止まっていた窓が書き換えた時に戻す内容
+    if (!copies) return null;
+    for (const x of copies) { const { value, path } = x.data() || {}; if (value) D.imageNames((await readSome(d, value, String(path).split('/').pop())).text).forEach((n) => out.add(n)); }
     // 欠けた部分にあった画像の名前は分からない。その手順書を最後に保存した時より前に加えた画像と、加えた時刻が分からない画像は、すべて残す
     return { has: (name, { addedAt, data }) => out.has(name) || (damagedAt > 0 && (!(addedAt > damagedAt + D.DAY) || !!data.found)) };
   }
@@ -276,13 +279,13 @@
     return withGuard(d, 'state', async (g) => {
       const both = [...changed, ...removed.map((x) => ({ id: x, text: null }))];
       const [state0, ...snaps] = await Promise.all([readMeta(d, 'state'), ...both.map((x) => d.doc(`checklists/${docId(x.id)}`).get())]);
-      const meta = state0 || {};
+      const meta = g.base('meta/state', state0) || {};
       const remote = Array.isArray(meta.order) ? meta.order.map(String) : [];
       // この画面で変えた手順書を、読み込んだ後にほかの窓が変えていた時は、何も書かずに選んでもらう（6.3 と同じ）
       const heads = new Map();
       for (const [i, { id, text }] of both.entries()) {
         const key = docId(id);
-        const v = snaps[i].exists ? snaps[i].data() : null;
+        const v = g.base(`checklists/${key}`, snaps[i].exists ? snaps[i].data() : null);
         heads.set(id, v);
         const p = saved.checklists.get(id);
         const known = p ? stampOf(v) === p.stamp : !v || !remote.includes(id);
@@ -302,7 +305,7 @@
         if (retry) last.retry = true;
         else { if (last) last.text = null; tries.push({ rev, text }); }
         const extra = { id, updatedAt: c.updatedAt || Date.now(), rev, k: `${key}~${rev}` };
-        const n = await writeChunked(d, `checklists/${key}`, extra.k, text, extra, old && !retry && { n: old.n, key: chunkKey(old, key) }, { set: g.set, retry });
+        const n = await writeChunked(d, `checklists/${key}`, extra.k, text, extra, old && !retry && { n: old.n, key: chunkKey(old, key) }, { set: g.set, retry, beat: g.beat });
         done.push([id, { text, stamp: stampOf(Object.assign(extra, { n })) }]);
       }
       for (const [id] of done) saved.gone.delete(id);
@@ -335,51 +338,91 @@
 
   // 鍵を取って書く。work(g) は、g.set(path, 値〔rev を入れる〕)・g.del(path) で書き、終わりに g.check() を呼ぶ。
   // 直前と終わりに鍵を確かめ、読み直して自分の内容かを確かめる。止まっていた窓の印を外した後は、控え（safe/）も書く。
-  // 書いている間に鍵を失っていた時は、自分の後に鍵を取った窓の内容を控えから戻し、読み直してもう一度行う（data-files.js の recover と同じ）
-  const safePath = (path) => `safe/${path.replace('/', '~')}`;
+  // 止まっていた窓が後から書いた物は、次に鍵を取った窓が、work の前に控えから戻す（決まりは data-files.js の「控え」）。
+  // 書いた窓は、値の by（鍵の順番の名前）で見分ける
+  const overs = new Map(); // 書いた後に鍵を失っていた回の順番。次に鍵を取った時に、後始末をする
+  const revOf = (s) => (s.exists ? s.data().rev || '' : null);
   async function withGuard(d, name, work) {
-    const { lock } = dbTools(d);
+    return dbTools(d).lock.run(name, async (hold) => {
+      const g = guardOf(d, hold, hold.taken.length ? await safesIn(d) : []);
+      const back = await toRestore(d, hold.taken, g.safes);
+      for (const x of back) await (x.gone ? g.del(x.path) : g.set(x.path, x.value));
+      if (back.length) await g.check();
+      if (overs.has(name)) {
+        const known = await hold.forget(overs.get(name));
+        overs.delete(name);
+        if (!known) throw D.fail('untraced', D.UNTRACED);
+      }
+      return work(g);
+    }).catch((e) => { if (e && e.code === 'overlap') overs.set(name, e.place); throw e; });
+  }
+  function guardOf(d, hold, safes) {
     const wrote = new Map(); // path → rev（消した時は null）
-    const revOf = (s) => (s.exists ? s.data().rev || '' : null);
-    const guard = (hold) => {
-      const write = async (path, value) => {
-        if (hold.taken.length) await d.doc(safePath(path)).set(Object.assign({}, value || {}, { taken: hold.taken, gone: !value, at: Date.now() }));
-        await hold();
-        wrote.set(path, value ? value.rev : null);
-        if (value) await d.doc(path).set(value); else await d.doc(path).delete();
-      };
-      return {
-        set: write,
-        del: (path) => write(path, null),
-        async check() {
-          const [, ...now] = await Promise.all([
-            hold().catch((e) => { throw e && e.code === 'lock_lost' ? Object.assign(D.fail('overlap', e.message), { place: hold.place }) : e; }),
-            ...[...wrote.keys()].map((path) => d.doc(path).get()),
-          ]);
-          if ([...wrote.values()].some((rev, i) => revOf(now[i]) !== rev)) throw D.fail('changed', 'ほかの窓が同時に保存したため、保存を確かめられませんでした。');
-        },
-      };
-    };
-    return lock.run(name, async (hold) => {
-      try { return await work(guard(hold)); } catch (e) {
-        if (e && e.code === 'lock_lost' && wrote.size) throw Object.assign(D.fail('overlap', e.message), { place: hold.place });
+    const write = async (path, value) => {
+      let safe = null;
+      if (hold.taken.length) {
+        safe = { id: D.uid(), seq: D.nextSeq(safes.filter((x) => x.path === path)), path, place: hold.place, taken: hold.taken, gone: !value, value, at: Date.now() };
+        const { id, ...record } = safe;
+        await d.doc(`safe/${id}`).set(record);
+        safes.push(safe);
+      }
+      const old = safes.filter((x) => x.path === path && x !== safe);
+      try { await hold(); } catch (e) {
+        if (safe) { safes.splice(safes.indexOf(safe), 1); await d.doc(`safe/${safe.id}`).delete().catch(() => {}); } // 本体に書いていない
         throw e;
       }
-    }).catch(async (e) => {
-      if (!e || e.code !== 'overlap') throw e;
-      const mine = new Map(wrote);
-      await D.again(() => lock.run(name, async (hold) => {
-        for (const [path, rev] of mine) {
-          const [now, safe] = [await d.doc(path).get(), await d.doc(safePath(path)).get()];
-          const v = safe.exists ? safe.data() : null;
-          if (!v || !Array.isArray(v.taken) || !v.taken.includes(e.place) || revOf(now) !== rev) continue;
-          const { taken, gone, at, ...value } = v;
-          await guard(hold).set(path, gone ? null : value);
-        }
-        await hold.forget(e.place);
-      }));
-      throw e;
-    });
+      hold.wrote = true;
+      wrote.set(path, value ? value.rev : null);
+      if (value) await d.doc(path).set(Object.assign({}, value, { by: hold.place })); else await d.doc(path).delete();
+      if (safe) await each(old.length, (i) => d.doc(`safe/${old[i].id}`).delete().then(() => { safes.splice(safes.indexOf(old[i]), 1); }, () => {}));
+    };
+    return {
+      safes,
+      beat: hold.beat,
+      // 編集の元にする値を確かめる。鍵を取った後の比較と、この読み込みの間に、止まっていた窓が書くことがある。その時は、初めからやり直す
+      base(path, v) {
+        if (restoreFor(path, v, hold.taken, safes)) throw D.fail('changed', '止まっていた窓が書いた古い内容を読んだため、保存しませんでした。');
+        return v;
+      },
+      set: write,
+      del: (path) => write(path, null),
+      async check() {
+        const [, ...now] = await Promise.all([hold(), ...[...wrote.keys()].map((path) => d.doc(path).get())]);
+        if ([...wrote.values()].some((rev, i) => revOf(now[i]) !== rev)) throw D.fail('changed', 'ほかの窓が同時に保存したため、保存を確かめられませんでした。');
+      },
+    };
+  }
+  async function safesIn(d) {
+    const s = await d.collection('safe').limit(1000).get();
+    if (s.metadata && s.metadata.fromCache) throw D.fail('unsure', '保存先の返事を確かめられませんでした。');
+    return s.docs.map((x) => Object.assign({}, x.data(), { id: x.id })).filter((x) => x.path && Array.isArray(x.taken));
+  }
+  // 止まっていた窓に書き換えられたか、消された物の控え
+  async function toRestore(d, taken, safes) {
+    const paths = [...new Set(safes.map((x) => x.path))];
+    const now = await Promise.all(paths.map((path) => d.doc(path).get()));
+    return paths.map((path, i) => restoreFor(path, now[i].exists ? now[i].data() : null, taken, safes)).filter(Boolean);
+  }
+  // 読んだ値 v（ない時は null）が、止まっていた窓の書いた古い物の時に、戻す控え。戻さなくてよい時は null
+  function restoreFor(path, v, taken, safes) {
+    const own = safes.filter((x) => x.path === path);
+    const best = D.bestSafe(own, taken);
+    if (!best) return null;
+    if (!v) return best.gone ? null : best;
+    return taken.includes(v.by) && D.beaten(v.by, own) ? best : null;
+  }
+  // 鍵を取らずに読む時に、止まっていた窓が書き換えた物を、先に戻す。戻した時は true
+  async function settle(d, name) {
+    const s = await d.collection('locks').limit(1000).get();
+    const taken = D.takenIn(name, s.docs.map((x) => x.id)).filter(D.recent).map((x) => x.place);
+    if (!taken.length || !(await toRestore(d, taken, await safesIn(d))).length) return false;
+    await D.again(() => withGuard(d, name, async () => {}));
+    return true;
+  }
+  // settle と同時に読み、戻した時だけ読み直す（ふだんの待ちを増やさないため）
+  async function readSettled(d, name) {
+    const [v, back] = await Promise.all([readMeta(d, name), settle(d, name)]);
+    return back ? readMeta(d, name) : v;
   }
 
   const dbStorage = {
@@ -388,7 +431,7 @@
         const d = await getDb();
         const { windows } = dbTools(d);
         await withTimeout(windows.open(), 10000, 'timeout').catch(() => {});
-        const meta = await readMeta(d, 'state');
+        const meta = await readSettled(d, 'state');
         if (!meta) { windows.note('', true); return { ok: true, json: null }; }
         const checklists = [];
         const lacking = [];
@@ -424,6 +467,7 @@
         dbTools(d).windows.note(json);
         return await D.again(() => saveToDb(d, json, !!(opts && opts.force)));
       } catch (e) {
+        if (e && e.code === 'untraced') return { ok: false, conflict: true, error: CONFLICT_TEXT };
         return { ok: false, code: e && e.code, error: e && e.code === 'quota_exceeded' ? 'データベースの容量の上限に達しました。使っていない手順書や画像を削除してください。' : errText(e) };
       }
     },
@@ -466,12 +510,12 @@
     },
     // 名寄せ辞書・Claudeメモリなどの記録（docs/spec-ai-knowledge.md 2.1）。読めない時・書けない時は例外を投げる。
     // 書く時は、鍵を取って読み直し、ほかの窓が登録した行に、この窓の変更を合わせる（CLMRecords.mergeOf）
-    async knowledgeGet(name) { return readMeta(await getDb(), name); },
+    async knowledgeGet(name) { return readSettled(await getDb(), name); },
     async knowledgeSave(name, record) {
       const d = await getDb();
       const merge = mergeOf(record);
       await D.pressAgain(D.again(() => withGuard(d, name, async (g) => {
-        const next = merge ? merge(await readMeta(d, name)) : record;
+        const next = merge ? merge(g.base(`meta/${name}`, await readMeta(d, name))) : record;
         await g.set(`meta/${name}`, Object.assign({}, next, { rev: D.uid() }));
         await g.check();
       })));
@@ -861,7 +905,7 @@
     imageGet: (ref) => backend.imageGet(ref),
     imageDelete: (ref) => backend.imageDelete(ref),
     knowledgeGet: (name) => backend.knowledgeGet(name),
-    knowledgeSave: (name, record) => backend.knowledgeSave(name, record),
+    knowledgeSave: (name, record) => { const work = Promise.resolve(backend.knowledgeSave(name, record)); return window.__clmApp ? window.__clmApp.showSaving(work) : work; },
     // 今の保存先（試験と画面の表示用）: 'files' か 'db'
     get kind() { return backend === dbStorage ? 'db' : 'files'; },
     get dir() { return backend.dir || ''; },
@@ -871,12 +915,13 @@
   // ---- 画面の上に表示する通知（6 章） -----------------------------------------------------
   const DB_NOTE = '今は、デスクトップ版とは別に、Claude のデータベースに保存しています。';
   function noticeBar(text, { warn = false, closable = true, urgent = false, cls = 'artifact-storage-notice' } = {}) {
+    const rank = urgent ? 'urgent' : ['artifact-storage-notice', 'artifact-place-notice'].includes(cls) ? 'place' : 'normal'; // 保存先とデータの場所の知らせは、保存の問題が終わってから出す
     const bar = document.createElement('div');
     bar.className = 'app-notice-bar ' + cls + (warn ? ' warn' : '');
     bar.setAttribute('role', warn ? 'alert' : 'status');
     const msg = document.createElement('span');
     msg.className = 'app-notice-text';
-    msg.textContent = text;
+    window.CLMNotice.text(msg, text);
     bar.append(msg);
     if (closable) {
       const x = document.createElement('button');
@@ -885,8 +930,8 @@
       x.addEventListener('click', () => window.CLMNotice.drop(bar));
       bar.append(x);
     }
-    window.CLMNotice.show(bar, { urgent }); // 利用者が打っている欄を動かさない（index.html）
-    return { bar, msg, say: (s) => window.CLMNotice.when(msg, () => { msg.textContent = s; }), add(label, fn) {
+    window.CLMNotice.show(bar, { rank }); // 利用者が打っている欄を動かさない（index.html）
+    return { bar, msg, say: (s) => window.CLMNotice.when(msg, () => window.CLMNotice.text(msg, s)), add(label, fn) {
       const b = document.createElement('button');
       b.className = 'btn';
       b.textContent = label;
@@ -929,7 +974,7 @@
   function showLacking(lists, kept) {
     const steps = (x) => (x.rescued ? x.rescued.count : 0);
     const names = lists.map((x) => (x.title ? `「${x.title}」` : '（手順書名は読めません）') + `: 読める手順 ${steps(x)} 件`).join('\n');
-    const n = noticeBar(`手順書 ${lists.length} 件は、保存したデータの一部が欠けているため、読み込めませんでした。データベースからは消していません。\n${names}`, { warn: true, closable: false, urgent: true, cls: 'artifact-damaged-notice' });
+    const n = noticeBar(`手順書 ${lists.length} 件は、保存したデータの一部が欠けているため、読み込めませんでした。データベースからは消していません。\n${names}\n［このまま残す］を押すと、次からは知らせません。`, { warn: true, closable: false, urgent: true, cls: 'artifact-damaged-notice' });
     const text = n.msg.textContent;
     n.add('このまま残す', async (b) => { // 次に開いた時は、知らせない
       b.disabled = true;

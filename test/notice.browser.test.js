@@ -30,7 +30,7 @@ const withApp = (name, options, fn) => test(name, async (t) => {
   const { browser, reason } = await started;
   if (!browser) { t.skip(reason); return; }
   const s = await H.openApp(browser, options);
-  await s.app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach((x) => x.remove())); // 起動の時の案内は、ここでは使わない
+  await s.app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop)); // 起動の時の案内は、ここでは使わない
   try { await fn(s); assert.deepEqual(s.errors, []); } finally { await s.close(); }
 });
 const NOTE = (ids) => `#app .item[data-item="${ids[0]}"] [data-action="edit-note"]`;
@@ -113,7 +113,7 @@ withApp('上の案内: 保存を止めた時は、打っている間も画面に
   await shot(page, 'notice-conflict');
   await leave(page);
   await until(async () => (await bars(app))[0][0] === 'top', '一番上に入る');
-  await app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach((x) => x.remove()));
+  await app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop));
   await typeAround(s, '#tb-search', () => app.evaluate(() => window.__rec.notify('録画を続けられません。')));
   assert.equal(await app.evaluate(() => { const [f, b] = ['#tb-search', '#notice-float'].map((q) => document.querySelector(q).getBoundingClientRect()); return b.top > f.bottom && Math.round(b.bottom) === window.innerHeight; }), true, '検索欄を隠さない');
 });
@@ -142,7 +142,7 @@ withApp('上の案内: 壊れたデータと読めないデータの知らせも
 });
 
 // 壊した版: 守る仕組みを外すと、同じ確認が不合格になる
-withApp('壊した版: 案内をすぐに入れると、打っている欄が動く', { edit: (src, f) => (f === 'index.html' ? installed(src.replace('if (!busy()) { dock(bar); return; }', () => 'if (bar) { dock(bar); return; }'), f) : src) }, async (s) => {
+withApp('壊した版: 案内をすぐに入れると、打っている欄が動く', { edit: (src, f) => (f === 'index.html' ? installed(src.replace('const layout = () => { if (busy())', () => 'const layout = () => { if (false)'), f) : src) }, async (s) => {
   await assert.rejects(typeAround(s, NOTE(s.ids), () => s.app.evaluate(() => window.__rec.onPreparing(true, false))), /打っている欄を動かさない/);
 });
 
@@ -168,3 +168,38 @@ for (const desktop of [false, true]) {
     assert.equal(await app.evaluate(() => { const box = document.querySelector('.topbar-tools'); box.scrollLeft = 9999; const b = [...box.querySelectorAll('.tb-editor-main .icon')].pop(); return b.getBoundingClientRect().right <= document.querySelector('.tb-claude-box').getBoundingClientRect().left; }), true);
   });
 }
+
+// 打っている間に重ねる帯は、1 行目とボタンだけにし、ツールの段を隠さない。欄を離れたら、全文を上に出す
+withApp('保存の帯: 打っている間は 1 行目とボタンだけを重ね、ツールのボタンを隠さない。欄を離れたら全文を出す', { edit: installed }, async ({ app, page, ids }) => {
+  const size = (width, height) => (page.setViewport ? page.setViewport({ width, height }) : page.setViewportSize({ width, height }));
+  const real = { conflict: { ok: false, conflict: true }, retry: { ok: false, error: 'ENOSPC: no space left on device, write' } };
+  await app.evaluate(() => { window.storageAPI.save = async (j, o) => (o && o.force ? { ok: true } : window.__res); });
+  for (const [w, h] of [[1366, 768], [1000, 700]]) {
+    await size(w, h);
+    for (const kind of ['conflict', 'retry']) {
+      const cls = `.save-${kind}-bar`;
+      await app.click(NOTE(ids));
+      await page.keyboard.type('a');
+      await app.evaluate((r) => { window.__res = r; window.__clmApp.store.commit((st) => { st.checklists[0].title += '。'; }); }, real[kind]);
+      await until(() => app.evaluate((q) => !!document.querySelector(`#notice-float ${q}`), cls), '重ねた帯');
+      await app.evaluate(() => window.__rec.onPreparing(true, true)); // 録画の準備の知らせも重なった時
+      await page.keyboard.type('b');
+      await wait(150);
+      await shot(page, `float-${kind}-${w}-2`);
+      await app.evaluate(() => window.__rec.onPreparing(false));
+      await wait(150);
+      await shot(page, `float-${kind}-${w}`);
+      const hidden = await app.evaluate(() => [...document.querySelectorAll('#topbar button[data-action]')].filter((b) => b.offsetHeight && !b.closest('.topbar-brand-row')).filter((b) => { const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.left + r.width / 2, r.top + 3); return r.left > 0 && r.right < window.innerWidth && !b.disabled && !(t && b.contains(t)); }).map((b) => b.dataset.action));
+      assert.deepEqual(hidden, [], `${kind} ${w}: 隠れるツール`);
+      assert.equal(await app.evaluate(() => document.querySelector('#notice-float .app-notice-rest').offsetHeight), 0);
+      await leave(page);
+      await until(() => app.evaluate((q) => !!document.querySelector(`body > ${q}`), cls), '上の帯');
+      await wait(150);
+      await shot(page, `dock-${kind}-${w}`);
+      assert.ok(await app.evaluate((q) => document.querySelector(`body > ${q} .app-notice-rest`).offsetHeight, cls) > 0);
+      await app.evaluate(() => { window.__res = { ok: true }; const b = [...document.querySelectorAll('.save-conflict-bar button')].find((x) => x.textContent === 'この画面の内容で上書きする'); if (b) b.click(); return window.__clmApp.store.flushPending(); });
+      await until(() => app.evaluate(() => !document.querySelector('.save-conflict-bar, .save-retry-bar')), '終わり');
+      assert.match(await app.evaluate(() => document.querySelector('.tb-saved').textContent), /^保存済み/);
+    }
+  }
+});

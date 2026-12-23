@@ -2019,6 +2019,12 @@
   #notice-float { position: fixed; z-index: 40; top: 0; left: 0; right: 0; box-shadow: var(--shadow-hover); }
   #notice-float.is-low { top: auto; bottom: 0; }
   #notice-float:empty { display: none; }
+  #notice-float { display: flex; flex-wrap: wrap; background: var(--surface); }
+  #notice-float:not(.is-low) { min-height: 46px; } /* 下のタイトルの段と同じ高さにし、字の下半分だけが見えないようにする */
+  #notice-float .app-notice-bar { flex: 1 1 auto; padding: 3px 14px; }
+  #notice-float .app-notice-rest { display: none; }
+  #notice-float .btn { padding: 5px 10px; font-size: 0.82rem; }
+  @media (max-width: 1250px) { body > .save-conflict-bar .app-notice-text { flex-basis: 100%; } } /* 狭い窓では、文の下にボタンを並べる */
   .app-notice-bar.warn, .save-conflict-bar { border-left-color: var(--danger); }
   .app-notice-bar .app-notice-text { flex: 1 1 320px; white-space: pre-line; overflow-wrap: anywhere; }
   .app-notice-bar .btn { flex: 0 0 auto; }
@@ -2199,11 +2205,17 @@
     // =========================================================================
     // 画面の一番上の案内（.app-notice-bar）を出す・消す（v1.3.0。docs/spec-v1.3.0.md の「すべての PR に共通の基準」）
     //   案内は画面を下へ送るため、入力先が欄にある間に出すか消すと、打っている欄が動く。
-    //   show(bar, { urgent })  入力先が欄にある時は、欄を離れてから出す。urgent（保存の停止など、すぐに読む物）は、その間、画面に重ねて表示する
+    //   show(bar, { rank })    入力先が欄にある時は、欄を離れてから出す。rank が 'save'・'urgent' の時は、その間、画面に重ねて表示する
     //   drop(bar)              消す。入力先が欄にある時は、見えなくして場所だけを残し、欄を離れてから消す
     //   when(key, fn)          案内の高さが変わる処理を、入力先が欄にない時に行う。同じ key の処理は、後の物だけを行う
+    //   text(msg, 文)          案内の文を入れる。重ねて表示する間は、1 行目だけを見せる（ツールバーを隠さないため）
+    // 並べ方: 'save'（保存の問題）を一番上、次に 'urgent'（すぐに読む物）、その次にほかの物。同じ種類は、新しい物を上にする。
+    //   'place'（データの場所の知らせ）は、保存の問題が終わるまで出さない。同時に出すのは 2 つまで。残りは、前の物が消えてから出す
     // =========================================================================
     const CLMNotice = window.CLMNotice = (() => {
+      const MAX = 2;
+      const RANKS = ['save', 'urgent', 'normal', 'place'];
+      const live = new Map(); // 出している物と、順番を待つ物 → 種類
       const later = new Map();
       let timer = 0;
       let pressing = false; // 押している途中で画面を動かすと、押したボタンが指の下から外れる
@@ -2217,7 +2229,31 @@
       }
       function wait(key, fn) { later.set(key, fn); if (!timer) timer = setInterval(check, 200); }
       const when = (key, fn) => { if (busy()) wait(key, fn); else { later.delete(key); fn(); } };
-      const dock = (bar) => document.body.insertBefore(bar, document.body.firstChild);
+      // 今、出す物。上から順
+      function chosen() {
+        const list = [...live].reverse().sort((a, b) => RANKS.indexOf(a[1]) - RANKS.indexOf(b[1]));
+        const saving = list.some(([, rank]) => rank === 'save');
+        return list.filter(([, rank]) => !(saving && rank === 'place')).slice(0, MAX).map(([bar]) => bar);
+      }
+      // body の先頭に、出す物だけを順に置く。同じ場所の物は動かさない（中のボタンの入力先が外れるため）
+      function arrange() {
+        const list = chosen();
+        for (const bar of live.keys()) if (!list.includes(bar)) bar.remove();
+        let at = document.body.firstChild;
+        for (const bar of list) {
+          if (bar === at) at = bar.nextSibling; else document.body.insertBefore(bar, at);
+        }
+      }
+      function float() {
+        const list = chosen().filter((bar) => bar.parentNode !== document.body && ['save', 'urgent'].includes(live.get(bar)));
+        if (!list.length) return;
+        if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
+        const box = host();
+        for (const bar of [...box.children]) if (!list.includes(bar)) bar.remove();
+        list.forEach((bar, i) => { if (box.children[i] !== bar) box.insertBefore(bar, box.children[i] || null); });
+        side();
+      }
+      const layout = () => { if (busy()) { wait(arrange, arrange); float(); } else { later.delete(arrange); arrange(); } };
       // 重ねる案内が、入力先の欄を隠す時は、画面の下に表示する
       function side() {
         const box = host();
@@ -2228,20 +2264,21 @@
       window.addEventListener('focusin', side);
       return {
         when,
-        show(bar, { urgent = false } = {}) {
-          if (!busy()) { dock(bar); return; }
-          wait(bar, () => dock(bar));
-          if (!urgent) return;
-          if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
-          host().append(bar);
-          side();
+        text(msg, text) {
+          const [first, ...rest] = String(text).split('\n');
+          msg.replaceChildren(first);
+          if (rest.length) msg.append(Object.assign(document.createElement('span'), { className: 'app-notice-rest', textContent: `\n${rest.join('\n')}` }));
         },
+        show(bar, { rank = 'normal' } = {}) { live.set(bar, rank); layout(); },
         drop(bar) {
           const docked = bar.parentNode === document.body;
+          live.delete(bar);
           later.delete(bar);
-          if (!docked || !busy()) { bar.remove(); return; }
-          bar.style.visibility = 'hidden';
-          wait(bar, () => bar.remove());
+          if (docked && busy()) {
+            bar.style.visibility = 'hidden';
+            wait(bar, () => { bar.remove(); layout(); });
+          } else bar.remove();
+          layout();
         },
       };
     })();
@@ -2872,9 +2909,12 @@
       save(state) {
         try {
           localStorage.setItem(this.key, JSON.stringify(state));
+          this.savedAt = new Date();
+          this.lastError = null;
           return true;
         } catch (e) {
           console.warn('状態の保存に失敗しました:', e);
+          this.lastError = e;
           return false;
         }
       }
@@ -2914,11 +2954,15 @@
         this.latestJson = null; // 最新の内容
         this.asked = 0; // 保存を頼まれた回数
         this.saved = 0; // このうち、書き終えた回
-        this.running = false;
+        this.running = 0; // 書いている間は、書き始めた時刻
         this.failures = 0;
         this.timer = null;
-        this.onRetried = null; // 自動の保存し直しで保存できた時に呼ぶ
-        this.onFailed = null; // 保存できなかった時と、保存を止めた時に呼ぶ
+        this.savedAt = null; // 最後に保存できた時刻。右上の表示（saveStatus）は、ここの値から決める
+        this.onChange = null; // 上の値が変わるたびに呼ぶ。どの道筋で保存しても、ここを通る
+      }
+      set(values) {
+        Object.assign(this, values);
+        if (this.onChange) this.onChange();
       }
       load() {
         return this.initialState;
@@ -2934,7 +2978,7 @@
       flush(force = false) {
         if (!this.running) {
           clearTimeout(this.timer);
-          this.running = true;
+          this.set({ running: Date.now() });
           this.queue = this.write(force).catch((e) => { console.error('保存の後の処理に失敗しました:', e); });
         }
         return this.queue;
@@ -2947,25 +2991,22 @@
             const json = this.latestJson;
             const res = await Promise.resolve().then(() => (force ? window.storageAPI.save(json, { force: true }) : window.storageAPI.save(json))).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
             if (res && res.ok) {
-              const retried = this.failures > 0;
-              if (retried) hideSaveRetry();
-              Object.assign(this, { saved: at, lastError: null, conflict: false, failures: 0 });
+              if (this.failures) hideSaveRetry();
+              this.set({ saved: at, lastError: null, conflict: false, failures: 0, savedAt: new Date(), running: Date.now() });
               force = false;
               if (res.kept) showDataNotice(`手順書のデータのファイルが壊れていたため、この画面の内容で保存しました。\n${BROKEN_KEPT_TEXT}${res.kept}`);
-              if (retried && !this.unsaved() && this.onRetried) this.onRetried();
               continue;
             }
             if (res && res.conflict) {
-              this.lastError = new Error(SAVE_CONFLICT_TEXT);
               if (this.failures) hideSaveRetry();
-              this.failures = 0;
-              if (this.onFailed) this.onFailed();
-              if (!this.conflict) { this.conflict = true; showSaveConflict(this); }
+              const first = !this.conflict;
+              this.set({ lastError: new Error(SAVE_CONFLICT_TEXT), conflict: true, failures: 0 });
+              if (first) showSaveConflict(this);
               return;
             }
-            this.lastError = new Error((res && res.error) || '不明なエラー');
+            this.set({ lastError: new Error((res && res.error) || '不明なエラー') });
+            this.lastError.code = res && res.code;
             console.error('手順書を保存できませんでした:', this.lastError.message);
-            if (this.onFailed) this.onFailed();
             if (force) return; // 保存を止めたまま、もう一度選んでもらう
             this.failures += 1;
             if (this.failures === 1) logError('save-failure', this.lastError.message);
@@ -2974,12 +3015,15 @@
             this.timer = setTimeout(() => this.flush(), res && res.code === 'locked' ? 200 : SAVE_RETRY_MS[Math.min(this.failures, SAVE_RETRY_MS.length) - 1]);
             return;
           }
-        } finally { this.running = false; }
+        } finally {
+          this.set({ running: 0 });
+          if (!this.conflict && !this.unsaved()) document.querySelectorAll('.save-conflict-bar').forEach(CLMNotice.drop); // 上書きの間に変えた内容も、書き終えた後
+        }
       }
       // この保存先を使うのをやめる（読み込みに失敗して、localStorage で続ける時）
       stop() {
         clearTimeout(this.timer);
-        this.saved = this.asked;
+        this.set({ saved: this.asked, lastError: null });
         hideSaveRetry();
       }
     }
@@ -3002,13 +3046,13 @@
         bar.setAttribute('role', 'status');
         const msg = document.createElement('span');
         msg.className = 'app-notice-text';
-        msg.textContent = text;
+        CLMNotice.text(msg, text);
         bar.append(msg);
-        CLMNotice.show(bar, { urgent: true });
+        CLMNotice.show(bar, { rank: 'save' });
         return;
       }
       const msg = bar.firstChild;
-      const say = () => { if (msg.textContent !== text) msg.textContent = text; };
+      const say = () => { if (msg.textContent !== text) CLMNotice.text(msg, text); };
       if (bar.parentNode === document.body) CLMNotice.when(msg, say); else say(); // 行数が変わっても、打っている欄を動かさない
     }
     function hideSaveRetry() {
@@ -3018,7 +3062,7 @@
       CLMNotice.drop(bar);
     }
 
-    const SAVE_CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリ（CheckListMaker のデスクトップ版または Claude 版）が手順書のデータを保存したため、保存を止めました。';
+    const SAVE_CONFLICT_TEXT = 'ほかのアプリが先に保存したため、保存を止めました。';
     // 保存を止めたことを画面の上に表示し、［読み込み直す］か［この画面の内容で上書きする］を選んでもらう
     function showSaveConflict(adapter) {
       logError('save-conflict', SAVE_CONFLICT_TEXT);
@@ -3028,10 +3072,9 @@
       bar.setAttribute('role', 'alert');
       const msg = document.createElement('span');
       msg.className = 'app-notice-text';
-      msg.textContent = SAVE_CONFLICT_TEXT +
-        '［読み込み直す］を押すと、ほかのアプリが保存した内容を表示し、この画面で保存していない変更は消えます。' +
-        '［この画面の内容で上書きする］を押すと、ほかのアプリで保存した変更が消えます。' +
-        '\nJSON で出力しておくと、後で取り込めます。';
+      CLMNotice.text(msg, `${SAVE_CONFLICT_TEXT}
+［読み込み直す］: ほかのアプリの内容を表示します。この画面の、保存していない変更は消えます。
+［この画面の内容で上書きする］: ほかのアプリで保存した変更が消えます。`);
       const reload = document.createElement('button');
       reload.className = 'btn';
       reload.textContent = '読み込み直す';
@@ -3044,7 +3087,6 @@
         reload.disabled = true;
         await adapter.flush(true); // 上書きの間に変えた内容も、続けて保存する
         if (!adapter.conflict) {
-          CLMNotice.drop(bar);
           if (!adapter.lastError) showToast('この画面の内容で保存しました。');
         } else if (bar.isConnected) {
           setBusy(over, false);
@@ -3052,8 +3094,16 @@
           notifySaveError('保存できませんでした。もう一度、［この画面の内容で上書きする］を押してください。\n' + saveFailureHelp({ error: adapter.lastError && adapter.lastError.message }), { force: true });
         }
       });
-      bar.append(msg, reload, over);
-      CLMNotice.show(bar, { urgent: true });
+      const out = document.createElement('button'); // 押しても、通知は残す
+      out.className = 'btn';
+      out.textContent = 'この画面の内容を JSON で出力する';
+      out.addEventListener('click', async () => {
+        setBusy(out, true);
+        await exportAllToJson();
+        setBusy(out, false);
+      });
+      bar.append(msg, reload, over, out);
+      CLMNotice.show(bar, { rank: 'save' });
     }
 
     // 押した処理が終わるまで、そのボタンを押せなくする。使えないボタンと区別し、薄くしない（.btn[aria-busy]）
@@ -3290,8 +3340,6 @@
         this.redoStack = [];
         this.listeners = new Set();
         this.version = 0; // 内容が変わるたびに増える（通知の［元に戻す］が、後の変更を戻さないための印。v1.2.0）
-        this.onSaved = null; // 保存に成功した時に呼ぶ（保存時刻の表示。v1.2.0）
-        if ('onRetried' in adapter) adapter.onRetried = () => { if (this.onSaved) this.onSaved(); };
       }
       subscribe(fn) {
         this.listeners.add(fn);
@@ -3351,10 +3399,8 @@
         this.lastSaveOk = this.adapter.save(this.state);
         if (this.lastSaveOk === false) {
           notifySaveError('データの保存に失敗しました（容量上限の可能性）。\nJSON エクスポートでの退避を推奨します。');
-        } else if (this.onSaved) {
-          // FileAdapter の書き込みは非同期なので、この保存が終わってから成否を見る
-          this.flushPending().then(() => { if (this.onSaved && !this.adapter.lastError) this.onSaved(); });
         }
+        if (this.adapter.onChange) this.adapter.onChange();
         return this.lastSaveOk;
       }
       // 書き込みの途中の保存（FileAdapter の非同期の保存）が終わるのを待つ。失敗して保存し直すのを待っている時は、すぐに保存し直す。同期で保存する adapter はすぐ終わる。
@@ -3380,7 +3426,7 @@
         if (window.saveAPI) {
           const t = await window.saveAPI.choose({ kind, title });
           if (t && t.error) throw new Error(t.error);
-          if (!t || !t.ticket) return; // キャンセル
+          if (!t || !t.ticket) return { canceled: true };
           ticket = t.ticket;
         }
         note = showToast(`${label} を作成しています…`, { duration: 600000 });
@@ -3393,10 +3439,12 @@
             if (r && r.error) showToast(`ファイルを開けませんでした: ${r.error}`, { type: 'error' });
           } } });
         }
+        return res;
       } catch (e) {
         if (note) note.remove();
         if (ticket) window.saveAPI.drop(ticket).catch(() => {});
         showToast(`${label} の出力に失敗しました: ${e.message}`, { type: 'error', duration: 60000 });
+        return { error: e.message };
       }
     }
     // 素のブラウザで、ダウンロードする。ブラウザの設定で保存の窓が開くことがあるため、打っている間は始めない
@@ -8633,7 +8681,7 @@
           const adapter = new FileAdapter(state);
           adapter.save(state);
           await adapter.flush(); // 書き込み完了を待って成否を確認
-          if (adapter.lastError) { adapter.stop(); throw adapter.lastError; }
+          if (adapter.lastError) { const e = adapter.lastError; adapter.stop(); throw e; }
           // 完了マーカーを書く。元の localStorage データは切り戻し用に消さない。
           try { localStorage.setItem(MIGRATED_KEY, new Date().toISOString()); } catch (_) { /* noop */ }
           return new Store(adapter);
@@ -8658,13 +8706,13 @@
       bar.setAttribute('role', 'alert');
       const msg = document.createElement('span');
       msg.className = 'app-notice-text';
-      msg.textContent = text;
+      CLMNotice.text(msg, text);
       const x = document.createElement('button');
       x.className = 'btn';
       x.textContent = '閉じる';
       x.addEventListener('click', () => CLMNotice.drop(bar));
       bar.append(msg, x);
-      CLMNotice.show(bar, { urgent: true }); // 開いた直後に欄を押していても、欄を動かさない
+      CLMNotice.show(bar, { rank: 'urgent' }); // 開いた直後に欄を押していても、欄を動かさない
     }
     const store = await createAppStore();
     store.onPush = rememberView;
@@ -8678,11 +8726,20 @@
     window.clmFlushBeforeUnload = async () => {
       blurActiveField();
       const { adapter } = store;
-      const left = () => !!(adapter.unsaved && adapter.unsaved() && !adapter.conflict);
+      const left = () => !!(adapter.unsaved && adapter.unsaved());
       await store.flushPending();
-      if (left()) await store.flushPending(); // 待っていた保存が失敗した時は、もう一度書く
+      if (left() && !adapter.conflict) await store.flushPending(); // 待っていた保存が失敗した時は、もう一度書く
       return !left();
     };
+    // 保存できていない時に、その理由 { conflict, why } を返す。保存できている時は null（save-before-close.js が、閉じる前の確認の窓に書く）
+    window.clmUnsaved = () => {
+      const { adapter } = store;
+      if (!adapter.unsaved || !adapter.unsaved()) return null;
+      const e = adapter.lastError;
+      return { conflict: !!adapter.conflict, why: e && !adapter.conflict ? saveFailureHelp({ code: e.code, error: e.message }) : '' };
+    };
+    // 閉じる前の確認の窓の［JSON で出力する］。戻り値は、出力できた時に true
+    window.clmExportAll = async () => { const r = await exportAllToJson(); return !!(r && r.saved); };
     // 保存の途中か、保存し直している時に true（save-before-close.js が、閉じるのを待つ長さを決める）
     window.clmSaving = () => !!(store.adapter.unsaved && store.adapter.unsaved() && !store.adapter.conflict);
     // ブラウザ版・単体 HTML は localStorage へ同期で保存するので、閉じる直前にフォーカスを外すだけで保存できる
@@ -8892,7 +8949,7 @@
               `<span>${fmtSessionDate(data.info.startedAt)}</span>${badges}`,
           };
         },
-        loadErrorMessage: '録画セッションを読み込めませんでした。',
+        loadErrorMessage: '録画を読み込めませんでした。',
         read: (file) => window.recorderAPI.readImage(dir, file),
         canOpenDir: true,
         openDir: () => window.recorderAPI.openShotsDir(dir),
@@ -8942,8 +8999,8 @@
       if (files) openImportWizard(makeFilesSource(files));
     }
 
-    // 📥「画像インポート」の入口。「フォルダから選択」と「キャプチャを取込む
-    // （録画セッション一覧）」の2択（仕様は docs/spec-image-batch-import.md 1章）。
+    // 📥「画像インポート」の入口。「フォルダから選択」と「録画から画像を取り込む
+    // （録画の一覧）」の2択（仕様は docs/spec-image-batch-import.md 1章）。
     async function openImportPicker() {
       const canPickFiles = canPickImages();
       const canSessions = canRecord();
@@ -8957,7 +9014,7 @@
         sessions = got.value;
       }
       if (!canPickFiles && !sessions.length) {
-        showToast('取り込める録画セッションがありません。まず録画してください。');
+        showToast('取り込める録画がありません。まず録画してください。');
         return;
       }
       const rows = sessions
@@ -8979,14 +9036,14 @@
            </button>`
         : '';
       const sessionsBlock = canSessions
-        ? `<div class="iw-divider">キャプチャを取込む（録画セッション・新しい順）</div>` +
+        ? `<div class="iw-divider">録画から画像を取り込む（新しい順）</div>` +
           (sessions.length
             ? `<div class="iw-sessions">${rows}</div>`
-            : `<p class="iw-empty">取り込める録画セッションがありません。まず録画してください。</p>`)
+            : `<p class="iw-empty">取り込める録画がありません。まず録画してください。</p>`)
         : '';
       const overlay = buildModal(`
         <h3>画像を取り込む</h3>
-        <p>${canPickFiles ? '取り込み方法を選んでください。' : '取り込むセッションを選んでください（新しい順）。'}</p>
+        <p>${canPickFiles ? '取り込み方法を選んでください。' : '取り込む録画を選んでください（新しい順）。'}</p>
         ${pickCard}
         ${sessionsBlock}
         <div class="modal-actions"><button class="btn" data-close>閉じる</button></div>
@@ -9032,7 +9089,7 @@
         store.state.checklists
           .map((c) => `<option value="${escapeHtml(c.id)}"${c.id === destDefault ? ' selected' : ''}>${escapeHtml(c.title)}</option>`)
           .join('') +
-        `<option value="__new__"${destDefault === '__new__' ? ' selected' : ''}>（新しいリストを作成）</option>`;
+        `<option value="__new__"${destDefault === '__new__' ? ' selected' : ''}>（新しい手順書を作成）</option>`;
 
       const overlay = buildModal(`
         <h3>${source.kind === 'files' ? '画像の取り込み' : '録画の取り込み'}</h3>
@@ -9106,7 +9163,7 @@
           el.textContent = el.dataset.iwWord.replace('{step}', iwStep()).replace('{phase}', iwPhase());
         });
       }
-      // 「（新しいリストを作成）」や、フェーズが1つも無いリストには挿入できない
+      // 「（新しい手順書を作成）」や、フェーズが1つも無い手順書には挿入できない
       const canInsert = () => {
         const c = destChecklist();
         return !!(c && c.sections.length);
@@ -9324,6 +9381,8 @@
         setBusy(importBtn, true);
         importing = true;
         say('');
+        const progress = () => { importBtn.textContent = `取り込み中… ${steps.filter((st) => filesOf(st).every((f) => pairs.has(f))).length}/${steps.length}`; };
+        progress(); // 1 枚目を用意する間も、進み具合を表示する
         try {
           // 画像を原寸で読み直し → 既存パイプラインで圧縮 → （Electronでは）参照化。
           // 1枚の失敗はそのステップの画像だけ諦めて続行する（文は取り込む）。
@@ -9342,7 +9401,7 @@
               return;
             }
             pairs.set(file, pair);
-            importBtn.textContent = `取り込み中… ${steps.filter((st) => filesOf(st).every((f) => pairs.has(f))).length}/${steps.length}`;
+            progress();
           }
           // この画面の欄で打っている時は、窓を閉じない。打ち終えて［取り込む］を押した時に、入力した内容で取り込む
           if (CLMInput.owned() && overlay.contains(document.activeElement)) {
@@ -16008,24 +16067,52 @@
     });
 
     // ---- 保存時刻（v1.2.0。docs/spec-split-view.md 5 章）----
+    // 保存に時間がかかっている事を、右上に表示するまでの長さ（鍵を待つ時など）
+    const SAVING_SLOW_MS = 3000;
+    const SAVING_LONG_MS = 10000;
+    let showSaving = (work) => work; // 手順書以外の保存（Claude 版の登録）も、右上に表示する
     // 書き出した HTML を開いた画面は、ファイルに保存されないので表示しない
     if (!IS_STANDALONE) {
       const el = document.querySelector('#topbar .tb-saved');
-      let savedText = '';
-      store.onSaved = () => {
-        const now = new Date();
-        savedText = `保存済み ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
-        show();
+      const { adapter } = store;
+      let typing = false; // 欄に、まだ保存していない字がある
+      let timer = null;
+      // 右上の文字は、いつもここで、保存の状態から決める
+      const status = () => {
+        if (adapter.lastError) return '保存できていません';
+        if (typing) return '入力中';
+        const waited = savingFor();
+        if (waited >= SAVING_LONG_MS) return 'ほかの窓の保存が終わるのを待っています。';
+        if (waited >= SAVING_SLOW_MS) return '保存しています…';
+        const at = adapter.savedAt;
+        return at ? `保存済み ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}` : '';
       };
-      const put = () => { if (el) el.textContent = store.adapter.lastError ? '保存できていません' : savedText; };
+      const savingFor = () => { const since = [adapter.unsaved && adapter.unsaved() ? adapter.running : 0, ...recordSaves.values()].filter(Boolean); return since.length ? Date.now() - Math.min(...since) : -1; }; // 保存していない時は -1
+      const put = () => { const text = status(); if (el.textContent !== text) el.textContent = text; };
       // 文字の幅が変わると、同じ帯の検索欄とタイトルの欄が動くため、そこに入力先がある間は変えない
-      const show = () => { if (el && el.parentElement.contains(el.ownerDocument.activeElement)) CLMNotice.when(el, put); else put(); };
-      if ('onFailed' in store.adapter) store.adapter.onFailed = show;
+      const show = () => {
+        if (!el) return;
+        if (el.parentElement.contains(el.ownerDocument.activeElement)) CLMNotice.when(el, put); else put();
+        clearTimeout(timer);
+        const waited = savingFor();
+        const next = [SAVING_SLOW_MS, SAVING_LONG_MS].find((ms) => ms > waited);
+        if (waited >= 0 && next) timer = setTimeout(show, next - waited + 20);
+      };
+      const recordSaves = new Map(); // 登録（名寄せ辞書など）の保存 → 始めた時刻
+      showSaving = (work) => {
+        const done = () => { recordSaves.delete(work); show(); };
+        recordSaves.set(work, Date.now());
+        show();
+        work.then(done, done);
+        return work;
+      };
+      adapter.onChange = show;
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
       app.addEventListener('input', (e) => {
-        if (el && e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) el.textContent = '入力中';
+        if (e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) { typing = true; show(); }
       });
-      app.addEventListener('focusout', show); // 変更がなければ保存も通知もないので、元の表示に戻す
+      app.addEventListener('change', () => { typing = false; show(); });
+      app.addEventListener('focusout', () => { typing = false; show(); }); // 変更がなければ保存も通知もないので、元の表示に戻す
     }
 
     // ---- ツールバーのドロップダウン（実行／出力） ----
@@ -16591,11 +16678,11 @@
           return;
         }
         if (d.import === false) {
-          showToast(`撮った画像（${d.shots}枚）を保存しました。「画像インポート」から取り込めます。`);
+          showToast(`撮った画像（${d.shots}枚）を保存しました。［画像インポート］から取り込めます。`);
           return;
         }
         // 打っている時は開かず、押すまで消えない通知を入口にする。画像は録画のフォルダにあり、［画像インポート］からも取り込める（v1.3.0）
-        whenAsked(`録画が終わりました。撮った画像は ${d.shots} 枚です。`, '取り込む').then((ok) => { if (ok) openImportWizard(makeSessionSource(d.dir)); });
+        whenAsked(`録画が終わりました。撮った画像は ${d.shots} 枚です。閉じても、［画像インポート］から取り込めます。`, '取り込む').then((ok) => { if (ok) openImportWizard(makeSessionSource(d.dir)); });
       });
     }
     updateRecordButton();
@@ -17744,7 +17831,7 @@
     }
     // Artifact 版の［Claudeに指示する］（artifact/src/claude-panel.js）が使う窓口
     window.__clmApp = {
-      aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
+      aiBridge, store, M, CLMOps, showSaving: (work) => showSaving(work), goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
       currentChecklist, resolveImageAsync, imageForView: resolveForOutput, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
       overlayOpen, settleFocus, openImageZoom, whenAsked, inField: () => CLMInput.inField(),
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）

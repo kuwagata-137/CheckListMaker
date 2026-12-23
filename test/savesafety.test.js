@@ -41,7 +41,8 @@ test('上書きの保存を待つ間に直した内容も、続けて保存す�
   title(x, 'a', '1');
   (await sent(st, 1)).done({ ok: false, conflict: true });
   const bar = await waitFor(() => x.d.querySelector('.save-conflict-bar'), { label: '保存を止めた通知' });
-  assert.match(bar.textContent, /JSON で出力しておくと、後で取り込めます。/);
+  assert.deepEqual([...bar.querySelectorAll('button')].map((b) => b.textContent), ['読み込み直す', 'この画面の内容で上書きする', 'この画面の内容を JSON で出力する']);
+  assert.match(bar.textContent, /^ほかのアプリが先に保存したため、保存を止めました。\n［読み込み直す］: .*消えます。\n［この画面の内容で上書きする］: ほかのアプリで保存した変更が消えます。/);
   title(x, 'a', '2');
   await pause(30);
   assert.equal(st.calls.length, 1, '選ぶまで書かない');
@@ -62,6 +63,143 @@ test('上書きの保存を待つ間に直した内容も、続けて保存す�
   (await sent(st, 5)).done({ ok: false, error: 'EBUSY' });
   await waitFor(() => /もう一度、［この画面の内容で上書きする］を押してください。/.test(toasts(x)), { label: '失敗の表示' });
   assert.equal(button(again, 'この画面の内容で上書きする').disabled, false);
+  x.app.close();
+});
+
+test('右上の表示は、どの道筋で保存できても「保存できていません」から戻る（自動・上書き・閉じる前の確定・画面の移動・同じ内容の書き直し）', async () => {
+  const st = heldStorage();
+  const x = await boot(st);
+  const saved = () => x.d.querySelector('.tb-saved').textContent;
+  const NG = '保存できていません';
+  const good = (why) => waitFor(() => /^保存済み/.test(saved()), { label: why });
+  let n = 0;
+  const change = () => title(x, 'a', `変更 ${(n += 1)}`);
+  const next = async () => sent(st, st.calls.length + (st.calls.length && !st.calls[st.calls.length - 1].over ? 0 : 1));
+  const answer = async (v) => { const c = await next(); c.over = true; c.done(v); await pause(20); };
+  // 自動の保存し直し
+  change();
+  await answer({ ok: false, code: 'locked', error: 'x' });
+  assert.equal(saved(), NG);
+  await answer({ ok: true });
+  await good('自動');
+  // 上書き（保存を止めた後）
+  change();
+  await answer({ ok: false, conflict: true });
+  assert.equal(saved(), NG);
+  button(await waitFor(() => x.d.querySelector('.save-conflict-bar')), 'この画面の内容で上書きする').click();
+  await answer({ ok: true });
+  await good('上書き');
+  assert.equal(x.w.clmUnsaved(), null);
+  // 閉じる前と、読み込み直しの前の確定
+  change();
+  await answer({ ok: false, error: 'EBUSY' });
+  assert.equal(saved(), NG);
+  assert.deepEqual(JSON.parse(JSON.stringify(x.w.clmUnsaved())), { conflict: false, why: '理由: EBUSY' });
+  const flushed = x.w.clmFlushBeforeUnload();
+  await answer({ ok: true });
+  assert.equal(await flushed, true);
+  await good('確定');
+  // 画面の移動
+  change();
+  await answer({ ok: false, error: 'EBUSY' });
+  assert.equal(saved(), NG);
+  x.A.goEditor('a');
+  x.A.store.flushPending();
+  await answer({ ok: true });
+  await good('画面の移動');
+  x.A.goHome();
+  await pause(30);
+  assert.match(saved(), /^保存済み/);
+  x.app.close();
+});
+
+test('保存を止めている時も、閉じる前の確定は「保存できていない」と答え、書かない', async () => {
+  const st = heldStorage();
+  const x = await boot(st);
+  title(x, 'a', '1');
+  (await sent(st, 1)).done({ ok: false, conflict: true });
+  await waitFor(() => x.d.querySelector('.save-conflict-bar'));
+  assert.equal(await x.w.clmFlushBeforeUnload(), false);
+  assert.equal(x.w.clmUnsaved().conflict, true);
+  assert.equal(st.calls.length, 1);
+  // ［この画面の内容を JSON で出力する］を押しても、選ぶボタンは残る
+  const files = [];
+  x.w.saveAPI = { choose: async () => ({ ticket: 't' }), text: async ({ text }) => { files.push(text); return { saved: true, ticket: 't', name: 'a.json' }; }, drop: async () => {} };
+  const out = button(x.d.querySelector('.save-conflict-bar'), 'この画面の内容を JSON で出力する');
+  out.click();
+  await waitFor(() => files.length && !out.disabled, { label: '出力' });
+  assert.equal(JSON.parse(files[0]).checklists[0].title, '1', 'まだ保存していない変更も入る');
+  assert.deepEqual([st.calls.length, !!x.d.querySelector('.save-conflict-bar')], [1, true]);
+  assert.equal(await x.w.clmExportAll(), true);
+  x.app.close();
+});
+
+test('保存が 3 秒を超えたら「保存しています…」、10 秒を超えたら、ほかの窓を待っている事を右上に表示する。検索の欄にいる間は変えない', async () => {
+  const st = heldStorage();
+  const x = await boot(st);
+  const saved = () => x.d.querySelector('.tb-saved').textContent;
+  const { adapter } = x.A.store;
+  title(x, 'a', '1');
+  await sent(st, 1);
+  assert.equal(saved(), '');
+  await waitFor(() => saved() === '保存しています…', { timeout: 5000, label: '3 秒' });
+  assert.ok(Date.now() - adapter.running >= 2990);
+  adapter.set({ running: Date.now() - 9900 });
+  await waitFor(() => saved() === 'ほかの窓の保存が終わるのを待っています。', { label: '10 秒' });
+  st.calls[0].done({ ok: true });
+  await waitFor(() => /^保存済み/.test(saved()), { label: '終わり' });
+  // 検索の欄に入力先がある間は、幅を変えない
+  const before = saved();
+  x.d.getElementById('tb-search').focus();
+  title(x, 'a', '2');
+  await sent(st, 2);
+  adapter.set({ running: Date.now() - 11000 });
+  await pause(300);
+  assert.equal(saved(), before);
+  x.d.getElementById('tb-search').blur();
+  await waitFor(() => saved() === 'ほかの窓の保存が終わるのを待っています。', { label: '欄を離れた後' });
+  st.calls[1].done({ ok: true });
+  await waitFor(() => /^保存済み/.test(saved()), { label: '2 回目の終わり' });
+  // 登録（名寄せ辞書など）の保存も、同じ所に表示する
+  let end;
+  const real = x.w.Date.now;
+  x.A.showSaving(new Promise((r) => { end = r; }));
+  x.w.Date.now = () => real() + 3100;
+  adapter.set({});
+  assert.equal(saved(), '保存しています…');
+  x.w.Date.now = real;
+  end();
+  await waitFor(() => /^保存済み/.test(saved()), { label: '登録の終わり' });
+  x.app.close();
+});
+
+test('一番上の通知: 保存の問題をいつも一番上にし、データの場所の知らせは、それが終わってから出す。同時に出すのは 2 つまで', async () => {
+  const x = await boot(heldStorage());
+  const N = x.w.CLMNotice;
+  const make = (name, rank) => { const b = Object.assign(x.d.createElement('div'), { className: 'app-notice-bar' }); const m = Object.assign(x.d.createElement('span'), { className: 'app-notice-text' }); N.text(m, `${name}\n説明`); b.append(m); b.name = name; N.show(b, { rank }); return b; };
+  const seen = () => [...x.d.querySelectorAll('body > .app-notice-bar')].map((b) => b.name);
+  const place = make('場所', 'place');
+  const old = make('壊れた', 'urgent');
+  assert.deepEqual(seen(), ['壊れた', '場所']);
+  const save = make('保存', 'save');
+  assert.deepEqual(seen(), ['保存', '壊れた']);
+  const ready = make('準備', 'urgent');
+  assert.deepEqual(seen(), ['保存', '準備']);
+  N.drop(ready);
+  assert.deepEqual(seen(), ['保存', '壊れた'], '待っていた物を出す');
+  N.drop(old);
+  assert.deepEqual(seen(), ['保存'], 'データの場所の知らせは、まだ出さない');
+  N.drop(save);
+  assert.deepEqual(seen(), ['場所']);
+  // 打っている間は、重ねる帯に、急ぐ物だけを出す
+  const field = x.d.getElementById('tb-search');
+  field.focus();
+  make('保存', 'save');
+  assert.deepEqual([[...x.d.querySelectorAll('#notice-float .app-notice-bar')].map((b) => b.name), seen()], [['保存'], ['場所']]);
+  assert.equal(x.d.querySelector('#notice-float .app-notice-rest').textContent, '\n説明');
+  field.blur();
+  await waitFor(() => seen().join() === '保存', { label: '欄を離れた後' });
+  N.drop(place);
   x.app.close();
 });
 
@@ -135,11 +273,31 @@ test('鍵: 往復が遅くても、全員が取れる。同時に 2 つが持つ
   await waitFor(() => !tokens.size, { label: '印を残さない' });
 });
 
+test('鍵: タイマーが動かない間（裏に回ったタブ）も、読み書きの間に印を新しくすれば、ほかの窓に外されない', async (t) => {
+  const tokens = new Set();
+  const make = () => D.createLock({ put: async (x) => { tokens.add(x); }, list: async () => [...tokens], drop: async (x) => { tokens.delete(x); }, beat: 100, stale: 400, wait: 6000 });
+  const [a, b] = [make(), make()];
+  const order = [];
+  const real = global.setInterval;
+  t.after(() => { global.setInterval = real; });
+  global.setInterval = () => 0;
+  let inside;
+  const began = new Promise((r) => { inside = r; });
+  const first = a.run('x', async (hold) => { inside(); for (let i = 0; i < 12; i++) { await pause(100); await hold.beat(); } await hold(); order.push('a'); });
+  await began;
+  global.setInterval = real;
+  await b.run('x', async (hold) => { order.push(`b${hold.taken.length}`); });
+  await first;
+  assert.deepEqual(order, ['a', 'b0']);
+});
+
 test('通信が遅い時（往復 120 ミリ秒・3 つの窓）: 待つだけで、すべての手順書が保存される。1 つの窓の保存は、一覧を 1 回だけ読む', async () => {
   const raw = await seeded(...[0, 1, 2].map((i) => checklist(`c${i}`, '元')));
   const lists = { n: 0 };
   const db = lateDb(raw, 120, (what) => { if (what === 'list locks') lists.n += 1; });
   const ws = [await open(db), await open(db), await open(db)];
+  for (let n = -1; n !== lists.n; await pause(500)) n = lists.n; // 開く時の読み込みが終わるまで
+  lists.n = 0;
   title(ws[0], 'c0', '1 つだけ');
   await ws[0].A.store.flushPending();
   assert.deepEqual([titleIn(raw, 'c0'), lists.n], ['1 つだけ', 1]);
@@ -366,7 +524,7 @@ test('データベース: 一部が欠けた手順書があっても、画像の
   await waitFor(() => !db.docs.has(`images/${imageId(3)}`), { timeout: 8000, label: '使っていない画像を消す' });
   assert.deepEqual([1, 2, 4].map((n) => db.docs.has(`images/${imageId(n)}`)), [true, true, true]);
   const bar = a.document.querySelector('.artifact-damaged-notice');
-  assert.match(bar.textContent, /「欠けた手順書」: 読める手順 2 件/);
+  assert.match(bar.textContent, /「欠けた手順書」: 読める手順 2 件\n［このまま残す］を押すと、次からは知らせません。/);
   button(bar, '読める部分を出力する').click();
   await waitFor(() => fake.saved.length, { label: '出力' });
   const out = JSON.parse(fake.saved[0].data).checklists[0];

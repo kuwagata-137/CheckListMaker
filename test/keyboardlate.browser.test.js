@@ -515,7 +515,7 @@ lateTest('Claude の処理中: 上に重ねる知らせと、押すまで消え�
     await app.evaluate(() => {
       const b = Object.assign(document.createElement('div'), { className: 'app-notice-bar warn', id: 'test-bar' });
       b.innerHTML = `<span class="app-notice-text">${'壊れたファイルは、名前を変えて残しています。'.repeat(8)}</span><button class="btn">閉じる</button>`;
-      window.CLMNotice.show(b, { urgent: true });
+      window.CLMNotice.show(b, { rank: 'urgent' });
       window.__clmApp.showToast('録画が終わりました。撮った画像は 3 枚です。', { keep: true, action: { label: '取り込む', run() {} } });
     });
     await until(() => app.evaluate(() => !!document.querySelector('.cc-approval')), '確認のカード');
@@ -532,7 +532,7 @@ lateTest('Claude の処理中: 上に重ねる知らせと、押すまで消え�
     await app.evaluate(() => { [...document.querySelectorAll('.cc-approval button')].find((b) => b.textContent.trim() === '反映しない').click(); });
     await until(() => app.evaluate(() => document.querySelector('.cp-status').hidden), '終わり');
     assert.deepEqual(await instr(app), ['次の指示', true]);
-    await app.evaluate(() => { document.activeElement.blur(); document.getElementById('test-bar').remove(); document.querySelectorAll('.toast').forEach((x) => x.remove()); });
+    await app.evaluate(() => { document.activeElement.blur(); window.CLMNotice.drop(document.getElementById('test-bar')); document.querySelectorAll('.toast').forEach((x) => x.remove()); });
   }
 });
 lateTest('保存の失敗・保存し直し・壊れたファイルの知らせは、出る時・文章が変わる時・消える時に、打っている欄を動かさず、入力先を奪わない', {}, async (s) => {
