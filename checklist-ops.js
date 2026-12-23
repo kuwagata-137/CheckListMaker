@@ -262,12 +262,17 @@
     }
     for (const k of ['color', 'fill', 'textColor']) {
       if (src[k] === undefined) continue;
-      if (src[k] === null || src[k] === 'none') { out[k] = null; continue; }
+      if (src[k] === null || src[k] === 'none') {
+        // 文字の色に「なし」はなく、画面では線の色か赤で表示される。変わらないことがあるため、変更では断る
+        if (k === 'textColor' && !full) return { error: 'textColor（文字の色）は "none" にできません' };
+        out[k] = null;
+        continue;
+      }
       if (typeof src[k] !== 'string' || !COLOR_RE.test(src[k])) return { error: `${k} は "#RRGGBB" か "none" で書いてください` };
       out[k] = src[k].toLowerCase();
     }
     if (t === 'number') { // 色は丸の色（color）だけ。fill に書いた色も丸の色とみなし、数字の色（textColor）は画面が決める
-      if (out.color === undefined && out.fill) out.color = out.fill;
+      if (out.color === undefined && out.fill !== undefined) out.color = out.fill;
       if (out.color === null) return { error: '番号の color（丸の色）は "none" にできません' };
       delete out.fill;
     }

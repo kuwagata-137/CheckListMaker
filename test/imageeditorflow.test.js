@@ -721,6 +721,90 @@ test('2-7: 2 枚あるうちの 1 枚目を編集中に、その画像だけが�
   assert.deepEqual([...ed.item('i3').images], [PIC(3)]);
 });
 
+test('2-7: 同じ画像が何枚あっても、編集していた画像にだけ保存する。決められない時は保存しない', async (t) => {
+  const A = PIC(2), B = PIC(3), NEW = PIC(7), v1 = { v: 1, base: A, strokes: '', objects: [{ id: 'x', type: 'rect', x: 1, y: 1, w: 9, h: 9 }] };
+  // [名前, 開いた時の並び, 編集する位置, ほかの操作（手順の画像と編集の元を直接変える）, 保存される位置（null は保存しない）]
+  const cases = [
+    ['1 枚目を Claude が変えた', [A, A], 0, (i) => { i.images[0] = NEW; i.imageEdits = [v1, null]; }, 0],
+    ['2 枚目を編集中に、2 枚目を変えた', [A, A], 1, (i) => { i.images[1] = NEW; i.imageEdits = [null, v1]; }, 1],
+    ['もう 1 枚の方を変えた', [A, A], 0, (i) => { i.images[1] = NEW; i.imageEdits = [null, v1]; }, 0],
+    ['どちらか 1 枚を消した', [A, A], 0, (i) => { i.images = [A]; }, null],
+    ['1 枚を消して、別の画像を足した', [A, A], 0, (i) => { i.images = [A, NEW]; }, null],
+    ['前にほかの画像を足した', [A, A], 1, (i) => { i.images = [NEW, A, A]; }, 2],
+    ['消した後に、隣の画像が同じ位置に来た', [A, B], 0, (i) => { i.images = [B, NEW]; }, null],
+    ['消した後に、新しい画像を同じ位置に足した', [A, B], 0, (i) => { i.images = [NEW, B]; }, null],
+    ['中身が変わった（同じ画像なし）', [A, B], 0, (i) => { i.images[0] = NEW; i.imageEdits = [v1, null]; }, 0],
+    ['コピーした後に、元の方を変えた', [A, B], 0, (i, s) => { s.checklists[0].sections[0].items[1].images = [A]; i.images[0] = NEW; i.imageEdits = [v1, null]; }, null],
+    ['ほかの手順へ移した', [A, B], 0, (i, s) => { s.checklists[0].sections[0].items[1].images = [A]; i.images = [B]; }, 'i2'],
+  ];
+  for (const [name, images, n, change, want] of cases) {
+    await t.test(name, async (t2) => {
+      const ed = await boot(t2);
+      ed.api.store.commit((s) => { s.checklists[0].sections[1].items[0].images = images; });
+      await ed.open('i3', n);
+      ed.tool('number');
+      ed.click(100, 100);
+      ed.api.store.commit((s) => change(s.checklists[0].sections[1].items[0], s));
+      const before = JSON.stringify(ed.api.store.state.checklists);
+      ed.$('.ie-save').click();
+      await waitFor(() => !ed.isOpen() || ed.dialog(), { label: '保存か確認' });
+      if (want === null) {
+        const left = JSON.parse(before)[0].sections.flatMap((x) => x.items).some((i) => i.images.includes(A));
+        assert.match(ed.dialog(), left ? /この画像がどれか決められないため、保存できません/ : gone);
+        assert.equal(JSON.stringify(ed.api.store.state.checklists), before);
+        return;
+      }
+      assert.ok(!ed.isOpen());
+      const [id, at] = want === 'i2' ? ['i2', 0] : ['i3', want];
+      const was = JSON.parse(before)[0].sections.flatMap((s) => s.items);
+      for (const it of was) it.images.forEach((src, k) => assert.equal(ed.item(it.id).images[k] === src, !(it.id === id && k === at), `${it.id}#${k}`));
+      assert.deepEqual(ed.objects(id, at).map((o) => o.type), ['number']);
+    });
+  }
+});
+
+test('トリミング: 画像を読み込み終える前に押しても、範囲は画像全体から始まる', async (t) => {
+  const ed = await boot(t, { paint: true });
+  const Img = ed.win.Image;
+  let release = null;
+  ed.win.Image = class extends Img { // 読み込みを、合図するまで待たせる
+    set src(v) { this._src = v; release = () => this.onload(); }
+    get src() { return this._src; }
+  };
+  await ed.open('i1');
+  ed.tool('crop');
+  assert.ok(ed.$('.ie-crop-actions').hidden, '読み込む前は始めない');
+  release();
+  assert.ok(!ed.$('.ie-crop-actions').hidden);
+  assert.ok(ed.$('.ie-tool[data-tool="crop"]').classList.contains('active'));
+  ed.$('.ie-crop-apply').click(); // 範囲が画像全体なら、何も切り取らない
+  assert.ok(ed.$('.ie-undo').disabled);
+  assert.equal(ed.$('.ie-canvas').width, 400);
+});
+
+test('2-5: Claude の update は、受け付けたどの項目と値でも図形が変わる', async (t) => {
+  const { api } = await boot(t);
+  const { normalizeImageEdit, SHAPE_TYPES } = require('../checklist-ops');
+  const values = { x: 60, y: 60, w: 33, h: 33, x1: 60, y1: 60, x2: 70, y2: 5, tipX: 90, tipY: 90, points: [[1, 1], [50, 60], [9, 80]], closed: false, text: '別', bold: false, n: 7, fontSize: 40, width: 9, opacity: 50, rotation: 30 };
+  const colors = ['#123456', 'none', null];
+  const base = { x: 5, y: 5, w: 20, h: 20, x1: 5, y1: 5, x2: 20, y2: 20, tipX: 30, tipY: 30, points: [[5, 5], [20, 5], [20, 20]], text: '文字', n: 1 };
+  let accepted = 0;
+  for (const type of SHAPE_TYPES) {
+    const made = normalizeImageEdit({ add: [{ type, ...base, color: '#ff0000', ...(type !== 'number' && { fill: '#00ff00', textColor: '#0000ff' }) }] }, []).edit.add[0];
+    const tries = [...Object.entries(values), ...['color', 'fill', 'textColor'].flatMap((k) => colors.map((v) => [k, v]))];
+    for (const [k, v] of tries) {
+      const r = normalizeImageEdit({ update: [{ id: 'a', [k]: v }] }, [{ id: 'a', type }]);
+      if (r.error) continue;
+      const o = Object.assign(api.aiShapeToObj(made, 400, 300, 1, []), { id: 'a' });
+      const was = JSON.stringify(o);
+      api.applyAiShapeFields(o, r.edit.update[0], 400, 300, 1);
+      assert.notEqual(JSON.stringify(o), was, `${type} の ${k}: ${v}`);
+      accepted += 1;
+    }
+  }
+  assert.ok(accepted > 70, `受け付けた組み合わせ ${accepted}`);
+});
+
 test('2-5: Claude の番号と画面の番号を相互に変換する', async (t) => {
   const { api } = await boot(t);
   const plain = (v) => JSON.parse(JSON.stringify(v));

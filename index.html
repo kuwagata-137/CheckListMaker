@@ -9502,15 +9502,32 @@
       const run = from ? from.run : { histories: new Map(), saved: new Set() };
       const imageKey = () => `${itemId}:${index}`;
       // 編集中に手順や画像が動いた時は、今の場所に追従する（保存先を間違えないように。仕様 27.6）。消されていた時は false。
-      const openedCount = images[at].of;
-      const hasTwin = images.some((im) => im.itemId !== itemId && refOf(im) === openedSig[0]); // 同じ画像がほかの手順にもある時は、手順をまたいで探さない
+      // 別の画像を上書きしないことを優先し、どれか決められない時も false にする（同じ画像が何枚もあることがある）。
       function refOf(im) { return findItemLive(c.id, im.sectionId, im.itemId).images[im.index]; }
+      let unsure = false; // locate() が false の時に、同じ画像が残っているか（消されたと言い切れない）
+      let place; // 開いた時（と保存した時）の、すべての画像の並び
+      function rememberPlace() {
+        const list = liveImages();
+        const same = list.filter((im) => refOf(im) === openedSig[0]);
+        const mine = same.filter((im) => im.itemId === itemId);
+        place = { of: list[hereIn(list)].of, refs: new Set(list.map(refOf)), total: same.length, mine: mine.length, nth: mine.findIndex((im) => im.index === index) };
+      }
+      rememberPlace();
       function locate() {
         const list = liveImages();
+        const same = list.filter((im) => refOf(im) === openedSig[0]);
+        const mine = same.filter((im) => im.itemId === itemId);
         const here = list.find((im) => im.itemId === itemId && im.index === index);
-        const same = (im) => refOf(im) === openedSig[0];
-        const im = (here && same(here) && here) || list.find((x) => x.itemId === itemId && same(x)) || (!hasTwin && list.find(same))
-          || (here && here.of === openedCount && here); // 同じ場所で中身だけが変わった
+        // Claude が図形などを変えた画像。並べ替えや追加で来た、ほかの画像と区別する
+        const redrawn = (im) => !place.refs.has(refOf(im)) && (((findItemLive(c.id, im.sectionId, im.itemId).imageEdits || [])[im.index] || {}).v === 1);
+        const kept = !!here && here.of === place.of; // 手順の画像の枚数が変わっていない
+        const redrawnMine = list.filter((im) => im.itemId === itemId && redrawn(im)).length;
+        let im = null;
+        if (mine.length >= place.mine) im = mine.length > place.mine && mine.includes(here) ? here : mine[place.nth]; // 手順の中に残っている
+        else if (kept && mine.includes(here)) im = redrawnMine >= place.mine - mine.length ? here : null; // 変わったのは、同じ画像のもう 1 枚
+        else if (kept && redrawn(here)) im = same.length < place.total ? here : null; // 編集している画像の中身が変わった。元の画像がほかの手順にもある時は、移した後の別の画像かもしれない
+        else if (place.total === 1 && same.length === 1) im = same[0]; // ほかの手順へ移った
+        unsure = !im && same.length > 0;
         if (!im) return false;
         ({ sectionId, itemId, index } = im);
         return true;
@@ -10204,6 +10221,7 @@
       function markOpened(strokesImg) {
         openedStrokes = strokesImg;
         loaded = true;
+        if (tool === 'crop') enterCropMode(); // 読み込む前に［トリミング］を押していた時は、ここで始める
       }
       // 手描き線が開いた時と同じか。何もない所を消しゴムでなぞった時や、描いた線をすべて消した時は、同じとみなす
       function annoAsOpened() {
@@ -11010,6 +11028,7 @@
       const cropLinePad = () => 6 * dispScale();
       const cropModeAt = (p) => cropDragMode(cropRect, canvas.width, canvas.height, p, cropIconSize(), cropIconPad(), cropLinePad());
       function enterCropMode() {
+        if (!loaded) return; // 読み込む前は画像の大きさが分からない。読み込み終えた時に始める（markOpened）
         if (canvas.width < 10 || canvas.height < 10) return;
         cropMode = true;
         // 最初のトリミング範囲は画像全体（＝トリミングなし）。ドラッグで新しい範囲を描くか、
@@ -11841,7 +11860,7 @@
       }
       // 編集中に、手順や画像が別の操作（Claude など）で消されていた時。理由を示し、描いた内容をどうするかを選んでもらう
       async function askRemoved(out) {
-        const answer = await ask(`この画像は、編集している間に手順書から削除されたため、保存できません。\n描いた内容を残す時は、［画像をコピーして閉じる］を押し、残したい${stepWordOf(c)}に貼り付けてください（Ctrl＋V）。`, [
+        const answer = await ask(`${unsure ? '編集している間に手順書が変わり、この画像がどれか決められないため、保存できません。' : 'この画像は、編集している間に手順書から削除されたため、保存できません。'}\n描いた内容を残す時は、［画像をコピーして閉じる］を押し、残したい${stepWordOf(c)}に貼り付けてください（Ctrl＋V）。`, [
           { value: 'back', label: '編集に戻る', cls: 'primary', dismiss: true },
           { value: 'copy', label: '画像をコピーして閉じる' },
           { value: 'discard', label: '保存せずに閉じる', cls: 'danger' },
@@ -11931,7 +11950,7 @@
           const saved = commitImage((s) =>
             M.replaceItemImage(M.findChecklist(s, c.id), sectionId, itemId, index, storedThumb, edit, storedFull),
           '保存容量の上限に達したため、この画像は保存できませんでした。描いた内容はこの画面に残っています。閉じると失われます。');
-          if (saved) openedSig = ieImageSig(findItemLive(c.id, sectionId, itemId), index);
+          if (saved) { openedSig = ieImageSig(findItemLive(c.id, sectionId, itemId), index); rememberPlace(); }
           return saved;
         } catch (e) {
           appAlert('画像の保存に失敗しました: ' + (e.message || e));
@@ -11981,8 +12000,8 @@
         const list = liveImages();
         const now = found ? hereIn(list) : Math.min(at, list.length) - (dir > 0 ? 1 : 0);
         const to = list[now + dir];
-        if (!to) { showNotice(`${dir > 0 ? '次' : '前'}の画像はありません${found ? '' : '。この画像は、手順書から削除されています'}`); return; }
-        const notice = changed ? imageSavedText(c, list[now]) : found ? '' : '前の画像は、手順書から削除されていました';
+        if (!to) { showNotice(`${dir > 0 ? '次' : '前'}の画像はありません${found || unsure ? '' : '。この画像は、手順書から削除されています'}`); return; }
+        const notice = changed ? imageSavedText(c, list[now]) : found ? '' : unsure ? '手順書が変わったため、元の位置の前後の画像を開きました' : '前の画像は、手順書から削除されていました';
         if (changed) run.saved.add(imageKey());
         // 戻ってきた時に続きから［元に戻す］を使えるよう、今の層の番号と、保存されている画像を控える
         Object.assign(history, { layerSeq, baseRev, annoRev, sig: openedSig });

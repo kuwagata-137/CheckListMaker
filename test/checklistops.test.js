@@ -400,6 +400,21 @@ test('editImage: 使えない項目だけの update は誤りを返し、混ざ�
   assert.doesNotMatch(run({ update: [{ id: 'n', n: 5 }] }).changes[0].label, /反映していません/);
 });
 
+test('editImage: 値によって何も変わらない update（番号の fill・文字の textColor の "none"）は、誤りを返す（v1.3.0）', () => {
+  const run = (op) => {
+    const st = sample();
+    step(st, 'a').imageEdits[0] = { v: 1, base: 'img:Be.png', strokes: '', objects: [{ id: 'n', type: 'number', n: 1 }, { id: 't', type: 'text' }, { id: 'o', type: 'callout' }] };
+    return O.applyOperations(st, [{ op: 'editImage', imageId: 'a#0', ...op }], opts());
+  };
+  for (const none of ['none', null]) {
+    for (const u of [{ id: 'n', fill: none }, { id: 'n', color: none }, { id: 'n', n: 5, fill: none }]) assert.match(run({ update: [u] }).rejected[0], /番号の color（丸の色）は "none" にできません/);
+    for (const id of ['t', 'o']) assert.match(run({ update: [{ id, textColor: none }] }).rejected[0], /textColor（文字の色）は "none" にできません/);
+  }
+  assert.match(run({ add: [{ type: 'number', x: 1, y: 1, fill: 'none' }] }).rejected[0], /"none" にできません/);
+  assert.deepEqual(run({ update: [{ id: 'n', fill: '#00AA00' }] }).imageEdits[0].edit.update, [{ id: 'n', color: '#00aa00' }]);
+  assert.match(run({ update: [{ id: 'n', color: '#00AA00', fill: 'none' }] }).changes[0].label, /反映していません: 番号の fill/);
+});
+
 test('editImage: 番号が 999 まである画像に、n を省いた番号は足せない（v1.3.0）', () => {
   const run = (op) => {
     const st = sample();
