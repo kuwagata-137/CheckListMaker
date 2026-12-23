@@ -12,8 +12,8 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./claude-flow.js'), require('./claude-protocol.js'), require('./claude-job.js'), () => ({
-      ops: require('../../checklist-ops.js'), sandbox: require('./claude-sandbox.js'), figure: require('./claude-figure.js'), compose: require('./claude-compose.js'), changes: require('./claude-changes.js') }));
-  } else root.CLMFlowMake = factory(root.CLMFlow, root.CLMProtocol, root.CLMJob, () => ({ ops: root.CLMOps, sandbox: root.CLMSandbox, figure: root.CLMFigure, compose: root.CLMCompose, changes: root.CLMChanges })); // 使う時に参照する
+      ops: require('../../checklist-ops.js'), sandbox: require('./claude-sandbox.js'), figure: require('./claude-figure.js'), compose: require('./claude-compose.js'), changes: require('./claude-changes.js'), texts: require('./claude-result-text.js') }));
+  } else root.CLMFlowMake = factory(root.CLMFlow, root.CLMProtocol, root.CLMJob, () => ({ ops: root.CLMOps, sandbox: root.CLMSandbox, figure: root.CLMFigure, compose: root.CLMCompose, changes: root.CLMChanges, texts: root.CLMResultText })); // 使う時に参照する
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (Flow, Protocol, Job, lib) {
   'use strict';
   const LIMITS = { samples: 20, value: 200, title: 60, svgText: 60000, reasons: 20 };
@@ -56,12 +56,17 @@
   const nextOf = (x) => (x.maybe && x.why !== 'byHand' ? WHY[x.why].replace(/[^。]+。$/, (next) => `${MAYBE[x.kind]}で足りる時は、このままで構いません。足りない時は、${next}`) : WHY[x.why]);
   const RUN_TITLE = '計算と書き換え';
   const NAMES = { figure: '図', compose: '合成した画像' };
+  // まとめて編集で受け付けなかった理由。書いた操作を受け付けなかった時と同じ文にし、同じ文は 1 回だけ、2 つまで書く
+  function whyText(reasons) {
+    const list = [...new Set((reasons || []).filter((x) => typeof x === 'string').map((x) => lib().texts.rejection(x)))];
+    return list.length ? `受け付けなかった操作の理由は、${list.slice(0, 2).map((x) => `「${x}」`).join('と')}${list.length > 2 ? `（ほか ${list.length - 2} 件）` : ''}です。` : '';
+  }
   // 「図「申請の流れ」は追加していません。」に、理由と次にする事を続ける。x: { kind, title, fix（直す指示か）, why }。同じ理由の物は、1 つの文にまとめる
   function missedTexts(list) {
     const by = new Map();
     for (const x of list) {
-      const end = x.kind === 'run' ? 'は、まとめて編集できませんでした。' : x.fix ? 'は直していません。' : 'は追加していません。';
-      const tail = end + nextOf(x).replace('{V}', x.fix ? '直せませんでした' : '作れませんでした');
+      const end = x.kind === 'run' ? `${x.turn ? `は、${x.turn > 2 ? `${x.turn - 1} 回目までの` : '1 回目の'}変更だけを反映しました。${x.turn} 回目は` : 'は'}、まとめて編集できませんでした。${whyText(x.reasons)}` : x.fix ? 'は直していません。' : 'は追加していません。';
+      const tail = end + (x.why === 'run' && whyText(x.reasons) ? '条件を具体的に書いて、もう一度指示してください。' : nextOf(x)).replace('{V}', x.fix ? '直せませんでした' : '作れませんでした');
       by.set(tail, (by.get(tail) || new Set()).add(x.kind === 'run' ? `「${x.title || RUN_TITLE}」` : `${NAMES[x.kind]}${x.title ? `「${x.title}」` : ''}`));
     }
     return [...by].map(([tail, names]) => [...names].join('と') + tail);
@@ -158,8 +163,8 @@
     const { MADE } = lib().ops;
     const seen = new Set(); // Claude に渡した図の元の SVG。見ていない図を、想像で書き直させないため
     const asked = new Set(); // look で求めた画像
-    const done = []; // 実行して適用したプログラム { title, count }
-    let lost = []; // 直していない誤り { kind, place（直す画像の ID か、追加する手順の ID）, title, fix（直す指示か）, why（WHY の名前）, uses（合成の仕方と使う画像）, maybe（後で、ほかの物が作れた） }
+    const done = []; // 実行して適用したプログラム { title, count, code }
+    let lost = []; // 直していない誤り { kind, place（直す画像の ID か、追加する手順の ID）, title, fix（直す指示か）, why（WHY の名前）, uses（合成の仕方と使う画像）, maybe（後で、ほかの物が作れた）, reasons（まとめて編集で受け付けなかった理由）, turn（同じ題の何回目か。1 回目は書かない）, code }
     let runFails = 0;
     let byHand = false; // まとめて編集できなかった後に、Claude が操作を 1 件ずつ書いた
     let unmade = false; // 作れなかった物のうち、lost に入れない物（案の比較と、使えない画面）があった
@@ -340,14 +345,16 @@
     async function run(cmd, S, ctx) {
       const named = clip(cmd.title, LIMITS.title);
       const title = named || RUN_TITLE;
-      const mine = { kind: 'run', place: '', title: named, fix: false };
+      const mine = { kind: 'run', place: '', title: named, fix: false, code: cmd.code.trim() };
+      const earlier = done.filter((x) => named && x.title === title); // 同じ題で、前に適用した分
       const mark = (o.common || {}).mark;
       const name = `プログラム「${title}」`;
       // text には、手順書の文字や、プログラムが書いた文字が入るため、区切り記号で囲む
-      const failed = (text) => {
+      const failed = (text, reasons = []) => {
         runFails += 1;
         settle([mine], false);
-        lost.push(Object.assign({}, mine, { why: 'run' }));
+        // 適用したプログラムを、そのままもう一度書いた時は、前の結果だけを見せる。別のプログラムの時は、何回目が失敗したかを書く
+        if (!earlier.some((x) => x.code === mine.code)) lost.push(Object.assign({}, mine, { why: 'run', reasons }, earlier.length ? { turn: earlier.length + 1 } : null));
         const beside = F.alongside ? `同じ返事のほかの操作による変更 ${F.alongside} 件は、下書きに入っています（もう一度書かないでください）。` : '';
         return { stuck: true, again: true, feedback: `${name}: 誤り\n${Protocol.fence(mark, '誤りの内容', text)}\nこのプログラムの変更は、1 件も入っていません。${beside}${runFails > limits.fixes ? 'この指示では、もう run を使えません。操作を 1 件ずつ書いてください。' : 'プログラムを直し、同じ title で、もう一度書いてください。'}` };
       };
@@ -364,18 +371,18 @@
       if (!r.operations.length) { runFails += 1; settle([mine], false); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
       const s = await S.screen(r.operations);
       const refused = s.rejected.map((x) => (typeof x === 'string' ? x : (x.labels || []).join('、'))).concat(s.failed.map((x) => x.text)).map((x) => Protocol.plain(x, 500));
-      const listed = (list) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`);
+      const listed = (list, reasons = []) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`, reasons);
       if (refused.length && !s.denied.length) return listed(refused);
       const applied = await ctx.apply(s.operations, { whole: true, denied: s.denied });
       if (!applied) return { stop: true };
       if (applied.held) return { held: applied }; // 選んだ範囲の外の変更がある。Claude が書いた操作と同じに扱う（claude-flow.js の hold）
-      if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected.map((x) => Protocol.plain(x, 500)));
+      if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected.map((x) => Protocol.plain(x, 500)), applied.rejected);
       settle([mine], true);
       if (!applied.changes.length) { runFails += 1; return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
       runFails = 0;
       for (const c of applied.changes) c.program = title;
       for (const d of applied.drawn || []) Flow.tools.noteDrawn(F, d);
-      done.push({ title, count: applied.changes.length });
+      done.push({ title, count: applied.changes.length, code: mine.code });
       return { again: true, changed: applied.changes.length, feedback: [`${name}: 受け付けました（${applied.changes.length} 件を変更）。変更の見本です。`,
         Protocol.fence(mark, '変更の見本', sampleText(before, await read())),
         '見本が指示どおりで、ほかに編集がない時は、{"done":true,"whole":true,"summary":"…"} だけを書いて終わってください。違う所がある時は、違う所だけを直す操作か run を書いてください（終わった変更を繰り返さない）。'].join('\n') };
@@ -423,7 +430,8 @@
         if (result.excluded && lib().changes.programs(F.preview.request.units).some((p) => p.mixed)) result.excluded.mixed = true;
         if (!['applied', 'nothing'].includes(result.ended)) return;
         // まとめて編集できず、その後で Claude が書いた編集を反映した時は、その計算を確かめるように書く
-        result.missed.push(...missedTexts(lost.map((x) => (x.kind === 'run' && x.why === 'run' && byHand && result.count ? Object.assign({}, x, { why: 'byHand' }) : x))));
+        const kept = new Set(result.changes.map((c) => c.program).filter(Boolean)); // 反映したまとめて編集の題
+        result.missed.push(...missedTexts(lost.map((x) => (x.kind !== 'run' ? x : Object.assign({}, x, x.why === 'run' && byHand && result.count ? { why: 'byHand' } : null, kept.has(x.title) ? null : { turn: 0 })))));
       },
     };
   });

@@ -252,7 +252,20 @@
     const items = EXAMPLES.map((x) => el('li', { text: `例: ${x.text}`, hidden: !!x.needs }));
     const note = el('div', { class: 'cp-empty' }, el('p', { text: '変更した所は、手順ごとに元に戻せます。削除がある時と、変更が 20 件以上の時は、反映の前に確認します。' }),
       el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }), el('ul', null, ...items));
-    note.show = (caps) => EXAMPLES.forEach((x, i) => { items[i].hidden = !(x.needs || []).every((name) => caps[name] && caps[name].ok); });
+    // 使える働きの例だけを表示する。高さが足りない時は、欠けないよう、後ろの例から減らす
+    let usable = items.filter((_, i) => !EXAMPLES[i].needs);
+    const fit = () => {
+      const log = note.parentNode;
+      if (!log || !log.clientHeight) return; // 指示欄を閉じている間
+      items.forEach((x) => { x.hidden = !usable.includes(x); });
+      for (let n = usable.length; n > 0 && log.scrollHeight > log.clientHeight; n--) usable[n - 1].hidden = true;
+    };
+    note.show = (caps) => {
+      usable = items.filter((_, i) => (EXAMPLES[i].needs || []).every((name) => caps[name] && caps[name].ok));
+      items.forEach((x) => { x.hidden = !usable.includes(x); });
+      fit();
+    };
+    note.watch = () => { if (window.ResizeObserver) new ResizeObserver(() => { if (note.isConnected) fit(); }).observe(note.parentNode); };
     return note;
   }
 

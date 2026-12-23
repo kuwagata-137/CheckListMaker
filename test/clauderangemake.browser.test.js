@@ -146,3 +146,73 @@ for (let part = 0; part < LOTS; part++) {
     assert.deepEqual(s.errors, []);
   });
 }
+
+// ---- 断った物と、直した物の対応 ----
+const rect = (imageId, x, y = 50) => ({ op: 'editImage', imageId, add: [{ type: 'rect', x, y, w: 10, h: 10 }] });
+const OUT = '反映していない、範囲の外の変更: 手順 1「申請する」の';
+// 手順 a の画像を 2 枚にする
+const twoImages = (t) => t.run(() => window.__test__.store.commit((x) => { const [a, b] = x.checklists[0].sections[0].items; for (const k of ['images', 'imagesFull', 'imageEdits']) a[k] = a[k].concat(b[k]); }));
+const AREA = { x: 40, y: 40, w: 30, h: 30 };
+// 確かめる依頼には、見せた画像がすべて合っていると答える
+const oks = (...ids) => row(...ids.map((image) => ({ image, ok: true })), { done: true });
+
+browserTest('同じ手順の画像 2 枚で、1 枚だけを範囲の中に描き直した時は、もう 1 枚を断ったことを、画像の番号を付けて残す', async (s) => {
+  for (const [name, second, checked, left] of [['1 枚目だけ', [rect('a#0', 50)], ['a#0'], '画像 2 の編集'], ['2 枚目だけ', [rect('a#1', 50)], ['a#1'], '画像 1 の編集'], ['両方', [rect('a#0', 50), rect('a#1', 50)], ['a#0', 'a#1'], '']]) {
+    const t = await start(s);
+    await twoImages(t);
+    await t.circle('a', 0, AREA);
+    await t.circle('a', 1, AREA);
+    await t.order('枠を付けて', row(rect('a#0', 5), rect('a#1', 5), DONE), row(...second, DONE), oks(...checked));
+    await wait(t, 1);
+    const text = await t.last();
+    assert.match(text, /Claude が 1 件を変更しました。/, name);
+    if (left) assert.ok(text.includes(`${OUT}${left}対象を`), `${name}: ${text}`); else assert.doesNotMatch(text, /範囲の外/, name);
+    if (name === '1 枚目だけ') await shot(t, 'two-images');
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});
+
+browserTest('同じ画像の 2 か所の範囲で、1 か所だけを描き直した時は、もう 1 か所を断ったことを残す', async (s) => {
+  const t = await start(s);
+  await t.circle('a', 0, { x: 5, y: 40, w: 25, h: 25 });
+  await t.circle('a', 0, { x: 65, y: 40, w: 25, h: 25 });
+  await t.order('枠を付けて', row(rect('a#0', 10, 80), rect('a#0', 70, 80), DONE), row(rect('a#0', 10, 45), DONE), oks('a#0'));
+  await wait(t, 1);
+  const text = await t.last();
+  assert.ok(text.includes(`${OUT}画像 1 で囲んだ範囲 2 の編集対象を`), text);
+  assert.deepEqual(s.errors, []);
+});
+
+const TABLE = '<table><tbody><tr><td>氏名</td><td>山田</td></tr><tr><td>金額</td><td>百円</td></tr></tbody></table>';
+const CELL = '「選んだ範囲の書き換え: 範囲が表の複数のセルにまたがっているため、セルに分けられない文は入れられません」';
+const code = (text) => `return [{ op: "replaceRange", range: "r1", text: ${JSON.stringify(text)} }];`;
+browserTest('まとめて編集: 受け付けなかった理由を、書いた操作の時と同じ文で表示する。同じ題で 2 回実行した時は、何回目が失敗したかを書き、同じプログラムの繰り返しは失敗と書かない', async (s) => {
+  const good = run('一括', code('お名前\n山田\n料金\n百円'));
+  const bad = run('一括', code('名前だけ'));
+  const other = run('別の処理', code('名前だけ'));
+  const END = row({ done: true, summary: '直しました。' });
+  for (const [name, replies, want, not] of [
+    ['直接', [row(put('名前だけ'), DONE), row(DONE)], CELL.slice(1, -1), /まとめて編集/],
+    ['失敗だけ', [row(bad), row(bad), row(bad), END], `「一括」は、まとめて編集できませんでした。受け付けなかった操作の理由は、${CELL}です。条件を具体的に書いて、もう一度指示してください。`, /回目|まとめて編集しました/],
+    ['成功の後に失敗', [row(good), row(bad), END], `「一括」は、1 回目の変更だけを反映しました。2 回目は、まとめて編集できませんでした。受け付けなかった操作の理由は、${CELL}です。`, /「一括」は、まとめて編集できませんでした/],
+    ['失敗の後に成功', [row(bad), row(good), END], '1 件をまとめて編集しました（一括）。', /できませんでした/],
+    ['同じプログラムの繰り返し', [row(good), row(good), END], '1 件をまとめて編集しました（一括）。', /できませんでした|回目/],
+    ['題の違う処理が失敗', [row(good), row(other), END], '「別の処理」は、まとめて編集できませんでした。', /回目/],
+  ]) {
+    const t = await start(s);
+    await t.set('a', { body: TABLE });
+    await t.show('b');
+    await t.show('a');
+    await t.pick('.rb-body', '氏名', '百円');
+    await t.circle('a', 0, CIRCLE);
+    await t.order('表を直して', ...replies);
+    await wait(t, 1);
+    const text = await t.last();
+    assert.ok(text.includes(want), `${name}: ${text}`);
+    assert.doesNotMatch(text, not, `${name}: ${text}`);
+    if (name === '成功の後に失敗') await shot(t, 'run-twice');
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});

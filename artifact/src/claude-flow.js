@@ -179,7 +179,11 @@
       held: null, refused: [], blank: false, region: null, viewing: null, regions: 1, retracted: [], alongside: 0, applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
-    F.applyTo = (other, operations, opts) => other.apply(operations, Object.assign({}, opts, F.applyOptions));
+    F.applyTo = async (other, operations, opts) => {
+      const r = await other.apply(operations, Object.assign({}, opts, F.applyOptions));
+      if (r && !r.held) for (const id of r.areas || []) redrawnIn(other).add(id);
+      return r;
+    };
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
     F.progress = progress;
@@ -311,7 +315,7 @@
     function markOnce() {
       if (current.mark || !F.draft.mark) return;
       F.draft.mark();
-      current.mark = { edited, drawn: new Map(F.drawn), gone: new Map(F.figuresGone), retracted: F.retracted.length, dropped: F.dropped.length, parts: F.parts.map((p) => p.mark && p.mark()) };
+      current.mark = { edited, drawn: new Map(F.drawn), gone: new Map(F.figuresGone), retracted: F.retracted.length, dropped: F.dropped.length, redrawn: [...redrawnIn(F.draft)], parts: F.parts.map((p) => p.mark && p.mark()) };
     }
     // 範囲の外の変更を含む返事は、下書きに入っていない。1 回だけ書き直させ、それでも含む時は、何も反映せずに終える。
     // applied: 下書きの apply の戻り値（held がある物）。戻り値: 書き直させる文。終える時は null
@@ -326,10 +330,12 @@
         F.retracted.length = current.mark.retracted;
         F.dropped.length = current.mark.dropped;
         edited = current.mark.edited;
+        redrawn.set(F.draft, new Set(current.mark.redrawn));
         current.mark.parts.forEach((back) => { if (back) back(); });
         current.mark = null;
         ctx.forget();
       } else F.retracted.push(...applied.rejected);
+      for (const x of F.held.outside.flatMap((c) => c.areas || [])) redrawnIn(F.draft).delete(x.id); // 断った後に描いた物だけを数える
       if (current.held || current.errors >= limits.fixes) { F.stopped = true; return null; }
       current.held = true;
       return [TEXT.held[applied.held], TEXT.held.reasons, ...applied.rejected.map((x) => Protocol.plain(x, 500))].join('\n');
@@ -769,6 +775,12 @@
     return Object.assign({}, d, { removedImages: count(applied, 'removeImage'), mergedSteps: count(applied, 'mergeSteps'), unapplied: count(lost, 'removeImage') + count(lost, 'mergeSteps') });
   }
 
+  // 下書き → 画像を描いた範囲の ID
+  const redrawn = new WeakMap();
+  function redrawnIn(draft) {
+    if (!redrawn.has(draft)) redrawn.set(draft, new Set());
+    return redrawn.get(draft);
+  }
   // 範囲の外の変更（結果の先頭に書く）のほかの、受け付けなかった理由
   const restOf = ({ reasons, outside }) => [...new Set(reasons)].filter((x) => !outside.some((y) => y.reason === x && !/、(?:描き|変更し|削除し|付け|行い)ませんでした$/.test(x)));
   // 範囲の外の変更が必要な指示か（'outside'）、作れなかった物があるだけか（'loss'）
@@ -791,8 +803,10 @@
     if (result.ended === 'applied') {
       // 囲んだ範囲から出た図形などを、範囲の中に描き直した画像は、反映した物に入る
       // 場所を直して作った合成も、同じ
-      const redone = new Set(result.changes.filter((c) => c.kind === 'editImage').map((c) => c.stepId));
-      outside.changes = outside.changes.filter((c) => (c.op !== 'editImage' || !redone.has(c.stepId)) && !F.parts.some((p) => p.remade && p.remade(c)));
+      // 同じ手順に、断られたままの画像か範囲があることもあるため、囲んだ範囲ごとに対応させる
+      const steps = new Set(result.changes.filter((c) => c.kind === 'editImage').map((c) => c.stepId));
+      const left = (c) => (c.areas && steps.has(c.stepId) ? Object.assign({}, c, { areas: c.areas.filter((x) => !redrawnIn(F.draft).has(x.id)) }) : c);
+      outside.changes = outside.changes.map(left).filter((c) => !(c.areas && !c.areas.length) && !F.parts.some((p) => p.remade && p.remade(c)));
       if (outside.kind === 'outside' && outside.changes.length) result.outside = outside;
     } else if (result.ended === 'nothing' && result.cannot.length) { // できない理由を答えた時は、その理由だけを表示する。対象を変えて依頼できるようにする
       if (outside.kind === 'outside') result.cannot = result.cannot.map((x) => Object.assign({}, x, { outside: true }));
@@ -834,5 +848,5 @@
     return result;
   }
 
-  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses, kindOf }, LIMITS, TEXT };
+  return { run, capabilities, probes, parts, tools: { noteDrawn, verify, runJob, losses, kindOf, redrawnIn }, LIMITS, TEXT };
 });

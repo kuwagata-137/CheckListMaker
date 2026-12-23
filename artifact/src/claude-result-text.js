@@ -197,9 +197,10 @@
   }
   // 断った変更の場所「手順 3「申請する」の注意」。長くならないよう、5 件まで書く
   function outsidePlaces(changes, placeOf) {
-    const list = [...new Set(changes.map(({ op, stepId, fields }) => {
+    const list = [...new Set(changes.map(({ op, stepId, fields, areas }) => {
       const p = stepId && placeOf(stepId);
-      const what = fields && fields.length ? fields.map((k) => FIELD[k]).join('・') : OP_NAME[op] || '編集';
+      const names = (areas || []).map((x) => x.name).filter(Boolean).join('・');
+      const what = names ? `${names} の編集` : fields && fields.length ? fields.map((k) => FIELD[k]).join('・') : OP_NAME[op] || '編集';
       return p ? `${p.where}手順 ${p.no}「${ops().short(p.text) || '（未入力）'}」の${what}`.replace(/」の手順の/, '」の') : what;
     }))];
     return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;

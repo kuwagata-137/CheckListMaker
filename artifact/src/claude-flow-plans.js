@@ -170,6 +170,7 @@
         if (!picked.length) F.discard();
         for (const plan of picked) F.dropped.push(...plan.lost, ...plan.notes.slice(0, plan.notes.length - plan.lost.length)); // lost の分の文は、notes の後ろにある
         F.draft = plans.choose(choice);
+        for (const id of picked.flatMap((plan) => [...Flow.tools.redrawnIn(plan.draft)])) Flow.tools.redrawnIn(F.draft).add(id);
         chosen = true;
       },
       finish(r) {

@@ -1071,6 +1071,7 @@
     features = FEATURES.map((name) => window[name].create({ view, hold, sync: () => { if (features.length) syncView(); }, open: (range, { type } = {}) => { setOpen(true); if (type) view.instr.focus({ preventScroll: true }); }, narrow: () => st.over }));
     const empty = V.emptyNote();
     view.log.append(empty);
+    empty.watch();
     window.CLMFlow.capabilities({ imageLimits: limits, runtime: sample }).then((caps) => empty.show(caps), () => {}); // この画面で頼める事の例を加える
     document.body.appendChild(view.root);
     listenPanel();

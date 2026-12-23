@@ -338,19 +338,25 @@
       for (const r of ranges.filter((x) => x.kind === 'image')) {
         const p = place(r, checklists);
         if (!p) { stale = stale || String(op.imageId).startsWith(`${r.stepId}#`); continue; }
-        if (`${r.stepId}#${p.index}` === op.imageId) { own.push(r.rect); hit = p; }
+        if (`${r.stepId}#${p.index}` === op.imageId) { own.push(r); hit = p; }
       }
       if (!hit) return { op: null, why: [stale ? TEXT.changed : TEXT.outside], out: [] };
       const why = [];
-      const past = (error) => ({ op: null, why: why.concat(error), out: why.slice() }); // out: 理由のうち、範囲の外の変更を外した物
+      const all = own.map((r) => r.id);
+      const far = new Set(); // 外した図形に最も近い範囲。断った後に、その範囲の中へ描き直したかを見分ける
+      const past = (error) => ({ op: null, why: why.concat(error), out: why.slice(), far: [...far] }); // out: 理由のうち、範囲の外の変更を外した物
       const left = Object.assign({}, op);
-      if (left.clear) why.push('図形とペン・マーカーの線をすべて削除する操作（clear）は、範囲の外も変わるため、行いませんでした');
-      if (left.crop) why.push('トリミングは、範囲の外も変わるため、行いませんでした');
+      if (left.clear) { why.push('図形とペン・マーカーの線をすべて削除する操作（clear）は、範囲の外も変わるため、行いませんでした'); all.forEach((id) => far.add(id)); }
+      if (left.crop) { why.push('トリミングは、範囲の外も変わるため、行いませんでした'); all.forEach((id) => far.add(id)); }
       delete left.clear;
       delete left.crop;
       const size = (o) => ['add', 'update', 'remove', 'mosaic'].reduce((n, k) => n + (Array.isArray(o[k]) ? o[k].length : 0), 0);
-      if (!size(left)) return { op: why.length ? null : left, why, out: why }; // 描き直しで元に戻すだけの時など
-      const inside = (box) => own.some((r) => box.x >= r.x - MARGIN && box.y >= r.y - MARGIN && box.x + box.w <= r.x + r.w + MARGIN && box.y + box.h <= r.y + r.h + MARGIN);
+      if (!size(left)) return { op: why.length ? null : left, why, out: why, far: [...far], near: all }; // 描き直しで元に戻すだけの時など
+      const holds = ({ rect: r }, box) => box.x >= r.x - MARGIN && box.y >= r.y - MARGIN && box.x + box.w <= r.x + r.w + MARGIN && box.y + box.h <= r.y + r.h + MARGIN;
+      const inside = (box) => own.some((r) => holds(r, box));
+      const gap = ({ rect: r }, box) => Math.hypot(box.x + box.w / 2 - r.x - r.w / 2, box.y + box.h / 2 - r.y - r.h / 2);
+      const nearest = (box) => own.reduce((a, r) => (gap(r, box) < gap(a, box) ? r : a)).id;
+      let near = new Set(); // 残した図形が入る範囲
       const drop = { add: '図形 # つは、囲んだ範囲の外に出るため、描きませんでした', update: '図形 # つは、囲んだ範囲の外にあるか、外に出るため、変更しませんでした',
         remove: '図形 # つは、囲んだ範囲の外にあるため、削除しませんでした', mosaic: 'モザイク # か所は、囲んだ範囲の外に出るため、付けませんでした' };
       const out = {};
@@ -360,9 +366,14 @@
         let b;
         try { b = await tools.boxes(hit.f.item, hit.index, left); } catch (e) { b = { error: `画像「${op.imageId}」を編集できませんでした: ${(e && e.message) || e}` }; }
         if (b.error) return past(b.error);
+        near = new Set();
         for (const k of Object.keys(drop)) {
           if (!Array.isArray(left[k])) continue;
           const keep = left[k].filter((_, i) => b[k][i].every(inside));
+          for (const [i, boxes] of b[k].entries()) {
+            if (boxes.every(inside)) own.filter((r) => boxes.some((box) => holds(r, box))).forEach((r) => near.add(r.id));
+            else boxes.filter((box) => !inside(box)).forEach((box) => far.add(nearest(box)));
+          }
           if (keep.length === left[k].length) continue;
           out[k] = (out[k] || 0) + left[k].length - keep.length;
           again = true;
@@ -370,9 +381,16 @@
         }
       }
       for (const k of Object.keys(drop)) if (out[k]) why.push(drop[k].replace('#', String(out[k])));
-      return { op: size(left) ? left : null, why, out: why };
+      return { op: size(left) ? left : null, why, out: why, far: [...far], near: [...near] };
     }
 
+    // 画像の範囲の呼び方。同じ手順の画像を 2 枚以上か、同じ画像を 2 か所以上選んだ時だけ、区別する名前を返す
+    function areaName(id, ranges) {
+      const r = ranges.find((x) => x.id === id);
+      const mine = ranges.filter((x) => x.kind === 'image' && x.stepId === r.stepId);
+      const same = mine.filter((x) => x.index === r.index);
+      return same.length > 1 ? `画像 ${r.index + 1} で囲んだ範囲 ${same.indexOf(r) + 1}` : mine.length > 1 ? `画像 ${r.index + 1}` : '';
+    }
     // 選んだ画像の、今の位置 [{ stepId, index }]
     const spots = (ranges, checklists) => ranges.filter((r) => r.kind === 'image').map((r) => { const p = place(r, checklists); return p && { stepId: r.stepId, index: p.index }; }).filter(Boolean);
     // 画像を足す・消す・作り直す操作。受け付ける時は空、受け付けない時は理由を返す
@@ -401,16 +419,17 @@
       const full = [...fields.values()].flatMap((x) => x.spans).filter((s) => s.end > s.start); // 文のある範囲
       const rejected = [];
       const images = [];
+      const drawn = []; // 受け付けた画像の編集 [{ imageId, areas: 描いた範囲の ID }]
       const refused = [];
       const outside = denied.slice(); // 範囲の外の変更
       const others = []; // ほかの理由（元と同じ物は除く）
       rejected.push(...denied.map((x) => x.reason));
-      const refuse = (i, op, why, out = why === TEXT.outside || why === TEXT.beside, fields = null) => {
+      const refuse = (i, op, why, out = why === TEXT.outside || why === TEXT.beside, fields = null, areas = null) => {
         if (whole && why === TEXT.same) return;
         const name = flat((tools.made && isObj(op) && tools.made(op)) || (isObj(op) && op.op)).slice(0, 40) || '不明';
         const line = `${i + 1} 件目（${name}）: ${why}`;
         rejected.push(line);
-        if (out) outside.push({ op: name, stepId: String(op.stepId || op.imageId || '').replace(/#\d+$/, ''), fields, reason: line }); else if (why !== TEXT.same) others.push(line);
+        if (out) outside.push({ op: name, stepId: String(op.stepId || op.imageId || '').replace(/#\d+$/, ''), fields, reason: line, ...(areas && areas.length ? { areas: areas.map((id) => ({ id, name: areaName(id, ranges) })) } : null) }); else if (why !== TEXT.same) others.push(line);
       };
       for (const [i, op] of (Array.isArray(operations) ? operations : []).entries()) {
         if (!isObj(op)) { refuse(i, op, '操作の形が正しくありません'); refused.push(op); continue; }
@@ -425,8 +444,8 @@
         else if (op.op === 'editImage' && ownImage(op.imageId, ranges, checklists)) images.push(op);
         else if (op.op === 'editImage') {
           const r = await editImage(op, ranges, checklists);
-          r.why.forEach((why) => refuse(i, op, why, why === TEXT.outside || r.out.includes(why)));
-          if (r.op) images.push(r.op); else refused.push(op);
+          r.why.forEach((why) => refuse(i, op, why, why === TEXT.outside || r.out.includes(why), null, r.far));
+          if (r.op) { images.push(r.op); drawn.push({ imageId: op.imageId, areas: r.near }); } else refused.push(op);
         } else {
           const why = imageOp(op, ranges, checklists);
           if (why) { refuse(i, op, why); refused.push(op); } else images.push(op);
@@ -444,7 +463,7 @@
         if (!steps.has(x.stepId)) steps.set(x.stepId, { op: 'updateStep', stepId: x.stepId });
         steps.get(x.stepId)[x.field] = x.value;
       }
-      return { operations: [...steps.values(), ...images], rejected, refused, held, outside };
+      return { operations: [...steps.values(), ...images], rejected, refused, held, outside, drawn };
     }
     return { cut, spots, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)])) };
   }

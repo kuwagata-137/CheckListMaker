@@ -17189,7 +17189,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made, figureGone }) => Object.assign({ ref, from, stepId, area, edit }, made && { made }, figureGone && { figureGone })) };
         } finally {
           making.clear();

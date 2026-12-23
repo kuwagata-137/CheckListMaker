@@ -453,17 +453,28 @@ browserTest('確認のカード: 1 つのまとまりに削除とほかの変更
   assert.match(text, /手順の内容・所要時間を変更（所要時間 なし → 14 分）/);
 });
 
-browserTest('履歴が空の時の例: 4 つとも、スクロールせずに読める。使えない働きの例は出さない', async (s) => {
+browserTest('履歴が空の時の例: 上の案内を表示している間も、例が欠けない。案内を閉じると 4 つとも読める。使えない働きの例は出さない', async (s) => {
   const t = await begin(s);
   await t.page.setViewportSize({ width: 1366, height: 768 });
   const shown = () => t.run(() => [...document.querySelectorAll('.cp-empty li')].filter((x) => !x.hidden).map((x) => x.textContent));
+  const over = () => t.run(() => { const x = document.querySelector('.cp-log'); return x.scrollHeight - x.clientHeight; });
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length > 1);
+  assert.deepEqual([await over(), (await shown()).length], [0, 3], '案内を表示している間');
+  await shot(t, 'empty-notice');
+  await realClick(t.page, () => [...document.querySelectorAll('button')].find((b) => b.textContent === '閉じる' && !b.closest('#cp-panel, #app') && b.getClientRects().length));
   await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 4);
   assert.deepEqual(await shown(), ['例: 添付した議事メモの内容を、本文に反映してください。', '例: 手順 3 に、承認までの流れ図を入れてください。', '例: 手順 2 の画像の［申請する］を拡大してください。', '例: 所要時間を、合計 60 分に割り当ててください。']);
   const fit = () => t.run(() => { const x = document.querySelector('.cp-log'); return [x.scrollHeight - x.clientHeight, x.scrollTop]; });
-  const [over, top] = await fit();
-  assert.ok(over <= 40 && top === 0, `はみ出し ${over}px`); // 試験の環境は文字の幅が広く、折り返しが増えるため、2 行分まで許す
+  assert.deepEqual(await fit(), [0, 0]);
+  await shot(t, 'empty');
+  await t.page.setViewportSize({ width: 1366, height: 700 });
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length < 4);
+  assert.deepEqual(await fit(), [0, 0], '高さが足りない時は、欠けないよう、例を減らす');
   await t.page.setViewportSize({ width: 1366, height: 560 });
-  assert.equal((await fit())[1], 0, '入りきらない時は、説明の先頭から読める');
+  await t.page.waitForFunction(() => !document.querySelector('.cp-empty li:not([hidden])'));
+  assert.equal((await fit())[1], 0, '説明も入りきらない時は、先頭から読める');
+  await t.page.setViewportSize({ width: 1366, height: 900 });
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 4);
   await t.run(() => document.querySelector('.cp-empty').show({ images: { ok: false }, compose: { ok: true }, figure: { ok: true }, run: { ok: false } }));
   assert.equal((await shown()).length, 2);
 });
