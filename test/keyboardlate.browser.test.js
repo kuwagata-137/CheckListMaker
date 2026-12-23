@@ -523,7 +523,7 @@ lateTest('Claude の処理中: 上に重ねる知らせと、押すまで消え�
     await type(page, '次の指示', 5);
     await wait(200);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/busy-${w}.png` });
-    const seen = await app.evaluate(() => [...document.querySelectorAll('.cc-approval .cp-acts button, .cp-status button, #cp-instr, #notice-float button, #toast-host button')].filter((b) => !b.hidden).filter((b) => {
+    const seen = await app.evaluate(() => [...document.querySelectorAll('.cc-approval .cp-acts button, .cp-status button, #cp-instr, #notice-float button, #toast-host button')].filter((b) => !b.hidden && !b.closest('.toast[hidden]')).filter((b) => { // ［通知 N 件を表示］にまとめた通知は除く
       const r = b.getBoundingClientRect();
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return !(top && b.contains(top));
