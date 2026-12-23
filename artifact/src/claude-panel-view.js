@@ -61,6 +61,7 @@
   .cp-pic:hover img, .cp-pic:focus-visible img { border-color: var(--primary); }
   .cp-kind { font-weight: 700; margin-top: 4px; }
   .cp-status { display: flex; align-items: center; gap: 10px; font-size: 0.88rem; padding: 8px 14px 0; }
+  .cp-result > .cp-msg { white-space: pre-line; }
   .cp-foot > .cp-msg { padding: 6px 14px 0; font-size: 0.88rem; }
   .cp-status-text { flex: 1; outline: none; }
   .cp-time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -134,7 +135,7 @@
   .cp-panel.is-busy .cp-form { padding: 5px 14px 0; overflow: visible; }
   .cp-panel.is-busy .cp-status > .btn { grid-column: 3; grid-row: 4; margin: -6px 26px 0 0; } /* 26px: ［修正を指示する］は［Claudeに送る］より幅が広い */
   .cp-panel.is-busy .cp-send { grid-column: 4; grid-row: 4; padding: 6px 14px 12px 0; }
-  .cp-panel.is-busy .cp-form > :not(#cp-instr-row), .cp-panel.is-busy #cp-instr-row > :not(.cp-label):not(#cp-instr), .cp-panel.is-busy .cp-send .btn:not(.primary), .cp-panel.is-busy .cp-gate { display: none; }
+  .cp-panel.is-busy .cp-foot > .cs-row, .cp-panel.is-busy .cp-form > :not(#cp-instr-row), .cp-panel.is-busy #cp-instr-row > :not(.cp-label):not(#cp-instr), .cp-panel.is-busy .cp-send .btn:not(.primary), .cp-panel.is-busy .cp-gate { display: none; }
   .cp-panel.is-busy #cp-instr-row > .cp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .cp-panel.is-busy.is-busy #cp-instr { display: block; height: auto !important; min-height: 36px; max-height: 82px; padding-block: 6px; resize: none; field-sizing: content; }
   .cp-gate { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 10px 0; padding: 6px 8px; border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 8px; background: var(--surface); }
@@ -153,10 +154,14 @@
   .cp-panel.is-range:not(.is-empty) textarea { min-height: clamp(50px, calc(var(--cp-h) - 590px), 72px); padding-block: clamp(4px, calc(var(--cp-h) - 640px), 7px); }
   .cp-panel.is-range:not(.is-empty) .cp-log { min-height: clamp(80px, calc(var(--cp-h) - 570px), 90px); }
   .cp-panel.is-empty .cp-foot { max-height: none; }
+  /* 「登録した指示」の行は、入力の部分の外に置き、下へ送らなくても見えるようにする */
+  .cp-foot > .cs-row { flex: none; padding: 5px 14px 0; }
+  .cp-panel:not(.is-busy) .cp-foot:has(> .cs-row .is-wide) { max-height: none; }
   .cp-send { flex: none; } /* 入りきらない時は、入力の部分（.cp-form）の中で送り、送るボタンと［添付資料追加］は、いつも見せる */
   .cp-panel.is-empty .cp-log { min-height: 0; }
   /* 指示欄の高さが足りない時（画面の高さ 650px・上に知らせがある 768px など）は、指示内容の欄を隠さないよう、一覧・説明・履歴を先に縮める */
   .cp-panel { container: clm-panel / size; }
+  @container clm-panel (max-height: 700px) { .cp-panel.is-range #cp-example-note.is-help, .cp-foot:has(.is-wide) #cp-example-note.is-help { display: none; } } /* 手本の説明は、選択欄の title でも読める */
   @container clm-panel (max-height: 620px) {
     .cp-panel .crv-box .crv-list.crv-list { max-height: 68px; }
     #cp-example-note.is-help { display: none; }
@@ -168,10 +173,17 @@
     .cp-form #cp-instr { min-height: 56px; }
   }
   @container clm-panel (max-height: 560px) {
+    .cp-foot > .cs-row:has(.cs-run) > .cs-head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* 1 行にする。使う手本は、ボタンの説明（title）で分かる */
+    .cp-panel .cp-log:has(~ .cp-foot > .cs-row .is-wide) { min-height: 0; padding-block: 5px; }
     .cp-panel.is-range:not(.is-empty) .cp-log { min-height: 48px; }
     .cp-panel.is-range:not(.is-empty) .cp-log:has(~ .cp-foot .cp-gate:not([hidden])) { min-height: 0; padding-block: 5px; }
   }
-  @container clm-panel (max-height: 500px) { .cp-panel .crv-box .crv-list.crv-list { max-height: 34px; } } /* 高さ 650px で、一番上の案内も見えている時 */
+  /* 高さ 650px で、一番上の案内も見えている時 */
+  @container clm-panel (max-height: 500px) {
+    .cp-panel .crv-box .crv-list.crv-list { max-height: 34px; }
+    .cp-panel .ck-bar { flex-wrap: nowrap; gap: 3px; padding: 5px 8px; }
+    .cp-panel .ck-bar .btn { min-width: 0; padding: 3px 5px; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; }
+  }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
   .cc-card > * { min-width: 0; }
   .cc-card:focus { outline: none; }
@@ -290,24 +302,25 @@
       el('div', { class: 'cp-head' }, el('h2', { id: 'cp-title', text: 'Claudeに指示する' }), u.reviewBtn, u.closeBtn), knowledgeBar, u.log, foot);
     return u;
   }
-  // 履歴が空の時の説明と例。needs の働きをすべて使える画面だけに出す（使えるかを確かめ終わるまでは、出さない）
+  // 履歴が空の時の例と説明。例は、画面の名前だけでは気づきにくい働きから並べ、説明より先に置く。needs の働きをすべて使える画面だけに出す（使えるかを確かめ終わるまでは、出さない）
   const EXAMPLES = [
-    { text: '添付した議事メモの内容を、本文に反映してください。' },
     { text: '手順 3 に、承認までの流れ図を入れてください。', needs: ['figure'] },
     { text: '手順 2 の画像の［申請する］を拡大してください。', needs: ['compose', 'images'] }, // 合成する範囲は、画像を見て決める
     { text: '所要時間を、合計 60 分に割り当ててください。', needs: ['run'] },
+    { text: '添付した議事メモの内容を、本文に反映してください。' },
   ];
+  const KEEP = 2; // 低い画面でも見せる例の数
   function emptyNote() {
     const items = EXAMPLES.map((x) => el('li', { text: `例: ${x.text}`, hidden: !!x.needs }));
-    const note = el('div', { class: 'cp-empty' }, el('p', { text: '変更した所は、手順ごとに元に戻せます。削除がある時と、変更が 20 件以上の時は、反映の前に確認します。' }),
-      el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }), el('ul', null, ...items));
-    // 使える働きの例だけを表示する。高さが足りない時は、欠けないよう、後ろの例から減らす
+    const note = el('div', { class: 'cp-empty' }, el('ul', null, ...items), el('p', { text: '変更した所は、手順ごとに元に戻せます。削除がある時と、変更が 20 件以上の時は、反映の前に確認します。' }),
+      el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }));
+    // 使える働きの例だけを表示する。高さが足りない時は、後ろの例から減らし、2 つは残す。説明が入りきらない時は、履歴の中で送って読む
     let usable = items.filter((_, i) => !EXAMPLES[i].needs);
     const fit = () => {
       const log = note.parentNode;
       if (!log || !log.clientHeight) return; // 指示欄を閉じている間
       items.forEach((x) => { x.hidden = !usable.includes(x); });
-      for (let n = usable.length; n > 0 && log.scrollHeight > log.clientHeight; n--) usable[n - 1].hidden = true;
+      for (let n = usable.length; n > KEEP && log.scrollHeight > log.clientHeight; n--) usable[n - 1].hidden = true;
     };
     note.show = (caps) => {
       usable = items.filter((_, i) => (EXAMPLES[i].needs || []).every((name) => caps[name] && caps[name].ok));
@@ -444,9 +457,12 @@
     if (rest) result.append(el('div', { class: 'cp-acts' }, rest.asked ? el('span', { class: 'cp-note', text: '残りの指示を続けました。' }) : button('残りの指示を続ける', rest.run, { 'data-claude-send': true, disabled: act.busy(), title: rest.title })));
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     result.append(...notesNode(entry));
-    if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));
+    const elapsed = entry.elapsed ? el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }) : '';
+    const failed = entry.isError && !!entry.message; // 失敗した時は、手順書が変わったかと理由を、処理時間より先に書く
+    if (!failed) result.append(elapsed);
     result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)), ...act.knowledgeNodes(entry));
     if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
+    if (failed) result.append(elapsed);
     return el('div', { class: 'cp-entry' }, ask, entry.question ? el('p', { class: 'cp-note cp-answer', text: window.CLMCards.answerText(entry.question) }) : null, entry.card || null, result, ...cannotNodes(entry, act));
   }
 

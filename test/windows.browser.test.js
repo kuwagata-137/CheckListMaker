@@ -363,15 +363,15 @@ winTest('登録した指示: 削除と並べ替えの後に続けて押した En
   assert.deepEqual(await now(), ['指示1,指示0,指示2', 'BUTTON', '下へ移動'], '続けて動かせるように、同じボタンに戻す');
   await page.keyboard.press('Enter');
   await wait(200);
-  assert.deepEqual(await now(), ['指示1,指示2,指示0', 'LI', '指示0対象'], '動かせなくなると、行へ移る');
+  assert.deepEqual(await now(), ['指示1,指示2,指示0', 'LI', '指示0直す'], '動かせなくなると、行へ移る');
   await app.focus('.cs-list button:has-text("削除")');
   await page.keyboard.press('Enter');
   await app.focus('.cs-list .btn.danger');
   await page.keyboard.press('Enter');
   await wait(200);
-  assert.deepEqual(await now(), ['指示2,指示0', 'LI', '指示2対象']);
+  assert.deepEqual(await now(), ['指示2,指示0', 'LI', '指示2直す']);
   for (const key of ['Enter', 'Space', 'Enter']) { await page.keyboard.press(key); await wait(100); }
-  assert.deepEqual(await now(), ['指示2,指示0', 'LI', '指示2対象']);
+  assert.deepEqual(await now(), ['指示2,指示0', 'LI', '指示2直す']);
 });
 winTest('手本の手順書: 検索の欄で Enter を押し続けても、登録は 1 冊だけ。保存の間に打った字は消えない。外した後の Enter で、次の手本を外さない', {}, async ({ app, page }) => {
   await app.evaluate(() => window.__clmApp.store.commit((s) => { const [one] = s.checklists; for (const n of [1, 2]) s.checklists.push(Object.assign(JSON.parse(JSON.stringify(one)), { id: `m${n}`, title: `見本${n}` })); }));

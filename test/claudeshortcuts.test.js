@@ -164,7 +164,7 @@ test('順番の実行: 2 番目で失敗した時は、どこまで済んだか�
   const seen = [];
   const apply = await boot(t, { steps: ['い', 'ろ', 'は'], answers: answers(), ui: { limit: (i) => { seen.push([i.reason, apply.json() === apply.before]); return 'apply'; } } });
   const r = await apply.run();
-  assert.deepEqual(seen, [['2 番目の指示で失敗しました。1 番目までは編集できています。\n失敗: 通信できない\n選ぶまで、手順書は変わりません。', true]]);
+  assert.deepEqual(seen, [['選ぶまで、手順書は変わりません。\n2 番目の指示で失敗しました。1 番目までは編集できています。\n失敗: 通信できない', true]]);
   assert.deepEqual([r.ended, r.partial, apply.step('a').text], ['applied', true, '集めます']);
   assert.deepEqual(r.summaries, ['1. そろえました。', '2. ろ（行っていません）', '3. は（行っていません）']);
   const discard = await boot(t, { answers: answers(), ui: { limit: 'discard' } });
@@ -180,7 +180,7 @@ test('順番の実行: まだ何も編集していない時の失敗は、何番
   const s = await boot(t, { answers: [lines(done('変える所はありません。')), new Error('通信できない')] });
   const r = await s.run();
   assert.equal(r.ended, 'failed');
-  assert.equal(r.notices[0], '2 番目の指示で失敗しました。1 番目までは終わっていますが、変更はありません。');
+  assert.equal(r.place, '2 番目の指示で失敗しました。1 番目までは終わっていますが、変更はありません。');
   assert.equal(s.json(), s.before);
 });
 
@@ -189,7 +189,7 @@ test('順番の実行: 途中で止めた時は、1 番目の結果も反映し�
   const s = await boot(t, { signal: ctrl.signal, answers: [lines(text('a', '集めます'), done('そろえました。')), () => { ctrl.abort(); return new Promise(() => {}); }] });
   const r = await s.run();
   assert.equal(r.ended, 'cancelled');
-  assert.equal(r.notices[0], '2 番目の指示の途中で止めました。');
+  assert.equal(r.place, '2 番目の指示の途中で止めました。');
   assert.equal(s.json(), s.before);
   assert.equal(s.undos(), s.undo0);
 });
@@ -206,7 +206,7 @@ test('順番の実行: 質問には、何番目の指示についてかを付け
 test('順番の実行: 上限に達した時も、どこまで済んだかを示し、できた所までを反映できる', async (t) => {
   const s = await boot(t, { limits: { sends: 1 }, ui: { limit: 'apply' }, answers: [lines(text('a', '集めます'), done('1')), lines(text('zz', 'x'))] });
   const r = await s.run();
-  assert.match(s.log.ui[0][1].reason, /^2 番目の指示の途中です。1 番目までは編集できています。\n1 つの指示で Claude に送る回数の上限/);
+  assert.match(s.log.ui[0][1].reason, /^選ぶまで、手順書は変わりません。\n2 番目の指示の途中です。1 番目までは編集できています。\n1 つの指示で Claude に送る回数の上限/);
   assert.deepEqual([r.ended, r.partial, s.step('a').text], ['applied', true, '集めます']);
 });
 

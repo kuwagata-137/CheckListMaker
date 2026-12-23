@@ -13,7 +13,7 @@
   function create({ view, saveRecord, context, runShortcut, examples, chosen, findExample }) {
     const shortcuts = window.CLMShortcuts.create({ get: (name) => window.storageAPI.knowledgeGet(name), save: saveRecord, examples, chosen, findExample });
     const bar = shortcuts.bar({ context, onRun: runShortcut });
-    view.instr.parentNode.after(bar.node);
+    view.form.after(bar.node); // 入力の部分の外。下へ送らなくても見える
     shortcuts.load().catch(() => { /* 窓を開いた時に読み直し、読めない時はそこで表示する */ });
     return {
       sync: () => bar.sync(),

@@ -452,31 +452,32 @@ browserTest('確認のカード: 1 つのまとまりに削除とほかの変更
   assert.match(text, /手順の内容・所要時間を変更（所要時間 なし → 14 分）/);
 });
 
-browserTest('履歴が空の時の例: 上の案内を表示している間も、例が欠けない。高さがある時は 4 つとも読める。使えない働きの例は出さない', async (s) => {
+browserTest('履歴が空の時の例: 上の案内を表示している間も、例が 2 つ以上見える。高さがある時は 4 つとも読める。使えない働きの例は出さない', async (s) => {
   const t = await begin(s);
   await t.page.setViewportSize({ width: 1366, height: 768 });
   const shown = () => t.run(() => [...document.querySelectorAll('.cp-empty li')].filter((x) => !x.hidden).map((x) => x.textContent));
   const over = () => t.run(() => { const x = document.querySelector('.cp-log'); return x.scrollHeight - x.clientHeight; });
-  await t.page.waitForFunction(() => { const x = document.querySelector('.cp-log'); return document.querySelector('.cp-empty') && x.scrollHeight === x.clientHeight; });
-  assert.equal(await over(), 0, '案内を表示している間も、説明は欠けない（例は、入る分だけ）');
+  const EX = ['例: 手順 3 に、承認までの流れ図を入れてください。', '例: 手順 2 の画像の［申請する］を拡大してください。', '例: 所要時間を、合計 60 分に割り当ててください。', '例: 添付した議事メモの内容を、本文に反映してください。'];
+  const count = (n) => t.page.waitForFunction((k) => document.querySelectorAll('.cp-empty li:not([hidden])').length === k, n);
+  // 履歴を送らずに、全体が見えている行の数（例・説明）
+  const seen = () => t.run(() => { const b = document.querySelector('.cp-log').getBoundingClientRect(); return ['li', 'p'].map((q) => [...document.querySelectorAll(`.cp-empty ${q}`)].filter((x) => x.getClientRects().length && x.getBoundingClientRect().bottom <= b.bottom && x.getBoundingClientRect().top >= b.top).length); });
+  await count(2);
+  assert.deepEqual([await shown(), await seen()], [EX.slice(0, 2), [2, 1]], '案内を表示している間も、例が 2 つ見える');
+  assert.equal(await t.run(() => document.getElementById('cp-instr').placeholder), '例: 所要時間の合計をメモに書いてください。', '履歴に出ない働きの例を書く');
   await shot(t, 'empty-notice');
   await realClick(t.page, () => [...document.querySelectorAll('button')].find((b) => b.textContent === '閉じる' && !b.closest('#cp-panel, #app') && b.getClientRects().length));
-  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 2);
-  assert.equal(await over(), 0, '「手本」と「登録した指示」の行があるため、768 では 2 つ');
-  await t.page.setViewportSize({ width: 1366, height: 900 });
-  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 4);
-  assert.deepEqual(await shown(), ['例: 添付した議事メモの内容を、本文に反映してください。', '例: 手順 3 に、承認までの流れ図を入れてください。', '例: 手順 2 の画像の［申請する］を拡大してください。', '例: 所要時間を、合計 60 分に割り当ててください。']);
-  const fit = () => t.run(() => { const x = document.querySelector('.cp-log'); return [x.scrollHeight - x.clientHeight, x.scrollTop]; });
-  assert.deepEqual(await fit(), [0, 0]);
+  await t.page.waitForFunction(() => document.querySelector('.cp-log').scrollHeight === document.querySelector('.cp-log').clientHeight);
+  assert.deepEqual([(await shown()).length, await seen()], [2, [2, 2]], '768 では、例 2 つと説明が、すべて見える');
   await shot(t, 'empty');
-  await t.page.setViewportSize({ width: 1366, height: 700 });
-  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length < 4);
-  assert.deepEqual(await fit(), [0, 0], '高さが足りない時は、欠けないよう、例を減らす');
-  await t.page.setViewportSize({ width: 1366, height: 560 });
-  await t.page.waitForFunction(() => !document.querySelector('.cp-empty li:not([hidden])'));
-  assert.equal((await fit())[1], 0, '説明も入りきらない時は、先頭から読める');
+  for (const height of [700, 650]) {
+    await t.page.setViewportSize({ width: 1366, height });
+    await t.page.waitForTimeout(200);
+    assert.deepEqual([(await shown()).length, await t.run(() => document.querySelector('.cp-log').scrollTop)], [2, 0]);
+    await shot(t, `empty-${height}`);
+  }
   await t.page.setViewportSize({ width: 1366, height: 900 });
-  await t.page.waitForFunction(() => document.querySelectorAll('.cp-empty li:not([hidden])').length === 4);
+  await count(4);
+  assert.deepEqual([await shown(), await seen(), await over()], [EX, [4, 2], 0]);
   await t.run(() => document.querySelector('.cp-empty').show({ images: { ok: false }, compose: { ok: true }, figure: { ok: true }, run: { ok: false } }));
   assert.equal((await shown()).length, 2);
 });

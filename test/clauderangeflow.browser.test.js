@@ -472,8 +472,9 @@ browserTest('範囲の行の配置: 1366×768 で、対象・一覧・入力欄�
     const seen = (q) => { const b = box(q); return b.top >= f.top - 1 && b.bottom <= f.bottom + 1; };
     form.scrollTop = 0;
     const out = [...['#cp-target', '.crv-list', '#cp-example', '#cp-instr'].map(seen), box('.cp-send').bottom <= window.innerHeight && box('.cp-send').top >= f.bottom - 1];
-    // 「手本」と「登録した指示」の行が加わったため、残りは、入力の部分の中で送る（docs/design-ai-editing.md 10.3）
-    for (const q of ['#cp-dedupe', '#cp-dedupe-why', '#cp-compare', '.cs-buttons']) { document.querySelector(q).scrollIntoView({ block: 'nearest' }); out.push(seen(q)); }
+    out.push([...document.querySelectorAll('.cs-buttons .btn')].filter((b) => !b.hidden).every((b) => { const r = b.getBoundingClientRect(); return r.top >= f.bottom - 1 && r.bottom <= box('.cp-send').top + 1; })); // 「登録した指示」は、送らなくても見える
+    // 「手本」の行が加わったため、残りは、入力の部分の中で送る（docs/design-ai-editing.md 10.3）
+    for (const q of ['#cp-dedupe', '#cp-dedupe-why', '#cp-compare']) { document.querySelector(q).scrollIntoView({ block: 'nearest' }); out.push(seen(q)); }
     form.scrollTop = 0;
     return out;
   });

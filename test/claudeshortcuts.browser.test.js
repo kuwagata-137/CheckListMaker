@@ -183,6 +183,7 @@ for (const [width, height] of [[1366, 768], [1920, 1080]]) for (const theme of [
     await s.dialog();
     assert.deepEqual(await layout(s.page), FITS);
     await shot(s.page, `登録_一覧_${tag}`);
+    assert.deepEqual(await s.page.evaluate(() => [...document.querySelectorAll('.cs-list li:first-child p')].map((x) => x.textContent)), ['手順の文末を「〜ます」にそろえてください。　ほか 1 つの指示', '対象: 手順書全体　手本: 使わない'], '指示の文を先に書く');
     await s.press('削除', '.cs-dialog', 1);
     assert.deepEqual(await layout(s.page), FITS);
     await shot(s.page, `登録_削除の確認_${tag}`);

@@ -172,7 +172,7 @@
     }
     const ui = Object.assign({}, flow.ui, {
       ask: (q) => flow.ui.ask(many && at ? Object.assign({}, q, { question: `${at} 番目の指示について: ${q.question}` }) : q),
-      limit: (info) => flow.ui.limit(Object.assign({}, info, { reason: [where(info.kind === 'error'), info.reason, '選ぶまで、手順書は変わりません。'].filter(Boolean).join('\n') })),
+      limit: (info) => flow.ui.limit(Object.assign({}, info, { reason: ['選ぶまで、手順書は変わりません。', where(info.kind === 'error'), info.reason].filter(Boolean).join('\n') })),
     });
     const onProgress = (p) => {
       if (!flow.onProgress) return;
@@ -217,8 +217,8 @@
         result.where = at ? `${total} つの指示のうち、${parts.join('と、')}を反映しました。` : 'すべての指示の編集を反映しました。';
         if (at) result.next = { from: at, part: some || (at === from && part) };
       }
-      if (at && result.ended === 'cancelled') result.notices.unshift(`${at} 番目の指示の途中で止めました。`);
-      if (at && result.ended === 'failed') result.notices.unshift(where(true));
+      if (at && result.ended === 'cancelled') result.place = `${at} 番目の指示の途中で止めました。`;
+      if (at && result.ended === 'failed') result.place = where(true);
     }
     return Object.assign(result, { steps });
   }
@@ -430,7 +430,7 @@
       const rows = api.list();
       const small = (text, id, onclick, more) => button(text, onclick, Object.assign({ 'data-id': id, 'aria-label': `「${rows.find((r) => r.id === id).name}」を${text}` }, more));
       const row = (r, i) => el('li', { tabindex: '-1', 'data-id': r.id },
-        el('div', null, el('b', { text: r.name }), el('p', { class: 'cp-note', text: `対象: ${TARGETS[r.target]}　手本: ${exampleName(r)}　指示 ${r.steps.length} つ: ${oneLine(r.steps[0]).slice(0, 60)}${r.steps.length > 1 || oneLine(r.steps[0]).length > 60 ? ' …' : ''}` })),
+        el('div', null, el('b', { text: r.name }), el('p', { class: 'cp-note', text: `${oneLine(r.steps[0]).slice(0, 60)}${oneLine(r.steps[0]).length > 60 ? '…' : ''}${r.steps.length > 1 ? `　ほか ${r.steps.length - 1} つの指示` : ''}` }), el('p', { class: 'cp-note', text: `対象: ${TARGETS[r.target]}　手本: ${exampleName(r)}` })),
         asking === r.id ? el('div', { class: 'cs-confirm' }, el('p', { text: `「${r.name}」を削除します。元に戻せません。` }), button('削除しない', () => { asking = null; showList(r.id); }),
           button('指示を削除する', () => removeRow(r, i), { class: 'btn danger' }))
           : el('div', { class: 'cs-small' }, small('直す', r.id, () => showForm(r)), small('上へ移動', r.id, () => moveRow(r, -1), { disabled: i === 0 }), small('下へ移動', r.id, () => moveRow(r, 1), { disabled: i === rows.length - 1 }),

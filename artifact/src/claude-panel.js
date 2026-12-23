@@ -61,7 +61,7 @@
   };
   // 指示の画面に加える働き。要素・送る時の内容・待つ画面を、それぞれの部品が持つ（docs/design-ai-editing.md 14.10）
   const FEATURES = ['CLMPanelPlans', 'CLMPanelRange', 'CLMPanelExamples', 'CLMPanelShortcuts'];
-  const EXAMPLE = { busy: '次の指示を書いておけます', instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。', reviseRange: '例: もう少し短くしてください。' };
+  const EXAMPLE = { busy: '次の指示を書いておけます', instr: '例: 所要時間の合計をメモに書いてください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。', reviseRange: '例: もう少し短くしてください。' };
 
   let sample = null;
   let limits = null; // 送れる画像の形式と枚数（送れない画面では null）
@@ -700,7 +700,7 @@
   // 1 件の処理の始めと終わり。work は、会話の履歴の 1 回分（entry）を完成させる
   // back: 押したボタンが、処理中に隠れる時の、終わった後の入力先（省略時は指示内容の欄）
   async function process(entry, text, work, { back = view.instr } = {}) {
-    const typed = view.form.contains(document.activeElement) || view.sendBtn === document.activeElement;
+    const typed = view.form.parentNode.contains(document.activeElement);
     st.busy = true;
     st.ctrl = new AbortController();
     st.cardEntry = entry; // カードと通知に書く対象
@@ -765,6 +765,7 @@
     if (r.ended === 'cancelled' || r.ended === 'failed') {
       entry.isError = true;
       entry.message = r.ended === 'cancelled' ? TEXT.cancelled : `${errorOf(r.error)}${TEXT.unchanged}`.replace(TEXT.unchanged + TEXT.unchanged, TEXT.unchanged);
+      if (r.place) entry.message = `${TEXT.unchanged}${r.place}${r.ended === 'cancelled' ? '' : `\n${errorOf(r.error).replace(TEXT.unchanged, '')}`}`; // 登録した指示: 何番目までかを、理由の先に書く
       return false;
     }
     if (r.ended === 'discarded') { entry.message = TEXT.discarded; return false; }

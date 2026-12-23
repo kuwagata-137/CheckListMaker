@@ -282,7 +282,7 @@ browserTest('登録した指示: 登録 → ボタン → 順番の実行 → �
   assert.match(await t.status(), /^2 \/ 2 番目を処理中（ここまでに 1 件を編集）…/);
   assert.equal(await t.all(), before, '反映するまで、手順書は変わらない');
   await t.press('止める');
-  assert.match(await t.idle(), /2 番目の指示の途中で止めました/);
+  assert.match(await t.idle(), /手順書は変更していません。2 番目の指示の途中で止めました。処理時間 [\d.]+ 秒/, '手順書が変わったかを先に、処理時間を後に書く');
   assert.equal(await t.all(), before);
   assert.equal(await t.run(() => document.getElementById('cp-instr').value), '書きかけの指示');
   // もう一度押して、最後まで行う
@@ -322,6 +322,17 @@ browserTest('登録した指示: 2 番目で失敗した時は、どこまで済
   await t.press('この指示を登録');
   await t.page.waitForSelector('#cs-step-2');
   assert.deepEqual(await t.run(() => [0, 1, 2].map((i) => document.getElementById(`cs-step-${i}`).value)), ['一', '二', '短く']);
+  await t.page.close();
+});
+
+browserTest('登録した指示: 1 件も編集できずに失敗した時は、「手順書は変更していません。」・何番目か・理由・処理時間の順に書く', async (s) => {
+  const t = await begin(s, { example: false, shortcuts: [saved('k', '仕上げ', ['一', '二'])] });
+  await t.run(() => { window.answers.push({ code: 'rate_limited' }); });
+  await realClick(t.page, () => document.querySelector('.cs-run'));
+  await t.done(1);
+  const text = await t.run(() => document.querySelector('.cp-result').innerText);
+  assert.match(text, /^手順書は変更していません。1 番目の指示で失敗しました。\n[^\n]*もう一度お試しください。\s+処理時間/);
+  assert.equal(text.split('手順書は変更していません。').length, 2);
   await t.page.close();
 });
 
@@ -390,7 +401,7 @@ browserTest('高さ: 1366×768 で、手本・登録した指示・範囲 5 件�
     const form = document.querySelector('.cp-form');
     const seen = (q) => { form.scrollTop = 0; document.querySelector(q).scrollIntoView({ block: 'nearest' }); const b = r(q); const f = r('.cp-form'); return b.top >= f.top - 1 && b.bottom <= f.bottom + 1; };
     const out = { head: document.querySelector('#crv-head span').textContent, clear: !!document.querySelector('#crv-head button').getClientRects().length, rows, list: list.clientHeight, buttons: [...document.querySelectorAll('.cp-send .btn')].filter((b) => b.getClientRects().length).map((b) => { const x = b.getBoundingClientRect(); return document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2) === b && x.bottom <= innerHeight; }),
-      reach: ['#cp-target', '#cp-example', '#cp-instr', '#cp-compare', '.cs-buttons'].map(seen), log: document.querySelector('.cp-log').clientHeight, over: form.scrollHeight - form.clientHeight };
+      reach: ['#cp-target', '#cp-example', '#cp-instr', '#cp-compare'].map(seen), log: document.querySelector('.cp-log').clientHeight, over: form.scrollHeight - form.clientHeight };
     form.scrollTop = 0;
     return out;
   });
@@ -402,7 +413,7 @@ browserTest('高さ: 1366×768 で、手本・登録した指示・範囲 5 件�
     const x = await look();
     if (process.env.CLM_SHOT) console.log(where, JSON.stringify(x));
     assert.equal(x.head, '選んだ範囲 5 か所', where);
-    assert.deepEqual([x.rows, x.buttons, x.reach], [rows, [true, true], Array(5).fill(true)], where);
+    assert.deepEqual([x.rows, x.buttons, x.reach], [rows, [true, true], Array(4).fill(true)], where);
     return x;
   };
   await check('履歴が空の時');
@@ -709,6 +720,52 @@ browserTest('書きかけの修正指示が新しい指示に変わる時は、1
   assert.notEqual(await kept(), '');
   await t.page.fill('#cp-instr', '');
   assert.equal(await kept(), '');
+  await t.page.close();
+});
+
+browserTest('高さ: 履歴がある時に修正指示の印を外しても、登録したボタン・指示内容の欄・［Claudeに送る］が、下へ送らなくても見える（案内あり・なし、768・700・650）。範囲を選んだ時と、すべてのボタンを開いた時も同じ', async (s) => {
+  const t = await begin(s, { shortcuts: Array.from({ length: 10 }, (_, i) => saved(`k${i}`, i ? `業務 ${i} の点検` : '受付手順の仕上げ', ['直す'])) });
+  const look = () => t.run(() => {
+    const inside = (x, box) => { const [a, b] = [x.getBoundingClientRect(), box.getBoundingClientRect()]; return a.height > 0 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1; };
+    const at = (x) => { const r = x.getBoundingClientRect(); return x.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); };
+    const bar = [...document.querySelectorAll('.cs-buttons .btn')].filter((b) => !b.hidden);
+    return { instr: inside(document.getElementById('cp-instr'), document.querySelector('.cp-form')), send: at(document.querySelector('.cp-send .btn.primary')), bar: at(bar[0]) && at(bar[1]), more: bar.some((b) => /^ほか \d+ 件を表示$/.test(b.textContent)),
+      cut: [...document.querySelectorAll('.ck-bar .btn')].filter((b) => b.scrollWidth > b.clientWidth || b.getBoundingClientRect().right > innerWidth).map((b) => b.textContent) };
+  });
+  const shot = async (n) => { if (process.env.CLM_SHOT) await t.page.screenshot({ path: path.join(process.env.CLM_SHOT, `${n}.png`) }); };
+  const OK = { instr: true, send: true, bar: true, more: true, cut: [] };
+  const all = async (state) => {
+    const wrong = [];
+    for (const h of [768, 700, 650]) {
+      await t.page.setViewportSize({ width: 1366, height: h });
+      await t.page.waitForTimeout(200);
+      await t.run(() => { document.querySelector('.cp-form').scrollTop = 0; document.querySelector('.cp-log').scrollTop = 0; });
+      const got = await look();
+      await shot(`登録行-${state}-${h}`);
+      if (JSON.stringify(got) !== JSON.stringify(OK)) wrong.push([state, h, got]);
+    }
+    return wrong;
+  };
+  const wrong = [];
+  for (const notice of ['案内あり', '案内なし']) {
+    if (notice === '案内なし') { await t.run(() => { document.activeElement.blur(); document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop); }); await t.page.waitForFunction(() => !document.querySelector('.app-notice-bar')); }
+    else {
+      wrong.push(...await all(`${notice}-空`));
+      await t.order('直して', row(note('c', '起動します'), DONE));
+      await t.idle();
+      await t.run(() => document.getElementById('cp-revise-mode').click());
+      await t.choose('c3');
+    }
+    wrong.push(...await all(`${notice}-次の指示`));
+    await t.run(() => document.querySelector('.cs-toggle').click());
+    const open = (await all(`${notice}-開く`)).filter(([, , g]) => !(g.instr && g.send && g.bar && !g.cut.length));
+    wrong.push(...open);
+    await t.run(() => document.querySelector('.cs-toggle').click());
+    for (const w of ['往復', '付ける']) await t.pick('.rb-body', w);
+    wrong.push(...await all(`${notice}-範囲`));
+    await t.run(() => window.CLMPanelRange.view.clear());
+  }
+  assert.deepEqual(wrong, []);
   await t.page.close();
 });
 
