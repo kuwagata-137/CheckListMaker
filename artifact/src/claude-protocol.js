@@ -9,7 +9,8 @@
 //                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
 //   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F, { part }) → { operations, rejected: [文] }。省略できる戻り値: feedback（Claude に直させる文）、
-//                       held（直さなかった時に、結果に書く理由の文）、from（書き替えた操作 → 元の操作の Map）、reasons（理由の文 → CLMOps.reasonText の材料の Map）
+//                       held（直さなかった時に、結果に書く理由の文）、waiting（直させる操作の並び { op, keys（直させる項目）, reason（直さなかった時の理由）, left(項目) → [理由の文, 材料]（直させる項目のほかだけが残った時の理由） }。held と同じ並び）、from（書き替えた操作 → 元の操作の Map）、reasons（理由の文 → CLMOps.reasonText の材料の Map）
+//   unanswered(waiting, operations, ranges)   直させた操作のうち、次の返事 operations で、まだ書き直されていない物。場所（手順・画像・フェーズ・手順書）と項目ごとに対応させる
 //   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }
 //   rules(caps, { canAsk, answer })   使える命令の説明（依頼文に加える節）
 //   readAsk(cmd)        質問を読む { question, options } か { error }
@@ -41,6 +42,36 @@
     return out;
   }
   const errorLine = (no, op, text) => `${no} 件目（${op}）: 誤り — ${text}`;
+
+  // ---- 直させた操作と、書き直した操作の対応 ------------------------------------------------
+  const PLACE = ['stepId', 'imageId', 'revisionId', 'sectionId', 'checklistId']; // 変える所の ID。先にある物で比べる
+  const isPlace = (k) => k === 'op' || k === 'ref' || /Id$/.test(k);
+  const REMOVES = { updateStep: ['deleteStep', 'mergeSteps'], editImage: ['removeImage'], renameSection: ['deleteSection'], updateRevision: ['removeRevision'], updateChecklist: ['deleteChecklist'], updateCover: ['deleteChecklist'] };
+  function unanswered(waiting, operations, ranges = []) {
+    const all = operations.filter(isObj);
+    // 範囲の書き換えと手順の変更は、範囲のある手順の項目の変更として比べる。範囲の書き換えどうしは、範囲の ID で比べる
+    const asStep = (x) => { const r = x.op === 'replaceRange' ? ranges.find((y) => y.id === x.range) : null; return r ? { op: 'updateStep', stepId: r.stepId, [r.field]: '' } : x; };
+    const steps = all.map(asStep);
+    const used = new Set(); // 追加の操作は、1 つを 1 回だけ対応させる
+    const same = (a, b) => { const k = PLACE.find((x) => a[x]); return !k || a[k] === b[k] || (k === 'checklistId' && !b[k]); };
+    const adds = (x) => /^(add|create|duplicate)/.test(x.op);
+    const pairOf = (x) => {
+      const free = all.filter((y) => y.op === x.op && !used.has(y));
+      const y = (x.ref && free.find((z) => z.ref === x.ref)) || free.find((z) => same(x, z) && !(z.ref && waiting.some((w) => w.op.ref === z.ref)));
+      if (y) used.add(y);
+      return y ? [y] : [];
+    };
+    return waiting.map((w) => {
+      if (w.op.op === 'replaceRange' && all.some((y) => y.op === 'replaceRange' && y.range === w.op.range)) return null;
+      const x = asStep(w.op);
+      const list = w.op.op === 'replaceRange' ? all : steps;
+      if ((REMOVES[x.op] || []).some((name) => all.some((y) => y.op === name && same(x, y)))) return null; // 変える所がなくなった
+      const answers = adds(x) ? pairOf(x) : list.filter((y) => y.op === x.op && same(x, y));
+      if (!answers.length) return w;
+      const left = (w.rest || Object.keys(x).filter((k) => !isPlace(k))).filter((k) => !answers.some((y) => k in y));
+      return left.length ? Object.assign({}, w, { rest: left }) : null;
+    }).filter(Boolean);
+  }
 
   // ---- 質問（6-4） -------------------------------------------------------------------
   function readAsk(cmd) {
@@ -186,5 +217,5 @@
     return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
   }
 
-  return { LIMITS, aboutImages, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
+  return { LIMITS, aboutImages, register, filters, unanswered, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });

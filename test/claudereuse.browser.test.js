@@ -208,7 +208,7 @@ browserTest('手本と範囲: 写した操作を外すと範囲の文が消え�
   assert.equal(sent.length, 2);
   assert.equal(await t.all(), before);
   assert.match(text, /選んだ範囲の文が消えるだけになるため、何も反映しませんでした/);
-  assert.match(text, /手本の文と同じ所が残っていたため/);
+  assert.match(text, /手順 1「申請する」: 手本の文と同じ所が残っていたため/, '範囲のある手順の番号を書く');
   await t.page.close();
 });
 
@@ -527,6 +527,89 @@ browserTest('登録した指示の手本: 登録した手本を使い、押す�
   await run('仕上げ', 0);
   assert.equal((await t.sent()).length, 0);
   assert.match(await t.run(() => document.querySelector('.cp-foot > .cp-msg').textContent), /^登録した手本「ガス漏れ通報の受付手順」の手順書が削除されているため、送っていません。/);
+  await t.page.close();
+});
+
+const TAIL = '受付票の右上にある受付番号を確かめ、台帳の番号と同じであることを二人で確認してから押印';
+const EXTRA = '受付票を渡す前に、電話番号と住所の書き漏れがないかを、もう一度だけ声に出して確かめます';
+// 手本に手順を足し、編集する手順書の手順 3 の内容を決める
+const prepare = (t, text, mine) => t.run(([x, y]) => window.__test__.store.commit((s) => { const items = s.checklists.find((c) => c.id === 'c3').sections[0].items; items.push(Object.assign({}, items[items.length - 1], { id: 'm0', text: x, body: '', note: '', images: [], imagesFull: [], imageEdits: [] }));
+  if (y) s.checklists[0].sections[0].items[2].text = y; }), [text, mine]);
+const lists = (t) => t.run(() => JSON.stringify(window.__test__.store.state.checklists, (k, v) => (k === 'updatedAt' ? 0 : v)));
+const plain = (t) => t.run(() => { const b = document.getElementById('cp-revise-mode'); if (b.checked) b.click(); window.sent.length = 0; window.answers.length = 0; });
+
+browserTest('写しの検査: 元の文の文末を手本にそろえた直しは、書き直させずに反映する', async (s) => {
+  const t = await begin(s);
+  await prepare(t, `${TAIL}します`, `${TAIL}する`);
+  await t.choose('c3');
+  await t.order('文末を手本にそろえてください', row({ op: 'updateStep', stepId: 'c', text: `${TAIL}します` }, note('d', '印刷します'), DONE));
+  await t.done(1);
+  assert.equal((await t.sent()).length, 1);
+  assert.deepEqual([(await t.step('c')).text, (await t.step('d')).note], [`${TAIL}します`, '印刷します']);
+  assert.doesNotMatch(await t.last(), /受け付けなかった操作/);
+  await t.page.close();
+});
+
+browserTest('写しの検査: 直させた操作の一部だけを書き直した時は、残りの理由を結果に書く', async (s) => {
+  const t = await begin(s);
+  await prepare(t, EXTRA);
+  await t.choose('c3');
+  const first = row(note('c', COPY), note('d', EXTRA), DONE);
+  const why = (no) => new RegExp(`手順 ${no}「[^」]*」: 手本の文と同じ所が残っていたため、反映しませんでした`);
+  let n = 0;
+  for (const [answer, yes, no] of [
+    [row(note('c', '起動します'), DONE), [4], [3]],
+    [row(note('a', '丙'), DONE), [3, 4], []],
+    [row(DONE), [3, 4], []],
+    [row(note('c', '起動します'), note('d', '確かめます'), DONE), [], [3, 4]],
+  ]) {
+    await plain(t);
+    await t.order('手本にそろえて', first, answer);
+    await t.done(n += 1);
+    const text = await t.last();
+    for (const x of yes) assert.match(text, why(x), `${n} 回目`);
+    for (const x of no) assert.doesNotMatch(text, why(x), `${n} 回目`);
+  }
+  // 同じ操作の、ほかの項目が残った時
+  await plain(t);
+  await t.order('手本にそろえて', row({ op: 'updateStep', stepId: 'c', note: COPY, caution: '電源を切らない' }, DONE), row(note('c', '起動'), DONE));
+  await t.done(5);
+  assert.match(await t.last(), /手順 3「[^」]*」: 注意は、書き直されなかったため、反映しませんでした/);
+  await t.page.close();
+});
+
+browserTest('手本を選んでいる間は、対象が「すべての手順書」でも、手本の手順書を変えず、手本の画像・手順を写さない・移さない', async (s) => {
+  const t = await begin(s);
+  await t.choose('c3');
+  const was = await lists(t);
+  const reasons = /手本の手順と画像は写さないため、反映しませんでした/;
+  let n = 0;
+  for (const target of ['current', 'all']) {
+    for (const op of [{ op: 'copyImage', imageId: 'g#0', toStepId: 'c' }, { op: 'moveStep', stepId: 'g', sectionId: 's1' }, { op: 'moveImage', imageId: 'g#0', toStepId: 'c' }, { op: 'duplicateChecklist', checklistId: 'c3' }]) {
+      await plain(t);
+      await t.page.selectOption('#cp-target', target);
+      await t.order('そろえて', row(op, DONE));
+      await t.done(n += 1);
+      assert.match(await t.last(), reasons, `${target} ${op.op}`);
+      assert.equal(await lists(t), was, `${target} ${op.op}`);
+    }
+  }
+  await plain(t);
+  await t.order('短くして', row({ op: 'updateStep', stepId: 'g', text: '電話' }, note('c', '起動'), DONE));
+  await t.done(n += 1);
+  assert.match(await t.last(), /手本の手順書は変更しないため、反映しませんでした/);
+  assert.equal((await t.step('c')).note, '起動', 'ほかの手順書の変更は反映する');
+  assert.equal(await t.run(() => window.__test__.store.state.checklists.find((c) => c.id === 'c3').sections[0].items[0].text), '電話を受けます');
+  // 重複の整理も、手本の手順書には行わない
+  await t.run(() => window.__test__.store.commit((x) => { const items = x.checklists.find((c) => c.id === 'c3').sections[0].items; items.splice(1, 0, Object.assign({}, items[0], { id: 'g9' })); }));
+  const example = () => t.run(() => JSON.stringify(window.__test__.store.state.checklists.find((c) => c.id === 'c3').sections));
+  const before = await example();
+  await plain(t);
+  await t.run(() => { const b = document.getElementById('cp-dedupe'); if (!b.checked) b.click(); });
+  await t.order('短くして', row(DONE), row(DONE), row(DONE));
+  await t.done(n += 1);
+  assert.ok((await t.sent()).every((x) => !/"g9"/.test(x.prompt) || !/重複の組|同じ作業か/.test(x.prompt)));
+  assert.equal(await example(), before);
   await t.page.close();
 });
 

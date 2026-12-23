@@ -638,7 +638,7 @@
   function exampleOf(entry, { scope }, texts, mark) {
     if (!entry.example || entry.example.unused) return null;
     const c = act.lists([entry.example.id])[0];
-    return c ? window.CLMExamples.prepare({ example: c, checklists: lists(), scopeIds: scope.checklistIds || lists().map((x) => x.id), texts, mark }) : null;
+    return c ? window.CLMExamples.prepare({ example: c, checklists: lists(), scopeIds: scope.checklistIds || lists().map((x) => x.id), checklistId: scope.checklistId || null, texts, mark }) : null;
   }
   // 1 件の処理の始めと終わり。work は、会話の履歴の 1 回分（entry）を完成させる
   // back: 押したボタンが、処理中に隠れる時の、終わった後の入力先（省略時は指示内容の欄）

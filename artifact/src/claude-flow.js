@@ -265,11 +265,12 @@
       return edits.filter((x) => !blind(x));
     }
     // 下書きに入れる前に、操作を調べる。part は、書き直させるのを 1 回までにする単位（指定しない時は、今の区切り）。
-    // 戻り値: rejected（断った理由。結果に書く）、feedback（Claude に直させる文）、held（直させる操作を、直さなかった時に、結果に書く理由）、originalOf(操作)（検査が書き替えた操作の、元の操作）
+    // 戻り値: rejected（断った理由。結果に書く）、feedback（Claude に直させる文）、held（直させる操作を、直さなかった時に、結果に書く理由）、waiting（直させる操作。CLMProtocol.filters の形）、originalOf(操作)（検査が書き替えた操作の、元の操作）
     F.screen = (operations, { part = F.region } = {}) => {
       let edits = withoutBlindEdits(operations);
       const rejected = [];
       const held = [];
+      const waiting = [];
       const feedback = [];
       const from = new Map();
       for (const filter of Protocol.filters) {
@@ -277,11 +278,12 @@
         edits = r.operations;
         rejected.push(...(r.rejected || []));
         held.push(...(r.held || []));
+        waiting.push(...(r.waiting || []));
         if (r.feedback) feedback.push(r.feedback);
         (r.from || new Map()).forEach((was, now) => from.set(now, from.get(was) || was));
         (r.reasons || new Map()).forEach((say, text) => F.result.reasons.set(text, say));
       }
-      return { operations: edits, rejected, held, feedback: feedback.join('\n'), originalOf: (x) => from.get(x) || x };
+      return { operations: edits, rejected, held, waiting, feedback: feedback.join('\n'), originalOf: (x) => from.get(x) || x };
     };
 
     async function askUser(q, ctx, seen) {
@@ -324,8 +326,10 @@
       // 編集の操作
       let applied = null;
       if (parsed.done) F.held = null; // 書き直した返事が届いた
-      if (all.length) current.copied = []; // 前の返事で直させた操作を、この返事で書き直した
-      const { operations: edits, rejected, held: copied, feedback: wrong } = F.screen(all);
+      // 1 件も通らずに書き直させた操作。ID の誤りを直すことがあるため、場所ではなく、操作の種類と数で対応させる
+      for (const x of all) { const at = current.redo.findIndex((y) => x && y.op === x.op); if (at >= 0) current.redo.splice(at, 1); }
+      const { operations: edits, rejected, held: copied, waiting, feedback: wrong } = F.screen(all);
+      const left = Protocol.unanswered(current.copied, all, (F.job && F.job.ranges) || []); // 前の返事で直させた操作のうち、この返事で書き直していない物
       const reasons = rejected.concat(copied); // 手本の文と同じ所があるため、適用しない操作の理由
       if (edits.length) {
         F.short = reasons.length > 0;
@@ -340,6 +344,7 @@
           F.retracted.push(...applied.rejected);
           if (current.held || current.errors >= limits.fixes) { F.stopped = true; return { next: 'end' }; }
           current.held = true;
+          current.copied = current.copied.concat(waiting); // 全部を書き直させるため、次の返事で対応させる
           feedback.push(TEXT.held[applied.held], TEXT.held.reasons, ...F.held.reasons);
           again = true;
           stuck = true;
@@ -347,7 +352,8 @@
       }
       if (!applied || !applied.held) { // すべてを書き直させる時は、一部だけを直させる文を送らない
         F.dropped.push(...rejected);
-        if (wrong) { feedback.push(wrong); again = true; stuck = true; current.copied = copied; }
+        current.copied = left.concat(waiting);
+        if (wrong) { feedback.push(wrong); again = true; stuck = true; }
       }
       const changed = applied ? applied.changes.length : 0;
       if (changed) edited = true;
@@ -391,7 +397,8 @@
       // 操作が 1 件も通らなかった時は、理由を付けて 1 回だけ送り直す
       if (!again && applied && !applied.held && !changed && applied.rejected.length && !commands.length && !current.refused) {
         current.refused = true;
-        F.retracted.push(...applied.rejected); // 送り直すため、この回の理由は結果に表示しない
+        F.retracted.push(...applied.rejected); // 送り直すため、この回の理由は結果に表示しない。書き直さなかった操作の理由は、最後に表示する（noteCopied）
+        current.redo = applied.rejected.map((reason, i) => ({ op: (edits[Math.min(i, edits.length - 1)] || {}).op, reason }));
         feedback.push('書かれた操作は、次の理由で 1 件も受け付けませんでした。直して書き直してください。', ...applied.rejected);
         again = true;
       }
@@ -421,7 +428,7 @@
       begin({ rounds }) {
         F.regions = Math.max(F.regions, rounds);
         noteCopied(F);
-        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, copied: [], held: false };
+        current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false, redo: [], copied: [], held: false };
         F.region = current;
         queue = [];
         shown = [];
@@ -493,7 +500,13 @@
   const nounOf = (list) => Verify.noun(list.flatMap((x) => x.edits).map((e) => Object.assign({ op: 'editImage' }, e)));
   // 直させた操作を、書き直さずに終えた時は、理由を結果に残す（黙って捨てない）
   function noteCopied(F) {
-    if (F.region && F.region.copied) F.dropped.push(...F.region.copied.splice(0));
+    if (F.region) F.dropped.push(...F.region.redo.splice(0).map((x) => x.reason));
+    for (const x of (F.region && F.region.copied.splice(0)) || []) {
+      if (!x.rest || x.rest.some((k) => x.keys.includes(k))) { F.dropped.push(x.reason); continue; }
+      const [text, say] = x.left(x.rest); // 写した項目は直し、同じ操作のほかの項目を書かなかった時
+      F.result.reasons.set(text, say);
+      F.dropped.push(text);
+    }
   }
   function noteDropped(F, r) {
     F.dropped.push(...((r && r.dropped) || []));
@@ -699,6 +712,7 @@
     Object.assign(result, { ended: 'nothing', outside: { kind: F.held.kind, changes: F.held.outside, plans: 0 }, summaries: [], reviseReport: null, cannot: [], rejected: restOf(F.held) });
     F.dedupe = null;
     F.dropped = [];
+    if (F.region) Object.assign(F.region, { copied: [], redo: [] }); // 理由は、上の rejected に書いた
   }
 
   const STAGES = [edit, verify, choose, approve, commit];

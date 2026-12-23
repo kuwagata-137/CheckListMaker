@@ -987,7 +987,10 @@
 
     // 重複の整理（12.7）は、指示の処理の前に、決まった手順で行う
     if (useDedupe) {
-      const d = await runDedupe(o, scopeIds, defaultId);
+      // 手本の手順書は、整理しない（docs/design-ai-editing.md 10.3）
+      const example = o.example && o.example.id;
+      const others = example && sc.target === 'all' ? (((await o.bridge.getMany(undefined, { stepIds: [] })) || {}).checklists || []).map((c) => c.id).filter((id) => id !== example) : null;
+      const d = await runDedupe(o, others ? () => others : scopeIds, defaultId);
       if (d.none) {
         if (dedupeOnly) { res.noDuplicates = true; return res; }
       } else {

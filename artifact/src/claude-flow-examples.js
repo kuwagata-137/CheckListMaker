@@ -12,7 +12,7 @@
   // jobs は、登録した指示では 1 つずつ作られるため、依頼文を作る時に調べる
   Flow.parts.push(() => ({ rules: (F) => (exampleOf(F) ? exampleOf(F).section : '') }));
   // 質問への回答にある文は、利用者が書いたか選んだ文なので、手本と同じでも受け付ける
-  Protocol.filters.push((operations, F, { part } = {}) => (exampleOf(F) ? exampleOf(F).filter(operations, { part, texts: F.answer && F.answer.answer ? [F.answer.answer] : [] }) : { operations }));
+  Protocol.filters.push((operations, F, { part } = {}) => (exampleOf(F) ? exampleOf(F).filter(operations, { part, ranges: F.job.ranges || [], texts: F.answer && F.answer.answer ? [F.answer.answer] : [] }) : { operations }));
 
   return { exampleOf };
 });

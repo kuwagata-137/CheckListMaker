@@ -154,7 +154,8 @@ test('写しの検査: 編集する手順書・指示・添付資料にある文
   // ほかの手順書にあるだけの文は、写しとして扱う
   const other = book('other', '別', [step('o1', LONG)]);
   assert.equal(check({ checklists: [TRAVEL(), other] }).run([bad]).operations.length, 0);
-  assert.equal(check({ checklists: [GAS(), TRAVEL()], scopeIds: ['gas'] }).run([{ op: 'updateStep', stepId: 'g1', caution: LONG }]).operations.length, 1, '手本そのものを直す時は断らない');
+  const self = check({ checklists: [GAS(), TRAVEL()], scopeIds: ['gas', 'travel'] }).run([{ op: 'updateStep', stepId: 'g1', caution: '短く' }]);
+  assert.deepEqual([self.operations.length, self.feedback], [0, ''], '手本の手順書は、対象に入っていても変えない');
 });
 
 test('写しの検査: 新しい手順書・フェーズの名前・表紙も確かめる。断った操作の ref を使う操作も、一緒に直させる', () => {
