@@ -1182,3 +1182,23 @@ test('選んだ文が消えるだけの変更（losses）: 消した時と、文
   assert.deepEqual(Range.losses(one, [], (v) => v), []);
   assert.deepEqual(Range.losses([pickImage(lists, 'r3', 'c', 0)], after((g) => { g('c').images = []; }), (v) => v), []);
 });
+
+test('表の複数のセルと losses: 行・列の入れ替えと書き換えは拾わず、セルの文が消えただけの時を拾う。範囲の位置は、空のセルがあっても決まる', async (t) => {
+  const { tools } = await boot(t);
+  const FILL = '<u>　　</u>';
+  const go = (list, text) => {
+    const value = tools.canon(gridOf(2, list));
+    const all = tools.text(value);
+    const [start, end] = Range.trimmed(all, 0, all.length);
+    const r = tools.replace(value, start, end, { text });
+    assert.ok(!r.error, `${text}: ${r.error}`);
+    const range = { id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'a', field: 'body', start, end, quote: all.slice(start, end), value };
+    return Range.losses([range], [{ id: 'c1', title: '', sections: [{ id: 's', items: [{ id: 'a', body: r.html }] }] }], tools.text).map((x) => x.now);
+  };
+  for (const list of [['氏名', '', '電話', '03'], ['氏名', FILL, '電話', '03']]) {
+    assert.deepEqual(go(list, '電話\n03\n氏名\n'), [], '行の入れ替え');
+    assert.deepEqual(go(list, '\n氏名\n03\n電話'), [], '列の入れ替え');
+    assert.deepEqual(go(list, '名前\n\n電話\n03'), [], '書き換え');
+    assert.equal(go(list, '氏名\n\n電話\n').length, 1, 'セルの文が消えただけ');
+  }
+});
