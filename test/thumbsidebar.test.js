@@ -525,3 +525,9 @@ test('処理中のボタン — 押せない間も薄くせず、進み具合を
   await waitFor(() => !doc.querySelector('.modal.import-wiz'), { label: '取り込み完了' });
   assert.equal(btn.disabled, false);
 });
+
+test('手順一覧の幅を変えるつまみは、完全な透明にしない（スクロールの後に、前の表示が残るのを防ぐ）', () => {
+  const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'index.html'), 'utf8');
+  const rule = /\n  \.tsb-resizer \{([^}]*)\}/.exec(css)[1];
+  assert.match(rule, /background: color-mix\(in srgb, var\(--bg\) 1%, transparent\);/);
+});

@@ -1281,7 +1281,8 @@
   /* 幅を変える掴み手。右へ少しはみ出させて掴みやすくする（枠線の上に重ねる）。 */
   .tsb-resizer {
     position: absolute; top: 0; bottom: 0; right: -3px; width: 7px;
-    padding: 0; border: 0; background: transparent;
+    padding: 0; border: 0; background: color-mix(in srgb, var(--bg) 1%, transparent);
+    /* 完全な透明にすると、スクロールの後に、一覧からはみ出した 3px に前の表示が残る（v1.3.0） */
     cursor: col-resize; touch-action: none;
   }
   /* 完了数・総所要・未入力件数（v1.2.0。docs/spec-split-view.md 7 章） */
