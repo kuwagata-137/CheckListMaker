@@ -513,6 +513,7 @@ test('処理中のボタン — 押せない間も薄くせず、進み具合を
   const shown = waits.length; // 一覧の画像の読み込み
   btn.click();
   await waitFor(() => waits.length > shown, { label: '1 件目の読み込み' });
+  assert.equal(btn.textContent, '取り込み中… 0/2', '1 件目を用意する間も、進み具合を表示する');
   waits.splice(0).forEach((r) => r(null));
   await waitFor(() => btn.textContent === '取り込み中… 1/2', { label: '進み具合' });
   assert.equal(btn.disabled, true);

@@ -99,7 +99,7 @@ function sessionDir() {
 // 撮影1枚を保存する。PNG の書き込み失敗は throw（従来の保存失敗警告の経路に乗せる）。
 // サイドカーと session.json の失敗は撮影を止めない（画像が主成果物のため）。
 function recordShot(pngBuffer, meta = {}) {
-  if (!current) throw new Error('録画セッションが開始されていません');
+  if (!current) throw new Error('録画が開始されていません');
   current.seq += 1;
   const base = pad(current.seq, 3);
   const fileName = `${base}.png`;

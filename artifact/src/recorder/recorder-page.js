@@ -619,7 +619,7 @@ function createRecorder(opts) {
   // 1 枚を保存する（session.recordShot と同じ）。画像は C# が書き、ここで NNN.json と session.json を書く。
   // meta.frame … 主画像の frame（render で marker を描く）/ meta.zoomRect … 拡大の範囲 / meta.end … ドラッグの終点
   async function recordShot(meta) {
-    if (!sess) throw new Error('録画セッションが開始されていません');
+    if (!sess) throw new Error('録画が開始されていません');
     const s = sess;
     s.seq += 1;
     const base = pad(s.seq, 3);
