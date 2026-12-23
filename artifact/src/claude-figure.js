@@ -5,7 +5,7 @@
 //   make(source)           無害化・読めない文字の直し・はみ出しの検査・画像への変換を順に行う。{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems } か { ok:false, error }
 //   clean(source)          許した要素と属性だけで作り直す。{ ok:true, svg, width, height, dropped, recolored } か { ok:false, error }
 //                          recolored は、色を読み取れず、決めた色で描いた物がある時に true
-//   readable(svg, w, h)    後ろの色と似ていてほとんど見えない文字を、読める色に直す。読みにくい文字は、説明だけを返す。{ svg, problems }
+//   readable(svg, w, h)    後ろの色と似ていてほとんど見えない文字を、読める色に直す。読みにくい文字は、説明だけを返す。{ svg, problems, poor（読みにくいまま残った文字） }
 //   check(svg, measure)    はみ出した文字の説明の一覧。svg は clean の結果。measure を省くと、canvas で文字の幅を測る
 //   toPng(svg, w, h)       { dataUrl, imageWidth, imageHeight }
 //   noteText(result)       落とした物、色を変えたこと、はみ出した文字を Claude に伝える文（ない時は空）
@@ -577,6 +577,7 @@
     big: '大きい文字で、後ろの色と似ているか、図形に隠れています。透かしや背景の番号の時は、このままで構いません。読ませる文字の時は、場所か色を変えてください。',
     kept: 'ほかの図形に隠れているか、後ろの色と似ていて読めませんが、直すと重なるほかの文字が読みにくくなるため、変えていません。文字の場所を変えてください。',
   };
+  const UNREAD = 'まだ読めません。文字の場所を変えるか、重なる図形を減らしてください。';
   const LINEAR = Array.from({ length: 256 }, (_, v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
   const light = (r, g, b) => 0.2126 * LINEAR[r] + 0.7152 * LINEAR[g] + 0.0722 * LINEAR[b];
   const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
@@ -714,7 +715,7 @@
   }
   async function readable(svg, width, height) {
     const source = parseSvg(svg);
-    if (!textsIn(source).length) return { svg, problems: [] };
+    if (!textsIn(source).length) return { svg, problems: [], poor: [] };
     const k = Math.min(2, 1280 / Math.max(width, height));
     const paint = async (x) => { const { cv, ctx } = await draw(svgText(x), width, height, k, { willReadFrequently: true }); return ctx.getImageData(0, 0, cv.width, cv.height); };
     const plain = await paint(keepTexts(source, () => false));
@@ -754,7 +755,7 @@
         for (const [r, w] of left) { recolor(r, w); done.set(r, 'ほかの図形に隠れていたか、薄くて読めないため、図の一番手前に移しました。'); }
         shown = await paint(root);
         left = poor(shown);
-        for (const [r] of left) done.set(r, 'まだ読めません。文字の場所を変えるか、重なる図形を減らしてください。');
+        for (const [r] of left) done.set(r, UNREAD);
       }
       const changed = fixes.map(([r]) => r);
       const near = runs.filter((o) => !changed.includes(o) && changed.some((r) => touches(r, o)));
@@ -778,7 +779,9 @@
       r = null;
     }
     told.kept = [...skip].map((no) => found[no]);
-    return { svg: r ? svgText(r.root) : svg, problems: messagesOf(r ? r.done : new Map(), told) };
+    const done = r ? r.done : new Map();
+    const poor = [...[...done].filter(([, why]) => why === UNREAD).map(([x]) => x), ...told.pale, ...told.kept].map((x) => x.text.trim().slice(0, 30));
+    return { svg: r ? svgText(r.root) : svg, problems: messagesOf(done, told), poor };
   }
 
   let checking = null;
@@ -800,7 +803,9 @@
     try {
       const fixed = await readable(c.svg, c.width, c.height);
       if (tooBig(fixed.svg)) return bad('size', TOO_BIG); // 直して長くなった図は、次に読む時に断られる
-      return Object.assign(c, await toPng(fixed.svg, c.width, c.height), { svg: fixed.svg, problems: check(fixed.svg).concat(fixed.problems) });
+      const over = check(fixed.svg);
+      const poor = [...new Set(over.map((t) => (/^文字「(.*?)」が、/.exec(t) || [])[1]).concat(fixed.poor).filter(Boolean))];
+      return Object.assign(c, await toPng(fixed.svg, c.width, c.height), { svg: fixed.svg, problems: over.concat(fixed.problems), poor });
     } catch (e) { return bad('render', `図を画像にできませんでした: ${e.message}`); }
   }
   function noteText(r) {

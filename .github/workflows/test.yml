@@ -22,3 +22,19 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: テスト実行
         run: npm test
+
+  # 録画のプログラム（Recorder.cs）を本物の Windows で動かし、ほかのアプリのキー入力を妨げないことを確かめる
+  # （docs/spec-claude-edition-mcp.md 11.5）。追加の部品を使わないため、npm install はしない
+  recorder-windows:
+    name: 録画のプログラム（Windows）
+    runs-on: windows-latest
+    timeout-minutes: 5
+    env:
+      CLM_WINDOWS_INPUT: '1' # キーとマウスの操作を実際に送る試験を動かす。自動チェックの計算機だけで使う
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 録画が、ほかのアプリのキー入力を妨げないことを確かめる
+        run: node --test --test-reporter=spec test/recorder-windows.test.js

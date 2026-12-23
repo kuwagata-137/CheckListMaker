@@ -62,7 +62,6 @@
   .crv-stage > span { position: relative; display: inline-block; max-width: 100%; }
   .crv-stage img { display: block; max-width: 100%; max-height: calc(100vh - 290px); -webkit-user-drag: none; }
   .crv-stage i { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, .12); pointer-events: none; }
-  body:has(.crv-dialog) #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない */
   @media print { .crv-add { display: none !important; } }
   `;
   const el = (...a) => window.CLMPanelView.el(...a);
@@ -81,10 +80,14 @@
     const headText = el('span');
     const head = el('div', { class: 'crv-head', id: 'crv-head', hidden: true }, headText, el('button', { class: 'cp-x', type: 'button', text: TEXT.clear, onclick: () => clear() }));
     const box = el('div', { class: 'crv-box', hidden: true }, head, list);
-    // 一覧の中で、範囲 id の行を見せる
+    // 一覧の中で、範囲 id の行を見せる。一覧の高さが変わった時（書式のボタンが閉じて、一番上の案内が見えた時など）も、利用者が一覧を送るまでは、見せ続ける
+    let kept = null;
+    for (const type of ['wheel', 'pointerdown', 'keydown']) list.addEventListener(type, () => { kept = null; }, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(() => { if (kept) reveal(kept); }).observe(list);
     function reveal(id) {
+      kept = id;
       const row = [...list.children][ranges.findIndex((x) => x.id === id)];
-      if (row && row.getBoundingClientRect) list.scrollTop += row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+      if (row && row.getBoundingClientRect) { const [a, b] = [row.getBoundingClientRect(), list.getBoundingClientRect()]; list.scrollTop += Math.min(a.bottom - b.bottom, a.top - b.top); } // 一覧より高い行は、先頭を見せる
     }
 
     // ---- 加えた範囲の一覧 -------------------------------------------------------------
@@ -226,7 +229,7 @@
       tell('');
       let range = null;
       const image = Promise.resolve(app().takeImage(c.id, stepId, index)).then((got) => { range = got && got.range; return got && got.url; });
-      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); if (b) b.focus({ preventScroll: true }); };
+      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); window.CLMInput.backTo(b); };
       dialog({ image, index }, (rect, pic) => {
         add(Object.assign(range, { rect }), pic, { type: true });
         if (narrow()) back();
@@ -252,6 +255,7 @@
       function keys(e) {
         if (!overlay.isConnected) { shut(); return; }
         if (e.isComposing) return;
+        if (!modal.contains(document.activeElement) && !['Escape', 'Tab'].includes(e.key)) modal.focus({ preventScroll: true }); // 中の部品がなくなった時など
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
         const button = document.activeElement && document.activeElement.closest('button');
         if (/^Arrow(Left|Right|Up|Down)$/.test(e.key) || (e.key === 'Enter' && !(button && modal.contains(button)))) {
@@ -267,7 +271,7 @@
         const at = list.indexOf(document.activeElement);
         list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
       }
-      const modal = el('div', { class: 'modal crv-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), el('p', { class: 'cp-note', text: TEXT.keys }), stage,
+      const modal = el('div', { class: 'modal crv-dialog', 'data-toast-top': '', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), el('p', { class: 'cp-note', text: TEXT.keys }), stage,
         el('div', { class: 'modal-actions' }, el('button', { class: 'btn', type: 'button', text: TEXT.cancel, onclick: close }), ok));
       const overlay = el('div', { class: 'modal-overlay' }, modal);
       // 画像の幅・高さを 100 とした位置（画像の外は、端に寄せる）

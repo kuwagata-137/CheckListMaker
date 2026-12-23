@@ -513,14 +513,15 @@ test('claude-changes: 同じ指示の中で Claude が自分で直した分は�
   assert.deepEqual(run([add, { op: 'updateStep', stepId: '@x', text: '押印する', note: 'メモ' }, { op: 'moveStep', stepId: '@x', sectionId: 's1', afterStepId: 'a' }]), [['手順 2「押印する」を追加']]);
   assert.deepEqual(run([add, { op: 'deleteStep', stepId: '@x' }, { op: 'updateStep', stepId: 'b', note: '社外も可' }]), [['手順 2「画面を開く」のメモを変更']]);
   assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', text: '画面', note: '1' }, { op: 'updateStep', stepId: 'b', note: '2', body: '<p>本文</p>' }]), [['手順 2「画面」の手順の内容・メモ・本文を変更']]);
-  assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', note: '1', time: '5' }, { op: 'updateStep', stepId: 'b', note: '社内のみ' }]), [['手順 2「画面を開く」の所要時間を変更']], '元に戻した欄は書かない');
+  assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', note: '1', time: '5' }, { op: 'updateStep', stepId: 'b', note: '社内のみ' }]), [['手順 2「画面を開く」の所要時間を変更（なし → 5 分）']], '元に戻した欄は書かない');
   assert.deepEqual(run([{ op: 'updateStep', stepId: 'b', text: '別の名前' }, { op: 'deleteStep', stepId: 'b' }]), [['手順 2「画面を開く」を削除（画像 1 枚を含む）']]);
   assert.deepEqual(run([{ op: 'moveStep', stepId: 'b', sectionId: 's2' }, { op: 'moveStep', stepId: 'b', sectionId: 's2', afterStepId: 'd' }]), [['手順 4「画面を開く」を移動']]);
   assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '事前の準備' }]), [['フェーズ名「準備」を「事前の準備」に変更']]);
   assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '準備' }]), []);
   assert.deepEqual(run([{ op: 'updateChecklist', checklistId: 'c1', title: '精算 1' }, { op: 'updateChecklist', checklistId: 'c1', title: '経費の精算' }]), [['手順書の題「経費精算」を「経費の精算」に変更']]);
-  // 統合は、内容が移るため、まとめない
-  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+  // 統合は、内容が移るため、まとめない。何も移らなかった時は、途中の変更なので書かない
+  assert.deepEqual(run([{ ...add, caution: '税込み' }, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]), []);
 });
 
 // ---- 変わった物が、必ず変更の一覧のどれか 1 件に載ること（docs/spec-ai-panel.md 3.1） ----
@@ -544,7 +545,7 @@ function uncovered(before, after, req) {
   const [a, b] = [flat(before), flat(after)];
   const has = (lists, id) => lists.some((c) => c.id === id);
   const need = (key, what, test) => { const u = req.units.find((x) => x.keys.includes(key)); if (!u || !u.changes.some(test)) out.push(`${what}（${u ? u.labels.join('／') : '一覧にない'}）`); };
-  const names = (c) => (/の([^「」]+)を変更$/.exec(c.label) || ['', ''])[1].split('・');
+  const names = (c) => (/の([^「」]+)を変更$/.exec(c.label.replace(/（[^（]* → [^）]*）$/, '')) || ['', ''])[1].split('・');
   for (const c of before) if (!has(after, c.id)) need(`list:${c.id}`, '手順書の削除', (x) => x.kind === 'deleteChecklist');
   for (const c of after) if (!has(before, c.id)) need(`list:${c.id}`, '手順書の作成', (x) => /Checklist$/.test(x.kind));
   for (const [id, { it, s, c }] of a) {

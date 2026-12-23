@@ -16,7 +16,7 @@
 //   create({ get(name), save(name, record), examples()（選べる手本 [{ id, title }]）, chosen()（指示欄で選んでいる手本）, findExample(id)（今の手順書。消えた時は null）, now(), timeoutMs }) の戻り値
 //     load()・list()・subscribe(fn)
 //     add(value)・update(id, value)・remove(id)・move(id, by)  登録する・直す・消す・並べ替える（by は -1 か 1）
-//     open({ initial, editId, onSaved, onClose })  登録と編集の窓。initial があれば、登録する欄から始め、登録すると窓を閉じて onSaved を呼ぶ。editId があれば、その指示の手本を選び直す欄から始める
+//     open({ initial, editId, onSaved, onClose })  登録と編集の窓。initial があれば、登録する欄から始め、登録すると窓を閉じて onSaved を呼ぶ。editId があれば、その指示を直す欄から始める
 //     bar({ context(), onRun(shortcut) })  指示欄の「登録した指示」の行 { node, sync() }。context は { checklistId, stepId, busy, revise（修正指示の状態）, exampleOf(shortcut)（使う手本の題。使わない時は ''） }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-records.js'), require('./claude-job.js'), require('./claude-flow.js'));
@@ -29,6 +29,8 @@
   const STEP_OPS = ['updateStep', 'editImage', 'addImage', 'removeImage', 'moveImage']; // 対象が「表示中の手順」の時に使える操作
   const FULL = `登録できる指示は ${LIMIT.entries} 件までです。使わない指示を削除してから、登録してください。`;
   const FAILED = '保存できませんでした。もう一度押してください。';
+  const SAVED = '保存しました。';
+  const MORE = '保存しました。保存している間に入力した内容は、まだ保存していません。';
   const UNREAD = '登録した指示を読めませんでした。［もう一度読み込む］を押してください。';
   const NOT_FOUND = 'この指示は、ほかの画面で削除されています。';
   const NO_LIST = '登録した指示は、手順書を開くと使えます。';
@@ -258,6 +260,7 @@
 
   const CSS = `
   .cs-row { grid-template-columns: minmax(0, 1fr); }
+  .cs-row:not(:has(.cs-run)) { grid-template-columns: auto minmax(0, 1fr); align-items: center; } /* 登録がない間は 1 行にし、履歴が空の時の例を見せる */
   .cs-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
   .cs-head .cp-label { flex: none; }
   .cs-uses { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -385,9 +388,10 @@
 
   // ---- 登録と編集の窓 ---------------------------------------------------------------------
   function openDialog(api, { initial = null, editId = null, onSaved = () => {}, onClose = () => {} } = {}) {
+    if (document.querySelector('.cs-dialog')) return Promise.resolve(); // 同じ窓を重ねない
     injectCss();
     const back = document.activeElement;
-    const title = el('h3', { id: 'cs-title' });
+    const title = el('h3', { id: 'cs-title', tabindex: '-1' });
     const lead = el('p');
     const body = el('div', { class: 'cs-body' });
     const said = el('p', { class: 'cp-note cs-said', role: 'status' });
@@ -395,21 +399,27 @@
     const acts = el('div', { class: 'modal-actions' });
     const fail = (t) => { msg.textContent = t; msg.hidden = !t; };
     let busy = false;
-    let form = null; // 入力中の内容 { id（直す時）, target, note, name・steps（入力欄）, first（開いた時の内容） }
+    let form = null; // 入力中の内容 { id（直す時）, target, note, name・areas（入力欄）, first（開いた時か、保存した時の内容）, kept（保存した後も、開いたままにした）, leave（［キャンセル］） }
     let asking = null; // 削除してよいかを確かめている指示の ID
 
     async function change(work, done) {
       if (busy) return false;
       busy = true;
-      const fields = [...overlay.querySelectorAll('input, textarea')];
-      fields.forEach((x) => { x.readOnly = true; }); // 保存した後に窓を閉じるため、待つ間に打った字が消えないようにする
       fail('');
       said.textContent = '保存しています…';
       let ok = false;
-      try { await work(); ok = true; said.textContent = done; } catch (e) { said.textContent = ''; fail((e && e.text) || FAILED); mark(e && e.field); }
-      fields.forEach((x) => { x.readOnly = false; });
+      try { await work(); ok = true; said.textContent = done; } catch (e) { said.textContent = ''; fail((e && e.text) || FAILED); mark(e && e.field, false); }
       busy = false;
       return ok;
+    }
+
+    // 描き直しで入力先がなくなった時だけ、同じ指示の行か、窓の見出しへ移す。ボタンへ移すと、続けて押した Enter で、窓が閉じるか、次の指示も消える。［上へ移動］［下へ移動］だけは、続けて押せるように、同じボタンへ戻す
+    function keep(id, label) {
+      const a = document.activeElement;
+      if (overlay.contains(a) && !a.disabled) return;
+      const row = id && [...body.querySelectorAll('li')].find((x) => x.dataset.id === id);
+      const same = label && row && [...row.querySelectorAll('button')].find((b) => b.textContent === label && !b.disabled);
+      (same || row || title).focus();
     }
 
     // -- 一覧 --
@@ -419,17 +429,16 @@
       lead.textContent = '指示欄のボタンは、この順に並びます。';
       const rows = api.list();
       const small = (text, id, onclick, more) => button(text, onclick, Object.assign({ 'data-id': id, 'aria-label': `「${rows.find((r) => r.id === id).name}」を${text}` }, more));
-      const row = (r, i) => el('li', null,
+      const row = (r, i) => el('li', { tabindex: '-1', 'data-id': r.id },
         el('div', null, el('b', { text: r.name }), el('p', { class: 'cp-note', text: `対象: ${TARGETS[r.target]}　手本: ${exampleName(r)}　指示 ${r.steps.length} つ: ${oneLine(r.steps[0]).slice(0, 60)}${r.steps.length > 1 || oneLine(r.steps[0]).length > 60 ? ' …' : ''}` })),
-        asking === r.id ? el('div', { class: 'cs-confirm' }, el('p', { text: `「${r.name}」を削除します。元に戻せません。` }), button('削除しない', () => { asking = null; showList(r.id, '削除'); }),
+        asking === r.id ? el('div', { class: 'cs-confirm' }, el('p', { text: `「${r.name}」を削除します。元に戻せません。` }), button('削除しない', () => { asking = null; showList(r.id); }),
           button('指示を削除する', () => removeRow(r, i), { class: 'btn danger' }))
           : el('div', { class: 'cs-small' }, small('直す', r.id, () => showForm(r)), small('上へ移動', r.id, () => moveRow(r, -1), { disabled: i === 0 }), small('下へ移動', r.id, () => moveRow(r, 1), { disabled: i === rows.length - 1 }),
             small('削除', r.id, () => { asking = r.id; showList(); body.querySelector('.cs-confirm button').focus(); })));
       body.replaceChildren(rows.length ? el('ul', { class: 'cs-list' }, ...rows.map(row)) : el('p', { class: 'cp-note', text: '登録した指示はありません。' }));
       const full = rows.length >= LIMIT.entries;
       acts.replaceChildren(...(full ? [el('p', { class: 'cp-note', text: FULL })] : []), button('新しい指示を登録', () => showForm(null), { disabled: full }), button('閉じる', close, { class: 'btn primary' }));
-      const own = [...body.querySelectorAll('button')].filter((b) => b.dataset.id === focusId && !b.disabled);
-      (own.find((b) => b.textContent === label) || own[0] || acts.querySelector('.primary')).focus();
+      keep(focusId, label);
     }
     async function moveRow(r, by) {
       await change(() => api.move(r.id, by), `「${r.name}」を${by < 0 ? '上' : '下'}へ移動しました。`);
@@ -439,7 +448,7 @@
       await change(() => api.remove(r.id), `「${r.name}」を削除しました。`);
       asking = null;
       const next = api.list()[Math.min(i, api.list().length - 1)];
-      if (overlay.isConnected) showList(next && next.id, '削除');
+      if (overlay.isConnected) showList(next && next.id);
     }
 
     // -- 登録する欄 --
@@ -469,96 +478,130 @@
       if (form.hint.textContent !== text) form.hint.textContent = text;
       form.hint.hidden = !text;
     }
-    function showForm(row, from) {
+    // focus: 押したボタンから開いた時だけ、名前の欄へ移す（読み込みの後には移さない）
+    function showForm(row, from, focus = true) {
       const start = row || from || { name: '', target: 'checklist', steps: [''], example: api.chosen() };
       asking = null;
       fail('');
       said.textContent = '';
       title.textContent = row ? '登録した指示を直す' : '指示を登録する';
       lead.textContent = '登録した指示は、指示欄のボタンを押すだけで送れます。';
-      form = { id: row ? row.id : null, note: str(start.note), steps: start.steps.slice(),
-        name: el('input', { type: 'text', id: 'cs-name', maxlength: String(LIMIT.name), autocomplete: 'off', placeholder: '例: 受付手順の仕上げ（空欄の時は、指示 1 の初めの文字）' }),
+      form = { id: row ? row.id : null, note: str(start.note), areas: start.steps.map(stepArea), kept: false,
+        name: el('input', { type: 'text', id: 'cs-name', 'aria-label': 'ボタンの名前', maxlength: String(LIMIT.name), autocomplete: 'off', placeholder: '例: 受付手順の仕上げ（空欄の時は、指示 1 の初めの文字）' }),
         target: el('select', { id: 'cs-target' }, ...Object.entries(TARGETS).map(([value, text]) => el('option', { value, text }))),
         example: exampleSelect(start, !!row && !('example' in row)), hint: el('p', { class: 'cp-note', id: 'cs-example-note', hidden: true }) };
       form.name.value = start.name;
       form.target.value = start.target;
       drawForm();
       form.first = snapshot();
-      acts.replaceChildren(button('キャンセル', () => leave(), {}), button(row ? '保存する' : '登録する', submit, { class: 'btn primary' }));
-      form.name.focus();
+      drawActs();
+      if (focus) form.name.focus();
     }
-    const areas = () => [...body.querySelectorAll('textarea')];
+    function drawActs() {
+      form.leave = button('キャンセル', () => leave());
+      acts.replaceChildren(form.leave, button(form.id ? '保存する' : '登録する', submit, { class: 'btn primary' }));
+    }
+    // 保存した後も開いている時、保存した内容のままなら［閉じる］か［一覧に戻る］、その後に変えたら［キャンセル］
+    function syncEdited() {
+      if (!form || !form.kept) return;
+      const same = snapshot() === form.first;
+      form.leave.textContent = !same ? 'キャンセル' : initial ? '閉じる' : '一覧に戻る';
+      if (!same && said.textContent === SAVED) said.textContent = '';
+    }
+    function stepArea(text) {
+      const area = el('textarea', { rows: '2', oninput: () => hint() });
+      area.defaultValue = text;
+      return area;
+    }
+    const areas = () => (form ? form.areas : []);
     const read = () => ({ name: form.name.value, target: form.target.value, steps: areas().map((x) => x.value), example: exampleValue() });
     const snapshot = () => JSON.stringify(read());
     function drawForm(focusAt) {
-      const n = form.steps.length;
+      const n = form.areas.length;
       const swap = (i, k) => (list) => { const a = list.slice(); [a[i], a[k]] = [a[k], a[i]]; return a; };
-      const field = (text, i) => {
-        const area = el('textarea', { id: `cs-step-${i}`, rows: '2', oninput: () => hint() });
-        area.value = text;
-        const tool = (label, next, at, more) => button(label, () => { form.steps = next(areas().map((x) => x.value)); drawForm(at); }, Object.assign({ 'aria-label': `指示 ${i + 1} を${label}` }, more));
+      const field = (area, i) => { // 欄は作り直さず、並べ替える。打った字の控えと、欄の中の［元に戻す］を失わないため
+        area.id = `cs-step-${i}`;
+        area.setAttribute('aria-label', `指示 ${i + 1}`);
+        const tool = (label, next, at, more) => button(label, () => { form.areas = next(form.areas); drawForm(at); }, Object.assign({ 'aria-label': `指示 ${i + 1} を${label}` }, more));
         return [el('label', { for: `cs-step-${i}`, text: `指示 ${i + 1}` }), el('div', null, area, n > 1 ? el('div', { class: 'cs-small' },
           tool('上へ移動', swap(i, i - 1), i - 1, { disabled: i === 0 }), tool('下へ移動', swap(i, i + 1), i + 1, { disabled: i === n - 1 }), tool('外す', (list) => list.filter((_, k) => k !== i), Math.max(0, i - 1))) : null)];
       };
-      const add = button('＋ 続けて行う指示を追加', () => { form.steps = areas().map((x) => x.value).concat(''); drawForm(n); }, { disabled: n >= LIMIT.steps });
+      const add = button('＋ 続けて行う指示を追加', () => { form.areas = form.areas.concat(stepArea('')); drawForm(n); }, { disabled: n >= LIMIT.steps });
       body.replaceChildren(...(form.note ? [el('p', { class: 'cp-note', text: form.note })] : []),
-        el('div', { class: 'cs-form' }, el('label', { for: 'cs-name', text: 'ボタンの名前' }), form.name, el('label', { for: 'cs-target', text: '対象' }), form.target, el('label', { for: 'cs-example', text: '手本' }), el('div', null, form.example, form.hint), ...form.steps.flatMap(field)),
+        el('div', { class: 'cs-form' }, el('label', { for: 'cs-name', text: 'ボタンの名前' }), form.name, el('label', { for: 'cs-target', text: '対象' }), form.target, el('label', { for: 'cs-example', text: '手本' }), el('div', null, form.example, form.hint), ...form.areas.flatMap(field)),
         el('div', { class: 'cs-more' }, add, el('span', { class: 'cp-note', text: n >= LIMIT.steps ? `続けて行う指示は ${LIMIT.steps} つまでです。` : n > 1 ? '上から順に行い、最後にまとめて反映します。' : '' })));
       hint();
+      syncEdited();
+      const { drafts } = window.__clmApp || {};
+      if (drafts) form.areas.filter((x) => x.value !== x.defaultValue).forEach((x) => drafts.typed(x)); // 控えに書く「指示 2」などの番号を、並べ替えた後に合わせる
       if (focusAt !== undefined) { const a = areas()[focusAt]; a.focus(); if (a.scrollIntoView) a.scrollIntoView({ block: 'nearest' }); }
     }
-    function mark(field) {
+    function mark(field, focus = true) {
       if (!form) return;
       const at = field === 'name' ? form.name : field === 'example' ? form.example : areas()[field];
       for (const x of [form.name, form.example, ...areas()]) x.removeAttribute('aria-invalid');
-      if (at) { at.setAttribute('aria-invalid', 'true'); at.focus(); }
+      if (at) { at.setAttribute('aria-invalid', 'true'); if (focus) at.focus(); }
     }
     async function submit() {
+      if (busy) return;
       const { id } = form;
-      const value = read();
+      const now = form;
+      const [value, sent] = [read(), snapshot()];
       mark();
       const r = value.example && !api.findExample(value.example.id) ? { error: NO_EXAMPLE, field: 'example' } : check(value, api.list().filter((x) => x.id !== id));
       if (r.error) { fail(r.error); mark(r.field); return; }
       const ok = await change(() => (id ? api.update(id, value) : api.add(value)), `「${r.value.name}」を${id ? '保存' : '登録'}しました。`);
       if (!ok || !overlay.isConnected) return;
-      const saved = id || api.list()[api.list().length - 1].id;
-      if (initial) { close(); onSaved(); } else showList(saved, '直す');
+      if (form !== now) { if (!form) showList(); return; } // 保存の間に［キャンセル］を押した
+      form.id = id || api.list()[api.list().length - 1].id;
+      // 保存の間に続けて入力した時と、窓の中の欄に入力先がある時は、欄をそのまま残す（続けて打った文字が失われるため）
+      if (snapshot() !== sent || (window.CLMInput.owned() && overlay.contains(document.activeElement))) {
+        Object.assign(form, { first: sent, kept: true });
+        title.textContent = '登録した指示を直す';
+        drawActs();
+        said.textContent = snapshot() === sent ? SAVED : MORE;
+        syncEdited();
+        keep();
+      } else if (initial) { close(); onSaved(); } else showList(form.id);
     }
     // 登録せずに戻る。一覧から開いた時は一覧へ、［この指示を登録］から開いた時と、登録がまだない時は、窓を閉じる
-    function leave() { fail(''); said.textContent = ''; if (initial || !api.list().length) close(); else showList(form.id, '直す'); }
+    function leave() { fail(''); said.textContent = ''; if (initial || !api.list().length) close(); else showList(form.id); }
 
     async function load() {
       fail('');
       title.textContent = initial ? '指示を登録する' : '登録した指示';
       body.replaceChildren(el('p', { class: 'cp-note', text: '読み込んでいます…' }));
       acts.replaceChildren(button('閉じる', close, { class: 'btn primary' }));
-      acts.querySelector('button').focus();
+      keep();
       try { await api.load(); } catch (_) {
         if (!overlay.isConnected) return;
         fail(UNREAD);
         body.replaceChildren(el('p', null, button('もう一度読み込む', load)));
-        body.querySelector('button').focus();
+        keep();
         return;
       }
       if (!overlay.isConnected) return;
       const row = editId && api.list().find((x) => x.id === editId);
-      if (row) { showForm(row); form.example.focus(); return; }
-      if (initial && api.list().length < LIMIT.entries) showForm(null, initial);
-      else if (!initial && !api.list().length) showForm(null);
-      else { showList(); }
+      if (row) showForm(row, null, false);
+      else if (initial && api.list().length < LIMIT.entries) showForm(null, initial, false);
+      else if (!initial && !api.list().length) showForm(null, null, false);
+      else showList();
+      keep();
+      if (row && form.example.scrollIntoView) form.example.scrollIntoView({ block: 'nearest' });
     }
     function close() {
       overlay.remove();
-      if (back && back.isConnected) back.focus();
+      window.CLMInput.backTo(back && back.isConnected ? back : document.getElementById('cp-instr'), { at: true }); // 結果の描き直しで、元のボタンがなくなることがある
       onClose();
     }
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cs-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cs-title' }, title, lead, body, said, msg, acts));
-    window.CLMPanelView.keepInside(overlay, { home: () => acts.querySelector('.primary'), onKey: (e) => {
+    window.CLMPanelView.keepInside(overlay, { home: () => title, onKey: (e) => {
       if (e.key !== 'Escape' || busy) return;
       if (form && snapshot() !== form.first) fail(`入力した内容を保存していません。［${form.id ? '保存する' : '登録する'}］か［キャンセル］を押してください。`);
       else if (form) leave();
-      else if (asking) { const id = asking; asking = null; showList(id, '削除'); } else close();
+      else if (asking) { const id = asking; asking = null; showList(id); } else close();
     } });
+    for (const type of ['input', 'change']) overlay.addEventListener(type, syncEdited);
     document.body.appendChild(overlay);
     return load();
   }

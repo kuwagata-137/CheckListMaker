@@ -4,8 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { browserPage, realClick } = require('./browser-harness');
 const { start } = require('./range-browser');
+const { row, DONE } = require('./panel-browser');
 
 const browserTest = browserPage(test, []);
+const put = (range, text) => ({ op: 'replaceRange', range, text });
+const plan = (place, no, title, ...operations) => ({ op: 'plan', place, plan: no, title, operations });
 const imageButton = (t, i = 0) => t.page.locator('.item.is-open [data-range-image]').nth(i);
 // 入力先のある所の名前
 const at = (t) => t.run(() => { const a = document.activeElement; return a === document.body || !a ? 'どこにもない' : a.id || (a.matches('.crv-stage') ? '画像' : a.dataset.action || a.textContent.trim()); });
@@ -19,7 +22,7 @@ browserTest('入力先: ボタンで加えた後は「指示内容」へ移る�
   assert.equal(await at(t), 'cp-instr');
   await t.page.keyboard.type('123');
   assert.equal(await t.run(() => document.getElementById('cp-instr').value), '123', 'すぐ打てる');
-  const select = async (from, to) => { await t.run(([a, b]) => { const x = document.querySelector('#app .item.is-open [data-action="edit-caution"]'); x.focus(); x.setSelectionRange(a, b); }, [from, to]); await t.page.waitForSelector('.crv-add'); return t.run(() => document.scrollingElement.scrollTop); };
+  const select = async (from, to) => { await t.run(([a, b]) => { const x = document.querySelector('#app .item.is-open [data-action="edit-caution"]'); document.activeElement.blur(); x.focus(); x.setSelectionRange(a, b); }, [from, to]); /* blur: 利用者が打っている欄からは、プログラムの focus() では移れない */ await t.page.waitForSelector('.crv-add'); return t.run(() => document.scrollingElement.scrollTop); };
   const before = await select(0, 3);
   await realClick(t.page, () => document.querySelector('.crv-add'));
   assert.deepEqual([await at(t), await t.run(() => document.scrollingElement.scrollTop)], ['cp-instr', before], '入力先を移しても、スクロールは動かさない');
@@ -157,5 +160,90 @@ browserTest('範囲の知らせ: 狭い画面で続けて加えても 1 つだ�
     return [toast.height > 0, [...document.querySelectorAll('.crv-dialog button')].some((b) => over(b.getBoundingClientRect(), toast))];
   });
   assert.deepEqual(clear, [true, false]);
+  await t.page.close();
+});
+
+// 手順詳細は、ページの送りで表示する。Claude 版の一番上の案内がある時も、アプリの側からページを動かさない（打っている人の画面と、案内が動くため）
+for (const from of [0, 25]) {
+  browserTest(`ページの送り（${from}px 送った状態）: 範囲を加える・案を比べる・反映する・変更箇所の表示・元に戻す のどれでも、ページの全体は動かない`, async (s) => {
+    const t = await start(s);
+    const { page } = t;
+    const y = () => t.run(() => window.scrollY);
+    const middle = (sel) => t.run((q) => { const r = document.querySelector(q).getBoundingClientRect(); return [r.left, r.top + r.height / 2, r.width]; }, sel);
+    assert.ok(await t.run(() => document.querySelector('.app-notice-bar').offsetHeight > 0 && document.scrollingElement.scrollHeight - window.innerHeight > 100), '案内があり、ページを送れる');
+    await page.mouse.move(600, 450);
+    if (from) { await page.mouse.wheel(0, from); await page.waitForFunction((n) => window.scrollY === n, from); }
+    const [left, top] = await middle('#app .item.is-open [data-action="edit-caution"]');
+    await page.mouse.move(left + 12, top);
+    await page.mouse.down();
+    await page.mouse.move(left + 58, top, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForSelector('.crv-add');
+    const seen = [['選んだ後', await y()]];
+    const step = async (name, act) => { await act(); await page.waitForTimeout(100); seen.push([name, await y()]); };
+    await step('加えた後', async () => { const [x, m, w] = await middle('.crv-add'); await page.mouse.click(x + w / 2, m); });
+    const id = await t.run(() => { document.getElementById('cp-compare').click(); return window.CLMPanelRange.view.list()[0].id; });
+    await step('カード', async () => { await t.order('直して', row(plan('p1', 1, '短く', put(id, '税込')), plan('p1', 2, '丁寧に', put(id, '消費税込み')), DONE)); await t.card('.cc-offer'); });
+    await step('窓', async () => { await t.press('編集案を比べる'); await page.waitForSelector('.cmp-dialog'); await page.waitForTimeout(600); });
+    await step('反映', async () => { await realClick(page, () => document.querySelector('.cmp-dialog .btn.primary')); await t.idle(); });
+    await step('変更箇所', () => t.press('変更箇所を表示'));
+    await step('元に戻す', () => t.press('元に戻す'));
+    assert.deepEqual(seen, seen.map(([name]) => [name, from]));
+    await page.close();
+  });
+}
+
+browserTest('範囲の一覧: 上の案内と履歴があり、別の手順を表示していても、2 行の範囲 1 件が切れずに見える（1366×768 と 1920×1080）', async (s) => {
+  const t = await start(s);
+  await t.pick('.rb-body', '金額は', '入れる。');
+  await t.order('直して', row(put('r1', '電車の合計を書く。'), DONE));
+  await t.idle();
+  await t.pick('.rb-body', '往復の時は', '付ける。');
+  await t.show('c');
+  assert.ok(await t.run(() => !!document.querySelector('.app-notice-bar')), '上の案内がある');
+  for (const [width, height] of [[1366, 768], [1366, 700], [1920, 1080]]) {
+    await t.page.setViewportSize({ width, height });
+    await t.page.waitForTimeout(150);
+    const r = await t.run(() => { const [l, li, send, panel] = ['.crv-list', '.crv-list > li', '.cp-send .btn.primary', '#cp-panel'].map((q) => document.querySelector(q).getBoundingClientRect()); return { cut: [li.top < l.top - 1, li.bottom > l.bottom + 1], lines: li.height, send: send.bottom <= panel.bottom }; });
+    assert.deepEqual([r.cut, r.send], [[false, false], true], `${width}×${height} ${JSON.stringify(r)}`);
+    assert.ok(r.lines > 40, '2 行の範囲');
+  }
+  await t.page.close();
+});
+
+browserTest('変更の一覧: 同じ手順の本文を 2 か所変えても、「本文を変更」を 1 回だけ書く。件数と行の数は同じ', async (s) => {
+  const t = await start(s);
+  await t.pick('.rb-body', '往復の時は', '付ける。');
+  await t.pick('.rb-body', '金額は', '入れる。');
+  await t.order('ていねいに', row(put('r1', '往復の時は、チェックを付けてください。'), put('r2', '払った合計をご記入ください。'), DONE));
+  await t.idle();
+  const list = await t.run(() => [...document.querySelectorAll('.cp-entry li')].map((x) => x.textContent).filter((x) => /本文を変更/.test(x)));
+  assert.equal(list.length, 1);
+  assert.equal(list[0].match(/本文を変更/g).length, 1, list[0]);
+  assert.match(await t.last(), /1 件を変更しました/);
+  await t.page.close();
+});
+
+browserTest('知らせ: 範囲を加えた直後に、案を比べる窓か「範囲を囲む」の窓を開くと、前の知らせを消す。誤りの知らせは残す', async (s) => {
+  const t = await start(s);
+  const toasts = () => t.run(() => [...document.querySelectorAll('#toast-host .toast')].map((x) => x.textContent));
+  await t.pick('.rb-body', '金額は', '入れる。');
+  await t.run(() => document.getElementById('cp-compare').click());
+  await t.order('直して', row(plan('p1', 1, '短く', put('r1', '合計を書く。')), plan('p1', 2, '長く', put('r1', '払った合計を書く。')), DONE));
+  await t.card('.cc-offer');
+  await t.run(() => { window.__clmApp.showToast('指示の対象に加えました（1 か所）。'); window.__clmApp.showToast('保存に失敗しました。', { type: 'error' }); });
+  await realClick(t.page, () => [...document.querySelectorAll('.cc-offer button')].find((b) => b.textContent === '編集案を比べる'));
+  await t.page.waitForSelector('.cmp-dialog');
+  assert.deepEqual(await toasts(), ['保存に失敗しました。']);
+  await t.run(() => { document.querySelector('#toast-host').replaceChildren(); window.__clmApp.showToast('窓を開いた後の知らせ'); });
+  await t.page.waitForTimeout(100);
+  assert.deepEqual(await toasts(), ['窓を開いた後の知らせ']);
+  await t.run(() => document.querySelector('#toast-host').replaceChildren());
+  await realClick(t.page, () => [...document.querySelectorAll('.cmp-dialog button')].find((b) => b.textContent === '反映しない'));
+  await t.idle();
+  await t.run(() => window.__clmApp.showToast('指示の対象に加えました（1 か所）。'));
+  await imageButton(t).click();
+  await t.page.waitForSelector('.crv-dialog');
+  assert.deepEqual(await toasts(), []);
   await t.page.close();
 });

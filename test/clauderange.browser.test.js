@@ -136,6 +136,16 @@ browserTest('元の文が変わった範囲は、選び直すように表示し�
   await page.close();
 });
 
+// 窓を閉じた後は、ボタンを入力先にせず、Tab の続きの位置だけを戻す
+const resumed = async (page) => {
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true, 'ボタンを入力先にしない');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.crv-dialog').count(), 0, '続けて押した Enter で、もう一度開かない');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  return page.evaluate(() => document.activeElement.dataset.index);
+};
+
 browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録し、画像を編集すると無効になる（7-1・7-3）', async (s) => {
   const page = await open(s);
   const btn = page.locator('.item.is-open [data-range-image]').nth(1);
@@ -143,7 +153,7 @@ browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録�
   const place = await page.evaluate(() => { const w = document.querySelectorAll('.item.is-open .thumb-wrap')[1]; const [a, d, i] = ['[data-range-image]', '.thumb-del', '.thumb'].map((q) => w.querySelector(q).getBoundingClientRect()); return [Math.abs(a.left - i.left) < 2, Math.abs(d.right - i.right) < 2, a.bottom <= i.top && d.bottom <= i.top, Math.abs(a.top - d.top) < 6]; });
   assert.deepEqual(place, [true, true, true, true], '画像の上の行の左に［範囲を指示に加える］、右に［画像を削除］');
   await btn.click();
-  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.getClientRects().length > 0; });
   assert.equal(await page.locator('.crv-dialog .btn.primary').isDisabled(), true);
   const b = await page.locator('.crv-stage img').boundingBox();
   const at = (x, y) => [b.x + b.width * x / 100, b.y + b.height * y / 100];
@@ -162,7 +172,7 @@ browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録�
   await page.waitForSelector('.crv-dialog');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.crv-dialog').count(), 0);
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0', '元のボタンにフォーカスを戻す');
+  assert.equal(await resumed(page), '0', 'Tab の続きの位置を、元のボタンに戻す');
   assert.equal((await chips(page)).length, 1);
   // 画像を編集すると、無効になる
   await page.evaluate(() => window.__clmApp.aiBridge.apply([{ op: 'editImage', imageId: 'a#1', add: [{ type: 'rect', x: 5, y: 5, w: 10, h: 10 }] }], { checklistId: 'c1' }));
@@ -360,7 +370,7 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
     assert.equal(await page.locator('#cp-panel').isVisible(), false);
   }
   await page.click('.item.is-open [data-range-image]');
-  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.getClientRects().length > 0; });
   const b = await page.locator('.crv-dialog').boundingBox();
   assert.ok(b.x >= 0 && b.x + b.width <= 800, `窓が画面に収まる: ${JSON.stringify(b)}`);
   // 窓の中だけを Tab で移り、フォーカスが外れても Esc で閉じる
@@ -376,7 +386,7 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.crv-dialog').count(), 0);
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0');
+  assert.equal(await resumed(page), '0');
   assert.deepEqual(s.errors, []);
   await page.close();
 });

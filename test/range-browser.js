@@ -8,7 +8,7 @@ async function drag(page, selector, from, to = null) {
   const p = await page.evaluate(([selector, from, to]) => {
     const root = document.querySelector(`#app .item.is-open ${selector}`);
     root.focus(); // 書式のボタンを先に開き、押した時に文字の位置が動かないようにする
-    root.scrollIntoView({ block: 'center' });
+    root.scrollIntoView({ block: 'nearest' });
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let [a, b] = [null, null];
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
@@ -32,7 +32,8 @@ async function drag(page, selector, from, to = null) {
 // 画像の上で、割合の位置 box（%）を囲む
 async function circle(page, stepId, index, box) {
   await realClick(page, ([id, i]) => document.querySelector(`.item.is-open [data-range-image="${id}"][data-index="${i}"]`), [stepId, index]);
-  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  // 画像は、読み込みの知らせ（load）が届いてから表示し、囲めるようになる。complete は、その前に true になるため見ない
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.getClientRects().length > 0; });
   const r = await page.evaluate(() => { const b = document.querySelector('.crv-stage img').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
   const at = (x, y) => [r[0] + r[2] * x / 100, r[1] + r[3] * y / 100];
   await page.mouse.move(...at(box.x, box.y));
@@ -50,7 +51,6 @@ async function start(s) {
   const t = await open(s);
   await t.page.setViewportSize({ width: 1366, height: 768 });
   await t.run((BODY) => {
-    if (window.CLMCompare) window.CLMCompare.LIMITS.hold = 0;
     window.__test__.store.commit((x) => {
       const [a, , c, d] = x.checklists[0].sections[0].items;
       Object.assign(a, { body: BODY, caution: '税込みで入力する' });
@@ -66,7 +66,8 @@ async function start(s) {
     async pick(selector, from, to) { await drag(t.page, selector, from, to); await realClick(t.page, () => document.querySelector('.crv-add')); },
     // 1 行の欄（手順の内容・注意・メモ）の文字を選ぶ
     async pickField(action, text) {
-      await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); x.focus(); x.scrollIntoView({ block: 'center' }); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
+      await realClick(t.page, (a) => document.querySelector(`#app .item.is-open [data-action="${a}"]`), action); // 欄へは、利用者の操作で移る（打っている欄から、プログラムでは移せないため）
+      await t.run(([a, v]) => { const x = document.querySelector(`#app .item.is-open [data-action="${a}"]`); const i = x.value.indexOf(v); x.setSelectionRange(i, i + v.length); }, [action, text]);
       await t.page.waitForSelector('.crv-add');
       await realClick(t.page, () => document.querySelector('.crv-add'));
     },

@@ -10,7 +10,7 @@
   const CSS = `
   .modal.cmp-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
   .cmp-dialog [hidden] { display: none; }
-  .cmp-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
+  .cmp-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; outline: none; }
   .cmp-dialog p { margin: 0; font-size: 0.9rem; overflow-wrap: anywhere; }
   .cmp-dialog .cmp-msg:empty { display: none; }
   .cmp-dialog .cmp-msg { color: var(--text); margin-top: 6px; }
@@ -39,9 +39,9 @@
     :root:not([data-theme]) .cmp-html { --text: #1c2430; --border-strong: #c4cbd3; color-scheme: light; background: #fff; color: var(--text); border-radius: 7px; padding: 6px 9px; }
   }
   .cmp-none { color: var(--muted); }
+  .cmp-dialog .cmp-warn { margin-top: 6px; color: var(--danger); font-weight: 700; }
   .cmp-notes { margin: 0; padding-left: 1.3em; }
   .cmp-notes li, .cmp-dialog .cmp-msg { white-space: pre-line; }
-  body:has(.cmp-dialog) #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない */
   .cmp-pics { display: grid; gap: 6px; }
   .cmp-pics img { display: block; width: 100%; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
   .cmp-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -51,7 +51,6 @@
   .cmp-acts .cmp-quit:hover { color: var(--text); }
   @media (max-width: 900px) { .cmp-acts { gap: 5px; } .cmp-acts > .cmp-space { flex-basis: 0; min-width: 0; } .cmp-acts .btn { padding: 7px; font-size: 0.86rem; } }
   `;
-  const LIMITS = { hold: 500 }; // hold（ミリ秒）: 窓を開いた時と場所を切り替えた時に、ボタンと Enter を受け付けない時間（ダブルクリックや入力の続きで、見ていない案を決めないため）。過ぎた後は、続けて押した操作も受け付ける
   const PIC_EDGE = 900; // 並べる画像の長辺。画面の拡大率が 2 倍の時も、細かい字が読める大きさ
   const TEXT = {
     esc: '案を選んで反映するか、［反映しない］を押してください。',
@@ -83,7 +82,6 @@
     const choice = {}; // 場所の id → 案の番号 | null。まだ選んでいない場所は、ない
     const marked = {}; // 場所の id → 最後に印を付けていた案の番号。前の場所に戻った時も残す
     let at = 0;
-    let ready = 0; // この時刻まで、ボタンを受け付けない
     let making = null; // ［別の案を作る］の送信の AbortController
     let drawn = 0; // 表示し直した回数。前の表示の画像の読み込みを捨てるため
 
@@ -93,8 +91,7 @@
     const msg = el('p', { class: 'cmp-msg', role: 'status' });
     const cards = el('fieldset', { class: 'cmp-cards', 'aria-label': '編集案' });
     const scroll = el('div', { class: 'cmp-scroll' }, cards);
-    const button = (text, onclick) => el('button', { class: 'btn', type: 'button', text, onclick: () => { if (accepts()) onclick(); } });
-    const accepts = () => performance.now() >= ready;
+    const button = (text, onclick) => el('button', { class: 'btn', type: 'button', text, onclick });
     const prev = button('前の場所に戻る', () => { stopMaking(); mark(); at -= 1; show(); });
     const skip = button('反映しない', () => decide(null));
     // 窓が開いている間は、指示欄の［止める］を押せない。場所が 1 つの時は、［反映しない］が同じ働きをする
@@ -102,8 +99,9 @@
     if (quit) { quit.classList.add('cmp-quit'); quit.title = '窓を閉じます。手順書は変わりません。送った指示は、入力欄に戻ります'; }
     const again = button('別の案を作る', makeMore);
     const go = el('button', { class: 'btn primary', type: 'submit' });
-    const form = el('form', { class: 'modal cmp-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
-      el('h2', { id: `${id}-title`, text: '編集案を比べる' }), lead, rest, hidden, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
+    const title = el('h2', { id: `${id}-title`, tabindex: '-1', text: '編集案を比べる' });
+    const form = el('form', { class: 'modal cmp-dialog', 'data-toast-top': '', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
+      title, lead, rest, hidden, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
     const overlay = el('div', { class: 'modal-overlay' }, form);
 
     const say = (text, isError = false) => { msg.textContent = text; msg.classList.toggle('is-error', isError); };
@@ -111,7 +109,11 @@
     const mark = () => { marked[order[at]] = picked(); };
     const isLast = () => at === order.length - 1;
     // 最後の場所までは手順書に反映しないため、名前を分ける
-    const syncGo = () => { go.textContent = `案 ${picked()} を${isLast() ? '反映する' : '選んで次へ'}`; };
+    const syncGo = () => {
+      const no = picked();
+      go.disabled = no === null; // 選ぶまで押せない
+      go.textContent = no === null ? `案を選んで${isLast() ? '反映する' : '次へ'}` : `案 ${no} を${isLast() ? '反映する' : '選んで次へ'}`;
+    };
     const chosenBefore = () => order.slice(0, at).filter((x) => choice[x]).length;
     const restText = () => {
       if (!isLast()) return `残り ${order.length - 1 - at} か所を選ぶと、手順書に反映します。`;
@@ -130,9 +132,10 @@
         }
       }
     }
-    const home = () => cards.querySelector('input:checked');
-    // focus: 選んでいる案にフォーカスを移す
-    function show({ focus = true } = {}) {
+    const home = () => cards.querySelector('input:checked') || cards.querySelector('input');
+    // 表示した直後の入力先は、見出しにする。続けて押した Enter・Space で、見ていない案を決めないため
+    const toTitle = () => title.focus({ preventScroll: true });
+    function show() {
       const v = plans.view(order[at]);
       const turn = (drawn += 1);
       const jobs = [];
@@ -143,11 +146,12 @@
       hidden.textContent = v.hidden ? TEXT.hidden(v.hidden) : '';
       const image = (alt) => (pic) => { const node = el('img', { alt }); jobs.push({ pic, node }); return node; };
       const cellsOf = (get, name) => v.rows.map((r) => el('div', { class: 'cmp-cell' }, v.rows.length > 1 ? el('span', { class: 'cmp-label', text: r.label }) : null, cellNode(get(r), image(`${name}の画像`))));
-      const chosen = v.plans.some((p) => p.no === marked[order[at]]) ? marked[order[at]] : v.plans[0].no;
+      const chosen = v.plans.some((p) => p.no === marked[order[at]]) ? marked[order[at]] : (v.plans.find((p) => !p.warn) || { no: null }).no; // 注意のある案（選んだ文が消える案）は、初めに選ばない
       const planCard = (p) => {
         const radio = el('input', { type: 'radio', name: `${id}-plan`, value: String(p.no), id: `${id}-p${p.no}`, 'aria-describedby': `${id}-c${p.no}`, onchange: () => { mark(); syncGo(); } });
         radio.checked = p.no === chosen;
         const cells = cellsOf((r) => p.cells[r.id], `案 ${p.no}`);
+        if (p.warn) cells[cells.length - 1].append(el('p', { class: 'cmp-warn', text: p.warn }));
         if (p.notes.length) cells[cells.length - 1].append(el('div', { class: 'cmp-none' }, 'この案のうち、反映できない変更:', el('ul', { class: 'cmp-notes' }, ...p.notes.map((x) => el('li', { text: window.CLMResultText.rejection(x) })))));
         const card = el('div', { class: 'cmp-card', 'data-no': String(p.no), id: `${id}-c${p.no}` }, el('div', { class: 'cmp-title' }, radio, el('label', { for: radio.id, text: `案 ${p.no}　${p.title}` })), ...cells);
         // 案のどこを押しても選べる。文字を選んでいる間は、選択を変えない
@@ -169,8 +173,7 @@
       prev.hidden = at === 0;
       say(choice[order[at]] === null ? TEXT.skipped : '');
       syncGo();
-      ready = performance.now() + LIMITS.hold;
-      if (focus) home().focus();
+      toTitle();
       loadImages(jobs, turn);
     }
     function stopMaking() {
@@ -187,7 +190,7 @@
       again.textContent = '作っています…';
       again.disabled = true;
       again.setAttribute('aria-busy', 'true');
-      if (!form.contains(document.activeElement) || document.activeElement === again) cards.querySelector('input:checked').focus();
+      if (!form.contains(document.activeElement) || document.activeElement === again) toTitle();
       say(TEXT.making);
       let r;
       try { r = await more(order[at], ctrl.signal); } catch (e) { r = { ok: false, reason: (e && (e.text || e.message)) || '' }; }
@@ -206,15 +209,16 @@
       choice[order[at]] = no;
       if (!isLast()) { at += 1; show(); } else finish.done(choice);
     }
-    form.addEventListener('submit', (e) => { e.preventDefault(); if (accepts()) decide(picked()); });
+    form.addEventListener('submit', (e) => { e.preventDefault(); if (picked() !== null) decide(picked()); });
+    // ダブルクリックの 2 回目では、何もしない（場所が替わり、見ていない案を決めないため）。時間では止めない
+    form.addEventListener('click', (e) => { if (e.detail === 2 && e.target.closest('button')) { e.preventDefault(); e.stopPropagation(); } }, true);
     // 窓の字や余白を押した後も、矢印と Enter で選べるようにする。文字を選んでいる時は、動かさない
     form.addEventListener('click', (e) => { if (!e.target.closest('button, input, label, a') && window.getSelection().isCollapsed) home().focus({ preventScroll: true }); });
     // 押し続けた Enter では、決めない
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); });
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); say(quit ? TEXT.escAll : TEXT.esc); }
-      if (document.activeElement !== form) return;
-      if (e.key === 'Enter' && !e.repeat && accepts()) { e.preventDefault(); decide(picked()); }
+      if (![form, title].includes(document.activeElement)) return;
       if (e.key.startsWith('Arrow')) { e.preventDefault(); home().focus(); }
     }
 
@@ -224,8 +228,7 @@
         stopMaking();
         overlay.remove();
         if (signal) signal.removeEventListener('abort', stop);
-        const to = back && back.isConnected && back !== document.body ? back : document.getElementById('cp-instr');
-        if (to) to.focus();
+        window.CLMInput.backTo(back && back.isConnected && back !== document.body ? back : document.getElementById('cp-instr'), { at: true });
       };
       const stop = () => { close(); reject(Object.assign(new Error('止めました。'), { name: 'AbortError', code: 'cancelled' })); };
       finish = { done: (v) => { close(); resolve(v); } };
@@ -233,10 +236,10 @@
       if (signal && signal.aborted) { stop(); return; }
       if (signal) signal.addEventListener('abort', stop, { once: true });
       document.body.append(overlay);
-      window.CLMPanelView.keepInside(overlay, { home, onKey });
+      window.CLMPanelView.keepInside(overlay, { home: () => title, onKey });
       show();
     });
   }
 
-  window.CLMCompare = { open, TEXT, LIMITS };
+  window.CLMCompare = { open, TEXT };
 })();

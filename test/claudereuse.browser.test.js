@@ -32,10 +32,10 @@ async function begin(s, { example = true, shortcuts = [] } = {}) {
     option: () => t.run(() => { const x = document.getElementById('cp-example'); return x.options[x.selectedIndex].textContent; }),
     bar: () => t.run(() => [...document.querySelectorAll('.cs-buttons .btn')].filter((b) => !b.hidden).map((b) => b.textContent)),
     uses: () => t.run(() => { const x = document.getElementById('cs-uses'); return x.hidden ? '' : x.textContent; }),
-    gate: () => t.run(() => { const x = document.querySelector('.cp-gate'); return x.hidden ? '' : x.querySelector('.cp-gate-text').textContent; }),
+    gate: () => t.run(() => { const x = document.querySelector('.cp-gate'); return x.hidden || x.style.visibility === 'hidden' ? '' : x.querySelector('.cp-gate-text').textContent; }),
     done: (n) => t.page.waitForFunction((k) => document.querySelectorAll('.cp-entry').length === k && document.querySelector('.cp-status').hidden, n),
     status: () => t.run(() => document.querySelector('.cp-status-text').textContent),
-    focus: () => t.run(() => { const a = document.activeElement; return a.id || a.dataset.action || a.className || a.tagName; }),
+    focus: () => t.run(() => { const a = document.activeElement; return a === document.body ? 'BODY' : a.id || a.dataset.action || a.className || a.tagName; }),
     all: () => t.run(() => JSON.stringify(window.__test__.store.state.checklists)),
   });
   return t;
@@ -43,10 +43,10 @@ async function begin(s, { example = true, shortcuts = [] } = {}) {
 // 画面を開き直した時と同じように、保存した記録を読み直す（指示欄は 1 回だけ作るため、ページごと開き直す）
 async function reload(t) {
   await t.run(async () => { await window.__test__.store.flushPending(); sessionStorage.setItem('db', JSON.stringify([...window.testDb.docs])); });
-  await t.page.addInitScript(() => { for (const [k, v] of JSON.parse(sessionStorage.getItem('db') || '[]')) window.testDb.docs.set(k, v); });
+  await t.page.addInitScript(() => { for (const [k, v] of JSON.parse((window === window.top && sessionStorage.getItem('db')) || '[]')) window.testDb.docs.set(k, v); });
   await t.page.reload();
   await t.page.waitForFunction(() => window.__test__.store && window.__clmApp && document.getElementById('cp-panel') && window.__test__.store.state.checklists.some((c) => c.id === 'c3'));
-  await t.run(() => { if (window.CLMCompare) window.CLMCompare.LIMITS.hold = 0; window.__clmApp.showStep('c1', 'a'); window.__clmClaudePanel.setOpen(true); document.getElementById('cp-dedupe').checked = false; });
+  await t.run(() => { window.__clmApp.showStep('c1', 'a'); window.__clmClaudePanel.setOpen(true); document.getElementById('cp-dedupe').checked = false; });
   await t.page.waitForSelector('#app .item.is-open');
   await t.page.waitForTimeout(200);
 }
@@ -94,6 +94,26 @@ browserTest('手本: 直させても残った写しは断り、書き直さず�
   await t.order('そろえて', row(note('c', COPY), note('d', '両面'), DONE), row(DONE));
   await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 2 && document.querySelector('.cp-status').hidden);
   assert.match(await t.last(), /手順 3「旧システムを開く」: 手本の文と同じ所が残っていたため/);
+  await t.page.close();
+});
+
+browserTest('手本とまとめて編集: 結果に手本の写しが 1 件でもある時は、1 件も入れずに理由を伝えて直させる。直さずに終えた時は、手順書を変えず、理由を結果に残す', async (s) => {
+  const t = await begin(s);
+  await t.choose('c3');
+  const run = (text) => ({ op: 'run', title: 'メモの追加', code: `return [{ op: "updateStep", stepId: "c", note: ${JSON.stringify(text)} }, { op: "updateStep", stepId: "d", time: "5" }];` });
+  const before = await t.all();
+  await t.order('メモを加えて', row(run(COPY)), row(DONE));
+  await t.idle();
+  assert.match((await t.sent())[1].prompt, /次の操作を受け付けませんでした。\n手順 3「旧システムを開く」: 手本の文と同じ所が残っていたため/);
+  assert.equal(await t.all(), before);
+  const last = await t.last();
+  assert.match(last, /手本の文と同じ所が残っていたため/);
+  assert.equal(last.split('手本の文と同じ所が残っていたため').length, 2, '理由は 1 回だけ書く');
+  await t.run(() => { const b = document.getElementById('cp-revise-mode'); if (b.checked) b.click(); });
+  await t.order('メモを加えて', row(run(COPY)), row(run('起動に 1 分かかります')), row(DONE));
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 2 && document.querySelector('.cp-status').hidden);
+  assert.deepEqual([(await t.step('c')).note, (await t.step('d')).time], ['起動に 1 分かかります', '5']);
+  assert.match(await t.last(), /2 件をまとめて編集しました（メモの追加）。/);
   await t.page.close();
 });
 
@@ -149,6 +169,8 @@ browserTest('手本と範囲・案の比較・質問: 範囲の中だけを変�
   const plan = (no, title, text, more = []) => ({ op: 'plan', place: 'p1', plan: no, title, operations: [note('d', text), ...more] });
   const frame = (id) => [{ op: 'editImage', imageId: 'a#0', add: [{ type: id, x: 49, y: 49, w: 12, h: 12 }] }];
   await t.order('メモを直して', row(plan(1, '写し', COPY), DONE), row(plan(1, '丁寧', '両面で印刷します', frame('rect')), plan(2, '短く', '両面印刷', frame('ellipse')), DONE), row({ image: 'place1-1:a#0', ok: true }, { image: 'place1-2:a#0', ok: true }));
+  await t.page.waitForFunction(() => [...document.querySelectorAll('.cp-panel button')].some((b) => b.textContent === '編集案を比べる'));
+  await click(t, '編集案を比べる'); // 窓は、押した時にだけ開く
   await t.page.waitForSelector('.cmp-dialog');
   const sent = await t.sent();
   assert.match(sent[0].prompt, /# 編集案で答える/);
@@ -423,7 +445,7 @@ browserTest('手本が「使わない」のまま、手本を使う指示を送�
   await click(t, '閉じる', '.cx-dialog');
   assert.equal(await t.option(), 'ガス漏れ通報の受付手順');
   assert.match(await t.run(() => document.getElementById('cp-example-note').textContent), HELP);
-  assert.equal(await t.focus(), 'cp-example');
+  assert.equal(await t.focus(), 'BODY', '閉じた後に続けて押した Enter で、窓を開き直さない');
   assert.equal(await t.gate(), '', '手本を選ぶと、知らせを消す');
   assert.equal((await t.sent()).length, 0, '選んだだけでは送らない');
   await t.run((v) => { window.answers.push(v); }, row(note('c', '起動します'), DONE));
@@ -512,7 +534,7 @@ browserTest('登録した指示の手本: 登録した手本を使い、押す�
   assert.equal(await t.gate(), '手本が選ばれていません。');
   await click(t, '手本を選ぶ');
   await t.page.waitForSelector('#cs-example');
-  assert.equal(await t.focus(), 'cs-example');
+  assert.equal(await t.focus(), 'cs-title');
   await t.page.selectOption('#cs-example', 'c3');
   await click(t, '保存する', '.cs-dialog');
   await t.page.waitForSelector('.cs-list');
@@ -668,7 +690,7 @@ browserTest('残りの指示を続ける: 前の指示の結果を元に戻し�
 
 browserTest('書きかけの修正指示が新しい指示に変わる時は、1 行で知らせる。修正指示に戻すか、文を消すと、消える', async (s) => {
   const t = await begin(s, { example: false, shortcuts: [saved('k', '仕上げ', ['一'], 'checklist', null)] });
-  const kept = () => t.run(() => { const x = document.getElementById('cp-draft-note'); return x.hidden ? '' : x.textContent; });
+  const kept = () => t.run(() => { const x = document.getElementById('cp-draft-note'); return x.hidden || x.style.visibility ? '' : x.textContent; }); // 欄に入力先がある間は、欄が動かないように、見えなくするだけにする
   const answer = (n) => t.run((v) => { window.answers.push(v); }, row(note('c', `甲${n}`), DONE));
   await answer(1);
   await click(t, '仕上げ', '.cs-buttons');

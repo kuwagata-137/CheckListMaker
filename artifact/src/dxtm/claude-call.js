@@ -25,9 +25,9 @@
     invalid_json: "Claudeの返事をうまく読み取れませんでした。言い方を変えるか、もう一度お試しください。",
     empty_completion: "Claudeから返事がありませんでした。もう一度お試しください。",
     refused: "この依頼にはClaudeが応じませんでした。言い方を変えてお試しください。",
-    prompt_too_large: "データが大きすぎて送れませんでした。",
-    sampling_disabled: "このアカウントではClaudeを呼び出せません。",
-    capability_disabled: "この画面ではClaudeを呼び出せません。",
+    prompt_too_large: "データが大きすぎて送れませんでした。対象の手順か添付資料を減らして、もう一度お試しください。",
+    sampling_disabled: "このアカウントではClaudeを呼び出せません。ログインしているアカウントを確かめてください。",
+    capability_disabled: "この画面ではClaudeを呼び出せません。ページを開き直してください。",
     upstream_error: "通信に失敗しました。もう一度お試しください。",
   });
   const FALLBACK_TEXT = "うまくいきませんでした。もう一度お試しください。";

@@ -1325,6 +1325,7 @@ CH.m11 = async () => {
     };
     window.claude = { use: async (name) => (name === 'desktop' ? desktop : null) };
   });
+  await page.addScriptTag({ path: path.join(ROOT, 'data-files.js') });
   await page.addScriptTag({ path: path.join(SRC, 'artifact-boot.js') });
   await ev(() => { window.__mnlLoad = window.storageAPI.load(); });
   await page.waitForFunction(() => document.querySelector('.artifact-access-box'));

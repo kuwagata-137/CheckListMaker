@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { browserPage } = require('./browser-harness');
+const { browserPage, realClick } = require('./browser-harness');
 const { LIMIT, fakeDb } = require('./artifact-harness');
 
 const browserTest = browserPage(test, []);
@@ -23,7 +23,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
     const LIMIT = ${LIMIT};
     window.__test__ = {};
     window.testDb = (${fakeDb})();
-    for (const [k, v] of JSON.parse(sessionStorage.getItem('db') || '[]')) window.testDb.docs.set(k, v);
+    for (const [k, v] of JSON.parse((window === window.top && sessionStorage.getItem('db')) || '[]')) window.testDb.docs.set(k, v);
     const sample = async () => ({ text: '{"done":true,"summary":""}', truncated: false });
     sample.json = async () => ({});
     sample.limits = async () => ({ maxPromptBytes: 262144, images: { mediaTypes: ['image/jpeg'], maxCount: 5, maxInputBytes: 5000000 } });
@@ -63,7 +63,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
   await connect();
   return { page, errors,
     reopen: async () => { await page.evaluate(async () => { await window.__test__.store.flushPending(); sessionStorage.setItem('db', JSON.stringify([...window.testDb.docs])); }); await page.reload(); await connect(); },
-    press: (label, root = '.cs-dialog', at = 0) => page.evaluate(([l, r, n]) => [...document.querySelectorAll(`${r} button`)].filter((b) => b.textContent === l)[n].click(), [label, root, at]),
+    press: (label, root = '.cs-dialog', at = 0) => realClick(page, ([l, r, n]) => [...document.querySelectorAll(`${r} button`)].filter((b) => b.textContent === l)[n], [label, root, at]),
     dialog: async () => { await page.evaluate(() => { document.querySelector('.cs-edit').focus(); document.querySelector('.cs-edit').click(); }); await page.waitForSelector('.cs-dialog #cs-name, .cs-dialog .cs-list'); },
     bar: () => page.evaluate(() => [...document.querySelectorAll('.cs-buttons button')].filter((b) => b.offsetParent).map((b) => b.textContent)) };
 }
@@ -88,7 +88,9 @@ browserTest('登録し、ボタンを押し、開き直した後も残る', asyn
   await s.press('登録する');
   await s.page.waitForSelector('.cs-list');
   await s.press('閉じる');
-  assert.equal(await s.page.evaluate(() => document.activeElement.textContent), '登録・編集…');
+  assert.equal(await s.page.evaluate(() => document.activeElement === document.body), true);
+  await s.page.keyboard.press('Shift+Tab'); await s.page.keyboard.press('Tab');
+  assert.equal(await s.page.evaluate(() => document.activeElement.textContent), '登録・編集…', 'Tab の続きの位置は、開いたボタン');
   assert.deepEqual(await s.bar(), ['受付手順の仕上げ', '登録・編集…']);
   await s.reopen();
   assert.deepEqual(await s.bar(), ['受付手順の仕上げ', '登録・編集…']);
@@ -144,6 +146,7 @@ for (const [width, height] of [[1366, 768], [1920, 1080]]) for (const theme of [
     const s = await open(url, browser, { width, height, theme });
     await s.page.evaluate(() => { window.scApi.open({ initial: window.CLMShortcuts.initialOf({ texts: ['手順の文末を「〜ます」にそろえてください。', '押すボタンに赤い枠を付けてください。'] }) }); });
     await s.page.waitForSelector('#cs-name');
+    await s.page.click('#cs-name');
     await s.page.keyboard.type('受付手順の仕上げ');
     assert.deepEqual(await layout(s.page), FITS);
     await shot(s.page, `登録_登録する欄_${tag}`);

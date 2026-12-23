@@ -8,7 +8,7 @@ const { buildHtml, DXTM, PANEL } = require('../tools/build-artifact');
 
 const SRC = path.join(ROOT, 'artifact', 'src');
 const read = (p) => fs.readFileSync(p, 'utf8');
-const BOOT = read(path.join(SRC, 'artifact-boot.js'));
+const BOOT = read(path.join(ROOT, 'data-files.js')) + '\n' + read(path.join(SRC, 'artifact-boot.js'));
 const PANEL_SRC = PANEL.map((f) => read(path.join(SRC, f)));
 const DXTM_SRC = DXTM.map((f) => read(path.join(SRC, 'dxtm', f)));
 const LIMIT = 256 * 1024;
@@ -74,12 +74,14 @@ function fakeClaude({ db = fakeDb(), answers = [], maxPromptBytes = 262144, maxC
 }
 
 // Artifact 版として起動する（tools/build-artifact.js と同じ順で部品を読み込む）
-function bootArtifact(fake) {
+// setup(window): 本体の処理が動く前に、窓に物を置く時に渡す
+function bootArtifact(fake, setup) {
   return bootApp({
     html: buildHtml(),
     setup(w) {
       w.TextEncoder = TextEncoder;
       w.claude = fake.runtime;
+      if (setup) setup(w);
       w.eval(BOOT);
       for (const src of DXTM_SRC) w.eval(src);
       for (const src of PANEL_SRC) w.eval(src);

@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { browserPage } = require('./browser-harness');
+const { browserPage, cpuClock } = require('./browser-harness');
 
 const browserTest = browserPage(test, ['claude-figure.js', 'claude-compose.js']);
 const shot = (name, r) => { if (process.env.CLM_SHOT) fs.writeFileSync(path.join(process.env.CLM_SHOT, name), Buffer.from(r.dataUrl.split(',')[1], 'base64')); };
@@ -184,6 +184,7 @@ browserTest('図: 色分け・透かし・背景の番号・影の文字は変�
 });
 
 browserTest('図: 上限いっぱいの入力でも、はみ出しの検査は 0.3 秒以内に終わる', async ({ page }) => {
+  const clock = await cpuClock(page);
   const t = '<text x="20" y="20">字</text>';
   const r = '<rect width="99" height="99"/>';
   for (const [name, inner] of [
@@ -198,12 +199,17 @@ browserTest('図: 上限いっぱいの入力でも、はみ出しの検査は 0
     ['大きさの違う文字', r + Array.from({ length: 900 }, (_, i) => `<text x="9" y="9" font-size="${1 + i / 9}">あ${i}</text>`).join('')],
     ['長い文字', `${r}<text x="9" y="20">${'長い文字'.repeat(8000)}</text>`],
   ]) {
-    const ms = await page.evaluate((s) => {
+    await page.evaluate((s) => {
       const c = window.CLMFigure.clean(s);
       if (!c.ok) throw new Error(c.error.message);
-      const times = [1, 2, 3].map(() => { const at = performance.now(); window.CLMFigure.check(c.svg); return performance.now() - at; });
-      return Math.min(...times); // ほかの処理で遅れた回を除く
+      window.__svg = c.svg;
     }, `<svg viewBox="0 0 300 200">${inner}</svg>`);
+    let ms = Infinity;
+    for (let i = 0; i < 5 && ms >= 200; i += 1) { // CPU の時間で測り、最も速い回で判定する
+      const from = await clock();
+      await page.evaluate(() => { window.CLMFigure.check(window.__svg); });
+      ms = Math.min(ms, await clock() - from);
+    }
     assert.ok(ms < 300, `${name}: ${Math.round(ms)} ms`);
   }
 });

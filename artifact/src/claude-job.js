@@ -10,7 +10,7 @@
 //
 // 関数一覧
 //   run(o)                 依頼を最後まで処理する。戻り値は下の「結果」
-//   parseLines(text)       返事を読む { operations, summary, reviseReport, done }
+//   parseLines(text)       返事を読む { operations, summary, reviseReport, done, broken: [途中で切れたなどで、読めなかった行] }
 //   splitSteps(list, maxBytes, maxImages)   手順を前から区切る（[[手順の ID]]）
 //   splitText(text, maxBytes)               文字を行の切れ目で区切る
 //   attachmentChunks(list, maxBytes)        添付資料を区切った組の並び
@@ -33,14 +33,14 @@
 
   // ---- 返事を読む（12.3） ----
   function parseLines(text) {
-    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null };
+    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null, broken: [] };
     const lines = str(text).split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.trim();
       if (!line || line.startsWith('```')) continue;
       if (line[0] !== '{') continue;
       let v;
-      try { v = JSON.parse(line); } catch (_) { continue; } // 途中で切れた最後の行など
+      try { v = JSON.parse(line); } catch (_) { out.broken.push(line); continue; } // 途中で切れた最後の行など
       if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
       if (typeof v.op === 'string') { out.operations.push(v); continue; }
       out.last = Object.assign({}, out.last, v); // 学習の項目を、最後の行と別の行に書いた時も受け取る
@@ -66,6 +66,7 @@
             if (Array.isArray(v.reviseReport)) out.reviseReport = v.reviseReport;
             out.last = v;
             out.done = true;
+            out.broken = [];
           }
         } catch (_) { /* 読めない返事 */ }
       }
@@ -789,9 +790,10 @@
   }
   // 操作を適用する。base（snapshot の戻り値）の後に編集された手順は変更しない。変更前後の内容は records に残す
   // （［元に戻す］と変更箇所の表示に使う。docs/spec-ai-panel.md 3・4 章）。適用できない時は error を入れて null を返す
-  async function applyBatch(o, res, operations, base, checklistId, attachments) {
+  // more: 下書きの apply に加える引数（プログラムの結果の whole など）
+  async function applyBatch(o, res, operations, base, checklistId, attachments, more = null) {
     try {
-      const r = await o.bridge.apply(operations, { checklistId, attachments, base, only: o.only || null, ready: o.ready || null, record: true });
+      const r = await o.bridge.apply(operations, Object.assign({ checklistId, attachments, base, only: o.only || null, ready: o.ready || null, record: true }, more));
       if (r.record) (res.records = res.records || []).push(r.record);
       return r;
     } catch (e) {
@@ -1023,7 +1025,7 @@
     const base = (extra, first = true) => ops.editPrompt(Object.assign({
       outline: { checklists: [], others: [] }, instruction: o.instruction, today: o.today,
       scope: { checklistId: defaultId(), selectedStepIds: sc.selectedStepIds || [], shownStepId: sc.shownStepId || null, label: sc.label },
-      attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: lastLineRule(first), mark: o.mark || '',
+      attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: lastLineRule(first), mark: o.mark || '', drawing: o.commands && o.commands.drawing ? o.commands.drawing() : '',
     }, extra)) + (o.commands ? `\n\n${o.commands.rules({ round: extra.round || 1, first: extra.first !== false })}` : '') + (o.knowledge ? `\n\n${o.knowledge}` : '');
     const attachAll = o.attachmentSection(o.attachments || []);
     // 1 回で送れるか（12.2）
@@ -1056,6 +1058,7 @@
         k += 1;
         const stepSet = new Set(parts[p]);
         const applied = []; // この区切りで適用した変更
+        const from = { rejected: res.rejected.length, deleted: res.deleted.length, created: res.created.length };
         let again = false;
         let extra = null; // 命令の結果（前の返事の通知文と、求められた画像。docs/design-ai-editing.md 14.4）
         if (o.commands) {
@@ -1073,12 +1076,13 @@
           const editIds = (oneShot ? editAll : imageIdsOf([...stepSet])).filter((id) => editSet.has(id));
           const looked = (extra && extra.images) || { blobs: [], ids: [], notes: [] };
           notes.push(...looked.notes);
+          const idsText = (ids) => ids.map((x) => ops.plain(x)).join(', ');
           const edit = await o.prepareImages(editIds, Math.max(0, room - looked.blobs.length), o.editEdge || 1024);
           if (edit.ids.length) {
-            notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${edit.ids.join(', ')}`);
+            notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${idsText(edit.ids)}`);
           }
           const hidden = editIds.filter((id) => !edit.ids.includes(id) && !looked.ids.includes(id));
-          if (hidden.length && (edit.ids.length || looked.ids.length)) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${hidden.join(', ')}`);
+          if (hidden.length && (edit.ids.length || looked.ids.length)) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${idsText(hidden)}`);
           if (edit.ids.length || looked.blobs.length) notes.push('添付資料の画像は、その後ろに添付しています。');
           const job = rounds > 1 ? [
             `手順書が長いため、依頼を ${rounds} 回に分けて送っています。これは ${k} 回目です。`,
@@ -1104,9 +1108,20 @@
           }
           res.rounds += 1;
           const parsed = parseLines(answer && answer.text);
-          const applyAll = async (operations) => {
-            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || []);
-            if (!r) return null;
+          // この区切りの変更を、下書きから取り消した時。次の依頼文に「適用しました」と書かず、結果の理由にも残さない
+          const forget = () => {
+            res.changes.splice(res.changes.length - applied.length);
+            res.rejected.splice(from.rejected);
+            res.deleted.splice(from.deleted);
+            for (const id of res.created.splice(from.created)) created.delete(id);
+            applied.length = 0;
+          };
+          // whole: プログラムの結果。受け付けない操作があれば何も適用されないため、その理由は結果に入れない（Claude に直させる）。
+          // 変えた手順は多いことがあるため、続きの依頼の「手順書」には加えない
+          // denied: 下書きに入れる前に、選んだ範囲の外の変更として断った物。missing: 同じ返事に、手本の写しの検査で外した操作がある
+          const applyAll = async (operations, { whole = false, denied = null, missing = false } = {}) => {
+            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || [], Object.assign({}, whole && { whole }, denied && { denied }, missing && { missing }));
+            if (!r || (whole && r.rejected.length)) return r;
             res.changes.push(...r.changes);
             res.rejected.push(...r.rejected);
             res.deleted.push(...(r.deleted || []));
@@ -1114,7 +1129,7 @@
             for (const id of r.created || []) { created.add(id); res.created.push(id); }
             for (const ch of r.changes) {
               applied.push(ch);
-              if (ch.stepId) stepSet.add(ch.stepId); // この回で追加した手順も、続きの回で見せる
+              if (ch.stepId && !whole) stepSet.add(ch.stepId); // この回で追加した手順も、続きの回で見せる
             }
             return r;
           };
@@ -1122,7 +1137,7 @@
           let next = null;
           if (o.commands) {
             try {
-              next = await o.commands.handle(parsed, { round: k, rounds, first: k === 1 && !again, room, truncated: !!(answer && answer.truncated), apply: applyAll });
+              next = await o.commands.handle(parsed, { round: k, rounds, first: k === 1 && !again, room, truncated: !!(answer && answer.truncated), apply: applyAll, forget });
             } catch (e) { res.error = e; return res; }
             if (next.next === 'stop') { if (next.error) res.error = next.error; return res; }
             if (next.next === 'again') { again = true; extra = next; continue; }

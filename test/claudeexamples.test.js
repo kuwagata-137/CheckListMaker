@@ -185,6 +185,7 @@ function screen(t, s) {
   const dom = new JSDOM('<!DOCTYPE html><body><button id="from">元</button></body>', { pretendToBeVisual: true });
   const saved = { window: global.window, document: global.document };
   global.window = dom.window; global.document = dom.window.document;
+  dom.window.CLMInput = { owned: () => false, composing: () => false, backTo: (el) => el.focus() }; // 実物は index.html の中にある。実際の動きは、*.browser.test.js で確かめる
   // 窓の部品は、実物（claude-panel-view.js）を使う
   new Function('window', 'document', fs.readFileSync(path.join(__dirname, '../artifact/src/claude-panel-view.js'), 'utf8'))(dom.window, dom.window.document); // eslint-disable-line no-new-func
   t.after(() => { Object.assign(global, saved); dom.window.close(); });
@@ -270,7 +271,9 @@ test('窓: 開く・登録する・外す・閉じる。閉じた後は元の部
   let closed = 0;
   await s.api.open({ onClose: () => { closed += 1; } });
   assert.match(g.box().textContent, /登録した手本はありません/);
-  assert.equal(g.d.activeElement.id, 'cx-query');
+  assert.equal(g.d.activeElement.id, 'cx-title', '読み込みの後に、入力先を移さない');
+  await s.api.open();
+  assert.equal(g.d.querySelectorAll('.cx-dialog').length, 1, '同じ窓を重ねない');
   const sel = g.box().querySelector('select');
   g.choose(sel, 'gas');
   g.by('手本に登録').click();

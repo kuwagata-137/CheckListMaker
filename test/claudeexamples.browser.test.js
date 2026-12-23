@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { browserPage } = require('./browser-harness');
+const { browserPage, realClick } = require('./browser-harness');
 const { LIMIT, fakeDb } = require('./artifact-harness');
 
 const browserTest = browserPage(test, []);
@@ -24,7 +24,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light',
     const LIMIT = ${LIMIT};
     window.__test__ = {};
     window.testDb = (${fakeDb})();
-    for (const [k, v] of JSON.parse(sessionStorage.getItem('db') || '[]')) window.testDb.docs.set(k, v);
+    for (const [k, v] of JSON.parse((window === window.top && sessionStorage.getItem('db')) || '[]')) window.testDb.docs.set(k, v);
     const sample = async () => ({ text: '{"done":true,"summary":""}', truncated: false });
     sample.json = async () => ({});
     sample.limits = async () => ({ maxPromptBytes: 262144, images: { mediaTypes: ['image/jpeg'], maxCount: 5, maxInputBytes: 5000000 } });
@@ -73,7 +73,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light',
       await page.evaluate(() => { const s = document.getElementById('cp-example'); s.focus(); s.value = s.options[s.options.length - 1].value; s.dispatchEvent(new Event('change', { bubbles: true })); });
       await page.waitForFunction(() => document.querySelector('.cx-dialog') && !document.getElementById('cx-query').disabled);
     },
-    press: (label, at = 0) => page.evaluate(({ label, at }) => [...document.querySelectorAll('.cx-dialog button')].filter((b) => b.textContent === label)[at].click(), { label, at }),
+    press: (label, at = 0) => realClick(page, (x) => [...document.querySelectorAll('.cx-dialog button')].filter((b) => b.textContent === x.label)[x.at], { label, at }),
     count: (n) => page.waitForFunction((k) => document.querySelectorAll('.cx-list li').length === k && !document.querySelector('.cx-said').textContent.includes('保存しています'), ...(page.setViewportSize ? [n] : [{}, n])),
     find: async (word) => { await page.click('#cx-query'); await page.evaluate(() => { document.getElementById('cx-query').value = ''; }); await page.keyboard.type(word); } };
 }
@@ -90,7 +90,7 @@ const FITS = { inside: true, overlap: false, wide: false, last: true };
 browserTest('登録・選択・外す・消した後・開き直した後', async ({ url, browser }) => {
   const s = await open(url, browser);
   await s.openDialog();
-  assert.equal(await s.page.evaluate(() => document.activeElement.id), 'cx-query');
+  assert.equal(await s.page.evaluate(() => document.activeElement.id), 'cx-title');
   await s.find('ガス');
   await s.page.keyboard.press('Enter');
   await s.count(1);
@@ -105,7 +105,9 @@ browserTest('登録・選択・外す・消した後・開き直した後', asyn
   assert.deepEqual(await layout(s.page), FITS);
   await s.page.keyboard.press('Escape'); // 登録した後は、検索の語が残る
   if (await s.page.evaluate(() => !!document.querySelector('.cx-dialog'))) await s.page.keyboard.press('Escape');
-  assert.equal(await s.page.evaluate(() => document.activeElement.id), 'cp-example', '閉じると選択欄に戻る');
+  assert.equal(await s.page.evaluate(() => document.activeElement === document.body), true, '閉じた後は、選択欄にもボタンにも、入力先を残さない');
+  await s.page.keyboard.press('Shift+Tab'); await s.page.keyboard.press('Tab');
+  assert.equal(await s.page.evaluate(() => document.activeElement.id), 'cp-example', 'Tab の続きの位置は、選択欄');
   assert.deepEqual(await s.options(), ['使わない', 'ガス漏れ通報の受付手順', '新しい職員の受け入れ', '手本の手順書を登録・外す…']);
   await s.page.evaluate(() => { const e = document.getElementById('cp-example'); e.value = 'c1'; e.dispatchEvent(new Event('change')); });
   assert.equal(await s.page.evaluate(() => window.exPicker.read().id), 'c1');
@@ -124,7 +126,7 @@ browserTest('登録・選択・外す・消した後・開き直した後', asyn
   await s.press('外す');
   await s.count(1);
   assert.deepEqual(await s.page.evaluate(() => window.exSaved()), ['c2']);
-  assert.equal(await s.page.evaluate(() => document.activeElement.textContent), '外す');
+  assert.equal(await s.page.evaluate(() => document.activeElement.tagName), 'LI', '続けて押した Enter で、次の手本を外さない');
   assert.deepEqual(s.errors, []);
   await s.page.close();
 });

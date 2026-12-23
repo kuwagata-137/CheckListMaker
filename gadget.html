@@ -346,6 +346,8 @@
         // 常に手前に表示する（docs/spec-gadget-always-on-top.md）。選んだ状態は次に開く時も使う
         if (api.setOnTop) elOnTop.addEventListener('change', () => api.setOnTop(elOnTop.checked));
       }
+      // Enter・Space は、押し続けても 1 回だけ（録画の開始と停止、撮影を繰り返さない）
+      document.addEventListener('keydown', (e) => { if (e.repeat && ['Enter', ' '].includes(e.key)) e.preventDefault(); }, true);
       // ✕: ウインドウを閉じる。撮った画像があれば、メイン側が取り込むかどうかを確認する。
       btnClose.addEventListener('click', () => window.close());
       refreshUI();

@@ -159,8 +159,11 @@ test('3-B 参照化＋GC — imagesFull も保存され GC で保護される', 
   const orphan = 'aaaaaaaa-1111-2222-3333-444444444444.png';
   fs.writeFileSync(path.join(st.imageDir, orphan), Buffer.from(PX_PNG.split(',')[1], 'base64'));
   assert.equal(fs.readdirSync(st.imageDir).length, 3);
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  for (const f of fs.readdirSync(st.imageDir)) fs.utimesSync(path.join(st.imageDir, f), old, old); // 24 時間以上前に加えた
 
-  await st.ipc('storage:load'); // 起動ロードで孤児 GC が走る
+  await st.ipc('storage:load');
+  await st.sweepImages(); // 起動の 3 秒後の削除
   const remaining = fs.readdirSync(st.imageDir);
   assert.equal(remaining.length, 2, '孤児は消え、参照済み（原寸含む）は残る');
   assert.ok(!remaining.includes(orphan), '孤児ファイルが削除される');

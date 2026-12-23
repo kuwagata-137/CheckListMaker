@@ -15,7 +15,6 @@ const done = (summary = '案を作りました。') => ({ done: true, summary })
 // 「案を比べてから反映する」にチェックを付けて送る関数などを加える
 async function start(s) {
   const t = await open(s);
-  await t.run(() => { window.CLMCompare.LIMITS.hold = 0; });
   t.compare = async (text, ...answers) => {
     await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); const c = document.getElementById('cp-compare'); if (!c.checked) c.click(); });
     await t.run(([v, list]) => {
@@ -27,7 +26,6 @@ async function start(s) {
       document.querySelector('.cp-send .btn.primary').click();
     }, [text, answers]);
   };
-  t.window = () => t.page.waitForSelector('.cmp-dialog');
   t.gone = () => t.page.waitForFunction(() => !document.querySelector('.cmp-dialog'));
   t.pick = (no) => realClick(t.page, (n) => document.querySelector(`.cmp-dialog input[value="${n}"]`), no);
   t.go = () => realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
@@ -116,7 +114,7 @@ browserTest('案の比較: 指示欄を閉じている時は、窓を急に出�
   await t.run(() => window.__clmClaudePanel.setOpen(false)); // 送り直すまでの 3 秒の間に閉じる
   await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
   assert.equal(await t.run(() => document.querySelector('.tb-wait').textContent), '選択待ち');
-  assert.match(await t.run(() => document.body.textContent), /Claude の編集案ができました。案を選ぶと、手順書に反映します。/);
+  assert.match(await t.run(() => document.body.textContent), /Claude の編集案ができました。選ぶまで、手順書は変わりません。/);
   await t.run(async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 75)); }); // 窓を出さないことの確かめなので、待つ物がない
   assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false);
   await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items[2].note = '利用者のメモ'; }));
@@ -172,7 +170,9 @@ browserTest('案の比較: 選べる案がない時は、Claude の要約を表�
   await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
   await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items.splice(2, 1); }));
   await t.open();
+  await t.press('編集案を比べる');
   await t.idle();
+  assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false);
   assert.match(await t.last(), /手順書は変更していません。/);
   assert.doesNotMatch(await t.last(), /案を作りました|例を付ける案/);
   // 使える案が 3 回返らなかった
@@ -197,7 +197,7 @@ browserTest('案の比較: 比べている間に手順書が変わった時は�
   await t.go();
   await t.go();
   const text = await t.idle();
-  assert.match(text, /1 件を変更しました。[\s\S]*選んだ案を反映しました（反映していない変更があります）。/);
+  assert.match(text, /1 件を変更しました。Claude に送った後に手順書が編集されたため、変更 1 件は反映していません。[\s\S]*選んだ案を反映しました。/);
   assert.match(text, /手順 3「旧システムを開く」のメモ[\s\S]*Claude に送った後に編集されたため、反映しませんでした。/);
   assert.equal((await t.items())[2].note, '別の画面で直したメモ');
   await t.page.close();

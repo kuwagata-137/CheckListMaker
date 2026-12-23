@@ -304,7 +304,10 @@ test('書式ボタン — 描き直しの後も、入力中の行の高さを変
   b.T.store.commit((s) => { s.checklists[0].sections[0].items[1].text = '別の手順を変えた'; });
   assert.deepEqual([b.open(), b.top('.rb-body p')], [1, at]);
   await b.tick();
-  assert.equal(b.open(), 0, 'フォーカスが戻らなければ閉じる');
+  assert.equal(b.open(), 1, '描き直しても、本文から入力先が外れない（v1.3.0）');
+  b.el('.rb-body').ownerDocument.activeElement.blur();
+  await b.tick();
+  assert.equal(b.open(), 0, '本文を離れれば閉じる');
   assert.equal(b.top('.rb-body p'), at);
 });
 

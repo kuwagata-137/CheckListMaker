@@ -15,7 +15,7 @@
 // 確定仕様の詳細は docs/録画機能-仕様.md「実装前に確定した詳細仕様」を参照。
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, screen, nativeImage, shell, dialog, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, screen, nativeImage, shell, dialog, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 
 // アプリケーション名（メニュー/Dock/通知などに表示される）。
@@ -26,6 +26,7 @@ const screenshot = require('screenshot-desktop');
 const { uIOhook } = require('uiohook-napi');
 const windowStateKeeper = require('electron-window-state');
 const { initStorage } = require('./storage');
+const { createFiles, onWait } = require('./data-files');
 const { guardCloseUntilSaved, reloadAfterSave } = require('./save-before-close');
 const { initErrorLog } = require('./errorlog');
 const session = require('./session');
@@ -36,8 +37,11 @@ const { normalizeUia, stepText, dblClickText, inputText, keyStepText, dragText }
 const { classifyKeydown, isSnapKey, SNAP_KEY } = require('./keys');
 const { planShot } = require('./zoomcrop');
 const { manualDir, prepareManual } = require('./manualfile');
+const { createSaveTargets } = require('./save-target');
 const mcpBridge = require('./mcp-bridge'); // MCP サーバーとの窓口（v1.1.0。docs/spec-claude-edition-mcp.md 4 章）
+let storageHandle = null;
 let mcpHandle = null;
+const saveTargets = createSaveTargets({ showSaveDialog: (win, opts) => dialog.showSaveDialog(win, opts), openPath: (file) => shell.openPath(file) });
 
 let mainWin = null;
 let gadgetWin = null;
@@ -75,6 +79,8 @@ let startTime = 0; // 今回の録画開始（再開）時刻(ms)
 // 停止・再開（v1.0.10・docs/spec-capture-snap-and-import.md）。経過時間は録画中だけ進める。
 let recordedMs = 0; // 停止するまでに録画した時間の累計(ms)
 let everRecorded = false; // このガジェットで一度でも録画したか（録画準備／録画停止中の区別）
+let mainGuard = null; // 本体の窓の、閉じる前の保存
+let quitAsked = false; // アプリの終了を頼まれ、本体の窓の保存を待っている
 let quitting = false; // アプリ終了中（ガジェットの ✕ の確認を出さない）
 let closeAsking = false; // ✕ の確認の窓を出している最中
 const SNAP_GUARD_MS = 400; // 1枚撮影の連射（F9 の押しっぱなし）をこの間隔で間引く
@@ -199,8 +205,8 @@ function buildAppMenu() {
       label: '表示',
       submenu: [
         // 編集中の欄を確定して保存を終えてから読み直す（v1.0.14・計画外。save-before-close.js）
-        { label: '再読み込み', accelerator: 'CmdOrCtrl+R', click: (_item, win) => reloadAfterSave(win, false) },
-        { label: '強制的に再読み込み', accelerator: 'CmdOrCtrl+Shift+R', click: (_item, win) => reloadAfterSave(win, true) },
+        { label: '再読み込み', accelerator: 'CmdOrCtrl+R', click: (_item, win) => reloadAfterSave(win, false, { ask: askUnsaved(win) }) },
+        { label: '強制的に再読み込み', accelerator: 'CmdOrCtrl+Shift+R', click: (_item, win) => reloadAfterSave(win, true, { ask: askUnsaved(win) }) },
         { type: 'separator' },
         { role: 'resetZoom', label: '実際のサイズ' },
         { role: 'zoomIn', label: '拡大' },
@@ -250,7 +256,9 @@ async function openManual() {
   const err = await shell.openPath(file); // 成功なら空文字
   if (err) {
     console.error('操作マニュアルを開けませんでした:', err);
-    return fail('Word など、.docx のファイルを開けるアプリが必要です。');
+    // 開けないと分かるまでに時間がかかる。窓を開くと、打っている字を受け取るため、画面の中の通知で知らせる
+    const text = '操作マニュアルを開けませんでした。Word など、.docx のファイルを開けるアプリが必要です。';
+    if (win && !win.isDestroyed()) win.webContents.executeJavaScript(`window.__clmApp && window.__clmApp.showToast(${JSON.stringify(text)}, { type: 'error', keep: true })`).catch(() => {});
   }
 }
 function showVersion() {
@@ -319,12 +327,18 @@ function createMainWindow() {
   });
   winState.manage(mainWin); // resize / move / close で保存し、最大化状態も復元する
   // 閉じる前に、編集中の欄（手順名・メモ・本文など）を確定して保存を終える（v1.0.14・計画外）
-  guardCloseUntilSaved(mainWin);
+  const win = mainWin;
+  mainGuard = guardCloseUntilSaved(win, { ask: askUnsaved(win), onStay: () => { quitAsked = false; } });
+  // Windows の終了・サインアウトの時は、確認の窓を出さず、終了を止めない
+  for (const type of ['query-session-end', 'session-end']) win.on(type, () => mainGuard.end());
   mainWin.loadFile('index.html');
   mainWin.on('closed', () => {
     mainWin = null;
+    if (quitAsked) app.quit();
   });
 }
+// 保存できていない時の確認の窓。閉じる操作・再読み込みの後に出すため、入力先を移してよい
+const askUnsaved = (win) => (options) => dialog.showMessageBox(win, options);
 
 // スクリーンショットに写らない録画ガジェット窓。
 // 高さは「1枚撮影」「取り込みへ進む」の1行ぶん拡張済み（v1.0.10）。赤字の警告が出たら
@@ -389,8 +403,13 @@ function createGadget() {
     // finishSession を通らずに閉じた（想定外）ときも、セッションを確定して本体を戻す。
     if (gadgetWin === w) {
       gadgetWin = null;
-      if (!quitting) finishSession({ importNow: false });
+      if (!quitting) finishSession({ importNow: false, byUser: false });
     }
+  });
+  // ガジェットの画面が異常終了した時は、録画を止めるボタンが使えない。キーとマウスの監視を残さないよう、ガジェットを閉じて録画を終える
+  w.webContents.on('render-process-gone', (_e, d) => {
+    console.error('録画ガジェットの画面が異常終了しました:', d && d.reason);
+    if (!quitting && !w.isDestroyed()) w.destroy(); // closed の処理が、監視を止めて本体へ知らせる
   });
 }
 
@@ -399,25 +418,22 @@ function gadgetSettingsPath() {
   return path.join(app.getPath('userData'), 'gadget-settings.json');
 }
 function readGadgetSettings() {
-  try {
-    const v = JSON.parse(fs.readFileSync(gadgetSettingsPath(), 'utf8'));
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-  } catch (_) {
-    return {}; // ない・読めない時は既定
+  for (const file of [gadgetSettingsPath(), `${gadgetSettingsPath()}.bak`]) {
+    try {
+      const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+    } catch (_) { /* ない・読めない時は、1 つ前の内容か既定 */ }
   }
+  return {};
 }
 function loadGadgetOnTop() {
   const v = readGadgetSettings();
   return typeof v.alwaysOnTop === 'boolean' ? v.alwaysOnTop : true;
 }
+// 同じファイルに Claude 版も書くため、鍵を取って読み直し、この項目だけを変える（data-files.js）
 function saveGadgetOnTop(on) {
-  try {
-    const v = readGadgetSettings();
-    v.alwaysOnTop = on;
-    fs.writeFileSync(gadgetSettingsPath(), JSON.stringify(v, null, 2), 'utf8');
-  } catch (err) {
-    console.error('録画ガジェットの設定を保存できませんでした:', err);
-  }
+  return createFiles(fs.promises, path.sep).update(gadgetSettingsPath(), (v) => Object.assign(v, { alwaysOnTop: on }))
+    .catch((err) => console.error('録画ガジェットの設定を保存できませんでした:', err));
 }
 function applyGadgetOnTop(win) {
   if (!win || win.isDestroyed()) return;
@@ -569,14 +585,15 @@ function pauseRecording() {
 //   importNow: false … 開かせず、本体はトーストで知らせるだけ（確認の窓の「取り込まずに閉じる」）
 // 0枚のセッションはフォルダごと削除されるため shots:0 で通知し、本体はトースト表示のみ行う。
 // セッションを作らないまま閉じた（何も撮っていない）ときは通知しない。
-function finishSession({ importNow }) {
+//   byUser: false … 利用者が閉じたのではない時。ほかの窓で打っている文字を奪わないよう、本体を手前へ出しても入力先は移さない
+function finishSession({ importNow, byUser = true }) {
   pauseRecording();
   if (gadgetWin && !gadgetWin.isDestroyed()) {
     const w = gadgetWin;
     gadgetWin = null; // closed ハンドラから再帰しないよう先に外す
     w.destroy(); // close() だと close ハンドラの確認の窓が出るため destroy で閉じる
   }
-  restoreMainWindow(); // 開いたときに最小化した本体を元に戻して前面へ
+  restoreMainWindow({ activate: byUser }); // 開いたときに最小化した本体を元に戻して前面へ
   notifyState();
   // recording=false・ガジェットなし以降は新規の enqueue が無いため、この時点のチェーンが最終形。
   persistChain.then(() => {
@@ -695,9 +712,10 @@ function persistSnap(shot) {
   notifyShotSaved(raw, fileName);
 }
 
-function restoreMainWindow() {
+function restoreMainWindow({ activate = true } = {}) {
   if (mainWin && !mainWin.isDestroyed()) {
     try {
+      if (!activate) { mainWin.showInactive(); return; }
       if (mainWin.isMinimized()) mainWin.restore();
       mainWin.show();
       mainWin.focus();
@@ -1013,7 +1031,7 @@ async function captureShot(physX, physY) {
     const raw = await screenshot(opts);
     return { raw, disp, physX, physY };
   } finally {
-    if (hideForShot && gadgetWin && !gadgetWin.isDestroyed()) gadgetWin.show();
+    if (hideForShot && gadgetWin && !gadgetWin.isDestroyed()) gadgetWin.showInactive(); // 撮るたびに、打っている窓から入力先を奪わないように
   }
 }
 
@@ -1663,65 +1681,17 @@ async function buildDocxBuffer(html, meta) {
   return postProcessDocx(buffer, meta || {});
 }
 
-async function saveDocx(event, payload) {
-  const { title, html, meta } = payload || {};
-  if (!html) return { error: 'HTML が空です。' };
-  try {
-    require.resolve('html-to-docx');
-  } catch (e) {
-    return { error: 'html-to-docx が見つかりません。プロジェクトで npm install を実行してください。' };
-  }
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWin;
-  const safe =
-    String(title || 'checklist')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .slice(0, 120) || 'checklist';
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: 'Word (.docx) として保存',
-    defaultPath: safe + '.docx',
-    filters: [{ name: 'Word 文書', extensions: ['docx'] }],
-  });
-  if (canceled || !filePath) return { saved: false, canceled: true };
-  try {
-    // 失敗したらファイルを書かずにエラーを返す（壊れた docx を残さない）。
-    const processed = await buildDocxBuffer(html, meta);
-    fs.writeFileSync(filePath, processed);
-    return { saved: true, filePath };
-  } catch (e) {
-    return { error: e.message };
-  }
-}
-
-// ── HTML 保存 ───────────────────────────────────────────────
-// レンダラーから受け取った単体HTML文書をネイティブ保存ダイアログで書き出す。
-// （レンダラーの window.prompt() は Electron 非サポートのため、ファイル名の
-//   入力はネイティブダイアログに任せる。）
-async function saveHtmlFile(event, payload) {
-  const { title, html } = payload || {};
-  if (!html) return { error: 'HTML が空です。' };
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWin;
-  const safe =
-    String(title || 'checklist')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .slice(0, 120) || 'checklist';
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: 'HTML として保存',
-    defaultPath: safe + '.html',
-    filters: [{ name: 'HTML 文書', extensions: ['html'] }],
-  });
-  if (canceled || !filePath) return { saved: false, canceled: true };
-  try {
-    fs.writeFileSync(filePath, html, 'utf8');
-    return { saved: true, filePath };
-  } catch (e) {
-    return { error: e.message };
-  }
-}
+// 保存先は、作る前に選んでもらってある（payload.ticket。save-target.js）。失敗した時は、ファイルを書かずにエラーを返す
+const saveDocx = ({ ticket, html, meta } = {}) => saveTargets.write(ticket, () => {
+  if (!html) throw new Error('HTML が空です。');
+  try { require.resolve('html-to-docx'); } catch (_) { throw new Error('html-to-docx が見つかりません。プロジェクトで npm install を実行してください。'); }
+  return buildDocxBuffer(html, meta);
+});
 
 // ── Excel(.xlsx) / CSV 保存（3-A） ─────────────────────────────
 // レンダラー(index.html)が組んだ宣言的な出力仕様（行の配列＋画像）から
 // xlsx-export.js がワークブックを構築する。CSV はレンダラーが完成文字列
-//（BOM 込み）まで作るため、ここではダイアログ＋書き込みだけ行う。
+//（BOM 込み）まで作るため、ここでは書き込みだけ行う（HTML・JSON も同じ。save:text）。
 // 仕様は docs/spec-3-A-xlsx-csv.md 参照。
 // .xlsx の中身を作る（保存先は決めない）。saveXlsx と MCP の export_checklist で使う。
 async function buildXlsxBuffer(data) {
@@ -1736,93 +1706,29 @@ async function buildXlsxBuffer(data) {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-async function saveXlsx(event, payload) {
-  const { title, data } = payload || {};
-  if (!data || !Array.isArray(data.rows)) return { error: '出力データが空です。' };
-  try {
-    require.resolve('exceljs');
-  } catch (e) {
-    return { error: 'exceljs が見つかりません。プロジェクトで npm install を実行してください。' };
-  }
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWin;
-  const safe =
-    String(title || 'checklist')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .slice(0, 120) || 'checklist';
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: 'Excel (.xlsx) として保存',
-    defaultPath: safe + '.xlsx',
-    filters: [{ name: 'Excel ブック', extensions: ['xlsx'] }],
-  });
-  if (canceled || !filePath) return { saved: false, canceled: true };
-  try {
-    // 失敗したらファイルを書かない（壊れた xlsx を残さない）
-    fs.writeFileSync(filePath, await buildXlsxBuffer(data));
-    return { saved: true, filePath };
-  } catch (e) {
-    return { error: e.message };
-  }
-}
-
-async function saveCsv(event, payload) {
-  const { title, text } = payload || {};
-  if (!text) return { error: 'CSV が空です。' };
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWin;
-  const safe =
-    String(title || 'checklist')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .slice(0, 120) || 'checklist';
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: 'CSV として保存',
-    defaultPath: safe + '.csv',
-    filters: [{ name: 'CSV ファイル', extensions: ['csv'] }],
-  });
-  if (canceled || !filePath) return { saved: false, canceled: true };
-  try {
-    fs.writeFileSync(filePath, text, 'utf8');
-    return { saved: true, filePath };
-  } catch (e) {
-    return { error: e.message };
-  }
-}
+const saveXlsx = ({ ticket, data } = {}) => saveTargets.write(ticket, () => {
+  if (!data || !Array.isArray(data.rows)) throw new Error('出力データが空です。');
+  return buildXlsxBuffer(data);
+});
 
 // ── PDF 保存（印刷プレビューの「PDFに保存」） ─────────────────
 // レンダラー側で #print-root に印刷ビューを流し込んだ状態で呼ばれる。
 // printToPDF は @media print の CSS で描画されるため、画面と同じ見た目で
 // 印刷ビューだけが出力される。
-async function savePdfFile(event, payload) {
-  const { title, scale, pageRanges } = payload || {};
-  const win = BrowserWindow.fromWebContents(event.sender) || mainWin;
-  const safe =
-    String(title || 'checklist')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .slice(0, 120) || 'checklist';
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: 'PDF として保存',
-    defaultPath: safe + '.pdf',
-    filters: [{ name: 'PDF 文書', extensions: ['pdf'] }],
-  });
-  if (canceled || !filePath) return { saved: false, canceled: true };
-  try {
-    // preferCSSPageSize で CSS の @page（本文=A4/余白 上下15mm・左右25mm、表紙=A4/余白0）を尊重する。
-    // これを付けないと printToPDF は既定余白を全ページに強制し、@page coverpage の
-    // 余白0が効かず、A4 と等寸(794x1123px)の表紙が余白分だけはみ出してしまう。
-    // scale: 出力倍率（1=100%）。UI 側で 30〜200% に制限しているが、Chromium の
-    // 対応範囲（0.1〜2.0）に収まるようここでも防御的にクランプする。
-    const n = Number(scale);
-    const pdfScale = Number.isFinite(n) ? Math.max(0.3, Math.min(2, n)) : 1;
-    // pageRanges: 1 始まりの範囲文字列（'2-5' / '3-'）。形が合わなければ無視して全ページ。
-    const opts = { printBackground: true, preferCSSPageSize: true, scale: pdfScale };
-    if (typeof pageRanges === 'string' && /^\d+(-\d*)?$/.test(pageRanges)) opts.pageRanges = pageRanges;
-    const buf = await event.sender.printToPDF(opts);
-    fs.writeFileSync(filePath, buf);
-    // 出力結果をすぐ確認できるよう、既定のPDFビューアで開く。
-    shell.openPath(filePath);
-    return { saved: true, filePath };
-  } catch (e) {
-    return { error: e.message };
-  }
-}
+// 保存した PDF は自動では開かない（打っている途中に、PDF のアプリが入力先を奪うため。v1.3.0）。画面の通知の［開く］で開く。
+const savePdfFile = (event, { ticket, scale, pageRanges } = {}) => saveTargets.write(ticket, () => {
+  // preferCSSPageSize で CSS の @page（本文=A4/余白 上下15mm・左右25mm、表紙=A4/余白0）を尊重する。
+  // これを付けないと printToPDF は既定余白を全ページに強制し、@page coverpage の
+  // 余白0が効かず、A4 と等寸(794x1123px)の表紙が余白分だけはみ出してしまう。
+  // scale: 出力倍率（1=100%）。UI 側で 30〜200% に制限しているが、Chromium の
+  // 対応範囲（0.1〜2.0）に収まるようここでも防御的にクランプする。
+  const n = Number(scale);
+  const pdfScale = Number.isFinite(n) ? Math.max(0.3, Math.min(2, n)) : 1;
+  // pageRanges: 1 始まりの範囲文字列（'2-5' / '3-'）。形が合わなければ無視して全ページ。
+  const opts = { printBackground: true, preferCSSPageSize: true, scale: pdfScale };
+  if (typeof pageRanges === 'string' && /^\d+(-\d*)?$/.test(pageRanges)) opts.pageRanges = pageRanges;
+  return event.sender.printToPDF(opts);
+});
 
 // 画像ファイルの拡張子 → MIME。単一選択（pickImageFile）と複数選択の読み込み
 // （readPickedImage）で共用する。
@@ -1901,6 +1807,7 @@ function readPickedImage(_event, filePath) {
 
 // ── アプリ起動 ──────────────────────────────────────────────
 app.whenReady().then(() => {
+  powerMonitor.on('shutdown', () => { if (mainGuard) mainGuard.end(); }); // Windows 以外の、パソコンの終了
   // ハンドラは一度だけ登録し、内部の recording フラグで制御する。
   uIOhook.on('mousedown', onMouseDown);
   uIOhook.on('mouseup', onMouseUp);
@@ -1961,13 +1868,16 @@ app.whenReady().then(() => {
     if (!ok) console.error('取り込み済みマーク(importedAt)を記録できませんでした:', String(dir));
     return { ok };
   });
-  ipcMain.handle('docx:save', (e, payload) => saveDocx(e, payload));
-  ipcMain.handle('file:saveHtml', (e, payload) => saveHtmlFile(e, payload));
+  // ファイルの出力。保存先は、押した時にすぐ save:choose で選んでもらい、中身を作った後に、その場所へ書く（save-target.js）
+  ipcMain.handle('save:choose', (e, payload) => saveTargets.choose(BrowserWindow.fromWebContents(e.sender) || mainWin, payload || {}));
+  ipcMain.handle('save:text', (_e, payload) => saveTargets.write((payload || {}).ticket, (payload || {}).text));
+  ipcMain.handle('save:open', (_e, ticket) => saveTargets.open(ticket));
+  ipcMain.handle('save:drop', (_e, ticket) => saveTargets.drop(ticket));
+  ipcMain.handle('docx:save', (_e, payload) => saveDocx(payload));
   ipcMain.handle('image:pickFile', (e) => pickImageFile(e));
   ipcMain.handle('image:pickFiles', (e) => pickImageFiles(e));
   ipcMain.handle('image:readPicked', (e, p) => readPickedImage(e, p));
-  ipcMain.handle('xlsx:save', (e, payload) => saveXlsx(e, payload));
-  ipcMain.handle('csv:save', (e, payload) => saveCsv(e, payload));
+  ipcMain.handle('xlsx:save', (_e, payload) => saveXlsx(payload));
   ipcMain.handle('print:pdf', (e, payload) => savePdfFile(e, payload));
   // MCP の窓口（v1.1.0）。export_checklist の Word・Excel・PDF は、画面の出力と同じ処理で作る
   mcpHandle = mcpBridge.initMcpBridge({
@@ -1979,7 +1889,8 @@ app.whenReady().then(() => {
     },
   });
   // ファイル保存基盤（storage:* / image:*）。実装は storage.js（1-1）。
-  initStorage(app, ipcMain);
+  storageHandle = initStorage(app, ipcMain);
+  onWait((on) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('storage:waiting', on); });
   // エラーのローカルログ（log:write）。実装は errorlog.js（1-3）。
   initErrorLog(app, ipcMain);
 
@@ -1995,9 +1906,19 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+// この窓で使っている画像の記録を外す（storage.js）。before-quit は、閉じるのをやめた時にも届くため、窓が閉じた後に行う
+app.on('will-quit', () => { if (storageHandle) storageHandle.close(); });
+
 // 終了時はフックを確実に止め、録画中ならセッションを確定する
 // （通常は finishSession 経由で確定済み。ここは二重呼び出しでも無害）。
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
+  // 先に本体の窓を閉じる。保存できず、閉じるのをやめた時に、録画や監視だけが終わらないように
+  if (mainWin && !mainWin.isDestroyed() && mainGuard && !mainGuard.ready()) {
+    e.preventDefault();
+    quitAsked = true;
+    mainWin.close();
+    return;
+  }
   quitting = true; // ガジェットの ✕ の確認を出さずに閉じさせる
   if (mcpHandle) mcpHandle.close(); // mcp-endpoint.json を消す
   try {

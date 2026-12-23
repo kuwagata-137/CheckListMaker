@@ -70,6 +70,8 @@ inRange('「短くして」と、続けて「もう少し短く」（修正指�
 });
 inRange('「初めて使う人にも分かるように」（案の比較）', 'ここを、初めて使う人にも分かるように直して', async (t) => { await sentence(t); await t.run(() => document.getElementById('cp-compare').click()); },
   [row(plan('p1', 1, '言い換える', put('r1', '電車やバスに払った合計を入れる。')), plan('p1', 2, '例を付ける', put('r1', '合計を入れる（例: 2,640 円）。')), DONE)], async (t) => { assert.equal((await t.step('a')).body, '<p>往復の時はチェックを付ける。</p><p>合計を入れる（例: 2,640 円）。</p>'); }, async (t) => {
+    await t.card('.cc-offer');
+    await t.press('編集案を比べる');
     await t.page.waitForSelector('.cmp-dialog');
     await realClick(t.page, () => document.querySelector('.cmp-dialog input[value="2"]'));
     await realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
