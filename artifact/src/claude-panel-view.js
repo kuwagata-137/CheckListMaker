@@ -213,9 +213,10 @@
     return el('div', { class: 'cp-side-text' }, el('span', { text: label }), box);
   }
   function diffNode(entry, unit, act, gone) {
-    const rows = window.CLMChangeRows.describe(entry.request, unit.id).filter((r) => !(gone && r.removed && gone.has(r.stepId)));
+    const rows = window.CLMChangeRows.describe(entry.request, unit.id).filter((r) => !(gone && r.removed && gone.has(r.stepId || r.sectionId)));
     return el('div', { class: 'cp-diff' }, ...rows.map((r) => {
-      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, r.list) : null, `${r.title}の${r.field}`));
+      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, r.list) : null, r.field ? `${r.title}の${r.field}` : r.title));
+      if (!r.field) return row; // 見出しだけで分かる変更（フェーズの追加・削除）
       if (r.note) row.append(el('p', { class: 'cp-note', text: r.note }));
       else if (r.images) {
         row.append(sideImages('変更前', r.images.before, r.full.before, act), sideImages('変更後', r.images.after, r.full.after, act),
@@ -238,7 +239,7 @@
     if (unit.keys.length && !undone) acts.append(button('元に戻す', () => act.undo(entry, [unit.id])));
     if (undone) acts.append(el('span', { class: 'cp-note', text: '元に戻しました。' }));
     const failed = entry.unitErrors.get(unit.id);
-    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
+    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: window.CLMResultText.plain(t) })), acts,
       failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
   }
 

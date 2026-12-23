@@ -58,7 +58,7 @@
       if (whole.has(c.id)) { ix.list.set(c.id, { value: c, prev: checklists.slice(0, i).map((x) => x.id) }); return; }
       ix.meta.set(c.id, { cid: c.id, value: metaOf(c) });
       sectionsOf(c).forEach((s, si, all) => {
-        ix.section.set(s.id, { cid: c.id, value: omit(s, ['items']), prev: all.slice(0, si).map((x) => x.id), order: si });
+        ix.section.set(s.id, { cid: c.id, value: omit(s, ['items']), prev: all.slice(0, si).map((x) => x.id), order: si, behind: si ? String(all[si - 1].title || '') : null }); // behind: 前のフェーズの名前（変更箇所に、移動先を書く）
         itemsOf(s).forEach((it, k, items) => ix.step.set(it.id, { cid: c.id, sid: s.id, value: it, prev: items.slice(0, k).map((x) => x.id), order: k }));
       });
     });

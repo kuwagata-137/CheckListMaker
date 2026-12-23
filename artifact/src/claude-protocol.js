@@ -5,6 +5,7 @@
 //
 // 関数一覧
 //   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
 //   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }
 //   rules(caps, { canAsk, answer })   使える命令の説明（依頼文に加える節）
@@ -153,6 +154,23 @@
   };
   const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part ? UNAVAILABLE_PART : UNAVAILABLE)[name] || '' : '');
 
+  // ---- 画像の中身を見せるか（docs/spec-ai-panel.md 2.2） ------------------------------------
+  // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。2.2）
+  const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|番号を(?:付|つけ|振|ふ|入れ|置)|[①-⑳]|注釈|マーク|強調/;
+  // 画像と関係のない言い回し。ここに合う所を除いてから、上の言葉を探す。「丸ごと削除して」で画像も送ると、依頼が 2 回になるためである。
+  // 画像の指示を見落とす方が困るため、画像の指示にも使う言い方（周囲・チェックマーク・強調・矢印ボタンなど）は入れない
+  const NOT_IMAGE = new RegExp([
+    '丸(?:ごと|々|投げ|暗記|一日|め[るてた])', '枠組み?', '(?:予算|時間|採用|募集|予約|定員|申込|申し込み)枠', '雰囲気', '矢印キー', '切り取り線',
+    '範囲(?![^。、\\n]{0,8}(?:拡大|残|消|塗|赤|青|黄|黒|目立|見え|ぼか|隠|付け|つけ|描|切))',
+    '隠し(?:ファイル|フォルダー?|シート)', '(?:ブック|ベンチ|トレード)マーク', 'マーク(?:ダウン|シート|アップ)',
+    '(?:認|社|実|角|受領|検|訂正|割|公|職|代表者?|銀行)印を',
+    '(?:手順|申請|受付|受注|発注|注文|伝票|請求書?|社員|職員|顧客|会員|電話|郵便|口座|管理|文書|契約|整理|部品|製品|品|型)番号を',
+    // フェーズ名の頭の番号（「④のフェーズ」「④の旧システムのフェーズ」「④ 旧システムでの申請」）。「①を置いて」「①、②を付けて」は、画像の番号
+    '[①-⑳](?:[ 　]*[と・、〜～-][ 　]*[①-⑳])*(?![をにはが])(?=[^。、\\nをに①-⑳]{0,30}(?:フェーズ|セクション)|[ 　]*の?手順)', '(?:フェーズ|セクション)[ 　]*[「『]?[①-⑳]',
+    '[①-⑳][ 　]+(?=[^ 　をにはがのと、。\\n])',
+  ].join('|'), 'g');
+  const aboutImages = (text) => IMAGE_WORDS.test(text.replace(NOT_IMAGE, ' '));
+
   // ---- データを囲む（6-10） ------------------------------------------------------------
   function fence(mark, name, text) {
     const body = String(text == null ? '' : text);
@@ -160,5 +178,5 @@
     return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
   }
 
-  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
+  return { LIMITS, aboutImages, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });

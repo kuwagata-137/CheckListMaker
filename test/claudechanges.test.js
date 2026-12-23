@@ -256,6 +256,15 @@ test('claude-changes: 作成した手順書へ画像を移した時・統合し�
   }
 });
 
+test('claude-changes: フェーズの追加・削除は見出しだけ、移動は移動先を書く', () => {
+  const rows = (...ops) => { const r = apply(sample(), ops); const req = Changes.build([r.record]); return req.units.flatMap((u) => Rows.describe(req, u.id)).filter((x) => /フェーズ/.test(x.title)).map((x) => [x.title, x.field, x.note]); };
+  assert.deepEqual(rows({ op: 'addSection', title: '後片付け' }), [['フェーズ「後片付け」を追加', '', undefined]]);
+  const [one, two] = sample()[0].sections;
+  assert.deepEqual(rows({ op: 'moveSection', sectionId: 's2' }), [[`フェーズ「${two.title}」`, '位置', '先頭へ移動しました。']]);
+  assert.deepEqual(rows({ op: 'moveSection', sectionId: 's1', afterSectionId: 's2' }), [[`フェーズ「${one.title}」`, '位置', `フェーズ「${two.title}」の後ろへ移動しました。`]]);
+  assert.deepEqual(rows({ op: 'deleteStep', stepId: 'd' }, { op: 'deleteStep', stepId: 'e' }, { op: 'deleteSection', sectionId: 's2' }), [[`フェーズ「${two.title}」を削除`, '', undefined]]);
+});
+
 test('claude-changes: 移動と削除は、どの順に戻しても元の並びになる', () => {
   const before = sample();
   const r1 = apply(before, [{ op: 'moveStep', stepId: 'b', sectionId: 's1' }, { op: 'deleteStep', stepId: 'c' }]);
