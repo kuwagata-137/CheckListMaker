@@ -9,7 +9,7 @@
 //   create({ open, now, lists, apply, ranges, here })  1 件の指示の案の入れ物を作る
 //     open({ from }) → 案を入れる下書き（aiBridge.openDraft の戻り値と同じ形）。lists() → 案の基準にする手順書（Claude に見せた内容）。渡した時は、案に関わる手順書だけを from に入れる。now() → 今の手順書の下書き（省略時は open）。apply(下書き, 操作) → 下書きの apply の戻り値
 //       refused に、適用しなかった操作を入れられる（その文を、比べる内容に並べないため）
-//     ranges は、設計書 6 章の範囲の配列。here は、題を書かない手順書（開いている手順書）の ID。null の時は、いつも手順書の題を書く。list は、対象の手順書の ID（操作に ID がない時の対象）
+//     ranges は、設計書 6 章の範囲の配列。here は、題を書かない手順書（開いている手順書）の ID か、それを返す関数。null の時は、いつも手順書の題を書く。list は、対象の手順書の ID（操作に ID がない時の対象）
 //     戻り値の関数:
 //       add(commands, { round })      命令 plan を加え、案ごとの下書きを作る { places: 件数, plans: 件数, errors: [表示文], failed: [使える案が 1 つもない場所の理由] }
 //       places()                      [{ id, name, plans: [{ no, title, notes, lost, draft, drawn }] }]。lost は rebase で反映できなくなった変更。drawn は apply の drawn
@@ -167,8 +167,8 @@
         dropped.push(...r.unapplied);
       }
       // コピーした後に描いた画像のつながりは、案の下書きごとに分かれているため、合わせて渡す（片方だけを元に戻して、画像が失われないようにする）
-      const sources = Object.assign({}, ...plans.map((p) => p.draft.preview().request.sources));
-      const request = Object.assign(changes.build([{ before, after: lists, changes: used, sources }]), { sources });
+      const sources = new Map(plans.flatMap((p) => [...p.draft.preview().request.sources]));
+      const request = changes.build([{ before, after: lists, changes: used, sources }]);
       shown = { request, before, after: lists, changes: used };
       return dropped;
     }
@@ -193,7 +193,7 @@
     return map;
   }
   // 手順書の題（「○○」の）。開いている手順書（here）だけの時は書かない。書き方は、結果の変更の一覧と同じ
-  const titleIn = (lists, cid, here) => { const c = cid !== here && lists.find((x) => x.id === cid); return c ? `「${clip(c.title, 20) || '無題'}」の` : ''; };
+  const titleIn = (lists, cid, here) => { const c = cid !== here && lists.find((x) => x.id === cid); return c ? `「${lib().ops.short(c.title) || '無題'}」の` : ''; };
   const NONE = '（なし）';
   const KEEP = { note: '今のまま' };
   const bodyCell = (html) => (flat(lib().ops.htmlToText(html)) || /<table/i.test(html || '') ? { html: String(html) } : { note: NONE });
@@ -342,8 +342,8 @@
   // ---- 1 件の指示の案の入れ物 ------------------------------------------------------------------
   const draftsOf = (place) => [place.base, ...place.plans.map((p) => p.draft)];
 
-  function create({ open, now = open, lists = null, apply = (draft, operations) => draft.apply(operations, {}), ranges = [], here = null, list = here }) {
-    const env = { ranges, here };
+  function create({ open, now = open, lists = null, apply = (draft, operations) => draft.apply(operations, {}), ranges = [], here = null, list = typeof here === 'function' ? null : here }) {
+    const env = { ranges, get here() { return typeof here === 'function' ? here() : here; } }; // 待つ間に別の手順書を開くことがあるため、表示する時に調べる
     let places = []; // { id, keys, base, plans: [{ no, title, operations, accepted, notes, lost, draft, drawn }], past, spots }
     let seq = 0;
     let closed = false;

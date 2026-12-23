@@ -540,7 +540,8 @@
     // label は、文字か、手順の番号を後で書く parts
     const note = (change) => {
       if (Array.isArray(change.label)) { Object.defineProperty(change, 'parts', { value: change.label }); change.label = ''; }
-      if ('was' in change) Object.defineProperty(change, 'was', { enumerable: false }); // 変える前の名前（claude-changes.js の tidy が使う）
+      // was: 変える前の名前。steps: 一括の操作で変えた手順の ID。どちらも claude-changes.js だけが使う（MCP の返事には出さない）
+      for (const k of ['was', 'steps']) if (k in change) Object.defineProperty(change, k, { enumerable: false });
       changes.push(change);
     };
     const add = (c, change) => { if (c) touched.add(c.id); note(change); };
@@ -749,9 +750,11 @@
           if (r.error) { reject(i, op, r.error); return; }
           const keys = Object.keys(r.fields);
           if (!keys.length) return; // 変更なし
+          const was = f.item.text;
           Object.assign(f.item, r.fields);
+          const named = f.item.text.trim() ? f.item : { id: f.item.id, text: was }; // 手順の内容を空にした時は、元の内容で書く
           const names = keys.map((k) => (k === 'done' ? 'チェック' : FIELD_LABEL[k]));
-          add(f.checklist, { kind: 'updateStep', stepId: f.item.id, label: [...stepLabel(f.checklist, f.item), `の${names.join('・')}を変更`] });
+          add(f.checklist, { kind: 'updateStep', stepId: f.item.id, label: [...stepLabel(f.checklist, named), `の${names.join('・')}を変更`] });
           return;
         }
         case 'addStep': {
@@ -893,26 +896,26 @@
         case 'resetChecks': {
           const c = target(op);
           if (!c) { reject(i, op, '手順書が見つかりません（checklistId を指定してください）'); return; }
-          let n = 0;
-          for (const s of c.sections) for (const it of s.items) if (it.done && !checkedLater(it)) { it.done = false; n += 1; }
-          if (!n) return; // 変更なし
-          add(c, { kind: 'resetChecks', checklistId: c.id, label: `${where(c)}すべての手順のチェックを外す（${n} 件）` });
+          const steps = [];
+          for (const s of c.sections) for (const it of s.items) if (it.done && !checkedLater(it)) { it.done = false; steps.push(it.id); }
+          if (!steps.length) return; // 変更なし
+          add(c, { kind: 'resetChecks', checklistId: c.id, steps, label: `${where(c)}すべての手順のチェックを外す（${steps.length} 件）` });
           return;
         }
         case 'clearCompleted': {
           const c = target(op);
           if (!c) { reject(i, op, '手順書が見つかりません（checklistId を指定してください）'); return; }
-          let n = 0;
+          const steps = [];
           for (const s of c.sections) {
             s.items = s.items.filter((it) => {
               if (!it.done || checkedLater(it)) return true;
               recs.delete(it.id);
-              n += 1;
+              steps.push(it.id);
               return false;
             });
           }
-          if (!n) return;
-          add(c, { kind: 'clearCompleted', checklistId: c.id, label: `${where(c)}チェックの付いた手順を削除（${n} 件）` });
+          if (!steps.length) return;
+          add(c, { kind: 'clearCompleted', checklistId: c.id, steps, label: `${where(c)}チェックの付いた手順を削除（${steps.length} 件）` });
           return;
         }
         // ---- フェーズ ----
@@ -962,7 +965,7 @@
         case 'deleteSection': {
           const f = findSection(op.sectionId);
           if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
-          if (f.section.items.length) { reject(i, op, `フェーズ「${short(f.section.title)}」に手順が残っているため削除できません（先に手順を削除・移動してください）`); return; }
+          if (f.section.items.length) { reject(i, op, `${where(f.checklist)}フェーズ「${short(f.section.title)}」に手順が残っているため削除できません（先に手順を削除・移動してください）`); return; }
           if (f.checklist.sections.length <= 1) { reject(i, op, '手順書の最後のフェーズは削除できません'); return; }
           f.checklist.sections.splice(f.checklist.sections.indexOf(f.section), 1);
           add(f.checklist, { kind: 'deleteSection', sectionId: f.section.id, label: `${where(f.checklist)}フェーズ「${short(f.section.title)}」を削除` });
@@ -1391,6 +1394,7 @@
     parts.push('', '# 対象');
     parts.push(`今日の日付: ${str(today)}`);
     parts.push(sc.checklistId ? `既定の手順書: ${sc.checklistId}` : '既定の手順書: なし（手順書を指す操作には checklistId を書く）');
+    if (!sc.checklistId) parts.push('要約・質問・対応できない理由に手順の番号を書く時は、どの手順書の手順か分かるように、「手順書の題」の手順 2 のように、手順書の題も書いてください。');
     if (sc.label) parts.push(`利用者が選んだ対象: ${str(sc.label)}`);
     if (Array.isArray(sc.selectedStepIds) && sc.selectedStepIds.length) {
       parts.push(`利用者が画面で選んでいる手順: ${sc.selectedStepIds.join(', ')}（指示の「この手順」「選んだ手順」は、これらを指します）`);

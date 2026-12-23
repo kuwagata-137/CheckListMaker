@@ -136,5 +136,49 @@ browserTest('質問のカード: 1366×768 で、上の案内の帯と、説明�
   // 一番下まで送った時は、入力欄がボタンに隠れない
   await t.page.focus('.cc-question input[type="text"]');
   assert.equal(await t.run(() => { const f = document.querySelector('.cc-question input[type="text"]').getBoundingClientRect(); return f.bottom <= document.querySelector('.cc-question > .cp-acts').getBoundingClientRect().top; }), true);
+  // 答えが空の時の注意の文も、入力欄も、ボタンの行に隠れない
+  await t.page.click('.cc-question input[type="text"]');
+  await t.press('回答して編集を始める', '.cc-question');
+  assert.deepEqual(await t.run(() => ['.cc-question .cp-errors', '.cc-question input[type="text"]'].map((q) => {
+    const e = document.querySelector(q);
+    const r = e.getBoundingClientRect();
+    return [r.top + 3, r.bottom - 3].every((y) => e.contains(document.elementFromPoint(r.left + 20, y)));
+  })), [true, true]);
+  await t.page.close();
+});
+
+browserTest('確認のカード: ［○ 件の変更を表示］を押すと、変更の先頭が見える', async (s) => {
+  const t = await open(s);
+  await size(t, 1366, 768);
+  await t.send('直して', row({ op: 'deleteStep', stepId: 'c' }, { op: 'deleteStep', stepId: 'd' }, note('a', 'メモを長く書く。'.repeat(20)), note('b', 'メモを長く書く。'.repeat(20)), DONE));
+  await t.card('.cc-approval');
+  await t.press('2 件の変更を表示', '.cc-approval');
+  assert.equal(await t.run(() => {
+    const r = document.querySelector('.cc-more .cp-diff-head').getBoundingClientRect();
+    return document.querySelector('.cc-more .cp-diff-head').contains(document.elementFromPoint(r.left + 5, r.top + 5)) && r.bottom < document.querySelector('.cc-approval > .cp-acts').getBoundingClientRect().top;
+  }), true);
+  await t.page.close();
+});
+
+browserTest('回答待ちの印: 明るい配色でも暗い配色でも、文字の明るさの比が 4.5 以上', async (s) => {
+  const t = await open(s);
+  await t.send('古い手順を消して', row(ASK));
+  await t.card('.cc-question');
+  for (const theme of ['light', 'dark']) {
+    const ratio = await t.run((name) => {
+      document.documentElement.dataset.theme = name;
+      const css = getComputedStyle(document.querySelector('#tb-claude .tb-wait'));
+      const g = document.createElement('canvas').getContext('2d');
+      const light = (c) => {
+        g.fillStyle = c;
+        g.fillRect(0, 0, 1, 1);
+        const v = [...g.getImageData(0, 0, 1, 1).data].slice(0, 3).map((x) => x / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+        return v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+      };
+      const [a, b] = [light(css.color), light(css.backgroundColor)].sort((x, y) => y - x);
+      return (a + 0.05) / (b + 0.05);
+    }, theme);
+    assert.ok(ratio >= 4.5, `${theme} ${ratio}`);
+  }
   await t.page.close();
 });

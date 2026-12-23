@@ -5,7 +5,7 @@
 //   injectCss()                    指示欄の CSS を入れる（書き出した HTML には含まれない）
 //   build(attachments)             指示欄の要素を作り、{ root, 名前: 要素 } を返す
 //   entryNode(entry, act)          会話の履歴の 1 回分
-//   diffNode(entry, unit, act)     変更の 1 件の、変更前と変更後（entry は { request } だけでもよい）
+//   diffNode(entry, unit, act, gone)  変更の 1 件の、変更前と変更後（entry は { request, scope } だけでもよい）。gone にある、消えた手順は書かない
 (function () {
   'use strict';
   const CSS = `
@@ -62,7 +62,7 @@
   @keyframes cp-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .cp-spin { display: none; } }
   .cp-status.is-waiting .cp-spin, .cp-status.is-waiting .cp-time { display: none; }
-  .tb-wait { position: absolute; top: 1px; right: 1px; font-size: 0.68rem; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: var(--danger); color: #fff; font-weight: 700; white-space: nowrap; }
+  .tb-wait { position: absolute; top: 1px; right: 1px; font-size: 0.68rem; line-height: 1.5; padding: 0 6px; border-radius: 999px; background: var(--danger); color: var(--surface); font-weight: 700; white-space: nowrap; }
   #topbar .tb-claude { position: relative; }
   .cp-foot { border-top: 1px solid var(--border-strong); background: var(--surface-2); display: flex; flex-direction: column; min-height: 0; max-height: 60%; }
   .cp-form { padding: 10px 14px 4px; display: grid; gap: 6px; overflow-y: auto; }
@@ -127,6 +127,8 @@
   .cc-option small { display: block; color: var(--muted); }
   .cc-option input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 5px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); }
   .cc-delete { color: var(--danger); font-weight: 700; }
+  .cp-acts > .cp-errors { flex: 1 0 100%; margin: 0; }
+  .cc-option input[type=text] { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
   .cc-list { margin: 0; padding-left: 1.3em; font-size: 0.88rem; display: grid; gap: 3px; }
   .cc-rest { justify-self: start; }
   .cc-more { display: grid; gap: 10px; }
@@ -240,10 +242,10 @@
     });
     return el('div', { class: 'cp-side-text' }, el('span', { text: label }), box);
   }
-  function diffNode(entry, unit, act) {
-    const rows = window.CLMChangeRows.describe(entry.request, unit.id);
+  function diffNode(entry, unit, act, gone) {
+    const rows = window.CLMChangeRows.describe(entry.request, unit.id).filter((r) => !(gone && r.removed && gone.has(r.stepId)));
     return el('div', { class: 'cp-diff' }, ...rows.map((r) => {
-      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head', text: `${r.title}の${r.field}` }));
+      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, r.list) : null, `${r.title}の${r.field}`));
       if (r.note) row.append(el('p', { class: 'cp-note', text: r.note }));
       else if (r.images) {
         row.append(sideImages('変更前', r.images.before, r.full.before, act), sideImages('変更後', r.images.after, r.full.after, act),
@@ -277,7 +279,7 @@
     if (no) acts.append(button('該当手順へ移動', () => act.goStep(f.stepId)));
     if (no && !f.asked) acts.append(button('修正を依頼', () => act.fix(entry, [f]), { 'data-claude-send': true, disabled: act.busy() }));
     if (f.asked) acts.append(el('span', { class: 'cp-note', text: '修正を依頼しました。' }));
-    return el('li', null, el('p', { class: 'cp-label-line', text: no ? `手順 ${no}` : '（削除された手順）' }), el('p', { text: f.problem }),
+    return el('li', null, el('p', { class: 'cp-label-line' }, no ? act.where(entry, act.listIdOf(f.stepId)) : null, no ? `手順 ${no}` : '（削除された手順）'), el('p', { text: f.problem }),
       f.fix ? el('p', { class: 'cp-note', text: `修正案: ${f.fix}` }) : null, acts);
   }
   function findingsNodes(entry, act) {
@@ -313,7 +315,7 @@
   // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
   const notesNode = (entry) => entry.notes.map((t) => el('p', { class: 'cp-note cp-extra', text: t }));
   // 対応できなかった要望のカード（結果の下に置く）
-  const cannotNodes = (entry, act) => entry.cannot.map((x) => window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) }))
+  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) })))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
   // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
   //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
@@ -322,6 +324,7 @@
       entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
     if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
+    if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
     if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
     if (entry.skipped) result.append(el('p', { class: 'cp-msg is-error cp-skipped', text: entry.skipped }));
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
