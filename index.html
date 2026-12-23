@@ -2291,6 +2291,18 @@
     const isSafeSrc = (v) => isSafeDataImage(v) || (typeof v === 'string' && /^img:[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/.test(v));
     // 画像編集の元データ（元の画像・手描きの線）。どちらかが正しくない時は、編集の元データだけを外す（貼った画像は残る）
     const isSafeEdit = (ed) => !ed || (typeof ed === 'object' && [ed.base, ed.strokes].every((v) => !v || isSafeSrc(v)));
+    // Claude が作った図の、元の SVG（imageEdits[i].figure。docs/design-ai-editing.md 9.1）。この画面では、保存するだけで表示も実行もしない。
+    // 形と長さだけを確かめ、正しくない時は外す（図の画像は残る）。使う時に、毎回 claude-figure.js で無害化する
+    const FIGURE_MAX = 100 * 1024;
+    function cleanFigure(f) {
+      if (!f || typeof f !== 'object' || f.v !== 1 || typeof f.svg !== 'string' || !f.svg.startsWith('<svg') || f.svg.length > FIGURE_MAX) return null;
+      return { v: 1, title: (typeof f.title === 'string' ? f.title : '').slice(0, 200), svg: f.svg };
+    }
+    function tidyFigure(ed) {
+      if (!ed || !('figure' in ed)) return;
+      const figure = cleanFigure(ed.figure);
+      if (figure) ed.figure = figure; else delete ed.figure;
+    }
     function tidyChecklist(checklist) {
       const c = checklist;
       if (!c || typeof c !== 'object') return c;
@@ -2319,6 +2331,7 @@
             if (isSafeSrc(it.images[i])) {
               if (Array.isArray(it.imagesFull) && it.imagesFull[i] != null && !isSafeSrc(it.imagesFull[i])) it.imagesFull[i] = null;
               if (Array.isArray(it.imageEdits) && !isSafeEdit(it.imageEdits[i])) it.imageEdits[i] = null;
+              if (Array.isArray(it.imageEdits)) tidyFigure(it.imageEdits[i]);
               continue;
             }
             for (const key of ['images', 'imagesFull', 'imageEdits']) if (Array.isArray(it[key])) it[key].splice(i, 1);
@@ -13921,6 +13934,9 @@
           strokes: strokesBlank ? '' : annoCanvas.toDataURL('image/png'),
           objects: cleanObjects,
         };
+        // 図の元の SVG は、図の絵を変えていない間（図形と線だけを描いた時）だけ引き継ぐ。モザイク・トリミングの後は外す
+        const figure = isV1 && baseRev === openedBaseRev ? cleanFigure(savedEdit.figure) : null;
+        if (figure) edit.figure = figure;
         try {
           if (edit.base) edit.base = await storeImage(edit.base);
           if (edit.strokes) edit.strokes = await storeImage(edit.strokes);
@@ -15076,7 +15092,7 @@
       const strokes = strokesUrl ? await loadImageEl(strokesUrl) : null;
       const objects = isV1 && Array.isArray(saved.objects) ? clone(saved.objects).filter((o) => o && typeof o === 'object') : [];
       normalizeObjColors(objects);
-      return { base, baseRef, strokes, strokesRef: strokes ? saved.strokes : '', objects, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
+      return { base, baseRef, strokes, strokesRef: strokes ? saved.strokes : '', objects, figure: isV1 ? cleanFigure(saved.figure) : null, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
     }
     // outline の画像の情報（大きさと図形）。canvas を使えない時は何も付けない
     // stepIds（Set）を渡すと、その手順の画像だけを読む（長い手順書を分けて送る時。仕様 12.2）
@@ -15163,6 +15179,7 @@
       const strokesBlank = canvasBlank(strokes.cv);
       objects.forEach((o) => delete o.hidden);
       const rec = { v: 1, base: '', strokes: '', objects: clone(objects) };
+      if (src.figure && !edit.mosaic.length && !edit.crop) rec.figure = src.figure; // 図の絵を変えていない間だけ、元の SVG を引き継ぐ
       // 元画像と手描きの線は、画素が変わらない時は今の参照をそのまま使う（直すたびに JPEG に書き直すと、画質が落ちるため）
       if (!strokesBlank || objects.length) {
         rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(base.cv.toDataURL('image/jpeg', quality)) : src.baseRef;
@@ -15178,12 +15195,46 @@
       }
       return { thumb, full, edit: rec, area: drawnArea(boxes, W, H) };
     }
+    // アプリが作った画像（図・合成。docs/design-ai-editing.md 9.3）。made は { kind, title, svg, data }
+    const NO_EDIT = { add: [], update: [], remove: [], mosaic: [], crop: null, clear: false };
+    const figureEdit = (made) => { const figure = made.kind === 'figure' ? cleanFigure({ v: 1, title: made.title, svg: made.svg }) : null; return figure ? { v: 1, base: '', strokes: '', objects: [], figure } : null; };
+    // 図・合成の作り直し。絵だけを新しい画像に替え、上に描いた図形と手描きの線は残す。戻り値 { thumb, full, edit, base }
+    async function remakeImage(item, index, made, ctx) {
+      const src = await loadEditSource(item, index);
+      const pair = await storeImagePair(made.data, ctx.saveImage);
+      const fresh = figureEdit(made);
+      const base = pair.full || pair.thumb;
+      if (!src.strokes && !src.objects.length) return { thumb: pair.thumb, full: pair.full, edit: fresh, base };
+      const img = await loadImageEl(await resolveImageAsync(base));
+      const [w, h] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
+      if (Math.abs(w - src.W) > 1 || Math.abs(h - src.H) > 1) throw new Error(`上に図形が描いてあるため、大きさを変えられません（今は ${src.W}×${src.H}、作り直した画像は ${w}×${h}）`);
+      const edit = Object.assign(fresh || { v: 1 }, { base, strokes: src.strokesRef, objects: src.objects });
+      const out = await renderAiImageEdit({ images: [pair.thumb], imagesFull: [pair.full], imageEdits: [edit] }, 0, NO_EDIT, ctx);
+      return { thumb: out.thumb, full: out.full, edit: out.edit, base };
+    }
     // applyOperations の結果 r の、画像の編集（editImage。仕様 3.5）と追加（addImage。仕様 3.6）を行い、ctx.saveImage で保存する。
     // 描けなかった画像・保存できなかった画像は、受け付けなかった操作にする。下書きを続けられない誤り（stop が付いた物）だけは投げる。
     // 戻り値は、編集した画像 [{ from, ref, stepId, area, redo, change }]（from・ref は、編集の前と後の縮小した画像の参照）
     async function drawImages(ctx, r, attachments) {
       const drawn = [];
-      const drop = (kind, imageId) => { const at = r.changes.findIndex((x) => x.kind === kind && x.imageId === imageId); if (at >= 0) r.changes.splice(at, 1); };
+      const changeOf = (kind, imageId) => r.changes.find((x) => x.kind === kind && x.imageId === imageId) || null;
+      const drop = (kind, imageId) => { const at = r.changes.indexOf(changeOf(kind, imageId)); if (at >= 0) r.changes.splice(at, 1); };
+      for (const m of r.imageRemakes || []) {
+        const c = M.findChecklist(r.state, m.checklistId);
+        const sec = c && c.sections.find((x) => x.id === m.sectionId);
+        const it = sec && sec.items.find((x) => x.id === m.stepId);
+        try {
+          if (!it) throw new Error('手順が見つかりません');
+          const from = it.images[m.index];
+          const out = await remakeImage(it, m.index, m.made, ctx);
+          M.replaceItemImage(c, m.sectionId, m.stepId, m.index, out.thumb, out.edit, out.full);
+          drawn.push({ from, ref: out.thumb, stepId: m.stepId, area: null, made: m.made, base: out.base, objects: (out.edit && out.edit.objects) || [], change: changeOf('remakeImage', m.imageId) });
+        } catch (err) {
+          if (err && err.stop) throw err;
+          r.rejected.push(`画像「${m.imageId}」を作り直せませんでした: ${err.message || err}`);
+          drop('remakeImage', m.imageId);
+        }
+      }
       for (const e of r.imageEdits || []) {
         const c = M.findChecklist(r.state, e.checklistId);
         const sec = c && c.sections.find((x) => x.id === e.sectionId);
@@ -15191,11 +15242,12 @@
         try {
           if (!it) throw new Error('手順が見つかりません');
           const from = it.images[e.index];
-          const first = e.edit.restore ? ctx.originOf(from) : null;
+          const origin = e.edit.restore ? ctx.originOf(from) : null;
+          const first = origin && !origin.remade ? origin : null; // 作り直した図は、絵が指示の前と違うため、描き直す
           const out = first ? { thumb: first.src, full: first.full, edit: clone(first.edit), area: null } : await renderAiImageEdit(it, e.index, e.edit, ctx);
           M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
           drawn.push({ from, ref: out.thumb, stepId: e.stepId, area: out.area, redo: !!e.edit.redo, restored: !!first, edit: e.edit, objects: (out.edit && out.edit.objects) || [],
-            change: r.changes.find((x) => x.kind === 'editImage' && x.imageId === e.imageId) || null });
+            change: changeOf('editImage', e.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
           r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
@@ -15216,7 +15268,9 @@
           }
           if (!/^data:image\//.test(url)) throw new Error('画像ではありません');
           const pair = await storeImagePair(url, ctx.saveImage);
-          M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, null, pair.full);
+          const edit = a.made ? figureEdit(a.made) : null;
+          M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, edit, pair.full);
+          if (a.made) drawn.push({ from: null, ref: pair.thumb, stepId: a.stepId, area: null, made: a.made, objects: [], change: changeOf('addImage', a.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
@@ -15310,7 +15364,7 @@
         sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
         guard: base ? ops.editedSince(base, store.state) : null, only,
       });
-      const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
+      const slow = (r.imageEdits || []).length || (r.imageAdds || []).length || (r.imageRemakes || []).length;
       if (slow) restoreFocus(); // 絵を描いている間は、入力を続けられるようにする
       if (slow) await drawImages(liveCtx, r, attachments);
       if (slow) {
@@ -15376,6 +15430,26 @@
         const m = /^data:([^;]+);base64,(.*)$/.exec(r.url);
         if (!m) throw new Error('画像の形式が正しくありません。');
         return { mimeType: m[1], data: m[2], width: r.width, height: r.height, area: r.area || null };
+      },
+      // 図形を描き込んだ後の、原寸の画像（合成の元。docs/design-ai-editing.md 9.2）。ref は、作り直す時に urlOf で読む参照
+      async fullImage(imageId) {
+        const f = findImageById(imageId, ctx);
+        if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
+        return { ref: f.full || f.src, url: await resolveImageAsync(f.full || f.src) };
+      },
+      urlOf: (ref) => resolveImageAsync(ref),
+      // Claude が作った図の元 { title, svg, marked（上に図形か線を描いてあるか） }。図でない画像は null
+      figureOf(imageId) {
+        const f = findImageById(imageId, ctx);
+        const edit = f && Array.isArray(f.item.imageEdits) ? f.item.imageEdits[f.index] : null;
+        const figure = edit && edit.v === 1 ? cleanFigure(edit.figure) : null;
+        return figure && { title: figure.title, svg: figure.svg, marked: !!(edit.strokes || (edit.objects || []).length) };
+      },
+      // 手順にある図の元の一覧 [{ imageId, title, svg, marked }]
+      figuresIn(stepIds) {
+        const ids = new Set(stepIds);
+        return ctx.state.checklists.flatMap((c) => (c.sections || []).flatMap((s) => (s.items || []).filter((it) => ids.has(it.id))))
+          .flatMap((it) => (it.images || []).map((_, i) => { const f = this.figureOf(`${it.id}#${i}`); return f && Object.assign({ imageId: `${it.id}#${i}` }, f); }).filter(Boolean));
       },
       // 重複の整理で画像を比べるための原寸の画素（Claude 版の仕様 12.7.2）。原寸の画像がない時は表示用の画像を使う。
       // 縮めず、形式も変えない（圧縮のずれを入れない）。canvas を使えない時は null。
@@ -15447,6 +15521,7 @@
       const making = new Set(); // 適用の途中で作った画像
       const origins = new Map(); // 描いた画像（縮小した方）→ 下書きを開いた時（途中で追加した画像は、追加した時）の { src, full, edit }
       const trails = new Map(); // 描いた画像（縮小した方）→ その画像を作った editImage の変更
+      const makes = new Map(); // アプリが作った画像（図・合成）→ その画像を追加したか作り直した変更
       const originOf = (src) => origins.get(src) || null;
       const ctx = {
         state: { checklists: clone(base) },
@@ -15483,12 +15558,16 @@
         return null;
       }
       const imageIdOf = (ref) => { const f = isDraftRef(ref) ? imageOf(ref) : null; return f && f.id; };
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null } = {}) {
+      // whole: 受け付けない操作が 1 件でもあれば、何も適用しない（プログラムの結果。docs/design-ai-editing.md 8 章）
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, whole = false } = {}) {
         if (closed) throw stopError();
+        const refused = (r) => ({ changes: [], rejected: r.rejected, reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
           const r = ops.applyOperations(ctx.state, operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf, fullTitles: true });
+          if (whole && r.rejected.length) return refused(r);
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
+          if (whole && r.rejected.length) return refused(r);
           dropEmptyImageKeys(r.state.checklists, base);
           // ここから下は、最後まで一度に行う（途中で誤りが出た時は、下書きを呼ぶ前のまま残す）
           const left = new Set(r.state.checklists.flatMap((c) => c.sections.flatMap((s) => s.items.flatMap((it) => it.images || []))));
@@ -15498,7 +15577,22 @@
             const gone = !left.has(d.from); // 描く前の画像が、ほかの手順に残っていない
             if (d.redo && gone) old.forEach((x) => replaced.add(x.change));
             if (d.restored) { if (d.change) replaced.add(d.change); continue; }
+            const add = makes.get(d.from);
+            // この指示で作った画像を作り直した時は、初めの変更にまとめる
+            const join = d.made && add && gone && add.stepId === d.stepId && d.change;
+            if (join) { add.parts.splice(-1, 1, ops.madeLabel(d.made, add.kind !== 'addImage')); replaced.add(d.change); }
+            if (d.made || add) makes.set(d.ref, join || !d.made ? add : d.change);
+            if (d.made && !d.from) continue;
             const first = originOf(d.from) || imageOf(d.from);
+            if (d.made) {
+              // redo（指示の前の画像からの描き直し）は、作り直した絵に、指示の前の図形を重ねた所から始める
+              const { strokes = '', objects = [] } = (first && first.edit) || {};
+              const now = r.state.checklists.flatMap((c) => c.sections.flatMap((s) => s.items)).find((it) => (it.images || []).includes(d.ref));
+              const edit = now && now.imageEdits[now.images.indexOf(d.ref)];
+              origins.set(d.ref, { src: first ? first.src : d.from, full: d.base, remade: true, edit: Object.assign({ v: 1, base: d.base, strokes, objects: clone(objects) }, edit && edit.figure ? { figure: edit.figure } : null) });
+              trails.set(d.ref, old);
+              continue;
+            }
             origins.set(d.ref, first);
             const trail = (d.redo ? [] : old).concat(d.change ? { change: d.change, edit: d.edit } : []);
             // 同じ画像を続けて直した時は、変更を 1 件にまとめる（追加した枠を動かした時は、追加だけを書く）
@@ -15515,7 +15609,7 @@
           if (allowed) allowed.push(...r.created);
           shown = null;
           return { changes: r.changes, rejected: r.rejected, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
-            drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
+            drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made }) => Object.assign({ ref, from, stepId, area, edit }, made && { made })) };
         } finally {
           making.clear();
           sweepDraftImages();
