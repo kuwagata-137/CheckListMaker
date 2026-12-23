@@ -109,7 +109,7 @@ browserTest('図: 読めない文字は、読める色にして知らせる。�
     }, r.dataUrl);
     assert.ok(range > 90, `${name}: ${range}`);
     const again = await make(page, r.svg); // 直した図をもう一度通しても、同じ図になる
-    assert.deepEqual([again.svg === r.svg, again.problems], [true, []], name);
+    assert.deepEqual([again.svg === r.svg, again.problems], [true, r.problems.filter((p) => /」は、/.test(p))], name); // 変えずに知らせた文字だけを、もう一度知らせる
   }
   // 縁取りを付けた、図の外に出る文字を、「まだ読めません」と誤って知らせない
   const edged = await make(page, '<svg viewBox="0 0 300 200"><path d="M20 20H250V180" stroke="#333"/><text x="150" y="60">線の内側の長い説明の文字</text></svg>');
@@ -120,6 +120,44 @@ browserTest('図: 読めない文字は、読める色にして知らせる。�
   assert.equal(long.error && long.error.kind, 'size');
   const mixed = await make(page, '<svg viewBox="0 0 300 200"><rect width="300" height="100" fill="#1e3a8a"/><text x="20" y="50" fill="#fff" font-size="20">上の行<tspan x="20" y="150">下の行</tspan></text></svg>');
   assert.match(mixed.svg, /fill="#fff"[^>]*>上の行<tspan x="20" y="150" fill="#111827"/);
+});
+
+browserTest('図: 色分け・透かし・背景の番号・影の文字は変えない。直すとほかの文字が読みにくくなる時は元に戻す', async ({ page }) => {
+  const { good, told } = require('./fixtures/figures-keep');
+  const run = (source) => page.evaluate(async (s) => {
+    const c = window.CLMFigure.clean(s);
+    const r = await window.CLMFigure.make(s);
+    return { same: c.svg === r.svg, problems: r.problems || [], error: r.error, svg: r.svg };
+  }, source);
+  for (const [name, source] of [['流れ図', FLOW], ...good]) {
+    const r = await run(source);
+    assert.deepEqual([r.error, r.same], [undefined, true], name);
+    assert.deepEqual(r.problems.filter((p) => !/はみ出し/.test(p)), [], name);
+  }
+  assert.equal(good.length, 12);
+  for (const [name, want] of [['fills', /6 か所は、後ろの色との明るさの差が小さく/], ['water', /「社外秘」は、薄くて大きい文字/], ['bignum', /^文字「1」は、薄くて大きい文字/], ['shadow', /^$/]]) {
+    const r = await run(told[name]);
+    assert.equal(r.same, true, name);
+    assert.match(r.problems.join('\n'), want, name);
+  }
+  // 1.5 未満の 2 つだけを直し、色分けの色は残す
+  const colors = await run(told.texts);
+  assert.match(colors.problems.join('\n'), /#cbd5e1」が、[^\n]*黒に[\s\S]*#d1d5db」が、[^\n]*黒に[\s\S]*#f59e0b」「字 #fbbf24」「字 #22c55e」「字 #38bdf8」は、/);
+  for (const c of ['#f59e0b', '#fbbf24', '#22c55e', '#38bdf8', '#a3a3a3', '#f472b6']) assert.ok(colors.svg.includes(`fill="${c}"`), c);
+  const box = (inner) => run(`<svg viewBox="0 0 400 200">${inner}</svg>`);
+  for (const [name, inner] of [
+    ['白い文字の上の説明', '<text x="20" y="110" font-size="46" fill="#fdfdfd" font-weight="bold">背景の文字</text><text x="30" y="100" font-size="16">申請書を作る</text>'],
+    ['手前に移すと重なる文字', '<text x="40" y="110" font-size="40">隠れた字</text><rect x="20" y="40" width="300" height="120" fill="#dbeafe"/><text x="50" y="102" font-size="16">見える説明の文</text>'],
+  ]) {
+    const r = await box(inner);
+    assert.equal(r.same, true, name);
+    assert.match(r.problems.join(), /直すと重なるほかの文字が読みにくくなるため、変えていません/, name);
+  }
+  const part = await box('<text x="20" y="60" font-size="16" fill="#f3f4f6">薄い</text><text x="20" y="110" font-size="46" fill="#fdfdfd">背景</text><text x="30" y="100" font-size="16">申請書</text>');
+  assert.match(part.problems.join('\n'), /「薄い」が、[^\n]*黒に[^\n]*\n文字「背景」は、/);
+  assert.ok(part.svg.includes('#fdfdfd') && !part.svg.includes('#f3f4f6'));
+  assert.match((await box('<text x="20" y="110" font-size="60" opacity="0.1">社外秘</text><text x="20" y="180" font-size="30">題の文字</text>')).problems.join(), /「社外秘」は、薄くて大きい/);
+  assert.match((await box('<text x="20" y="110" font-size="50" fill="#fff">大きい題</text><text x="20" y="180" font-size="30">説明</text>')).problems.join(), /「大きい題」が、[^\n]*黒に/);
 });
 
 browserTest('図: 上限いっぱいの入力でも、はみ出しの検査は 0.3 秒以内に終わる', async ({ page }) => {

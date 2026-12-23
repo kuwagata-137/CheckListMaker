@@ -5,7 +5,7 @@
 //   make(source)           無害化・読めない文字の直し・はみ出しの検査・画像への変換を順に行う。{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems } か { ok:false, error }
 //   clean(source)          許した要素と属性だけで作り直す。{ ok:true, svg, width, height, dropped, recolored } か { ok:false, error }
 //                          recolored は、色を読み取れず、決めた色で描いた物がある時に true
-//   readable(svg, w, h)    後ろの色と似ていて読めない文字を、読める色に直す。{ svg, problems }
+//   readable(svg, w, h)    後ろの色と似ていてほとんど見えない文字を、読める色に直す。読みにくい文字は、説明だけを返す。{ svg, problems }
 //   check(svg, measure)    はみ出した文字の説明の一覧。svg は clean の結果。measure を省くと、canvas で文字の幅を測る
 //   toPng(svg, w, h)       { dataUrl, imageWidth, imageHeight }
 //   noteText(result)       落とした物、色を変えたこと、はみ出した文字を Claude に伝える文（ない時は空）
@@ -564,121 +564,210 @@
     return { dataUrl: cv.toDataURL('image/png'), imageWidth: cv.width, imageHeight: cv.height };
   }
   // ---- 読めない文字の直し ----------------------------------------------------
-  // どの書き方でも同じように確かめるため、実際に描いた画像で比べる。
-  //   shown: 図のまま、back: 文字を除いた図、ink: 文字だけを黒で描いた図（文字のある点と、その濃さが分かる）
-  const CONTRAST = 2.5; // 文字と後ろの色の明るさの比が、これより小さい時は読めないとする
+  // どの書き方でも同じように確かめるため、実際に描いた画像で、文字の色と後ろの色を比べる。
+  // 直すのは、ほとんど見えない文字だけにする。色分けの色と、わざと薄くした大きい文字（透かし・背景の番号）は変えず、Claude に知らせる
+  const CONTRAST = 2.5; // 文字と後ろの色の明るさの比が、これより小さい時は読みにくいとする
+  const HIDDEN = 1.5; // これより小さい時は、ほとんど見えないとする
+  const NEAR_BLACK = 0.03; // 明るさがこれより小さい文字は、色分けではないため、CONTRAST より小さければ直す
+  const BIG = 48; // 透かしとみなす、文字の大きさの下限
+  const LAYERS = 3; // 重なる文字を分けて調べる層の数の上限
+  const NOTE = { // 変えずに知らせる文字の説明
+    pale: '後ろの色との明るさの差が小さく、読みにくい可能性があります。必要な時は、文字か後ろの色を変えてください。',
+    big: '薄くて大きい文字です。透かしや背景の番号の時は、このままで構いません。読ませる文字の時は、色を濃くしてください。',
+    kept: 'ほかの図形に隠れているか、後ろの色と似ていて読めませんが、直すと重なるほかの文字が読みにくくなるため、変えていません。文字の場所を変えてください。',
+  };
   const LINEAR = Array.from({ length: 256 }, (_, v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
   const light = (r, g, b) => 0.2126 * LINEAR[r] + 0.7152 * LINEAR[g] + 0.0722 * LINEAR[b];
   const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   const DARK = light(0x11, 0x18, 0x27);
-  const middle = (list) => list.sort((a, b) => a - b)[list.length >> 1];
-  async function readable(svg, width, height) {
-    const parse = (t) => new DOMParser().parseFromString(t, 'image/svg+xml').documentElement;
-    const text = (el) => new XMLSerializer().serializeToString(el);
-    const root = parse(svg);
-    if (!root.getElementsByTagName('text').length) return { svg, problems: [] };
-    const k = Math.min(2, 1280 / Math.max(width, height));
-    const paint = async (t) => { const { cv, ctx } = await draw(t, width, height, k, { willReadFrequently: true }); return ctx.getImageData(0, 0, cv.width, cv.height); };
-    const plain = parse(svg);
-    for (const el of [...plain.getElementsByTagName('text')]) el.remove();
-    const only = parse(svg);
-    for (const el of [...only.getElementsByTagName('*')]) {
-      if (!['g', 'text', 'tspan'].includes(el.localName)) { el.remove(); continue; }
+  const pickAt = (list, part = 0.5) => list.sort((a, b) => a - b)[Math.floor(list.length * part)];
+  const textsIn = (root) => [...root.getElementsByTagName('text')];
+  const parseSvg = (t) => new DOMParser().parseFromString(t, 'image/svg+xml').documentElement;
+  const svgText = (el) => new XMLSerializer().serializeToString(el);
+  // keep が true の文字（text 要素。番号は図の中の順）だけを残した図
+  function keepTexts(source, keep) {
+    const x = source.cloneNode(true);
+    textsIn(x).forEach((el, i) => { if (!keep(i)) el.remove(); });
+    return x;
+  }
+  // 文字だけを黒で描いた図（文字のある点と、その濃さが分かる）
+  function inkOnly(x) {
+    for (const el of [x, ...x.getElementsByTagName('*')]) {
+      if (el !== x && !['g', 'text', 'tspan'].includes(el.localName)) { el.remove(); continue; }
       for (const a of ['opacity', 'fill-opacity', 'stroke', 'fill']) el.removeAttribute(a);
     }
-    for (const a of ['opacity', 'fill-opacity', 'stroke', 'fill']) only.removeAttribute(a);
-    const [first, back, ink] = await Promise.all([svg, text(plain), text(only)].map(paint));
-    const W = back.width, H = back.height;
-
-    // 文字の続き（同じ要素の中の、同じ行の文字）ごとに、1 字くらいの幅のます目に分ける
+    return x;
+  }
+  // 1 つの文字の続き（同じ要素の中の、同じ行の文字）を、1 字くらいの幅のます目に分け、いちばん読みにくいます目の明るさの比を返す。
+  //   now: 今の色、dark: 黒にした時、white: 白にした時、color: 文字の明るさ。文字が見つからない時は null
+  //   shown: 文字のある図、behind: その文字がない図、mask: その文字だけを黒で描いた図。part: 点を比の小さい順に並べた時に、どの位置の点で比べるか
+  function contrastOf(r, { shown, behind, mask, cells, points, part = 0.5 }) {
+    const W = shown.width, H = shown.height;
+    // 縁取りを付けた文字は、後ろの色ではなく縁取りと比べる。文字の色がそのまま見えていれば読める
+    const fill = r.el.getAttribute('fill');
+    const edge = r.el.getAttribute('paint-order') === 'stroke' && r.el.hasAttribute('stroke') && [LOST.text, '#ffffff'].includes(fill)
+      ? (fill === '#ffffff' ? { text: 1, line: [0x11, 0x18, 0x27] } : { text: DARK, line: [255, 255, 255] }) : null;
+    const worst = { now: Infinity, dark: Infinity, white: Infinity, color: 0 };
+    for (let c = 0; c < cells; c++) {
+      const b = boxIn(r, c / cells, (c + 1) / cells);
+      const l = Math.max(0, Math.floor(b[0])), t = Math.max(0, Math.floor(b[1])), e = Math.min(W, Math.ceil(b[2])), d = Math.min(H, Math.ceil(b[3]));
+      if (!(e > l && d > t)) continue;
+      const step = Math.max(1, Math.floor(Math.sqrt((e - l) * (d - t) / points)));
+      const now = [], dark = [], white = [], colors = [];
+      for (let y = t; y < d; y += step) {
+        for (let x = l; x < e; x += step) {
+          const i = (y * W + x) * 4;
+          if (Math.max(mask.data[i], mask.data[i + 1], mask.data[i + 2]) > 153) continue; // 文字が 4 割より薄い点は使わない
+          // 線の端の、後ろの色と混ざった点から、文字の色を求める
+          const rgb = [0, 1, 2].map((q) => { const B = edge ? edge.line[q] : behind.data[i + q]; return Math.max(0, Math.min(255, Math.round(B + (shown.data[i + q] - B) * 255 / (255 - mask.data[i + q])))); });
+          const color = light(...rgb);
+          const B = light(behind.data[i], behind.data[i + 1], behind.data[i + 2]);
+          now.push(!edge ? ratio(color, B) : ratio(color, edge.text) < 1.3 ? 21 : 1);
+          dark.push(ratio(DARK, B));
+          white.push(ratio(1, B));
+          colors.push(color);
+        }
+      }
+      if (now.length < 3) continue;
+      const value = pickAt(now, part);
+      if (value < worst.now) Object.assign(worst, { now: value, color: pickAt(colors) });
+      worst.dark = Math.min(worst.dark, pickAt(dark));
+      worst.white = Math.min(worst.white, pickAt(white));
+    }
+    return worst.now === Infinity ? null : worst;
+  }
+  // 画像の中の、文字の続きの from〜to（0〜1）の範囲
+  function boxIn(r, from = 0, to = 1) {
+    const [x1, x2] = [r.left + r.width * from, r.left + r.width * to];
+    return boundsOf([[x1, r.top], [x2, r.top], [x2, r.bottom], [x1, r.bottom]].map((p) => at(r.m, p)));
+  }
+  const touches = (a, b) => a.textNo !== b.textNo && a.box[0] < b.box[2] && b.box[0] < a.box[2] && a.box[1] < b.box[3] && b.box[1] < a.box[3];
+  // 図の中の文字の続き。layer: 重なる文字の下から何番目か。size: 図の中での大きさ
+  function runsIn(root, W, H, k) {
     const [vx, vy, vw, vh] = numberList(root.getAttribute('viewBox'));
     const s = Math.min(W / vw, H / vh);
     const view = [s, 0, 0, s, (W - vw * s) / 2 - vx * s, (H - vh * s) / 2 - vy * s];
+    const order = new Map(textsIn(root).map((el, i) => [el, i]));
     const runs = [];
-    eachItem(root, null, (el, m, st) => { for (const line of linesOf(el, st, measureText)) for (const r of line.runs) runs.push(Object.assign(r, { left: line.left + r.from, m: mul(view, m), textEl: el })); });
-    const most = Math.max(1, Math.min(40, Math.floor(4000 / runs.length)));
+    const layers = [];
+    eachItem(root, null, (textEl, m, st) => {
+      const textNo = order.get(textEl);
+      const mine = linesOf(textEl, st, measureText).flatMap((line) => line.runs.map((r) => Object.assign(r, { textEl, textNo, left: line.left + r.from, m: mul(view, m) })));
+      for (const r of mine) Object.assign(r, { box: boxIn(r), size: r.style.size * Math.sqrt(Math.abs(r.m[0] * r.m[3] - r.m[1] * r.m[2])) / k });
+      layers[textNo] = 0;
+      for (const o of runs) if (layers[textNo] < LAYERS - 1 && layers[o.textNo] >= layers[textNo] && mine.some((r) => touches(r, o))) layers[textNo] = Math.min(LAYERS - 1, layers[o.textNo] + 1);
+      for (const r of mine) runs.push(Object.assign(r, { no: runs.length, layer: layers[textNo] }));
+    });
+    return { runs, layers };
+  }
+  // 透かしや背景の番号のように、わざと薄くした大きい文字か
+  function isBackdrop(r, runs) {
+    if (r.size < BIG) return false;
+    const others = runs.map((x) => x.size).filter((x) => Math.abs(x - r.size) > r.size * 0.1).sort((a, b) => a - b);
+    if (others.length && r.size >= others[others.length >> 1] * 3) return true;
+    let opacity = 1;
+    for (let el = r.el; el && el.getAttribute; el = el.parentNode) opacity *= Number(el.getAttribute('opacity') || 1);
+    const fill = r.el.closest('[fill-opacity]');
+    return runs.every((x) => x.size <= r.size * 1.01) && opacity * Number((fill && fill.getAttribute('fill-opacity')) || 1) < 0.5;
+  }
+  // 影や縁取りのために、同じ文字を少しだけずらして重ねた時の、下の文字か
+  const isShadow = (r, runs) => runs.some((o) => o.textNo > r.textNo && o.text.trim() === r.text.trim() && [0, 1, 2, 3].every((i) => Math.abs(o.box[i] - r.box[i]) < (r.box[3] - r.box[1]) / 2));
+  // 文字の色を、読める色にする。同じ色を引き継ぐ中の tspan の色は変えずに、この要素の文字だけを変える
+  function recolor(r, w) {
+    const el = r.el;
+    for (const c of el.children) if (!c.hasAttribute('fill')) c.setAttribute('fill', r.style.fill || '#000000');
+    const dark = w.dark >= w.white;
+    el.setAttribute('fill', dark ? LOST.text : '#ffffff');
+    el.setAttribute('fill-opacity', '1');
+    el.removeAttribute('opacity');
+    if (Math.max(w.dark, w.white) >= CONTRAST) {
+      if (r.style.stroke && r.style.stroke !== 'none') el.setAttribute('stroke', 'none');
+      return `文字の色を${dark ? '黒' : '白'}にしました`;
+    }
+    // 明るい所と暗い所にまたがる文字は、縁取りを付ける
+    for (const [a, v] of [['stroke', dark ? '#ffffff' : LOST.text], ['stroke-width', String(round(r.style.size / 5))], ['stroke-linejoin', 'round'], ['stroke-opacity', '1'], ['paint-order', 'stroke']]) el.setAttribute(a, v);
+    return `文字の色を${dark ? '黒' : '白'}にし、縁取りを付けました`;
+  }
+  // ほかの図形の下に隠れた文字と、親の要素が薄い文字は、図の一番手前に移す
+  function raise(root, el) {
+    const chain = [];
+    for (let p = el.parentNode; p !== root; p = p.parentNode) chain.push(p);
+    if (root.getElementsByTagName('*').length + chain.length > LIMITS.elements) return;
+    root.appendChild(chain.reduce((node, p) => { const g = p.cloneNode(false); g.removeAttribute('opacity'); g.appendChild(node); return g; }, el));
+  }
+  const nameOf = (r) => `「${r.text.trim().slice(0, 30)}」`;
+  function messagesOf(done, told) {
+    const all = [...done].map(([r, why]) => `文字${nameOf(r)}が、${why}`);
+    return (all.length > 6 ? all.slice(0, 5).concat(`ほかに ${all.length - 5} か所の文字も、読めるように直しました。`) : all)
+      .concat(Object.entries(told).filter(([, rs]) => rs.length).map(([k, rs]) => `文字${rs.slice(0, 5).map(nameOf).join('')}${rs.length > 5 ? `など ${rs.length} か所` : ''}は、${NOTE[k]}`));
+  }
+  async function readable(svg, width, height) {
+    const source = parseSvg(svg);
+    if (!textsIn(source).length) return { svg, problems: [] };
+    const k = Math.min(2, 1280 / Math.max(width, height));
+    const paint = async (x) => { const { cv, ctx } = await draw(svgText(x), width, height, k, { willReadFrequently: true }); return ctx.getImageData(0, 0, cv.width, cv.height); };
+    const plain = await paint(keepTexts(source, () => false));
+    const { runs: found, layers } = runsIn(source, plain.width, plain.height, k);
+    // 重なる文字は、下の文字を後ろの色とみなす。upTo[n]: n 番目の層までの文字を描いた図、masks[n]: n 番目の層の文字だけを黒で描いた図
+    const top = Math.max(...layers);
+    const levels = Array.from({ length: top + 1 }, (_, n) => n);
+    const [upTo, masks] = await Promise.all([levels.map((n) => paint(n === top ? source : keepTexts(source, (i) => layers[i] <= n))), levels.map((n) => paint(inkOnly(keepTexts(source, (i) => layers[i] === n))))].map((x) => Promise.all(x)));
+    const most = Math.max(1, Math.min(40, Math.floor(4000 / found.length)));
     const cellsOf = (r) => Math.max(1, Math.min(most, Math.ceil(r.width / r.style.size)));
-    const points = Math.max(150, Math.min(900, 600000 / runs.reduce((n, r) => n + cellsOf(r), 1))); // 1 つのます目で調べる点の数
-    // 1 つの続きの、いちばん読みにくいます目での、明るさの比（now: 今の色、dark: 黒にした時、white: 白にした時）。文字が見つからない時は null
-    function measure(r, shown) {
-      const n = cellsOf(r);
-      // 縁取りを付けた文字は、後ろの色ではなく縁取りと比べる。文字の色がそのまま見えていれば読める
-      const el = r.el, fill = el.getAttribute('fill');
-      const edged = el.getAttribute('paint-order') === 'stroke' && el.hasAttribute('stroke') && [LOST.text, '#ffffff'].includes(fill) ? (fill === '#ffffff' ? 1 : DARK) : null;
-      const under = edged === null ? null : edged === 1 ? [0x11, 0x18, 0x27] : [255, 255, 255]; // 縁取りの色
-      const worst = { now: Infinity, dark: Infinity, white: Infinity };
-      for (let c = 0; c < n; c++) {
-        const x1 = r.left + r.width * c / n, x2 = r.left + r.width * (c + 1) / n;
-        const b = boundsOf([[x1, r.top], [x2, r.top], [x2, r.bottom], [x1, r.bottom]].map((p) => at(r.m, p)));
-        const l = Math.max(0, Math.floor(b[0])), t = Math.max(0, Math.floor(b[1])), e = Math.min(W, Math.ceil(b[2])), d = Math.min(H, Math.ceil(b[3]));
-        if (!(e > l && d > t)) continue;
-        const step = Math.max(1, Math.floor(Math.sqrt((e - l) * (d - t) / points)));
-        const now = [], dark = [], white = [];
-        for (let y = t; y < d; y += step) {
-          for (let x = l; x < e; x += step) {
-            const i = (y * W + x) * 4;
-            const full = Math.max(ink.data[i], ink.data[i + 1], ink.data[i + 2]);
-            if (full > 153) continue; // 文字が 4 割より薄い点は使わない
-            // 線の端の、後ろの色と混ざった点から、文字の色を求める
-            const c = [0, 1, 2].map((q) => { const B = under ? under[q] : back.data[i + q]; return Math.max(0, Math.min(255, Math.round(B + (shown.data[i + q] - B) * 255 / (255 - ink.data[i + q])))); });
-            const B = light(back.data[i], back.data[i + 1], back.data[i + 2]);
-            now.push(edged === null ? ratio(light(...c), B) : ratio(light(...c), edged) < 1.3 ? 21 : 1);
-            dark.push(ratio(DARK, B));
-            white.push(ratio(1, B));
-          }
-        }
-        if (now.length < 3) continue;
-        worst.now = Math.min(worst.now, middle(now));
-        worst.dark = Math.min(worst.dark, middle(dark));
-        worst.white = Math.min(worst.white, middle(white));
+    const points = Math.max(150, Math.min(900, 600000 / found.reduce((n, r) => n + cellsOf(r), 1))); // 1 つのます目で調べる点の数
+    const measure = (r, shown, more) => contrastOf(r, Object.assign({ shown, behind: r.layer ? upTo[r.layer - 1] : plain, mask: masks[r.layer], cells: cellsOf(r), points }, more));
+
+    // 直す文字と、知らせるだけの文字に分ける
+    const told = { pale: [], big: [], kept: [] };
+    const bad = [];
+    for (const r of found) {
+      const w = measure(r, upTo[r.layer]);
+      if (!w || w.now >= CONTRAST || isShadow(r, found)) continue;
+      if (isBackdrop(r, found)) told.big.push(r);
+      else if (w.now >= HIDDEN && w.color >= NEAR_BLACK) told.pale.push(r);
+      else bad.push([r.no, w]);
+    }
+
+    // skip の番号の文字のほかを直す。直した文字に重なるほかの文字が、前より読みにくくなった時は、原因の文字の番号を harm に返す
+    async function fix(skip) {
+      const root = source.cloneNode(true);
+      const { runs } = runsIn(root, plain.width, plain.height, k);
+      const texts = textsIn(root);
+      const fixes = bad.filter(([no]) => !skip.has(no)).map(([no, w]) => [runs[no], w]);
+      const done = new Map(fixes.map(([r, w]) => [r, `後ろの色と似ていて読めないため、${recolor(r, w)}。`]));
+      const poor = (shown) => fixes.map(([r]) => [r, measure(r, shown)]).filter(([, w]) => w && w.now < CONTRAST);
+      let shown = await paint(root);
+      let left = poor(shown);
+      if (left.length) {
+        for (const el of new Set(left.map(([r]) => r.textEl))) raise(root, el);
+        for (const [r, w] of left) { recolor(r, w); done.set(r, 'ほかの図形に隠れていたか、薄くて読めないため、図の一番手前に移しました。'); }
+        shown = await paint(root);
+        left = poor(shown);
+        for (const [r] of left) done.set(r, 'まだ読めません。文字の場所を変えるか、重なる図形を減らしてください。');
       }
-      return worst.now === Infinity ? null : worst;
+      const changed = fixes.map(([r]) => r);
+      const near = runs.filter((o) => !changed.includes(o) && changed.some((r) => touches(r, o)));
+      const culprits = (list) => changed.filter((r) => list.some((o) => touches(r, o))).map((r) => r.no);
+      if (!near.length) return { root, done, harm: [], all: [] };
+      const nos = new Set(near.map((o) => o.textNo));
+      const now = textsIn(root).map((el) => texts.indexOf(el)); // 手前に移した文字は、図の中の順が変わっている
+      const [was, is, mask] = await Promise.all([keepTexts(source, (i) => !nos.has(i)), keepTexts(root, (i) => !nos.has(now[i])), inkOnly(keepTexts(source, (i) => nos.has(i)))].map(paint));
+      const harm = culprits(near.filter((o) => {
+        const [a, b] = [measure(o, upTo[top], { behind: was, mask, part: 0.2 }), measure(o, shown, { behind: is, mask, part: 0.2 })];
+        return a && b && b.now < CONTRAST && b.now < a.now * 0.9;
+      }));
+      return { root, done, harm, all: culprits(near) };
     }
-    // 同じ色を引き継ぐ中の tspan の色は変えずに、この要素の文字だけを変える
-    function recolor(r, w) {
-      const el = r.el;
-      for (const c of el.children) if (!c.hasAttribute('fill')) c.setAttribute('fill', r.style.fill || '#000000');
-      const dark = w.dark >= w.white;
-      el.setAttribute('fill', dark ? LOST.text : '#ffffff');
-      el.setAttribute('fill-opacity', '1');
-      el.removeAttribute('opacity');
-      if (Math.max(w.dark, w.white) >= CONTRAST) {
-        if (r.style.stroke && r.style.stroke !== 'none') el.setAttribute('stroke', 'none');
-        return `文字の色を${dark ? '黒' : '白'}にしました`;
-      }
-      // 明るい所と暗い所にまたがる文字は、縁取りを付ける
-      for (const [a, v] of [['stroke', dark ? '#ffffff' : LOST.text], ['stroke-width', String(round(r.style.size / 5))], ['stroke-linejoin', 'round'], ['stroke-opacity', '1'], ['paint-order', 'stroke']]) el.setAttribute(a, v);
-      return `文字の色を${dark ? '黒' : '白'}にし、縁取りを付けました`;
+    const skip = new Set();
+    let r = null;
+    for (let tries = 1; bad.length > skip.size; tries++) {
+      r = await fix(skip);
+      if (!r.harm.length) break;
+      for (const no of tries < 3 ? r.harm : r.all) skip.add(no); // 3 回目は、ほかの文字に重なる物をすべて元に戻す
+      r = null;
     }
-    // ほかの図形の下に隠れた文字と、親の要素が薄い文字は、図の一番手前に移す
-    function raise(el) {
-      let node = el;
-      let count = 0;
-      const chain = [];
-      for (let p = el.parentNode; p !== root; p = p.parentNode) { chain.push(p); count += 1; }
-      if (root.getElementsByTagName('*').length + count > LIMITS.elements) return;
-      for (const p of chain) {
-        const g = p.cloneNode(false);
-        g.removeAttribute('opacity');
-        g.appendChild(node);
-        node = g;
-      }
-      root.appendChild(node);
-    }
-    const poor = (list, shown) => list.map((r) => [r, measure(r, shown)]).filter(([, w]) => w && w.now < CONTRAST);
-    const found = poor(runs, first);
-    if (!found.length) return { svg, problems: [] };
-    const done = new Map(found.map(([r, w]) => [r, `後ろの色と似ていて読めないため、${recolor(r, w)}。`]));
-    // 引き継いだ色の影響がないかも含めて、すべての文字を確かめ直す
-    let left = poor(runs, await paint(text(root)));
-    if (left.length) {
-      for (const el of new Set(left.map(([r]) => r.textEl))) raise(el);
-      for (const [r, w] of left) { recolor(r, w); done.set(r, 'ほかの図形に隠れていたか、薄くて読めないため、図の一番手前に移しました。'); }
-      left = poor(runs, await paint(text(root)));
-      for (const [r] of left) done.set(r, 'まだ読めません。文字の場所を変えるか、重なる図形を減らしてください。');
-    }
-    const all = [...done].map(([r, why]) => `文字「${r.text.trim().slice(0, 30)}」が、${why}`);
-    return { svg: text(root), problems: all.length > 6 ? all.slice(0, 5).concat(`ほかに ${all.length - 5} か所の文字も、同じように直しました。`) : all };
+    told.kept = [...skip].map((no) => found[no]);
+    return { svg: r ? svgText(r.root) : svg, problems: messagesOf(r ? r.done : new Map(), told) };
   }
 
   let checking = null;
