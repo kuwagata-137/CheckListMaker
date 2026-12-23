@@ -130,6 +130,7 @@
     acts.push(button('反映しない', () => done('discard')));
     const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
       el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
+      ...window.CLMChanges.programs(request.units).map((p) => el('p', { class: 'cp-note', text: `プログラム「${p.title}」でまとめて編集した ${p.n} 件を含みます。` })),
       ...lists, measure.changed && units.length ? el('div', null, toggle) : null, more,
       removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));

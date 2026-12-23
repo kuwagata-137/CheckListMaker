@@ -11,6 +11,7 @@
 //   tidy(changes, before, after)    同じ指示の中で、後の変更で直した分をまとめた変更の並び（docs/spec-ai-panel.md 3.1）
 //   build(records)                  1 回分の記録を作る { layers, units, changes }。unit は { id, labels, stepIds, changes }
 //                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照。物か Map で渡す。戻り値の sources は Map
+//   programs(units, changes)        プログラムで編集した分 [{ title, n }]。変更の program（claude-flow-make.js が付ける題）から数える。changes を渡すと、その変更だけを数える
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
 //   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
@@ -99,7 +100,7 @@
   //   - 消した手順書の中の変更は、手順書の削除だけにする。作った手順書の中の変更は、手順書の作成に含める。作って消した手順書は書かない
   // 同じ画像の編集は、下書き（index.html の openDraft）がまとめる。手順を統合した変更は、内容が移るため、まとめない
   const FIELD_OF = { 手順の内容: 'text', 注意: 'caution', メモ: 'note', 所要時間: 'time', 本文: 'body', チェック: 'done' };
-  const OWN = ['addStep', 'updateStep', 'moveStep', 'deleteStep', 'editImage', 'addImage', 'removeImage'];
+  const OWN = ['addStep', 'updateStep', 'moveStep', 'deleteStep', 'editImage', 'addImage', 'removeImage', 'remakeImage'];
   const OWN_SECTION = ['addSection', 'renameSection', 'moveSection', 'deleteSection'];
   // 指示の中で追加し、削除した手順（途中の手順）を通った画像を、元の手順からの変更に書き直す。
   //   - 途中の手順と一緒に消えた画像: 「画像を 1 枚削除」（コピーした物は、書かない）
@@ -193,7 +194,8 @@
       const names = Object.keys(FIELD_OF).filter((name) => given.has(name) && textOf(x, name) !== textOf(y, name));
       if (!names.length) return null;
       if (list.length < 2 && names.length === size && given.size === size) return list[0];
-      const c = Object.assign({}, list[0]);
+      const program = list.map((x) => x.program).filter(Boolean).pop(); // プログラムの変更を、後の操作で直した時も、印を残す
+      const c = Object.assign({}, list[0], program && { program });
       return Object.defineProperty(c, 'parts', { value: [...list[0].parts.slice(0, -1), `の${names.join('・')}を変更`] });
     }
     const withParts = (c, parts) => Object.defineProperty(Object.assign({}, c), 'parts', { value: parts });
@@ -682,5 +684,12 @@
     }));
   }
 
-  return { tidy, build, undo, forward, carry, renumber, foresee, standing, TEXT, FORWARD_TEXT };
+  // プログラムで編集した分 [{ title, n }]。n は変更の一覧の件数
+  function programs(units, changes = null) {
+    const out = new Map();
+    for (const u of units) for (const t of new Set(u.changes.filter((c) => c.program && (!changes || changes.includes(c))).map((c) => c.program))) out.set(t, (out.get(t) || 0) + 1);
+    return [...out].map(([title, n]) => ({ title, n }));
+  }
+
+  return { programs, tidy, build, undo, forward, carry, renumber, foresee, standing, TEXT, FORWARD_TEXT };
 });

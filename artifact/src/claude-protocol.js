@@ -5,7 +5,8 @@
 //
 // 関数一覧
 //   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx), end(F, ctx) } を登録する（14.10）。同じ op は入れ替える
-//                       run の戻り値 { feedback, again }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
+//                       edit: true の命令（図・合成）は、操作の並びの中に残し、下書きに適用する直前に、画像の追加に替える（claude-flow-make.js）
+//                       run の戻り値 { feedback, again, stuck（直させる誤りがある）, stop（処理を続けられない） }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
 //                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
 //   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }
@@ -33,7 +34,7 @@
     (operations || []).forEach((cmd, i) => {
       const op = isObj(cmd) ? cmd.op : null;
       if (op === 'ask') { out.ask = out.ask || cmd; return; }
-      if (table.has(op)) out.commands.push({ no: i + 1, cmd, command: table.get(op) });
+      if (table.has(op) && !table.get(op).edit) out.commands.push({ no: i + 1, cmd, command: table.get(op) });
       else out.edits.push(cmd);
     });
     return out;
@@ -130,6 +131,12 @@
   const usable = (command, caps) => !command.cap || !!(caps[command.cap] && caps[command.cap].ok);
   // 使えない働きのうち、その版にはある物（reason が none の働きは、説明にも表示にも出さない）
   const blockedOps = (caps) => [...table.values()].filter((c) => c.cap && !usable(c, caps) && caps[c.cap] && caps[c.cap].reason !== 'none');
+  const BLOCKED = {
+    look: '- この画面では、画像の中身を見られません。画像の中身が必要な変更（枠・矢印・番号・モザイクを付けるなど）はしないでください。',
+    run: '- この画面では、プログラム（run）を使えません。計算や規則に沿う一括の書き換えも、操作を 1 件ずつ書いてください。',
+    figure: '- この画面では、図（figure）を作れません。図を頼まれた時は、本文の箇条書きか表で、順序や関係を表してください。',
+    compose: '- この画面では、画像の合成（compose）を使えません。',
+  };
   function rules(caps, { canAsk = false, answer = null } = {}) {
     const lines = ['# 命令',
       '操作のほかに、次の命令も、1 行に 1 件の JSON で書けます。必要な時だけ使ってください。',
@@ -138,8 +145,8 @@
     for (const c of table.values()) if (usable(c, caps)) lines.push(c.rule(caps));
     const blocked = blockedOps(caps);
     if (blocked.length) {
-      lines.push('- この画面では、画像の中身を見られません。画像の中身が必要な変更（枠・矢印・番号・モザイクを付けるなど）はしないでください。'
-        + `そのような変更を頼まれた時は、最後の行に "wanted":${JSON.stringify(blocked.map((c) => c.op))} を加えてください。`);
+      lines.push(...blocked.map((c) => BLOCKED[c.op]).filter(Boolean),
+        `  使えない働きが必要な変更を頼まれた時は、最後の行に "wanted":${JSON.stringify(blocked.map((c) => c.op))} を加えてください（必要だった物だけを書く）。`);
     }
     if (answer) lines.push('', answerRules(answer));
     return lines.join('\n');
@@ -148,12 +155,15 @@
   // ---- 使えない働きの表示（6-9） ---------------------------------------------------------
   const UNAVAILABLE = {
     look: 'この画面では画像を Claude に送れないため、画像の編集は行いませんでした。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
+    run: 'この画面ではプログラムを使えないため、Claude が 1 件ずつ書き換えました。計算の結果を確かめてください。',
+    figure: 'この画面では図を作れません。Word などで作った図は、画像として手順に貼れます。',
+    compose: 'この画面では画像を合成できません。画像は、1 つの手順に何枚も貼れます。',
   };
   // 途中で使えなくなり、それまでの編集は反映した時の文
   const UNAVAILABLE_PART = {
     look: '途中から画像を Claude に送れなくなったため、画像の編集の一部は行っていない場合があります。',
   };
-  const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part ? UNAVAILABLE_PART : UNAVAILABLE)[name] || '' : '');
+  const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part && UNAVAILABLE_PART[name]) || UNAVAILABLE[name] || '' : '');
 
   // ---- データを囲む（6-10） ------------------------------------------------------------
   function fence(mark, name, text) {

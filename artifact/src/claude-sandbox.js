@@ -190,7 +190,7 @@
 
   // ---- 結果の検証（画面に依存しない処理） ------------------------------------
   // 項目の型: id（空でない文字）・text・bool・int・time（数か文字）・list・object・place（id か、先頭を表す空・null）。先頭の * は必須
-  const STEP = { text: 'text', note: 'text', time: 'time', body: 'text' };
+  const STEP = { text: 'text', caution: 'text', note: 'text', time: 'time', body: 'text' };
   const COVER = { enabled: 'bool', includeToc: 'bool', preset: 'text', accent: 'text', title: 'text', subtitle: 'text', author: 'text', date: 'text', version: 'text', docNumber: 'text' };
   const REVISION = { version: 'text', date: 'text', author: 'text', note: 'text' };
   const NEW_STEP = Object.assign({ ref: 'text', done: 'bool' }, STEP);
@@ -204,17 +204,17 @@
     removeImage: { imageId: '*id' },
     moveImage: { imageId: '*id', toStepId: '*id', index: 'int' },
     copyImage: { imageId: '*id', toStepId: '*id', index: 'int' },
-    editImage: { imageId: '*id', add: 'list', update: 'list', remove: 'list', clear: 'bool', mosaic: 'list', crop: 'object' },
+    editImage: { imageId: '*id', add: 'list', update: 'list', remove: 'list', clear: 'bool', mosaic: 'list', crop: 'object', redo: 'bool' },
     resetChecks: { checklistId: 'id' },
     clearCompleted: { checklistId: 'id' },
     addSection: { checklistId: 'id', title: '*text', afterSectionId: 'place', ref: 'text' },
     renameSection: { sectionId: '*id', title: '*text' },
     moveSection: { sectionId: '*id', afterSectionId: 'place' },
     deleteSection: { sectionId: '*id' },
-    createChecklist: { title: '*text', type: 'text', ref: 'text', sections: [NEW_SECTION], cover: COVER },
+    createChecklist: { title: '*text', type: 'text', category: 'text', ref: 'text', sections: [NEW_SECTION], cover: COVER },
     duplicateChecklist: { checklistId: 'id', title: 'text', ref: 'text' },
     deleteChecklist: { checklistId: '*id' },
-    updateChecklist: { checklistId: 'id', title: '*text' },
+    updateChecklist: { checklistId: 'id', title: 'text', category: 'text' },
     updateCover: Object.assign({ checklistId: 'id' }, COVER),
     addRevision: Object.assign({ checklistId: 'id' }, REVISION),
     updateRevision: Object.assign({ checklistId: 'id', revisionId: '*id' }, REVISION),

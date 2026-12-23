@@ -46,9 +46,10 @@
       here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
-        const { operations: edits, rejected } = sender.screen(operations);
+        const { operations: edits, rejected, failed, originalOf } = await sender.screen(operations, draft);
         const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
-        return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
+        const kept = new Set(edits.map(originalOf));
+        return Object.assign({}, r, { rejected: rejected.concat(failed.map((x) => x.short), r.rejected), refused: operations.filter((x) => !kept.has(x)).concat((r.refused || []).map(originalOf)) });
       },
     });
     const made = () => (chosen ? 0 : plans.places().length);

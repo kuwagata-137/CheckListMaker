@@ -41,7 +41,7 @@
   function rule({ ranges = false } = {}) {
     return [
       '- {"op":"plan","place":"p1","plan":1,"title":"案の特徴（15 字まで）","operations":[…]}  利用者が選ぶための編集案。手順書はまだ変わらない',
-      `  - 変更は、すべて plan の operations の中に書く。plan の外に、手順書を変える命令を書かない。operations の中は、ほかの命令と同じ形で書く（${Object.keys(FORBIDDEN).join('・')} は書けない）`,
+      `  - 変更は、すべて plan の operations の中に書く。plan の外に、手順書を変える命令を書かない。operations の中は、ほかの命令と同じ形で書く（${Object.keys(FORBIDDEN).join('・')} は書けない）。図（figure）と画像の合成（compose）も、使える時は operations の中に書く`,
       `  - 1 つの場所に、方向の違う案を 2〜${LIMITS.plans} 個書く。言い回しだけが違う案にしない。1 案につき 1 行で書き、plan は 1 から順に付ける`,
       ranges ? '  - 選んだ範囲ごとに、別の place（p1・p2 …）にする'
         : '  - 別々に選べる変更は、手順ごとに別の place（p1・p2 …）にする。同じ手順の変更は、1 つの place にまとめる',
@@ -379,7 +379,8 @@
     }
     // 描いた画像を、元の画像と編集の内容で表す。案ごとに違う参照と図形の ID に左右されずに、同じ案かを比べるため
     function pictureOf(plan, src) {
-      const d = plan.drawn.find((x) => x.ref === src);
+      const d = src && plan.drawn.find((x) => x.ref === src);
+      if (d && d.made) return [d.made.kind, d.made.title, d.made.svg || JSON.stringify(d.made.spec), d.edit || null]; // 作った図と合成した画像。上に描いた図形は、続きの記録にある
       if (d) return [pictureOf(plan, d.from), JSON.stringify(d.edit, (k, v) => (k === 'add' && Array.isArray(v) ? v.map((x) => Object.assign({}, x, { id: undefined })) : v))];
       return /^draft:/.test(src) ? plan.operations.filter((o) => o.op === 'addImage') : src; // 添付した画像
     }

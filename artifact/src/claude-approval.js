@@ -95,7 +95,7 @@
     const told = new Set();
     // 変更の文の終わり。文（label）は、反映の前と後で書き方が変わるため、材料（parts）を見る
     const endOf = (c) => (c.parts ? c.parts.filter((x) => typeof x === 'string').pop() || '' : c.label);
-    const own = (stepId, label) => changes.some((c) => c.stepId === stepId && (label === FIELD.image ? ['editImage', 'addImage', 'removeImage', 'copyImage'].includes(c.kind) || (c.kind === 'moveImage' && c.fromStepId === stepId)
+    const own = (stepId, label) => changes.some((c) => c.stepId === stepId && (label === FIELD.image ? ['editImage', 'addImage', 'removeImage', 'copyImage', 'remakeImage'].includes(c.kind) || (c.kind === 'moveImage' && c.fromStepId === stepId)
       : c.kind === 'updateStep' && (/の([^の]+)を変更$/.exec(endOf(c)) || ['', ''])[1].split('・').includes(label)));
     const tell = (stepId, ...labels) => { for (const label of labels) if (!own(stepId, label)) told.add(`${stepId}:${label}`); };
     const imagesChanged = (id) => { const [x, y] = [a.steps.get(id), b.steps.get(id)]; return !!x && !!y && !same(x.it.images || [], y.it.images || []); };
