@@ -42,7 +42,12 @@
     updateStep: ['stepId'], deleteStep: ['stepId'], moveStep: ['stepId'], mergeSteps: ['stepId', 'intoStepId'],
     addImage: ['stepId'], moveImage: ['toStepId'], copyImage: ['toStepId'],
   };
-  const IMAGE_REF_OPS = ['removeImage', 'moveImage', 'editImage'];
+  const IMAGE_REF_OPS = ['removeImage', 'moveImage', 'editImage', 'remakeImage'];
+  // アプリが作った画像（図・合成）の印。Claude 版の下書きだけが、addImage と remakeImage（作り直し）に付ける（docs/design-ai-editing.md 9.3）。
+  // 値は { kind: 'figure'|'compose', title, svg, data, how }。JSON では書けないため、Claude の返事と MCP からは使えない
+  const MADE = Symbol('made');
+  const madeLabel = (made, again) => (made.kind === 'figure' ? (again ? `の図「${short(made.title)}」を変更` : `に図「${short(made.title)}」を追加`)
+    : again ? `の合成した画像を変更${made.how ? `（${made.how}）` : ''}` : `に合成した画像を追加${made.how ? `（${made.how}）` : ''}`);
   const LIST_OPS = ['deleteChecklist', 'clearCompleted'];
   const META_OPS = ['updateChecklist', 'updateCover', 'addRevision', 'updateRevision', 'removeRevision'];
   const FIELD_LABEL = { text: '手順の内容', caution: '注意', note: 'メモ', time: '所要時間', body: '本文' };
@@ -123,6 +128,8 @@
           if (meta.width) im.width = meta.width;
           if (meta.height) im.height = meta.height;
           if (Array.isArray(meta.shapes) && meta.shapes.length) im.shapes = meta.shapes;
+          const figure = ((it.imageEdits || [])[i] || {}).figure; // Claude が作った図。元の SVG は、求められた時だけ渡す
+          if (isObj(figure)) im.figure = { title: str(figure.title) };
           return im;
         });
         const step = { id: it.id, no, text: str(it.text), note: str(it.note), time: str(it.time), body: str(it.body), images };
@@ -885,11 +892,23 @@
           }
           if (addCount >= LIMITS.adds) { reject(i, op, `画像の追加は 1 回の変更で ${LIMITS.adds} 枚までです`); return; }
           addCount += 1;
-          const rec = { id: 'new#' + addCount, src: '', edit: null, full: null, aiAdd: hasData ? { data: op.data } : { attachment: op.attachment } };
+          const rec = { id: 'new#' + addCount, src: '', edit: null, full: null, aiAdd: hasData ? Object.assign({ data: op.data }, op[MADE] && { made: op[MADE] }) : { attachment: op.attachment } };
           const dest = recs.get(to.item.id);
           const idx = Number.isInteger(op.index) ? Math.max(0, Math.min(dest.length, op.index)) : dest.length;
           dest.splice(idx, 0, rec);
-          add(to.checklist, { kind: 'addImage', stepId: to.item.id, imageId: rec.id, label: [...stepLabel(to.checklist, to.item), 'に画像を追加'] });
+          add(to.checklist, { kind: 'addImage', stepId: to.item.id, imageId: rec.id, label: [...stepLabel(to.checklist, to.item), op[MADE] ? madeLabel(op[MADE]) : 'に画像を追加'] });
+          return;
+        }
+        // 図・合成の作り直し。絵だけを替え、上に描いた図形とペンの線は残す（絵は画面の側で入れ替える）
+        case 'remakeImage': {
+          if (!op[MADE]) { reject(i, op, '「remakeImage」という操作はありません'); return; }
+          const f = findImage(str(op.imageId));
+          if (!f) { reject(i, op, `画像「${str(op.imageId)}」が見つかりません`); return; }
+          const rec = f.list[f.index];
+          if (rec.aiAdd || rec.aiMade) { reject(i, op, '同じ画像は、1 回の変更で 1 度だけ作り直せます'); return; }
+          rec.aiMade = op[MADE];
+          const st = findStep(f.stepId);
+          add(st && st.checklist, { kind: 'remakeImage', stepId: f.stepId, imageId: rec.id, label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), madeLabel(op[MADE], true)] });
           return;
         }
         // ---- 作業 ----
@@ -1114,11 +1133,13 @@
     // 画像の追加（addImage）は、最後の位置で imageAdds に集める（画像の保存は画面の側で行う。仮の画像の src は空）
     const imageEdits = [];
     const imageAdds = [];
+    const imageRemakes = []; // 図・合成の作り直し
     for (const c of state.checklists) {
       for (const s of c.sections) {
         for (const it of s.items) {
           (recs.get(it.id) || []).forEach((r, idx) => {
             if (r.aiEdit) imageEdits.push({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id, edit: r.aiEdit });
+            if (r.aiMade) imageRemakes.push({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id, made: r.aiMade });
             if (r.aiAdd) imageAdds.push(Object.assign({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id }, r.aiAdd));
           });
           const h = had.get(it.id) || { edits: false, fulls: false };
@@ -1127,7 +1148,7 @@
       }
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
-    return { state, changes, rejected, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds };
+    return { state, changes, rejected, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds, imageRemakes };
   }
 
   // ---- Claude に送った後の編集の検出（docs/spec-ai-panel.md 4 章） ----
@@ -1288,6 +1309,7 @@
   }
 
   // ---- ［Claudeに指示する］の依頼文 -------------------------------------------
+  const NO_DRAWING = '- 画像を絵として描いて作ることはできない。';
   const RULES = [
     'あなたは、手順書作成アプリ CheckListMaker のデータを編集する担当者です。',
     '利用者の指示と添付資料に従って、下の「手順書」を変更する操作の一覧（変更案）を JSON で返してください。',
@@ -1337,7 +1359,7 @@
     '- caution（注意）は、間違えると困る点（取り消せない操作・事故や大きなやり直しにつながる点）を、短い文で書く。プレーンテキスト（改行は可）。作業中の画面・印刷・Word で強調して表示される。該当する点がない手順には書かない。type が todo の手順書にはない。',
     '- note（メモ）は短い補足。プレーンテキスト。',
     '- category（分類）は、手順書を部署や業務で分ける名前で、1 冊に 1 つ。使用中の分類（「手順書」の category）に合うものがあれば、同じ名前を使う。指示がない時は変えない。',
-    '- 画像を絵として描いて作ることはできない。画像の操作は、削除・移動・コピー、editImage による編集（図形・モザイク・トリミング）、利用者が添付した画像の追加（addImage）だけ。',
+    `${NO_DRAWING}画像の操作は、削除・移動・コピー、editImage による編集（図形・モザイク・トリミング）、利用者が添付した画像の追加（addImage）だけ。`,
     '- 指示にない箇所は変更しない。本文を書き換える時は、今の本文の正しい内容を消さず、添付資料の内容を自然な文章で加える。',
     '- 添付資料に書かれていないことを推測で書かない。',
     '- summary では、欄を「手順の内容・注意・所要時間・本文・メモ」と呼ぶ（利用者の画面の欄名）。ID と、text・body などの項目名は書かない。',
@@ -1373,14 +1395,16 @@
   // lineFormat: 返事を 1 行に 1 件の操作で書かせる（仕様 12.3）。job: 分けて送る時の説明（12.2）。applied: 前の返事で適用した変更（12.3）。
   // revise: 前回の依頼の節（修正指示の時。12.5）。reportRule: 最後の行に入れる項目の説明（修正指示の reviseReport）
   // toc: 手順書の目次。appliedList: applied で説明する変更の一覧。feedback: 前の返事の命令の結果（docs/design-ai-editing.md 3 章）
+  // drawing: 図と合成を使える時の説明（「画像を絵として描いて作ることはできない。」の代わりに書く）
   // mark: データ（手順書・目次・変更の一覧）を囲む区切り記号（同 11 章。依頼ごとに変える）
   // 重複の整理は、この依頼文では頼まない（Claude 版の claude-job.js が、指示の処理の前に決まった手順で行う。仕様 12.7）
-  function editPrompt({ outline: ol, scope, instruction, today, attachments, notes, attachedImages, lineFormat, job, applied, revise, reportRule, toc, appliedList, feedback, mark }) {
+  function editPrompt({ outline: ol, scope, instruction, today, attachments, notes, attachedImages, lineFormat, job, applied, revise, reportRule, toc, appliedList, feedback, mark, drawing }) {
     const sc = scope || {};
     // データを囲む行（区切り記号は、依頼ごとに変わる。中に同じ記号がある時は除く）。mark がない時は囲まない
     const fence = (name, text) => (mark ? [`----- ${name} ここから（区切り記号 ${mark}） -----`, str(text).split(mark).join(''), `----- ${name} ここまで（区切り記号 ${mark}） -----`] : [str(text)]);
     const parts = lineFormat ? RULES.flatMap((line) => {
       if (line.startsWith('{"operations":')) return LINE_RULES.concat(reportRule ? [reportRule] : []);
+      if (drawing && line.startsWith(NO_DRAWING)) return [drawing + line.slice(NO_DRAWING.length)];
       if (line.startsWith('- 変更しない時は operations を空の配列')) return ['- 変更しない時は、最後の行だけを書き、理由を summary に書く。'];
       if (line.includes('同じ返事の後の操作で ID の代わりに ref を書いて指せます')) return [line, 'ref は、その返事の中だけで使えます。前の返事で作ったものは、下の「手順書」に ID で載っています。'];
       return [line];
@@ -1431,6 +1455,6 @@
     LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, short, imageEditsLabel,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
-    checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,
+    checkExpect, stampOf, IMAGE_DATA_RE, MADE, madeLabel, fingerprint, editedSince,
   };
 });
