@@ -9,8 +9,8 @@ const C = require(path.join(ROOT, 'artifact', 'src', 'claude-compose.js'));
 const size = (width, height) => ({ width, height });
 const plan = (spec, ...sizes) => { const p = C.plan(spec, sizes); assert.equal(p.ok, true, p.error && p.error.message); return p; };
 const error = (spec, ...sizes) => { const p = C.plan(spec, sizes); assert.equal(p.ok, false); return p.error.message; };
-const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} と ${b}`);
-const inside = (p) => { for (const d of p.draws) assert.ok(d.x >= -0.01 && d.y >= -0.01 && d.x + d.w <= p.width + 1 && d.y + d.h <= p.height + 1, JSON.stringify(d)); };
+const near = (a, b, d) => assert.ok(Math.abs(a - b) <= d, `${a} と ${b}`);
+const inside = (p) => { for (const d of [...p.draws, ...p.frames]) assert.ok([d.x, d.y, d.w, d.h].every(Number.isInteger) && d.x >= 0 && d.y >= 0 && d.w >= 1 && d.h >= 1 && d.x + d.w <= p.width && d.y + d.h <= p.height, JSON.stringify([d, p.width, p.height])); };
 
 test('並べる: 高さ（縦に並べる時は幅）を一番大きい画像にそろえ、縦横の比を保つ', () => {
   const p = plan({ kind: 'join', images: ['a', 'b'], direction: 'row', gap: 10 }, size(400, 300), size(100, 100));
@@ -28,7 +28,7 @@ test('並べる: 4 枚・縦長と横長でも、長辺は 2,560px まで。小�
     assert.equal(Math.max(p.width, p.height), 2560);
     assert.ok(Math.min(p.width, p.height) >= 1);
     inside(p);
-    p.draws.forEach((d) => near(d.w / d.h, d.sw / d.sh));
+    p.draws.forEach((d) => near(d.w, Math.max(1, d.h * d.sw / d.sh), d.sw / d.sh + 1)); // 1 画素までの差
     assert.match(p.notes.join(), /縮小しました/);
   }
   assert.deepEqual(plan({ kind: 'join', images: ['a', 'b'] }, size(800, 600), size(800, 600)).notes, []);
@@ -39,7 +39,7 @@ test('拡大図: 縦横の比を保って貼り、範囲と拡大図を線で囲
   const p = plan(spec, size(1000, 500));
   assert.deepEqual([p.width, p.height, p.notes.length], [1000, 500, 0]);
   assert.deepEqual(p.draws[1], { image: 0, sx: 100, sy: 50, sw: 200, sh: 50, x: 500, y: 250, w: 400, h: 100 });
-  assert.deepEqual(p.frames.map((f) => [f.x, f.y, f.w, f.h, f.line, f.color]), [[100, 50, 200, 50, 4, '#0000ff'], [500, 250, 400, 100, 4, '#0000ff']]);
+  assert.deepEqual(p.frames.map((f) => [f.x, f.y, f.w, f.h, f.line, f.color]), [[98, 48, 204, 54, 4, '#0000ff'], [498, 248, 404, 104, 4, '#0000ff']]);
   const low = plan({ ...spec, to: { x: 50, y: 50, w: 40, h: 10 } }, size(1000, 500)); // h がある時は、その中に収める
   assert.deepEqual([low.draws[1].w, low.draws[1].h], [200, 50]);
   assert.match(low.notes[0], /100% の大きさ/);

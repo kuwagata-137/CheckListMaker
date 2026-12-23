@@ -61,6 +61,8 @@
     const { isArray } = Array;
     const listen = g.addEventListener.bind(g);
     const text = String;
+    // 値を複製するだけの機能なので、残す
+    const copy = g.structuredClone.bind(g);
     const kept = new Set(keep);
     for (let o = g; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
       for (const k of Object.getOwnPropertyNames(o)) if (k !== 'constructor' && !(o === g && kept.has(k))) try { delete o[k]; } catch (_) { /* 下で確かめる */ }
@@ -68,6 +70,7 @@
     for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'WebTransport', 'importScripts', 'Worker', 'indexedDB', 'caches', 'BroadcastChannel', 'WebAssembly', 'SharedArrayBuffer', 'navigator', 'postMessage']) {
       if (k in g) throw new Error(k);
     }
+    g.structuredClone = copy;
     const lineOf = (x) => { const m = /blob:[^\s)]*?:(\d+):\d+/.exec(text(x.stack)); return m ? m[1] - 1 : 0; };
     return (program) => {
       let begun = false;
@@ -89,7 +92,7 @@
       });
     };
   }
-  // プログラムの 1 行目が、Worker の 2 行目になる形にする（誤りの行を求めるため）
+  // プログラムの 1 行目が、Worker の 2 行目になる形にする（誤りの行を求めるため）。workerMain の // のコメントは、行の初めにだけ書ける
   const oneLine = (fn) => String(fn).replace(/^\s*\/\/.*$/gm, '').replace(/\s*\n\s*/g, ' ');
   const programSource = (code) => `(${oneLine(workerMain)})(this,${JSON.stringify(KEEP)},${LIMITS.result},${LIMITS.operations})(async function (data) {\n${code}\n});`;
   // 自己診断。機能を消さずに、通信が CSP で止まることと、画面とは別の場所であることを確かめる。
@@ -155,19 +158,23 @@
     return checking;
   }
 
-  const fail = (kind, message, more) => ({ ok: false, error: Object.assign({ kind, message, name: '', line: 0, fixable: kind !== 'start' && kind !== 'aborted' }, more) });
-  async function run({ code, data, timeout = LIMITS.runMs, signal } = {}) {
+  const fail = (kind, message, more) => ({ ok: false, error: Object.assign({ kind, message, name: '', line: 0, fixable: !['start', 'aborted', 'data'].includes(kind) }, more) });
+  async function run({ code, data, timeout, signal } = {}) {
+    const runMs = timeout > 0 ? Math.min(timeout, LIMITS.runMs) : LIMITS.runMs;
     if (typeof code !== 'string' || !code.trim()) return fail('code', 'code がありません。関数の本体を文字で書いてください。');
     if (new TextEncoder().encode(code).length > LIMITS.code) return fail('code', `プログラムが ${LIMITS.code / 1024}KB を超えています。短くしてください。`);
-    const input = JSON.stringify(data === undefined ? null : data); // 複製だけを渡す
+    let input;
+    try { // 複製だけを渡す
+      input = JSON.stringify(data === undefined ? null : data, (_, v) => { if (typeof v === 'function' || typeof v === 'symbol') throw new TypeError(typeof v); return v; });
+    } catch (_) { return fail('data', 'プログラムに渡す手順書を、JSON にできませんでした。'); }
     const usable = await available();
     if (signal && signal.aborted) return fail('aborted', '中止しました。');
     if (!usable.ok) return fail('start', usable.reason);
     const at = Date.now();
-    const r = await launch(programSource(code), input, { startMs: LIMITS.startMs, runMs: Math.min(timeout, LIMITS.runMs), signal });
+    const r = await launch(programSource(code), input, { startMs: LIMITS.startMs, runMs, signal });
     if (r.aborted) return fail('aborted', '中止しました。');
     if (r.unusable) return fail('start', UNUSABLE);
-    if (r.timeout) return fail('timeout', `${Math.min(timeout, LIMITS.runMs) / 1000} 秒で終わらなかったため、止めました。終わらない繰り返しがないかを確かめてください。`);
+    if (r.timeout) return fail('timeout', `${runMs / 1000} 秒で終わらなかったため、止めました。終わらない繰り返しがないかを確かめてください。`);
     if (typeof r.fault === 'string') { // プログラムを読み込めない（書き方の誤り、関数の外に書かれた文の誤り）
       const m = /^(?:Uncaught )?(?:([A-Za-z]*Error): )?([\s\S]*)$/.exec(r.fault);
       const lines = code.split('\n').length;
@@ -259,7 +266,7 @@
     return bad.length ? no(bad.join('\n')) : { ok: true, operations: value };
   }
 
-  const KIND = { code: 'プログラムを受け付けられません', syntax: 'プログラムの書き方の誤り', runtime: '実行中の誤り', timeout: '時間切れ', size: '結果が大きすぎる', format: '結果の形の誤り', start: '実行できない画面', aborted: '中止' };
+  const KIND = { data: '渡す内容の誤り', code: 'プログラムを受け付けられません', syntax: 'プログラムの書き方の誤り', runtime: '実行中の誤り', timeout: '時間切れ', size: '結果が大きすぎる', format: '結果の形の誤り', start: '実行できない画面', aborted: '中止' };
   function errorText(error) {
     const e = error || {};
     const line = e.line ? `（${e.line} 行目）` : '';

@@ -23,6 +23,7 @@ browserTest('計算の結果を、操作の配列で受け取る。渡した内�
   assert.equal(r.out.ok, true);
   assert.deepEqual(r.out.operations, [{ op: 'updateStep', stepId: 'a', time: 15 }, { op: 'updateStep', stepId: 'c', time: 10 }]);
   assert.equal(r.same, true);
+  assert.equal((await run(page, 'const d = structuredClone(data); d.id = "b"; return [{ op: "deleteStep", stepId: data.id }];', { id: 'a' })).operations[0].stepId, 'a');
   assert.equal(await clean(page), 0);
 });
 
@@ -44,6 +45,20 @@ browserTest('誤り: 種類と、プログラムの中の行を返す', async ({
     assert.deepEqual([error.kind, error.line, error.fixable], [kind, line, true], code.slice(0, 40));
     assert.match(error.message, text);
   }
+});
+
+browserTest('渡す内容が JSON にできない時は例外にせず、時間の指定が正しくない時は既定の時間にする', async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const loop = {};
+    loop.self = loop;
+    const out = [];
+    for (const data of [loop, () => 1, { f() {} }, { n: 1n }, { toJSON() { throw new Error('x'); } }]) out.push(await window.CLMSandbox.run({ code: 'return [];', data }));
+    const times = [];
+    for (const timeout of [null, 0, -1, NaN, undefined, 'x', Infinity]) times.push((await window.CLMSandbox.run({ code: 'return [];', data: {}, timeout })).ok);
+    return { out: out.map((x) => [x.ok, x.error && x.error.kind, x.error && x.error.fixable]), times };
+  });
+  assert.deepEqual(r.out, Array.from({ length: 5 }, () => [false, 'data', false]));
+  assert.deepEqual(r.times, Array.from({ length: 7 }, () => true));
 });
 
 browserTest('時間と大きさの上限: 止めた後に、iframe と Worker が残らない', async ({ page }) => {
@@ -90,6 +105,8 @@ browserTest('逃げ道: 通信・別の Worker・保存・eval は、プログ�
     ['return new Function("return []")()', /Content Security Policy/],
     ['return [].constructor.constructor("return []")()', /Content Security Policy/],
     ['return (async () => {}).constructor("return []")()', /Content Security Policy/],
+    ['return structuredClone.constructor("return []")()', /Content Security Policy/],
+    ['return structuredClone(globalThis)', /could not be cloned/],
     ['return new globalThis.constructor()', /./],
     ['return fetch("' + url + '/leak/fetch")', /fetch is not defined/],
   ]) {

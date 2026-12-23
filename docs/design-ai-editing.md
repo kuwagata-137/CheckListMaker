@@ -250,7 +250,7 @@ Artifact の画面 → iframe（sandbox="allow-scripts"、srcdoc、CSP default-s
 
 | 逃げ道 | 塞ぎ方 |
 |---|---|
-| 通信 | iframe の CSP（Worker にも引き継がれる）。加えて Worker の機能のうち、JavaScript の標準の計算・文字・日付・正規表現のほかを、実行の前にすべて消す。消せない時は、プログラムを動かさない |
+| 通信 | iframe の CSP（Worker にも引き継がれる）。加えて Worker の機能のうち、JavaScript の標準の計算・文字・日付・正規表現と、値を複製する `structuredClone` のほかを、実行の前にすべて消す。消せない時は、プログラムを動かさない |
 | 親の画面・保存データ | `allow-same-origin` を付けない。Worker には画面がない |
 | 無限ループ | 3 秒で Worker と iframe を捨てる |
 | 大量のメモリ | 時間切れで捨てる。`WebAssembly`・`SharedArrayBuffer` を消す。使う量そのものは制限できない（13 章） |
@@ -268,11 +268,11 @@ Artifact の画面 → iframe（sandbox="allow-scripts"、srcdoc、CSP default-s
 | 関数 | 引数 | 戻り値 |
 |---|---|---|
 | `available()` | なし | `{ ok, reason }`。`reason` は、使えない理由の文 |
-| `run(o)` | `{ code, data, timeout, signal }`。`code` は関数の本体、`data` は JSON にできる値（複製して渡す）、`timeout` は 3,000 ミリ秒まで | `{ ok:true, operations, ms }` か `{ ok:false, error }`。中で `available()` も確かめる |
+| `run(o)` | `{ code, data, timeout, signal }`。`code` は関数の本体、`data` は JSON にできる値（複製して渡す）、`timeout` は 3,000 ミリ秒まで（0 以下・数でない時は 3,000） | `{ ok:true, operations, ms }` か `{ ok:false, error }`。中で `available()` も確かめる |
 | `checkOperations(value)` | 結果の値 | `{ ok:true, operations }` か `{ ok:false, message }` |
 | `errorText(error)` | `run` の `error` | Claude に渡す文（2,000 字まで） |
 
-- `error` は `{ kind, message, name, line, fixable }`。`kind` は `code`（大きさ・空）・`syntax`・`runtime`・`timeout`・`size`・`format`・`start`（この画面では使えない）・`aborted`（中止）。`fixable` が true の時だけ、Claude に直させる。`line` は、プログラムの中の行（分からない時は 0）。
+- `error` は `{ kind, message, name, line, fixable }`。`kind` は `code`（大きさ・空）・`syntax`・`runtime`・`timeout`・`size`・`format`・`data`（渡す内容を JSON にできない）・`start`（この画面では使えない）・`aborted`（中止）。`fixable` が true の時だけ、Claude に直させる。`line` は、プログラムの中の行（分からない時は 0）。
 - `checkOperations` は、操作の名前・必要な項目・項目の型を確かめる。知らない項目も誤りにする。書き間違えた項目が黙って捨てられ、変更されないままになるのを防ぐためである。ID があるか、値が正しいかは、呼び出す側が下書きの `applyOperations` で確かめ、`rejected` が 1 件でもあれば適用しない。
 
 claude.ai の CSP で動かない場合
@@ -285,10 +285,12 @@ claude.ai の CSP で動かない場合
 
 ### 9.1 図（`claude-figure.js`）
 
-- 使える要素: `svg g rect circle ellipse line polyline polygon path text tspan defs marker`（`svg` は一番外だけ）。属性は、位置・大きさ・色・線・文字・`transform`・`viewBox`・marker の参照（`marker-start`・`marker-end` の `url(#id)` だけ）の一覧にある物だけとする。割合・em・px は、数に直す。`marker-mid` と、marker の中の marker の参照は使えない（少ない文字数で、描く量が大きく増えるため）。
-- 無害化: `DOMParser`（`image/svg+xml`）で読み、許した物だけで**新しい SVG を作り直す**。`style`・`script`・`foreignObject`・`image`・`use`・`a`・アニメーション・`on…`・`href` は落とす。落とした物の名前を Claude に返す。DOCTYPE と実体の宣言は、読む前に断る。
+- 使える要素: `svg g rect circle ellipse line polyline polygon path text tspan defs marker linearGradient radialGradient stop`（`svg` は一番外だけ）。属性は、位置・大きさ・色・線・文字・`transform`・`viewBox`・marker の参照（`marker-start`・`marker-end` の `url(#id)` だけ）・グラデーションの参照（`fill`・`stroke` の `url(#id)` だけ）の一覧にある物だけとする。参照できるのは、図の中にある marker と、色のあるグラデーションの id だけとする（日本語の id も使える）。割合・em・rem・px・pt は、数に直す。`marker-mid` と、marker の中の marker の参照は使えない（少ない文字数で、描く量が大きく増えるため）。
+- 無害化: `DOMParser`（`image/svg+xml`）で読み、許した物だけで**新しい SVG を作り直す**。`style` 属性は、中身を 1 つずつ同じ一覧で確かめ、属性に移す。`style` 要素・`script`・`foreignObject`・`image`・`use`・`a`・アニメーション・`on…`・`href` は落とす。落とした物の名前を Claude に返す。DOCTYPE と実体の宣言は、読む前に断る。
+- 隠した物（`display="none"`・`visibility="hidden"`）は描かない。描く物が `defs` の中だけの時は、空の図として誤りにする。
+- 色を読み取れない時は、何も書かないと黒になり、文字が読めなくなる。図形は薄い灰色、線と文字は濃い色で描き、「色は `fill="#RRGGBB"` の属性で書く」と Claude に伝える。`style` 要素と `class` で決めた色も、この扱いにする。
 - 上限: 100KB・要素 1,000 個・入れ子 20 段・数の大きさ 10,000・幅と高さは 200〜2,400px。
-- 文字: 字体は `"Yu Gothic UI","Meiryo","Hiragino Sans","Noto Sans CJK JP",sans-serif` に置き換える。`measureText` で文字の幅を測り、図の外に出る文字と、囲む図形（四角・多角形・丸）からはみ出す文字を Claude に返して直させる。傾けた文字は、図の外に出ていないかだけを見る。
+- 文字: 字体は `"Yu Gothic UI","Meiryo","Hiragino Sans","Noto Sans CJK JP",sans-serif` に置き換える。`measureText` で文字の幅を測り、図の外に出る文字と、囲む図形（四角・多角形・丸）からはみ出す文字を Claude に返して直させる。傾けた文字は、図の外に出ていないかだけを見る。円柱などの `path` は、文字が形の中にある時だけ、外接する四角と比べる。塗りがなく閉じていない `path` は、つなぎの線とみなして調べない。
 - 画像への変換: 無害化した SVG を data URL にして `Image` で読み、canvas に描いて PNG にする。拡大と印刷で文字がぼやけないよう、2 倍の細かさ（長辺 2,560px まで）で描き、塗りのない所は白にする。画面の DOM には入れない。画像として読んだ SVG では、プログラムも外部の読み込みも動かない。
 - 追加した後の画像を Claude に見せ、2.4 の回数まで直させる。
 
@@ -297,9 +299,9 @@ claude.ai の CSP で動かない場合
 | 関数 | 引数 | 戻り値 |
 |---|---|---|
 | `available()` | なし | 図を画像にできるか（true・false） |
-| `make(source)` | Claude が書いた SVG の文字 | `{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, problems }` か `{ ok:false, error }` |
-| `clean(source)` | 同上 | `{ ok:true, svg, width, height, dropped }` か `{ ok:false, error }`。無害化だけを行う |
-| `noteText(result)` | `make` の戻り値 | Claude に伝える、落とした物とはみ出しの文（ない時は空） |
+| `make(source)` | Claude が書いた SVG の文字 | `{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems }` か `{ ok:false, error }` |
+| `clean(source)` | 同上 | `{ ok:true, svg, width, height, dropped, recolored }` か `{ ok:false, error }`。無害化だけを行う |
+| `noteText(result)` | `make` の戻り値 | Claude に伝える、落とした物・変えた色・はみ出しの文（ない時は空） |
 
 - `figure.svg` に保存するのは、`make` の戻り値の `svg`（無害化した物）とする。`dataUrl` を `addImage` の `data` に渡す。
 - `error` は `{ kind, message }`。`kind` は `format`・`size`・`render`・`start`（この画面では作れない）。`start` のほかは、`message` を Claude に渡して直させる。`problems` がある時も画像はできている。
@@ -328,8 +330,9 @@ claude.ai の CSP で動かない場合
 | `pad`（余白を広げる） | `image`、`top`・`right`・`bottom`・`left`（元の幅・高さに対する %。各 100 まで）、`background` |
 
 - 位置は % で書く。結果の長辺は 2560px（`IMG_FULL_MAX_EDGE`）までとする。
+- 画像の大きさと位置は、整数の画素にする。縮めない時は、置いた画像の画素が元と同じになる。小数にすると、文字がぼやけるためである。
 - 大きさの違う画像を並べる時は、高さ（縦に並べる時は幅）を一番大きい画像にそろえる。`gap` は、そろえた長さに対する % とする。
-- 拡大図は、縦横の比を変えない。範囲の一部が画像の外にある時は中の部分だけを使い、貼る場所が外に出る時は中に寄せる。範囲がすべて外の時は誤りにする。線の太さは、長辺が 1,000 の画像での太さとする。
+- 拡大図は、縦横の比を変えない。範囲の一部が画像の外にある時は中の部分だけを使い、貼る場所が外に出る時は中に寄せる。範囲がすべて外の時は誤りにする。線の太さは、長辺が 1,000 の画像での太さとする。線は範囲の境目に描き、画像の端に接する所は内側に寄せて、太さを保つ。
 - 透明の所は `background` の色（拡大図では白）になる。元がすべて JPEG の時は JPEG、ほかは PNG にする。
 - 元にするのは、図形を描き込んだ後の原寸の画像とする。元の図形は、結果の画像では絵の一部になる。元の画像には、図形が編集できる形で残る。
 - **元の画像を残し、結果を新しい画像として追加する**（既定は元の画像のすぐ後ろ）。利用者が置き換えを求めた時だけ、Claude が `removeImage` も書く。

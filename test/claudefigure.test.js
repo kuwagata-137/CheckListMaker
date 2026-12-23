@@ -24,16 +24,22 @@ test('無害化: 許した要素と属性だけが残り、落とした物の名
     ['<rect width="5" height="5"><animate attributeName="x" to="9"/></rect>', 'animate 要素'], ['<set attributeName="onload" to="x"/>', 'set 要素'], ['<svg><script/></svg>', 'svg 要素'],
     ['<h:script xmlns:h="http://www.w3.org/1999/xhtml">x</h:script>', 'h:script 要素'], ['<rect xmlns="http://www.w3.org/1999/xhtml"/>', 'rect 要素'], ['<g><filter id="f"><feImage href="http://x/"/></filter></g>', 'filter 要素'],
     ['<pattern id="p"/>', 'pattern 要素'], ['<text x="1" y="1"><textPath href="#a">x</textPath></text>', 'textPath 要素'],
-    ['<g onclick="x"/>', 'g の onclick'], ['<g style="background:url(http://x/)"/>', 'g の style'], ['<g filter="url(#f)"/>', 'g の filter'], ['<g clip-path="url(http://x/#a)"/>', 'g の clip-path'],
+    ['<g onclick="x"/>', 'g の onclick'], ['<g style="background:url(http://x/)"/>', 'g の style の background'], ['<g filter="url(#f)"/>', 'g の filter'], ['<g clip-path="url(http://x/#a)"/>', 'g の clip-path'],
     ['<g xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="http://x/"/>', 'g の xlink:href'], ['<g fill="url(http://x/#a)"/>', 'g の fill="url(http://x/#a)"'], ['<g fill="red;x:url(//x)"/>', 'g の fill="red;x:url(//x)"'],
     ['<line x1="0" y1="0" x2="9" y2="9" marker-end="url(http://x/#a)"/>', 'line の marker-end="url(http://x/#a)"'], ['<line x2="9" marker-end="url(#none)"/>', 'line の marker-end="url(#none)"'],
     ['<circle cx="1e9" cy="0" r="5"/>', 'circle の cx="1e9"'], ['<circle r="-5"/>', 'circle の r="-5"'], ['<path d="M0 0L99999999 1"/>', 'path の d="M0 0L99999999 1"'], ['<path d="url(#x)"/>', 'path の d="url(#x)"'],
     ['<line x2="9" stroke-dasharray="0.0001"/>', 'line の stroke-dasharray="0.0001"'], ['<g transform="scale(1e30)"/>', 'g の transform="scale(1e30)"'], ['<text font-size="9000">x</text>', 'text の font-size="9000"'],
     ['<g fill="&#x6a;avascript:1"/>', 'g の fill="javascript:1"'],
+    ['<g style="fill:url(http://x/#a)"/>', 'g の style の fill="url(http://x/#a)"'], ['<g style="fill:u\\72l(http://x/)"/>', 'g の style の fill="u\\72l(http://x/)"'], ['<g style="@import url(http://x/)"/>', 'g の style の @import url(http'],
+    ['<g style="fill:red;behavior:url(http://x/)"/>', 'g の style の behavior'], ['<g style="fill:/**/url(http://x/#a)"/>', 'g の style の fill="/**/url(http://x/#a)"'], ['<g style="fill:var(--a, url(http://x/))"/>', 'g の style の fill="var(--a, url(http://x/))"'],
+    ['<g style="fill:image-set(\'http://x/a\' 1x)"/>', 'g の style の fill="image-set(\'http://x/a\' 1x)"'], ['<g style="fill:url(#a);marker-mid:url(http://x/#a)"/>', 'g の style の marker-mid'], ['<circle r="5" style="d:path(\'M0 0\')"/>', 'circle の style の d'],
+    ['<linearGradient id="a" href="http://x/#b"><stop offset="0"/></linearGradient>', 'linearGradient の href'], ['<linearGradient id="a" xmlns:l="http://www.w3.org/1999/xlink" l:href="http://x/#b"><stop offset="0"/></linearGradient>', 'linearGradient の l:href'],
+    ['<radialGradient id="a"><stop offset="0" stop-color="url(http://x/#a)"/></radialGradient>', 'stop の stop-color="url(http://x/#a)"'], ['<radialGradient id="a"><stop offset="0" style="stop-color:url(http://x/#a)" onload="x"/></radialGradient>', 'stop の onload'],
+    ['<radialGradient id="a"><stop offset="0"/><script>x</script><animate/></radialGradient>', 'script 要素'], ['<stop offset="0"/>', 'stop 要素'], ['<linearGradient id="a"><rect/></linearGradient>', 'rect 要素'],
   ]) {
     const r = ok(svg(RECT + inner));
     assert.ok(r.dropped.includes(name), `${name}: ${r.dropped.join()}`);
-    assert.doesNotMatch(r.svg, /script|style|foreign|<image|href|<use|<a |animate|filter|pattern|http:\/\/x|url\(|on[a-z]+=|e\+?9|99999999/, inner);
+    assert.doesNotMatch(r.svg, /script|style|foreign|<image|href|<use|<a |animate|filter|pattern|http:\/\/x|url\((?!#)|import|\son[a-z]+=|e\+?9|99999999/, inner);
   }
 });
 
@@ -55,6 +61,39 @@ test('無害化: 正しい図は形を変えない。割合・em・px は数に�
   assert.equal(r.svg.match(/font-family/g).length, 1);
   assert.ok(r.svg.includes('Yu Gothic UI'));
   assert.equal(ok(r.svg).svg, r.svg);
+});
+
+test('色: グラデーション（図の中の id だけ）と style 属性は、確かめてから使う', () => {
+  const r = ok(svg(`<defs><linearGradient id="g" x1="0" x2="100%" gradientTransform="rotate(90)"><stop offset="0%" stop-color="#eff6ff"/><stop offset="100%" style="stop-color:#bfdbfe;stop-opacity:.5"/></linearGradient>
+    <radialGradient id="丸" gradientUnits="userSpaceOnUse" cx="50%" cy="50%" r="30"><stop offset="0.5" stop-color="red"/></radialGradient><marker id="矢印"><path d="M0 0L9 5L0 9z"/></marker></defs>
+    <rect width="9" height="9" fill="url(#g)" stroke="url('#丸') red"/><rect fill="red" width="9" height="9" style=" FILL : blue !important; stroke-width:2px;; font-family:x"/><line x2="9" y2="9" style="stroke:red;marker-end:url(#矢印)"/><text style="font-size:12pt;font-weight:bolder;text-anchor:middle">字<tspan font-size="2rem" font-weight="lighter">2</tspan></text>`));
+  assert.deepEqual([...r.dropped, r.recolored], [false]);
+  for (const part of ['<linearGradient id="g" x1="0" x2="1" gradientTransform="rotate(90)"><stop offset="0" stop-color="#eff6ff"/><stop offset="1" stop-color="#bfdbfe" stop-opacity="0.5"/>', 'cx="400" cy="200" r="30"', 'fill="url(#g)" stroke="url(#丸)"', '<rect fill="blue" width="9" height="9" stroke-width="2"/>', 'stroke="red" marker-end="url(#矢印)"', '<text font-size="16" font-weight="bold" text-anchor="middle">字<tspan font-size="32" font-weight="normal">']) assert.ok(r.svg.includes(part), `${part}\n${r.svg}`);
+  assert.equal(ok(r.svg).svg, r.svg);
+  assert.match(ok(svg('<rect width="9" height="9" fill="hsl(210deg 50% 50%)"/>')).svg, /fill="hsl\(210deg 50% 50%\)"/);
+});
+
+test('色: 読み取れない時は黒にせず、図形は薄い灰色、線と文字は濃い色にして知らせる', () => {
+  const lost = (inner) => { const r = ok(svg(inner)); assert.equal(r.recolored, true, inner); assert.match(F.noteText(r), /fill="#RRGGBB"/); return r.svg; };
+  const LIGHT = 'fill="#e5e7eb"';
+  for (const fill of ['fill="url(#none)"', 'fill="url(#p)"', 'fill="var(--main)"', 'style="fill:var(--main)"', 'class="box"', 'fill="url(#empty)"']) assert.ok(lost(`<defs><linearGradient id="empty"/></defs><rect ${fill} width="9" height="9"/>`).includes(LIGHT), fill);
+  assert.ok(lost('<g fill="url(#none)"><rect width="9" height="9"/></g>').includes(LIGHT), '親の色');
+  const sheet = lost('<style>.b{fill:#eff6ff;stroke:#2563eb}.t{fill:#fff}</style><rect class="b" width="90" height="90"/><path d="M0 0H9V9"/><line x2="9" y2="9"/><text class="t">字<tspan class="t">2</tspan></text>');
+  assert.ok(sheet.includes('<rect width="90" height="90" fill="#e5e7eb" stroke="#334155"/><path d="M0 0H9V9" fill="none" stroke="#334155"/><line x2="9" y2="9" stroke="#334155"/><text fill="#111827">字<tspan>2</tspan></text>'), sheet);
+  assert.ok(lost('<defs><linearGradient id="g"><stop offset="0" stop-color="var(--x)"/></linearGradient></defs><rect fill="url(#g)" width="9" height="9"/>').includes('stop-color="#e5e7eb"'));
+  // 正しい色がある物と、色に関わらない style 要素では変えない
+  const keep = ok(svg('<style>text{font-family:x}</style><g fill="red"><rect class="a" width="9" height="9"/></g><rect width="9" height="9"/>'));
+  assert.equal(keep.recolored, false);
+  assert.doesNotMatch(keep.svg, /e5e7eb|stroke/);
+});
+
+test('隠した物は描かない。定義の中だけの図と、すべて隠した図は、描く物がないとする', () => {
+  const r = ok(svg(`${RECT}<rect width="77" height="9" display="none"/><g style="visibility:hidden"><text>秘密</text></g><g visibility="visible" display="inline"><circle r="5"/></g><defs style="display:none"><marker id="m"/></defs><line x2="9" marker-end="url(#m)"/>`));
+  assert.doesNotMatch(r.svg, /77|秘密|display|visibility/);
+  assert.match(r.svg, /<circle r="5"\/>.*url\(#m\)/);
+  assert.deepEqual([...r.dropped], []);
+  for (const inner of [`<defs>${RECT}<g><text>字</text></g></defs>`, `<g display="none">${RECT}</g>`, `<defs><marker id="m">${RECT}</marker></defs>`]) assert.match(error(svg(inner)).message, /描く物がありません/, inner);
+  assert.ok(ok(svg('<g display="none"><linearGradient id="g"><stop offset="0"/></linearGradient></g><rect width="9" height="9" fill="url(#g)"/>')).svg.includes('#e5e7eb'));
 });
 
 test('無害化: 名前空間の接頭辞を付けた正しい要素は、接頭辞のない形で作り直す', () => {
@@ -86,6 +125,8 @@ test('無害化: 読み取りに時間がかかる文字列でも、すぐに終
   F.clean(svg(`<circle r="${'1'.repeat(90000)}x"/>${RECT}`));
   F.clean(svg(`<g transform="${'translate('.repeat(9000)}"/>${RECT}`));
   F.clean(svg(`<path d="${'M1 1'.repeat(20000)}"/>`));
+  F.clean(svg(`<g style="${'fill:url(#'.repeat(9000)}"/><g style="${'a:b;'.repeat(20000)}"/><g style="${':'.repeat(20000)}"/>${RECT}`));
+  F.clean(svg(`<style>${' fill '.repeat(15000)}</style><g fill="hsl(${'deg'.repeat(20000)}"/>${RECT}`));
   F.clean(svg(`<polygon points="${'1,'.repeat(40000)}"/>${RECT}`));
   assert.ok(Date.now() - at < 5000, `${Date.now() - at} ms`);
 });

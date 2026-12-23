@@ -2,11 +2,12 @@
 //
 // 仕様: docs/design-ai-editing.md 9.1
 //   available()            この画面で図を画像にできるか（結果は、画面を閉じるまで覚える）
-//   make(source)           下の 3 つを順に行う。{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, problems } か { ok:false, error }
-//   clean(source)          許した要素と属性だけで作り直す。{ ok:true, svg, width, height, dropped } か { ok:false, error }
+//   make(source)           下の 3 つを順に行う。{ ok:true, svg, width, height, dataUrl, imageWidth, imageHeight, dropped, recolored, problems } か { ok:false, error }
+//   clean(source)          許した要素と属性だけで作り直す。{ ok:true, svg, width, height, dropped, recolored } か { ok:false, error }
+//                          recolored は、色を読み取れず、決めた色で描いた物がある時に true
 //   check(svg, measure)    はみ出した文字の説明の一覧。svg は clean の結果。measure を省くと、canvas で文字の幅を測る
 //   toPng(svg, w, h)       { dataUrl, imageWidth, imageHeight }
-//   noteText(result)       落とした物と、はみ出した文字を Claude に伝える文（ない時は空）
+//   noteText(result)       落とした物、色を変えたこと、はみ出した文字を Claude に伝える文（ない時は空）
 // error は { kind, message }。message は Claude に渡して直させる。
 // 受け取った SVG は、画面に入れない。作り直した SVG も、画像として読むだけにする（画像の中では、プログラムも外部の読み込みも動かない）
 (function (root, factory) {
@@ -19,33 +20,42 @@
   const FONT = '"Yu Gothic UI","Meiryo","Hiragino Sans","Noto Sans CJK JP",sans-serif';
 
   // ---- 許した要素と属性 ------------------------------------------------------
-  // 属性の型: x・y・r（長さ。% は図の幅・高さ・対角に対する割合）、size（0 以上の長さ）、num、color、points、path、dash、transform、ref（marker の参照）、[…]（決まった語）
+  // 属性の型: x・y・r（長さ。% は図の幅・高さ・対角に対する割合）、size（0 以上の長さ）、num、color、paint（色か、図の中のグラデーションの参照）、points、path、dash、transform、ref（marker の参照）、[…]（決まった語）
   const PAINT = {
-    fill: 'color', stroke: 'color', color: 'color', 'stroke-width': 'size', opacity: 'num', 'fill-opacity': 'num', 'stroke-opacity': 'num',
+    fill: 'paint', stroke: 'paint', color: 'color', 'stroke-width': 'size', opacity: 'num', 'fill-opacity': 'num', 'stroke-opacity': 'num',
     'stroke-dasharray': 'dash', 'stroke-dashoffset': 'num', 'stroke-miterlimit': 'num',
     'stroke-linecap': ['butt', 'round', 'square'], 'stroke-linejoin': ['miter', 'round', 'bevel'], 'fill-rule': ['nonzero', 'evenodd'],
-    'font-size': 'font', 'font-weight': ['normal', 'bold', '100', '200', '300', '400', '500', '600', '700', '800', '900'], 'font-style': ['normal', 'italic', 'oblique'],
+    'font-size': 'font', 'font-weight': 'weight', 'font-style': ['normal', 'italic', 'oblique'],
     'text-anchor': ['start', 'middle', 'end'], 'dominant-baseline': ['auto', 'middle', 'central', 'hanging', 'text-before-edge', 'text-after-edge', 'alphabetic'],
     'text-decoration': ['none', 'underline', 'line-through'], transform: 'transform',
   };
   const ENDS = { 'marker-start': 'ref', 'marker-end': 'ref' };
+  const SHADE = { gradientUnits: ['objectBoundingBox', 'userSpaceOnUse'], gradientTransform: 'transform', spreadMethod: ['pad', 'reflect', 'repeat'], id: 'id' };
   const PLACE = { x: 'x', y: 'y', dx: 'x', dy: 'y' };
   const TAGS = {
     g: {}, defs: {}, text: PLACE, tspan: PLACE,
     rect: { x: 'x', y: 'y', width: 'w', height: 'h', rx: 'size', ry: 'size' },
     circle: { cx: 'x', cy: 'y', r: 'r' }, ellipse: { cx: 'x', cy: 'y', rx: 'w', ry: 'h' },
     line: { x1: 'x', y1: 'y', x2: 'x', y2: 'y', ...ENDS }, polyline: { points: 'points', ...ENDS }, polygon: { points: 'points', ...ENDS }, path: { d: 'path', ...ENDS },
+    linearGradient: { x1: 'x', y1: 'y', x2: 'x', y2: 'y', ...SHADE }, radialGradient: { cx: 'x', cy: 'y', r: 'r', fx: 'x', fy: 'y', fr: 'r', ...SHADE },
+    stop: { offset: 'num', 'stop-color': 'color', 'stop-opacity': 'num' },
     marker: { id: 'id', viewBox: 'box', refX: 'num', refY: 'num', markerWidth: 'size', markerHeight: 'size', orient: 'orient', markerUnits: ['strokeWidth', 'userSpaceOnUse'] },
   };
   // 落としても図が変わらない物（Claude に伝えない）
   const QUIET_TAGS = ['title', 'desc', 'metadata'];
-  const QUIET_ATTR = /^(xmlns.*|xml:.*|font-family|version|class|role|id|preserveAspectRatio|aria-.*|data-.*)$/;
+  const QUIET_ATTR = /^(xmlns.*|xml:.*|font-family|version|class|role|id|preserveAspectRatio|display|visibility|shape-rendering|text-rendering|cursor|max-width|aria-.*|data-.*)$/;
+  const GRADIENTS = ['linearGradient', 'radialGradient'];
+  const SHAPES = ['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path'];
+  // 色を読み取れない時の色。何も書かないと黒になり、上の文字が読めなくなるため
+  const LOST = { shape: '#e5e7eb', line: '#334155', text: '#111827' };
 
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const NUM = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?';
-  const LENGTH = new RegExp(`^(${NUM})(px|em|%)?$`);
-  const ID = /^[A-Za-z_][\w.-]{0,63}$/;
-  const COLOR = /^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|[a-zA-Z]{3,24}|context-(?:fill|stroke)|(?:rgb|hsl)a?\([\d.,%\s/]{5,40}\))$/;
+  const LENGTH = new RegExp(`^(${NUM})(px|em|%|pt|rem)?$`);
+  const ID = /^[\p{L}_][\p{L}\p{M}\p{N}_.-]{0,63}$/u;
+  const URL_REF = /^url\(\s*(["']?)#([^"')\s]+)\1\s*\)/;
+  const COLOR = /^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|[a-zA-Z]{3,24}|(?:rgb|hsl)a?\((?:[\d.,%\s/-]|deg){5,60}\))$/;
+  const isColor = (v) => /^context-(fill|stroke)$/.test(v) || (COLOR.test(v) && (typeof CSS === 'undefined' || !CSS.supports || CSS.supports('color', v) || v === 'none'));
   const round = (n) => Math.round(n * 1000) / 1000;
   const sane = (n) => Number.isFinite(n) && Math.abs(n) <= LIMITS.number;
   const numbers = (v) => (v.match(new RegExp(NUM, 'g')) || []).map(Number);
@@ -66,9 +76,11 @@
     const v = raw.trim();
     if (type !== 'path' && type !== 'points' && v.length > 500) return null;
     if (Array.isArray(type)) return type.includes(v) ? v : null;
-    if (type === 'color') return COLOR.test(v) ? v : null;
+    if (type === 'color') return v !== 'none' && isColor(v) ? v : null;
+    if (type === 'paint') { const m = URL_REF.exec(v); return m ? (box.paints.has(m[2]) ? `url(#${m[2]})` : null) : isColor(v) ? v : null; }
+    if (type === 'weight') return { bolder: 'bold', lighter: 'normal' }[v] || (/^(normal|bold|[1-9]00)$/.test(v) ? v : null);
     if (type === 'id') return ID.test(v) ? v : null;
-    if (type === 'ref') { const m = /^url\(\s*(["']?)#([^"')\s]+)\1\s*\)$/.exec(v); return v === 'none' ? v : m && box.markers.has(m[2]) ? `url(#${m[2]})` : null; }
+    if (type === 'ref') { const m = URL_REF.exec(v); return v === 'none' ? v : m && m[0] === v && box.markers.has(m[2]) ? `url(#${m[2]})` : null; }
     if (type === 'points') { const l = numberList(v); return l && l.length % 2 === 0 ? l.join(' ') : null; }
     if (type === 'path') return /^\s*[Mm][MmLlHhVvCcSsQqTtAaZz\d\s,.eE+-]*$/.test(raw) && numbers(v).every(sane) ? v : null;
     if (type === 'dash') { const l = v === 'none' ? null : numberList(v); return v === 'none' ? v : l && l.length <= 20 && l.every((n) => n === 0 || n >= 0.5) && l.some((n) => n > 0) ? l.join(' ') : null; }
@@ -79,7 +91,7 @@
     if (!m) return null;
     const base = { x: box.w, w: box.w, y: box.h, h: box.h, r: Math.hypot(box.w, box.h) / Math.SQRT2, font: box.parent }[type];
     if (m[2] === '%' && base === undefined) return type === 'num' && sane(Number(m[1])) ? String(round(m[1] / 100)) : null;
-    const n = Number(m[1]) * (m[2] === '%' ? base / 100 : m[2] === 'em' ? (type === 'font' ? box.parent : box.font) : 1);
+    const n = Number(m[1]) * (m[2] === '%' ? base / 100 : m[2] === 'em' ? (type === 'font' ? box.parent : box.font) : m[2] === 'rem' ? box.rem : m[2] === 'pt' ? 4 / 3 : 1);
     if (!sane(n) || (['w', 'h', 'r', 'size'].includes(type) && n < 0)) return null;
     if (type === 'font' && (n < 1 || n > LIMITS.fontSize)) return null;
     return String(round(n));
@@ -120,63 +132,111 @@
 
     const dropped = new Set();
     const drop = (what) => { if (dropped.size < 20) dropped.add(what.slice(0, 80)); };
-    const markers = new Set();
-    for (const m of src.getElementsByTagNameNS(NS, 'marker')) if (ID.test(m.getAttribute('id') || '')) markers.add(m.getAttribute('id'));
+    // 要素の属性。style 属性の中身は、見た目の属性に限って加える（同じ名前なら style が優先。ブラウザと同じ）
+    function attrsOf(el, list) {
+      const rows = [...el.attributes].filter((a) => a.name !== 'style' || a.namespaceURI).map((a) => ({ key: a.name, label: a.name, value: a.value, type: !a.namespaceURI && has(list, a.name) ? list[a.name] : null }));
+      for (const part of (el.getAttribute('style') || '').split(';')) {
+        const at = part.indexOf(':');
+        const key = part.slice(0, Math.max(0, at)).trim().toLowerCase();
+        if (key) rows.push({ key, label: `style の ${key}`, value: part.slice(at + 1).replace(/!\s*important\s*$/i, ''), type: has(list, key) && (has(PAINT, key) || has(ENDS, key) || key.startsWith('stop-')) ? list[key] : null });
+        else if (part.trim()) drop(`${el.localName} の style`);
+      }
+      return rows;
+    }
+    const styled = (el, key) => { const row = attrsOf(el, {}).filter((r) => r.key === key).pop(); return row ? row.value.trim() : ''; };
+    const isHidden = (el) => styled(el, 'display') === 'none' || ['hidden', 'collapse'].includes(styled(el, 'visibility'));
+    const DEFS = ['defs', 'marker', ...GRADIENTS, 'stop'];
+    // 参照できる marker とグラデーションの id。隠した要素の中の物と、色のないグラデーションは使えない
+    const idsOf = (tags) => new Set(tags.flatMap((tag) => [...src.getElementsByTagNameNS(NS, tag)]).filter((el) => {
+      if (!ID.test(el.getAttribute('id') || '') || (GRADIENTS.includes(tag(el)) && ![...el.children].some((c) => tag(c) === 'stop'))) return false;
+      for (let p = el.parentNode; p && p !== src; p = p.parentNode) if (!has(TAGS, tag(p)) || (!DEFS.includes(tag(p)) && isHidden(p))) return false;
+      return true;
+    }).map((el) => el.getAttribute('id')));
+    const tag = (el) => (el.namespaceURI === NS ? el.localName : '');
+    // style 要素で決めた色は使えない。色を決めている時だけ、色を書いていない物を「読み取れなかった」とする（字体だけの style 要素で、線が増えないように）
+    const css = [...src.getElementsByTagNameNS(NS, 'style')].map((el) => el.textContent).join('\n');
+    const sheet = { fill: /(^|[\s;{])fill\s*:/.test(css), stroke: /(^|[\s;{])stroke\s*:/.test(css) };
     const out = document.implementation.createDocument(NS, 'svg', null);
     let drawn = 0;
     let tooDeep = false;
+    let recolored = false;
+    const fontOf = (el, box) => Number(attrValue('font', styled(el, 'font-size'), Object.assign({}, box, { parent: box.font }))) || box.font;
+    // 属性を写す。戻り値は、子に引き継ぐ色の状態（fill・stroke。set: 正しい色がある、lost: 色を読み取れなかった、空: 書いていない）
     function copyAttrs(from, to, list, box) {
-      for (const a of from.attributes) {
-        const type = !a.namespaceURI && has(list, a.name) ? list[a.name] : null;
-        const v = type ? attrValue(type, a.value, box) : null;
-        if (v !== null) to.setAttribute(a.name, v);
-        else if (!QUIET_ATTR.test(a.name)) drop(`${from.localName} の ${a.name}${type ? `="${a.value.slice(0, 40)}"` : ''}`);
+      const state = { fill: box.fill, stroke: box.stroke };
+      const lose = (k) => { if (has(state, k)) state[k] = 'lost'; };
+      const name = from.localName;
+      if (from.hasAttribute('class') && state.fill !== 'set') lose('fill');
+      for (const r of attrsOf(from, list)) {
+        const v = r.type ? attrValue(r.type, r.value, box) : null;
+        if (v !== null) {
+          to.setAttribute(r.key, v);
+          if (has(state, r.key)) state[r.key] = 'set';
+        } else {
+          if (r.type && !to.hasAttribute(r.key)) lose(r.key);
+          if (!QUIET_ATTR.test(r.key)) drop(`${name} の ${r.label}${r.type ? `="${r.value.trim().slice(0, 40)}"` : ''}`);
+        }
       }
+      const put = (k, v) => { if (!to.hasAttribute(k)) { to.setAttribute(k, v); recolored = true; } };
+      if (SHAPES.includes(name)) {
+        // 閉じていない線は塗らない（つなぎの線の内側が、塗りつぶされないように）
+        const open = name === 'line' || name === 'polyline' || (name === 'path' && !/z\s*$/i.test(to.getAttribute('d') || ''));
+        if (state.fill === 'lost' && name !== 'line') put('fill', open ? 'none' : LOST.shape);
+        if (state.stroke === 'lost') put('stroke', LOST.line);
+      } else if (name === 'text' || name === 'tspan') {
+        if (state.fill === 'lost' && (name === 'text' || box.fill !== 'lost')) put('fill', LOST.text);
+      } else if (name === 'stop' && !to.hasAttribute('stop-color') && (styled(from, 'stop-color') || from.hasAttribute('class'))) put('stop-color', LOST.shape);
+      return state;
     }
-    const fontOf = (el, parent) => Number(attrValue('font', el.getAttribute('font-size') || '', { parent })) || parent;
-    // from の中の許した要素を、作り直して to に入れる。inText は文字の中、inMarker は marker の中（矢印の先に、さらに矢印の先は付けない）
-    function walk(from, to, box, inText, inMarker, depth) {
+    // from の中の許した要素を、作り直して to に入れる。at は今の場所 { text: 文字の中, marker: marker の中, shade: グラデーションの中, defs: 定義の中（そのままでは表示しない） }
+    function walk(from, to, box, at, depth) {
       if (depth > LIMITS.depth) { tooDeep = true; return; }
       for (const n of from.childNodes) {
         if (n.nodeType === 3 || n.nodeType === 4) {
-          if (inText) to.appendChild(out.createTextNode(n.nodeValue));
+          if (at.text) to.appendChild(out.createTextNode(n.nodeValue));
           continue;
         }
         if (n.nodeType !== 1) continue; // コメントと処理命令
-        const tag = n.localName;
-        if (n.namespaceURI !== NS || !has(TAGS, tag) || (tag === 'tspan') !== inText || (tag === 'marker' && inMarker)) {
-          if (!(n.namespaceURI === NS && QUIET_TAGS.includes(tag))) drop(`${n.nodeName} 要素`);
+        const t = tag(n);
+        const fits = has(TAGS, t) && (at.text ? t === 'tspan' : at.shade ? t === 'stop' : t !== 'tspan' && t !== 'stop') && !(t === 'marker' && at.marker); // 矢印の先に、さらに矢印の先は付けない
+        if (!fits) {
+          if (!QUIET_TAGS.includes(t)) drop(`${n.nodeName} 要素`);
           continue;
         }
-        const el = out.createElementNS(NS, tag);
-        const here = Object.assign({}, box, { parent: box.font, font: fontOf(n, box.font) });
-        const list = Object.assign({}, PAINT, TAGS[tag]);
-        if (inMarker) for (const k of Object.keys(ENDS)) delete list[k];
-        copyAttrs(n, el, list, here);
-        if (['g', 'defs', 'marker', 'text', 'tspan'].includes(tag)) {
-          walk(n, el, here, tag === 'text' || tag === 'tspan', inMarker || tag === 'marker', depth + 1);
-          if (tag === 'text' && !inMarker && el.textContent.trim()) drawn += 1;
-        } else {
+        if (!DEFS.includes(t) && isHidden(n)) continue; // 隠した物は描かない
+        const el = out.createElementNS(NS, t);
+        const font = fontOf(n, box);
+        const here = Object.assign({}, box, { parent: box.font, font });
+        let list = GRADIENTS.includes(t) || t === 'stop' ? Object.assign({}, TAGS[t]) : Object.assign({}, PAINT, TAGS[t]);
+        if (at.marker) for (const k of Object.keys(ENDS)) delete list[k];
+        // グラデーションの位置は、図形に対する割合（0〜1 か %）。userSpaceOnUse の時だけ、図の中の位置
+        if (GRADIENTS.includes(t) && n.getAttribute('gradientUnits') !== 'userSpaceOnUse') list = Object.fromEntries(Object.entries(list).map(([k, v]) => [k, ['x', 'y', 'r'].includes(v) ? 'num' : v]));
+        Object.assign(here, copyAttrs(n, el, list, here));
+        if (SHAPES.includes(t)) {
           for (const c of n.children) if (!QUIET_TAGS.includes(c.localName)) drop(`${c.nodeName} 要素`); // アニメーションなど
-          if (!inMarker) drawn += 1;
+          if (!at.defs) drawn += 1;
+        } else {
+          walk(n, el, here, { text: t === 'text' || t === 'tspan', marker: at.marker || t === 'marker', shade: GRADIENTS.includes(t), defs: at.defs || DEFS.includes(t) }, depth + 1);
+          if (t === 'text' && !at.defs && el.textContent.trim()) drawn += 1;
         }
         to.appendChild(el);
       }
     }
     const root = out.documentElement;
-    const box = { w: vb ? vb[2] : width, h: vb ? vb[3] : height, parent: 16, font: fontOf(src, 16), markers };
+    const box = { w: vb ? vb[2] : width, h: vb ? vb[3] : height, parent: 16, font: 16, rem: 16, markers: idsOf(['marker']), paints: idsOf(GRADIENTS), fill: sheet.fill ? 'lost' : '', stroke: sheet.stroke ? 'lost' : '' };
+    box.font = box.rem = fontOf(src, box);
     const rootList = Object.assign({}, PAINT);
     delete rootList.transform;
-    copyAttrs(src, root, rootList, box);
-    for (const k of ['width', 'height', 'viewBox']) dropped.delete(`svg の ${k}`);
+    Object.assign(box, copyAttrs(src, root, rootList, box));
+    for (const k of ['width', 'height', 'viewBox', 'style の width', 'style の height']) dropped.delete(`svg の ${k}`);
     root.setAttribute('viewBox', view || `0 0 ${width} ${height}`);
     root.setAttribute('width', String(width));
     root.setAttribute('height', String(height));
     root.setAttribute('font-family', FONT);
-    walk(src, root, box, false, false, 1);
+    walk(src, root, box, {}, 1);
     if (tooDeep) return bad('size', `要素の入れ子が ${LIMITS.depth} 段を超えています。浅くしてください。`);
     if (!drawn) return bad('format', `図に描く物がありません。使える要素は ${Object.keys(TAGS).join('・')} です。${dropped.size ? `使えないため除いた物: ${[...dropped].join('、')}` : ''}`);
-    return { ok: true, svg: new XMLSerializer().serializeToString(out), width, height, dropped: [...dropped] };
+    return { ok: true, svg: new XMLSerializer().serializeToString(out), width, height, dropped: [...dropped], recolored };
   }
 
   // ---- 文字のはみ出し --------------------------------------------------------
@@ -194,10 +254,20 @@
     }
     return m;
   }
+  // path の形を、線の上の点の並びにする（画面には入れない。測れない画面では null）
+  function pathPoints(d) {
+    if (d.length > 5000) return null;
+    const p = document.createElementNS(NS, 'path');
+    if (typeof p.getTotalLength !== 'function') return null;
+    p.setAttribute('d', d);
+    const length = p.getTotalLength();
+    return length > 0 ? Array.from({ length: 64 }, (_, i) => { const q = p.getPointAtLength(length * i / 64); return [q.x, q.y]; }) : null;
+  }
   const num = (el, k) => Number(el.getAttribute(k)) || 0;
   // 囲む図形を、多角形の頂点にする（囲む図形でない時は null）
-  function outlineOf(el) {
+  function outlineOf(el, fill) {
     const tag = el.localName;
+    if (tag === 'path') { const d = el.getAttribute('d') || ''; return fill !== 'none' || /z\s*$/i.test(d) ? pathPoints(d) : null; } // 塗りがなく閉じていない path は、つなぎの線
     if (tag === 'rect') { const x = num(el, 'x'), y = num(el, 'y'), w = num(el, 'width'), h = num(el, 'height'); return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]; }
     if (tag === 'circle' || tag === 'ellipse') {
       const rx = num(el, tag === 'circle' ? 'r' : 'rx'), ry = num(el, tag === 'circle' ? 'r' : 'ry');
@@ -248,7 +318,7 @@
   }
   function styleOf(el, st) {
     const g = (k, v) => el.getAttribute(k) || v;
-    return { size: Number(g('font-size', st.size)), weight: g('font-weight', st.weight), italic: g('font-style', st.italic), anchor: g('text-anchor', st.anchor), baseline: g('dominant-baseline', st.baseline) };
+    return { size: Number(g('font-size', st.size)), weight: g('font-weight', st.weight), italic: g('font-style', st.italic), anchor: g('text-anchor', st.anchor), baseline: g('dominant-baseline', st.baseline), fill: g('fill', st.fill) };
   }
   let ruler = null;
   function measureText(t, s) {
@@ -277,9 +347,9 @@
       const [gx, gy] = at(m, [px, (line.top + line.bottom) / 2]);
       const around = shapes.filter((s) => { const w = spanAt(s.poly, gy); return w && w[0] < gx && gx < w[1]; }).sort((a, b) => a.area - b.area)[0];
       if (!around) return;
-      const spans = [0.2, 0.5, 0.8].map((k) => spanAt(around.poly, y1 + (y2 - y1) * k)).filter(Boolean);
+      const spans = [0.2, 0.5, 0.8].map((k) => spanAt(around.edge, y1 + (y2 - y1) * k)).filter(Boolean);
       const wide = Math.max(Math.max(...spans.map((s) => s[0])) - x1, x2 - Math.min(...spans.map((s) => s[1])));
-      const top = Math.min(...around.poly.map((p) => p[1])), bottom = Math.max(...around.poly.map((p) => p[1]));
+      const top = Math.min(...around.edge.map((p) => p[1])), bottom = Math.max(...around.edge.map((p) => p[1]));
       if (wide > slack) say(line, `囲む図形から横に ${Math.ceil(wide)} はみ出しています。文字を短くするか、行を分けるか、図形を広げてください。`);
       else if (Math.max(top - y1, y2 - bottom) > slack) say(line, `囲む図形から縦に ${Math.ceil(Math.max(top - y1, y2 - bottom))} はみ出しています。`);
     }
@@ -289,9 +359,17 @@
         const cm = matrixOf(c, m);
         if (c.localName === 'g') walk(c, cm, styleOf(c, st));
         else if (c.localName === 'text') for (const line of linesOf(c, st, measure)) checkLine(line, cm);
-        else { const p = outlineOf(c); if (p && p.length > 2) { const poly = p.map((q) => at(cm, q)); shapes.push({ poly, area: areaOf(poly) }); } }
+        else { 
+          const p = outlineOf(c, styleOf(c, st).fill);
+          if (!p || p.length < 3) continue;
+          const poly = p.map((q) => at(cm, q));
+          const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]);
+          const box = [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)], [Math.min(...xs), Math.max(...ys)]];
+          // path は、中にあるかを線の形で、はみ出しを外接する四角で調べる
+          shapes.push({ poly, edge: c.localName === 'path' ? box : poly, area: areaOf(c.localName === 'path' ? box : poly) });
+        }
       }
-    })(root, [1, 0, 0, 1, 0, 0], styleOf(root, { size: 16, weight: 'normal', italic: 'normal', anchor: 'start', baseline: 'auto' }));
+    })(root, [1, 0, 0, 1, 0, 0], styleOf(root, { size: 16, weight: 'normal', italic: 'normal', anchor: 'start', baseline: 'auto', fill: '' }));
     return problems;
   }
 
@@ -345,6 +423,7 @@
   function noteText(r) {
     const out = [];
     if (r.dropped && r.dropped.length) out.push(`使えないため、図から除いた物: ${r.dropped.join('、')}`);
+    if (r.recolored) out.push('色を読み取れなかった物は、図形を薄い灰色、線と文字を濃い色で描きました。色は、style 要素と class ではなく、fill="#RRGGBB"・stroke="#RRGGBB" の属性で書いてください。');
     if (r.problems) out.push(...r.problems);
     return out.join('\n');
   }

@@ -48,7 +48,7 @@
     return '';
   }
 
-  // draws: { image（sizes の番号）, sx, sy, sw, sh（元の画像の範囲。px）, x, y, w, h（描く場所。px） }。frames: { x, y, w, h, line, color }
+  // draws: { image（sizes の番号）, sx, sy, sw, sh（元の画像の範囲。px）, x, y, w, h（描く場所。px） }。frames: { x, y, w, h, line, color }。位置と大きさは整数
   function plan(spec, sizes) {
     const wrong = problem(spec);
     if (wrong) return bad('format', wrong);
@@ -58,14 +58,16 @@
     const notes = [];
     const frames = [];
     let W, H, draws;
+    // 大きさと位置は、整数の画素にする（小数にすると、元の画像の文字がぼやけるため）
+    const px = (n) => Math.max(1, Math.round(n));
     if (spec.kind === 'join') {
       // 並べる方向と交わる辺を、一番大きい画像にそろえる
       const row = spec.direction !== 'column';
       const side = Math.max(...sizes.map((s) => (row ? s.height : s.width)));
-      const gap = side * (spec.gap === undefined ? 2 : spec.gap) / 100;
+      const gap = Math.round(side * (spec.gap === undefined ? 2 : spec.gap) / 100);
       let at = 0;
       draws = sizes.map((s, i) => {
-        const long = row ? s.width * side / s.height : s.height * side / s.width;
+        const long = px(row ? s.width * side / s.height : s.height * side / s.width);
         const d = Object.assign(whole(i), row ? { x: at, y: 0, w: long, h: side } : { x: 0, y: at, w: side, h: long });
         at += long + gap;
         return d;
@@ -73,7 +75,7 @@
       [W, H] = row ? [at - gap, side] : [side, at - gap];
     } else if (spec.kind === 'pad') {
       const { width: w, height: h } = sizes[0];
-      const part = (k, n) => n * (spec[k] || 0) / 100;
+      const part = (k, n) => Math.round(n * (spec[k] || 0) / 100);
       W = w + part('left', w) + part('right', w);
       H = h + part('top', h) + part('bottom', h);
       draws = [Object.assign(whole(0), { x: part('left', w), y: part('top', h), w, h })];
@@ -84,11 +86,13 @@
       const x1 = Math.max(0, from.x), y1 = Math.max(0, from.y), x2 = Math.min(100, from.x + from.w), y2 = Math.min(100, from.y + from.h);
       if (x2 - x1 < 1 || y2 - y1 < 1) return bad('format', 'from（拡大する範囲）が、画像の外にあります。左上を (0, 0)、右下を (100, 100) として書いてください。');
       if (x1 !== from.x || y1 !== from.y || x2 !== from.x + from.w || y2 !== from.y + from.h) notes.push('拡大する範囲が画像の外に出ていたため、画像の中の部分だけを拡大しました。');
-      const cut = { x: x1 / 100 * W, y: y1 / 100 * H, w: (x2 - x1) / 100 * W, h: (y2 - y1) / 100 * H };
+      const cut = { x: Math.min(W - 1, Math.round(x1 / 100 * W)), y: Math.min(H - 1, Math.round(y1 / 100 * H)) };
+      cut.w = px(x2 / 100 * W - cut.x);
+      cut.h = px(y2 / 100 * H - cut.y);
       // 縦横の比を保って、to の幅（h がある時は、その高さも）に収め、画像の中に入る所へ寄せる
       const k = Math.min(to.w / 100 * W / cut.w, (to.h === undefined ? 100 : to.h) / 100 * H / cut.h);
-      const w = cut.w * k, h = cut.h * k;
-      const x = Math.max(0, Math.min(W - w, to.x / 100 * W)), y = Math.max(0, Math.min(H - h, to.y / 100 * H));
+      const w = px(cut.w * k), h = px(cut.h * k);
+      const x = Math.max(0, Math.min(W - w, Math.round(to.x / 100 * W))), y = Math.max(0, Math.min(H - h, Math.round(to.y / 100 * H)));
       if (Math.abs(x - to.x / 100 * W) > 1 || Math.abs(y - to.y / 100 * H) > 1) notes.push('貼る場所が画像の外に出ていたため、画像の中に寄せました。');
       if (k < 1.2) notes.push(`貼った図は、元の範囲の ${Math.round(k * 100)}% の大きさです。拡大するには、to の w を大きくするか、from を狭くしてください。`);
       if (x < cut.x + cut.w && cut.x < x + w && y < cut.y + cut.h && cut.y < y + h) notes.push('貼った図が、拡大する範囲に重なっています。重ならない場所に貼ってください。');
@@ -98,11 +102,24 @@
       if (line > 0) for (const r of [cut, { x, y, w, h }]) frames.push(Object.assign({ line, color: border.color || '#ff3b30' }, r));
     }
     const k = Math.min(1, LIMITS.maxEdge / Math.max(W, H));
-    const scale = (o) => { for (const p of ['x', 'y', 'w', 'h', 'line']) if (p in o) o[p] *= k; return o; };
+    [W, H] = [px(W * k), px(H * k)];
+    // 縮める時も、隣り合う端がずれないように、両端の位置を整数にする
+    const scale = (o) => {
+      const x = Math.min(W - 1, Math.round(o.x * k)), y = Math.min(H - 1, Math.round(o.y * k));
+      return Object.assign(o, { w: px((o.x + o.w) * k - x), h: px((o.y + o.h) * k - y), x, y });
+    };
     draws.forEach(scale);
+    // 線は範囲の境目に描く。画像の端に接する所は、内側に寄せて、太さを保つ（x・y・w・h は、線の外側）
+    for (const f of frames) {
+      scale(f);
+      f.line = px(f.line * k);
+      const out = Math.floor(f.line / 2);
+      const x1 = Math.max(0, f.x - out), y1 = Math.max(0, f.y - out);
+      Object.assign(f, { w: Math.min(W, f.x + f.w + out) - x1, h: Math.min(H, f.y + f.h + out) - y1, x: x1, y: y1 });
+    }
     const shrunk = Math.min(...draws.map((d) => d.w / d.sw));
     if (shrunk < 0.5) notes.push(`長辺を ${LIMITS.maxEdge.toLocaleString('en-US')} に収めるため、元の画像を ${Math.max(1, Math.round(shrunk * 100))}% に縮小しました。文字が読めるかを確かめてください。`);
-    return { ok: true, width: Math.max(1, Math.round(W * k)), height: Math.max(1, Math.round(H * k)), background, draws, frames: frames.map(scale), notes };
+    return { ok: true, width: W, height: H, background, draws, frames, notes };
   }
 
   function loadImage(url) {
@@ -140,7 +157,7 @@
       for (const f of p.frames) {
         ctx.strokeStyle = f.color;
         ctx.lineWidth = f.line;
-        ctx.strokeRect(f.x, f.y, f.w, f.h);
+        ctx.strokeRect(f.x + f.line / 2, f.y + f.line / 2, Math.max(0, f.w - f.line), Math.max(0, f.h - f.line));
       }
       // 元がすべて JPEG の時は JPEG、ほかは PNG（文字と線がにじまないように）
       const jpeg = urls.every((u) => /^data:image\/jpeg/i.test(u));
