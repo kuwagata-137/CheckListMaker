@@ -88,7 +88,7 @@ test('xlsxcsv — buildCsvText', async (t) => {
     const csv = T.buildCsvText(makeTemplate());
     assert.equal(csv[0], '﻿');
     const lines = csv.slice(1).split('\r\n');
-    assert.equal(lines[0], 'フェーズ,No,手順の内容,チェック,所要時間(分),メモ,本文');
+    assert.equal(lines[0], 'フェーズ,No,手順の内容,チェック,所要時間(分),メモ,本文,注意');
     assert.equal(lines[lines.length - 1], '', '末尾は CRLF で終わる');
   });
   await t.test('データ行のみ（タイトル・メタ・合計行なし）・✓/空欄・通し番号', () => {
@@ -96,7 +96,7 @@ test('xlsxcsv — buildCsvText', async (t) => {
     const lines = csv.slice(1).split('\r\n').filter(Boolean);
     assert.equal(lines.length, 1 + 3, '見出し1行＋データ3行だけ');
     assert.match(lines[1], /^事前準備,1,予告を投稿,✓,2,メモA,/);
-    assert.match(lines[2], /^事前準備,2,バックアップ確認,,,,$/);
+    assert.match(lines[2], /^事前準備,2,バックアップ確認,,,,,$/);
     assert.match(lines[3], /^点検作業,3,/, 'No はセクション横断の通し番号');
     assert.ok(!csv.includes('月次点検'), 'タイトル行は入らない');
     assert.ok(!csv.includes('合計'), '合計行は入らない');
@@ -116,7 +116,7 @@ test('xlsxcsv — buildCsvText', async (t) => {
     c.sections[0].items[0].body = '<p>残骸</p>';
     const csv = T.buildCsvText(c);
     const line = csv.slice(1).split('\r\n')[1];
-    assert.match(line, /,牛乳,,,,$/);
+    assert.match(line, /,牛乳,,,,,$/);
   });
 });
 
@@ -195,7 +195,7 @@ test('xlsxcsv — buildXlsxSheetData', async (t) => {
     c.sections[0].items[0].time = '9';
     const d = T.buildXlsxSheetData(c);
     assert.equal(d.cover, null);
-    assert.equal(d.columns.length, 6, 'テンプレートと同じ6列');
+    assert.equal(d.columns.length, 7, 'テンプレートと同じ7列');
     const item = d.rows.find((r) => r.kind === 'item');
     assert.equal(item.time, '');
     assert.match(d.rows[1].text, /^ToDo/);

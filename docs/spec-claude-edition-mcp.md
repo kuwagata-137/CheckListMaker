@@ -72,7 +72,7 @@ Claude が決めたこと:
   "sections": [
     { "id": "sec-…", "title": "フェーズ名",
       "steps": [
-        { "id": "it-…", "no": 1, "text": "手順名", "note": "メモ", "time": "5", "done": false,
+        { "id": "it-…", "no": 1, "text": "手順名", "caution": "注意（手順書型だけ）", "note": "メモ", "time": "5", "done": false,
           "body": "<p>説明文（HTML）</p>",
           "images": [ { "id": "it-…#0", "width": 1280, "height": 720,
                         "shapes": [ { "id": "o…", "type": "rect", "x": 10, "y": 20, "w": 30, "h": 15, "color": "#ff3b30" } ] } ] }
@@ -96,11 +96,11 @@ Claude が決めたこと:
 
 | 区分 | op | 引数 | 働き |
 |---|---|---|---|
-| 手順 | `updateStep` | `stepId`、変える項目（`text`・`note`・`time`・`body`・`done`） | 手順の項目を書き換える。書いていない項目は変えない。`done` はチェックの状態 |
-| 手順 | `addStep` | `sectionId`、`afterStepId`（省略時は先頭）、`text`・`note`・`time`・`body`、`ref`（任意） | 手順を追加する。`ref` を付けると、同じ変更案の後の操作で ID の代わりに `ref` を書いて指せる（フェーズ・手順書の `ref` も同じ） |
+| 手順 | `updateStep` | `stepId`、変える項目（`text`・`caution`・`note`・`time`・`body`・`done`） | 手順の項目を書き換える。書いていない項目は変えない。`done` はチェックの状態 |
+| 手順 | `addStep` | `sectionId`、`afterStepId`（省略時は先頭）、`text`・`caution`・`note`・`time`・`body`、`ref`（任意） | 手順を追加する。`ref` を付けると、同じ変更案の後の操作で ID の代わりに `ref` を書いて指せる（フェーズ・手順書の `ref` も同じ） |
 | 手順 | `deleteStep` | `stepId` | 手順を削除する（画像も消える） |
 | 手順 | `moveStep` | `stepId`、`sectionId`、`afterStepId`（省略時は先頭） | 手順を移す。ほかの手順書のフェーズへも移せる |
-| 手順 | `mergeSteps` | `stepId`、`intoStepId` | `stepId` の画像を `intoStepId` の末尾へ移し、`stepId` を削除する。文章は統合しない（統合後の文章は `updateStep` で書く） |
+| 手順 | `mergeSteps` | `stepId`、`intoStepId` | `stepId` の画像を `intoStepId` の末尾へ移し、`stepId` を削除する。注意（`caution`）も、残す手順へ足す（v1.3.0）。ほかの文章は統合しない（統合後の文章は `updateStep` で書く） |
 | 画像 | `removeImage` | `imageId` | 画像を 1 枚削除する |
 | 画像 | `moveImage` | `imageId`、`toStepId`、`index`（省略時は末尾） | 画像を別の手順（または同じ手順の別の位置）へ移す |
 | 画像 | `copyImage` | `imageId`、`toStepId`、`index`（省略時は末尾） | 画像を別の手順へコピーする |
@@ -112,10 +112,10 @@ Claude が決めたこと:
 | フェーズ | `renameSection` | `sectionId`、`title` | フェーズ名を変える |
 | フェーズ | `moveSection` | `sectionId`、`afterSectionId`（省略時は先頭） | 同じ手順書の中でフェーズを移す |
 | フェーズ | `deleteSection` | `sectionId` | フェーズを削除する。手順が残っている時と、手順書の最後のフェーズは受け付けない |
-| 手順書 | `createChecklist` | `title`、`type`（template・todo。既定は template）、`sections`（フェーズ名と手順の配列）、`cover`（表紙の項目）、`ref` | 手順書を新しく作り、一覧の先頭に置く（画面の［新規作成］と同じ位置） |
+| 手順書 | `createChecklist` | `title`、`type`（template・todo。既定は template）、`category`（分類。任意）、`sections`（フェーズ名と手順の配列）、`cover`（表紙の項目）、`ref` | 手順書を新しく作り、一覧の先頭に置く（画面の［新規作成］と同じ位置） |
 | 手順書 | `duplicateChecklist` | `checklistId`、`title`（省略時は「元の題（コピー）」）、`ref` | 手順書を複製し、元の手順書の次に置く |
 | 手順書 | `deleteChecklist` | `checklistId`（省略できない） | 手順書を削除する |
-| 手順書 | `updateChecklist` | `checklistId`、`title` | 手順書の題を変える |
+| 手順書 | `updateChecklist` | `checklistId`、`title`・`category`（どちらかは必須） | 手順書の題と分類を変える。`category` を空の文字にすると「分類なし」。詳しくは `spec-category-caution.md` の 6 章（v1.3.0） |
 | 表紙 | `updateCover` | `checklistId`、`enabled`・`includeToc`・`preset`・`accent`・`title`・`subtitle`・`author`・`date`・`version`・`docNumber` | 表紙の項目を変える。表紙がない時は作る。テンプレートの手順書だけ |
 | 表紙 | `addRevision`・`updateRevision`・`removeRevision` | `checklistId`、`revisionId`（追加以外）、`version`・`date`・`author`・`note` | 改訂履歴を追加・変更・削除する |
 

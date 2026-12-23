@@ -19,7 +19,7 @@
   const doneOf = (e) => !!(e && e.value.done);
 
   // ---- 変更箇所 ---------------------------------------------------------------------
-  const STEP_FIELDS = [['text', '手順の内容'], ['time', '所要時間'], ['note', 'メモ'], ['body', '本文']];
+  const STEP_FIELDS = [['text', '手順の内容'], ['caution', '注意'], ['time', '所要時間'], ['note', 'メモ'], ['body', '本文']];
   const COVER_FIELDS = [['enabled', '表紙の使用'], ['includeToc', '目次'], ['title', '表紙の題'], ['subtitle', '副題'], ['author', '作成者'], ['date', '日付'],
     ['version', '版数'], ['docNumber', '文書番号'], ['preset', 'デザイン'], ['accent', '色']];
   const show = (v) => (v === true ? 'あり' : v === false ? 'なし' : v == null ? '' : String(v));
@@ -44,7 +44,8 @@
     const a = e.before.value;
     const b = e.after.value;
     const title = '手順書';
-    const rows = [{ title, field: '題', before: show(a.title), after: show(b.title) }];
+    const rows = [{ title, field: '題', before: show(a.title), after: show(b.title) },
+      { title, field: '分類', before: show(a.category), after: show(b.category) }];
     const [p, q] = [a.coverPage || {}, b.coverPage || {}];
     for (const [k, field] of COVER_FIELDS) rows.push({ title, field, before: show(p[k]), after: show(q[k]) });
     rows.push({ title, field: '改訂履歴', before: revisionText(p), after: revisionText(q) });

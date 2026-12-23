@@ -33,45 +33,56 @@
       gap: 8px;
       font-size: 0.82rem;
     }
-    .head { display: flex; align-items: center; gap: 6px; margin: -5px 0; color: #cbd5e1; font-size: 0.76rem; }
-    .head .title {
-      max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    }
-    .head .counter { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    /* 1 行目に手順の番号とボタン、2 行目に手順書の名前。画像を拡大した時は 1 行にする */
+    .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #cbd5e1; font-size: 0.76rem; }
+    .head .title { order: 1; flex: 1 0 100%; width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .head .counter { margin-right: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .head .counter b { color: #fff; font-size: 0.95rem; }
-    .iconbtn {
-      -webkit-app-region: no-drag;
-      border: none; background: transparent; color: #9ca3af;
-      font: inherit; font-size: 0.72rem; cursor: pointer; padding: 6px 4px; line-height: 1; white-space: nowrap;
-    }
-    .iconbtn:hover { color: #f3f4f6; }
+    .head .gbtn, .imgbar .gbtn { -webkit-app-region: no-drag; padding: 5px 8px; border-radius: 7px; line-height: 1.2; }
+    .card.zoomed .head { flex-wrap: nowrap; }
+    .card.zoomed .head .title { order: 0; flex: 1; }
+    .card.zoomed .head .counter { margin-right: 10px; }
     .bar { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; flex: none; }
     .bar i { display: block; height: 100%; width: 0; background: #4a8dff; transition: width 0.2s; }
     .shot {
       -webkit-app-region: no-drag;
       border-radius: 8px; overflow: hidden;
       border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.06);
+      background: #fff; color-scheme: light;
       cursor: zoom-in; flex: none;
     }
-    .shot img { display: block; width: 100%; height: 118px; object-fit: contain; background: #fff; }
-    .card.zoomed .shot { cursor: zoom-out; }
-    /* 拡大した時は、窓を広げた分を画像に使う（v1.3.0） */
-    .card.zoomed .shot { flex: 1 1 0; min-height: 0; }
-    .card.zoomed .shot img { height: 100%; }
-    .card.zoomed .body { max-height: 120px; }
-    .shot[hidden], .imgnav[hidden] { display: none; }
-    /* 画像が 2 枚以上ある時の、前後の切り替え（v1.3.0） */
-    .imgnav { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: none; margin: -2px 0; font-size: 0.74rem; color: #cbd5e1; font-variant-numeric: tabular-nums; }
-    .imgnav .gbtn { -webkit-app-region: no-drag; padding: 4px 8px; font-size: 0.72rem; border-radius: 7px; }
-    /* 手順の内容とメモ。長い時は、この中だけをスクロールし、下のボタンは常に表示する（v1.3.0） */
-    .body { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .shot img { display: block; width: 100%; height: 118px; object-fit: contain; }
+    /* 拡大した時は、広げた分を画像に使う。本文とメモは隠し、手順の内容は残す（v1.3.0） */
+    .card.zoomed .shot { flex: 1 1 0; min-height: 0; position: relative; overflow: auto; overscroll-behavior: contain; display: grid; cursor: zoom-out; }
+    .card.zoomed .shot img { position: absolute; inset: 0; height: 100%; }
+    .card.zoomed .shot.is-large { cursor: grab; }
+    .card.zoomed .shot.is-large img { position: static; height: auto; max-width: none; margin: auto; }
+    .card.zoomed .shot.is-drag { cursor: grabbing; }
+    .card.zoomed .body { flex: 0 1 auto; max-height: 130px; }
+    .card.zoomed .detail, .card.zoomed .note { display: none; }
+    .card .shot[hidden], .imgbar[hidden], .imgbar .imgnav[hidden] { display: none; }
+    /* 画像の下のボタン。画像が 2 枚以上ある時は、前後の切り替えも表示する（v1.3.0） */
+    .imgbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; font-size: 0.76rem; color: #cbd5e1; }
+    .imgnav { flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-variant-numeric: tabular-nums; }
+    .card.zoomed .imgnav { flex: none; }
+    .imgbar .hint { display: none; flex: 1 0 20em; text-align: right; }
+    .card.zoomed .imgbar .hint { display: block; }
+    /* 手順の内容とメモ。長い時は、この中だけをスクロールする。短い時も残りの高さを使い、
+       下のボタンをいつも窓の下端に表示する（v1.3.0） */
+    .body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
     .body > * { flex: none; }
     .body.scroll { -webkit-app-region: no-drag; padding-right: 4px; }
     .bar, .head, .times, .actions { flex: none; }
     /* 手順の文字・メモの改行は、その位置で行を変える（v1.0.11。たたんだ状態の .card.mini .text は1行のまま） */
     .text { font-weight: 700; font-size: 0.95rem; line-height: 1.45; color: #fff; overflow-wrap: anywhere; white-space: pre-line; }
-    .text.empty { color: #9ca3af; font-weight: 400; }
+    .text .empty { color: #9ca3af; font-weight: 400; }
+    /* 注意（v1.3.0。docs/spec-category-caution.md）。作業中の画面の暗い配色と同じ色。画像を拡大している時も表示する */
+    .caution {
+      background: #33230c; border: 1.5px solid #f0a04b; border-left-width: 5px; border-radius: 6px; padding: 5px 8px;
+      color: #ffe3b8; font-size: 0.8rem; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line;
+    }
+    .caution b { display: block; color: #ffc06a; font-size: 0.74rem; }
+    .caution[hidden], .mark { display: none; }
     /* 本文（v1.3.0）。文字の色やハイライトを、編集画面と同じに見せるため、白い面に表示する */
     .detail { color-scheme: light; background: #fff; color: #1c2430; border-radius: 6px; padding: 7px 9px; font-size: 0.8rem; line-height: 1.55; overflow-wrap: anywhere; }
     .detail[hidden] { display: none; }
@@ -102,12 +113,14 @@
 
     /* ---- 折りたたみ（1行バー） ---- */
     .card.mini { flex-direction: row; align-items: center; gap: 8px; padding: 8px 12px; }
-    .card.mini .bar, .card.mini .shot, .card.mini .imgnav, .card.mini .detail, .card.mini .note, .card.mini .times,
+    .card.mini .bar, .card.mini .shot, .card.mini .imgbar, .card.mini .caution, .card.mini .detail, .card.mini .note, .card.mini .times,
     .card.mini .head .title, .card.mini .btn-prev, .card.mini .btn-skip { display: none; }
     .card.mini .head { display: contents; }
-    .card.mini .counter { margin-left: 0; font-size: 0.72rem; }
+    .card.mini .counter { margin-right: 0; font-size: 0.72rem; }
     .card.mini .body { flex: 1; min-width: 0; overflow: hidden; }
     .card.mini .text { font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* たたんだ時は注意の文を表示できないため、「⚠ 注意」の印だけを手順の内容の前に表示する（v1.3.0） */
+    .card.mini .mark:not([hidden]) { display: inline; color: #ffc06a; border: 1px solid #f0a04b; border-radius: 4px; padding: 0 4px; margin-right: 6px; font-size: 0.72rem; }
     .card.mini .actions { display: contents; }
     .card.mini .btn-complete { flex: none; padding: 5px 10px; }
     .card.mini .btn-complete .rest { display: none; }
@@ -116,20 +129,26 @@
 <body>
   <div class="card" id="card">
     <div class="head">
-      🧭 <span class="title" id="title" title=""></span>
-      <span class="counter" id="counter"></span>
-      <button class="iconbtn" id="toggle" title="小窓を1行にたたむ・元の大きさに戻す">▾ たたむ</button>
-      <button class="iconbtn" id="close" title="小窓を閉じて、全画面の表示に戻る">✕ 閉じる</button>
+      🧭 <span class="counter" id="counter"></span>
+      <span class="title" id="title" title=""></span>
+      <button class="gbtn" id="toggle" type="button" title="小窓を1行にたたむ・元の大きさに戻す">▾ たたむ</button>
+      <button class="gbtn" id="close" type="button" title="小窓を閉じて、全画面の表示に戻る">✕ 閉じる</button>
     </div>
     <div class="bar"><i id="bar"></i></div>
-    <div class="shot" id="shot" hidden title="クリックで拡大 / 縮小"><img id="img" alt="手順の画像" /></div>
-    <div class="imgnav" id="imgnav" hidden>
-      <button class="gbtn" id="imgPrev" type="button">← 前の画像</button>
-      <span id="imgCount"></span>
-      <button class="gbtn" id="imgNext" type="button">次の画像 →</button>
+    <div class="shot" id="shot" hidden><img id="img" alt="手順の画像" draggable="false" /></div>
+    <div class="imgbar" id="imgbar" hidden>
+      <div class="imgnav" id="imgnav" hidden>
+        <button class="gbtn" id="imgPrev" type="button">← 前の画像</button>
+        <span id="imgCount"></span>
+        <button class="gbtn" id="imgNext" type="button">次の画像 →</button>
+      </div>
+      <span class="hint" id="hint"></span>
+      <button class="gbtn" id="size" type="button" hidden>さらに大きく表示</button>
+      <button class="gbtn" id="zoom" type="button">画像を拡大</button>
     </div>
     <div class="body" id="body">
-      <div class="text" id="text"></div>
+      <div class="text"><span class="mark" id="mark" hidden>⚠&#xFE0E; 注意</span><span id="text"></span></div>
+      <div class="caution" id="caution" hidden><b>⚠&#xFE0E; 注意</b><span id="cautionText"></span></div>
       <div class="detail" id="detail" hidden></div>
       <div class="note" id="note" hidden></div>
     </div>
@@ -160,37 +179,109 @@
       window.addEventListener('keydown', (e) => { if (e.key === 'Tab') tabFocus = true; }, true);
       window.addEventListener('pointerdown', () => { tabFocus = false; }, true);
       let seconds = 0; // 実測表示（ペイロードの秒を種にローカルで進める）
-      let mini = false;
-      let zoomed = false;
+      let mode = 'normal'; // normal / mini（1 行にたたむ）/ zoomed（画像を拡大）
       let keepTop = null; // たたむ前・拡大する前に読んでいた位置（文章の部分のスクロール）
+
+      // ---- 画像の拡大の共通の処理（ここから。index.html と guide.html で同じ内容にする。test/guide.test.js で確かめる） ----
+      // 押したキーで el をスクロールする。フォーカスの場所に関係なく動かすため、ブラウザの動きに任せない。
+      // スクロールのキーなら true を返す（端まで動いた時も）
+      function scrollByKey(el, e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return false;
+        const page = el.clientHeight * 0.9;
+        const down = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page, Home: -el.scrollHeight, End: el.scrollHeight }[e.key];
+        const right = e.shiftKey ? { ArrowLeft: -40, ArrowRight: 40 }[e.key] : undefined;
+        if (down === undefined && right === undefined) return false;
+        e.preventDefault();
+        el.scrollTop += down || 0;
+        el.scrollLeft += right || 0;
+        return true;
+      }
+      // 画像の全体の表示と、「さらに大きく表示」（全体の表示の 2 倍。元の大きさより小さくはしない）を切り替える。
+      // はみ出す所は、ドラッグとスクロールで見る。onTap: 全体の表示の時に画像を押した / onChange(large): 表示を切り替えた
+      function largeImage(stage, img, onTap, onChange) {
+        let large = false;
+        let drag = null;
+        function layout() {
+          const w = img.naturalWidth, h = img.naturalHeight;
+          const fit = w && h ? Math.min(stage.clientWidth / w, stage.clientHeight / h) : 0;
+          img.style.width = large && fit ? `${Math.round(w * Math.max(1, fit * 2))}px` : '';
+        }
+        function center() {
+          stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
+          stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
+        }
+        function setLarge(on) {
+          large = on;
+          stage.classList.toggle('is-large', large);
+          layout();
+          center();
+          onChange(large);
+        }
+        stage.addEventListener('pointerdown', (e) => {
+          const r = stage.getBoundingClientRect();
+          const onBar = large && (e.clientX >= r.left + stage.clientWidth || e.clientY >= r.top + stage.clientHeight); // スクロールバー
+          drag = { x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop, on: large && !onBar && e.button === 0 && e.pointerType === 'mouse', moved: onBar };
+        });
+        stage.addEventListener('pointermove', (e) => {
+          if (!drag || !drag.on) return;
+          const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+          if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+          if (!drag.moved) {
+            drag.moved = true;
+            stage.setPointerCapture(e.pointerId);
+            stage.classList.add('is-drag');
+          }
+          stage.scrollLeft = drag.left - dx;
+          stage.scrollTop = drag.top - dy;
+        });
+        for (const type of ['pointerup', 'pointercancel']) {
+          stage.addEventListener(type, () => { if (drag) drag.on = false; stage.classList.remove('is-drag'); });
+        }
+        stage.addEventListener('click', () => {
+          if (drag && drag.moved) return; // 動かした後に離した時は、何もしない
+          if (large) setLarge(false);
+          else onTap();
+        });
+        img.addEventListener('load', () => { layout(); center(); }); // 画像は後から読み込まれることがある
+        return { layout, setLarge, isLarge: () => large };
+      }
+      // ---- 画像の拡大の共通の処理（ここまで） ----
+      const image = largeImage($('shot'), $('img'), () => setMode(mode === 'zoomed' ? 'normal' : 'zoomed'), (large) => {
+        $('size').textContent = large ? '全体を表示' : 'さらに大きく表示';
+        $('hint').textContent = large ? 'ドラッグか ↑・↓ キーで動かせます。画像を押すと、全体を表示します' : '画像を押すと、元の大きさに戻ります';
+      });
 
       function fmt(sec) {
         const s = Math.max(0, Math.round(sec || 0));
         return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
       }
-      function render(sameStep) {
-        if (!cur) return;
+      // before: 前に表示した内容。手順書と手順の ID が同じ時だけ、読んでいた位置と画像の拡大を保つ
+      function render(before) {
+        const sameStep = !!before && before.checklistId === cur.checklistId && before.stepId === cur.stepId;
         const at = document.activeElement; // 押せなくすると、フォーカスはすぐに外れるため、先に覚える
         const word = cur.word === '項目' ? '項目' : '手順'; // ToDo 型は「項目」
         $('title').textContent = cur.title || '';
         $('title').title = cur.title || '';
         $('counter').innerHTML = word + ' <b>' + cur.index + '</b> / ' + cur.total;
         $('bar').style.width = Math.round(((cur.index - 1) / (cur.total || 1)) * 100) + '%';
+        if (!sameStep && mode === 'zoomed') setMode('normal'); // 手順を移った時は、元の大きさに戻す
         const hasImg = !!cur.image;
         $('shot').hidden = !hasImg;
-        if (hasImg) $('img').src = cur.image;
+        if (hasImg && $('img').src !== cur.image) $('img').src = cur.image; // 同じ画像を読み込み直すと、見ていた場所が変わる
+        $('imgbar').hidden = !hasImg && !(cur.imageCount > 1);
         $('imgnav').hidden = !(cur.imageCount > 1);
         $('imgCount').textContent = cur.imageIndex + ' / ' + cur.imageCount + '枚';
         $('imgPrev').disabled = cur.imageIndex <= 1;
         $('imgNext').disabled = cur.imageIndex >= cur.imageCount;
-        // Tab で移ったボタン（at）が押せなくなった時は、反対のボタンか［完了して次へ］へ移す
         $('prev').disabled = cur.index <= 1;
-        if (tabFocus && at.disabled) $(at.id === 'imgNext' ? 'imgPrev' : at.id === 'imgPrev' ? 'imgNext' : 'complete').focus();
-        if (zoomed && !hasImg && !(cur.imageCount > 1)) setZoomed(false); // 画像のない手順では、元の大きさに戻す
+        keepFocus(at);
         $('text').textContent = cur.text || '（無題の' + word + '）';
         $('text').classList.toggle('empty', !cur.text);
+        $('caution').hidden = $('mark').hidden = !cur.caution;
+        $('cautionText').textContent = cur.caution || '';
+        $('mark').title = cur.caution || '';
         // 本文は、本体（index.html）で安全化した HTML（使えるタグだけ。リンク・画像・スクリプトは入らない）
-        if (!sameStep) $('detail').innerHTML = cur.body || '';
+        if (!sameStep || before.body !== cur.body) $('detail').innerHTML = cur.body || '';
         $('detail').hidden = !cur.body;
         $('note').hidden = !cur.note;
         $('note').textContent = cur.note ? '💬 ' + cur.note : '';
@@ -200,15 +291,22 @@
         if (!sameStep) { $('body').scrollTop = 0; keepTop = null; } // 画像を切り替えただけの時は、読んでいた位置を変えない
         fitBody();
       }
+      // Tab で移ったボタン（at）が押せなくなった時は、対になるボタンか［完了して次へ］へ移す
+      function keepFocus(at) {
+        if (!tabFocus || !at || !(at.disabled || at.closest('[hidden]'))) return;
+        const to = $({ imgNext: 'imgPrev', imgPrev: 'imgNext', size: 'zoom' }[at.id] || 'complete');
+        (to.disabled || to.closest('[hidden]') ? $('complete') : to).focus();
+      }
       // 文章が入りきらない時だけ、その部分をスクロールできるようにする（それ以外は、つかんで窓を動かせる）
       function fitBody() {
         const b = $('body');
         const wide = [...$('detail').querySelectorAll('table')].some((t) => t.scrollWidth > t.clientWidth + 1); // 横にスクロールする表
-        b.classList.toggle('scroll', !mini && (wide || b.scrollHeight > b.clientHeight + 1));
+        b.classList.toggle('scroll', mode !== 'mini' && (wide || b.scrollHeight > b.clientHeight + 1));
       }
       window.addEventListener('resize', () => {
         fitBody();
-        if (mini || zoomed || keepTop === null || window.innerHeight < 100) return; // 窓が元の大きさに戻るまで待つ
+        image.layout();
+        if (mode !== 'normal' || keepTop === null || window.innerHeight < 100) return; // 窓が元の大きさに戻るまで待つ
         $('body').scrollTop = keepTop;
         keepTop = null;
       });
@@ -218,40 +316,37 @@
         $('elapsed').textContent = fmt(seconds);
       }, 1000);
 
-      // 折りたたみ⇔展開・画像の一時拡大は、カードの見た目と一緒に
-      // ウィンドウの大きさもメイン側で変える（guide:resize）。
-      function applySize() {
-        if (!api) return;
-        if (mini) api.resize({ width: 500, height: 56 }); // 手順の内容が 10 文字以上読める幅
-        else if (zoomed) api.resize({ width: 900, height: 700 }); // 画面が小さい時は、メイン側で画面に収める
-        else api.resize({ width: 320, height: 430 });
+      // 折りたたみ⇔展開・画像の拡大は、カードの見た目と一緒に
+      // ウィンドウの大きさもメイン側で変える（guide:resize。画面が小さい時は、メイン側で画面に収める）。
+      const SIZES = {
+        normal: { width: 320, height: 560 }, // main.js の GUIDE_SIZE と同じ
+        mini: { width: 540, height: 56 }, // 手順の内容が 10 文字以上読める幅
+        zoomed: { width: 900, height: 700 },
+      };
+      function setMode(next) {
+        const at = document.activeElement;
+        if (mode === 'normal') keepTop = $('body').scrollTop;
+        mode = next;
+        elCard.classList.toggle('mini', mode === 'mini');
+        elCard.classList.toggle('zoomed', mode === 'zoomed');
+        image.setLarge(false);
+        $('toggle').textContent = mode === 'mini' ? '▴ 広げる' : '▾ たたむ';
+        $('zoom').textContent = mode === 'zoomed' ? '元の大きさに戻す' : '画像を拡大';
+        $('size').hidden = mode !== 'zoomed';
+        keepFocus(at);
+        if (api) api.resize(SIZES[mode]);
       }
-      function setMini(on) {
-        keepScroll(on);
-        mini = on;
-        if (mini) zoomed = false;
-        elCard.classList.toggle('mini', mini);
-        elCard.classList.toggle('zoomed', zoomed);
-        $('toggle').textContent = mini ? '▴ 広げる' : '▾ たたむ';
-        applySize();
-      }
-      $('toggle').addEventListener('click', () => setMini(!mini));
-      function keepScroll(on) { if (on && keepTop === null) keepTop = $('body').scrollTop; }
-      function setZoomed(on) {
-        keepScroll(on);
-        zoomed = on;
-        elCard.classList.toggle('zoomed', zoomed);
-        applySize();
-      }
-      $('shot').addEventListener('click', () => setZoomed(!zoomed));
+      $('toggle').addEventListener('click', () => setMode(mode === 'mini' ? 'normal' : 'mini'));
+      $('zoom').addEventListener('click', () => setMode(mode === 'zoomed' ? 'normal' : 'zoomed'));
+      $('size').addEventListener('click', () => image.setLarge(!image.isLarge()));
 
       if (api) {
         api.onStep((payload) => {
           if (!payload) return;
-          const sameStep = !!cur && cur.index === payload.index;
+          const before = cur;
           cur = payload;
           seconds = Number(payload.seconds) || 0;
-          render(sameStep);
+          render(before);
         });
         $('complete').addEventListener('click', () => api.sendAction('complete'));
         $('skip').addEventListener('click', () => api.sendAction('skip'));
@@ -262,11 +357,11 @@
         document.addEventListener('keydown', (e) => {
           if (e.repeat && ['Escape', 'Enter', ' '].includes(e.key)) { e.preventDefault(); return; } // 押し続けても 1 回だけ（全画面と同じ）
           if (tabFocus && (e.key === ' ' || e.key === 'Enter') && e.target.closest && e.target.closest('button')) return; // Tab で移ったボタンを押す
-          if (!mini && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); $('body').scrollTop += e.key === 'ArrowUp' ? -40 : 40; } // 長い本文を読む
-          else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); api.sendAction('complete'); }
+          if (mode !== 'mini' && scrollByKey(image.isLarge() ? $('shot') : $('body'), e)) return; // 画像を動かす・長い本文を読む
+          if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); api.sendAction('complete'); }
           else if (e.key === 'ArrowLeft') { e.preventDefault(); api.sendAction('prev'); }
           else if (e.key === 'ArrowRight') { e.preventDefault(); api.sendAction('skip'); }
-          else if (e.key === 'Escape') { e.preventDefault(); window.close(); }
+          else if (e.key === 'Escape') { e.preventDefault(); if (mode === 'zoomed') setMode('normal'); else window.close(); }
         });
       }
       // ✕: 小窓を閉じる。メイン側の closed ハンドラが本体へ guide:closed を送り、

@@ -13,11 +13,19 @@
 const COLOR_LINE = 'FFCFD3DA'; // 罫線
 const COLOR_HEAD = 'FFF2F4F7'; // 見出し行の塗り
 const COLOR_SECTION = 'FFDCEBE2'; // セクション見出し行の塗り
+const COLOR_CAUTION = 'FF5B3405';
+const COLOR_CAUTION_BG = 'FFFFF7E6';
 const COLOR_META = 'FF5B6472'; // メタ行の文字色
 
 const THIN = { style: 'thin', color: { argb: COLOR_LINE } };
 const BORDER_ALL = { top: THIN, left: THIN, bottom: THIN, right: THIN };
-const COL_COUNT = 6; // No / 手順の内容 / チェック / 所要時間(分) / メモ / 本文
+const COL_COUNT = 7; // No / 手順の内容 / 注意 / チェック / 所要時間(分) / メモ / 本文
+
+// 列の幅（半角の文字数）で折り返した時の行数の見積り。全角は半角 2 文字分。太字と余白の分、幅を少し狭く見る
+function wrappedLines(text, width) {
+  const units = (line) => [...line].reduce((n, ch) => n + (/[\u0020-\u007e\uff61-\uff9f]/.test(ch) ? 1 : 2), 0);
+  return String(text).split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(units(line) / (width * 0.85))), 0);
+}
 
 // dataURL から exceljs 用の { base64, extension } を作る。非対応形式は null。
 function imageFromDataUrl(dataUrl) {
@@ -159,20 +167,27 @@ function buildXlsxWorkbook(ExcelJS, data) {
         break;
       }
       case 'item': {
-        const values = [row.no, row.text, row.check, row.time, row.note, row.detail];
+        const values = [row.no, row.text, row.caution, row.check, row.time, row.note, row.detail];
         values.forEach((v, i) => {
           const cell = ws.getCell(r, i + 1);
           cell.value = v === '' ? null : v;
           cell.border = BORDER_ALL;
           cell.alignment =
-            i === 0 || i === 2 || i === 3
+            i === 0 || i === 3 || i === 4
               ? { horizontal: 'center', vertical: 'top' }
               : { wrapText: true, vertical: 'top' };
+          // 注意は、入力がある行だけ目立たせる（docs/spec-category-caution.md）
+          if (i === 2 && v) {
+            cell.font = { bold: true, color: { argb: COLOR_CAUTION } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLOR_CAUTION_BG } };
+          }
         });
-        // 項目・メモ・詳細のうち、セル内改行の最も多いものに合わせて行高を確保
+        // 項目・注意・メモ・詳細のうち、セル内改行の最も多いものに合わせて行高を確保
         //（1行約12pt。exceljs は自動計算しない）
         const lines = Math.max(...[row.text, row.note, row.detail].map((v) => String(v || '').split('\n').length));
-        if (lines > 1) ws.getRow(r).height = Math.min(200, 14 * lines);
+        // 注意は、途中で切れると危ないため、列の幅で折り返した後の行数で高さを決める（409 は Excel の行の高さの上限）
+        const cautionLines = row.caution ? wrappedLines(row.caution, data.columns[2].width) : 1;
+        if (lines > 1 || cautionLines > 1) ws.getRow(r).height = Math.min(409, Math.max(Math.min(200, 14 * lines), 14 * cautionLines));
         break;
       }
       case 'images': {
@@ -201,10 +216,10 @@ function buildXlsxWorkbook(ExcelJS, data) {
         ws.mergeCells(r, 1, r, 2);
         const label = ws.getCell(r, 1);
         label.value = '合計';
-        const check = ws.getCell(r, 3);
+        const check = ws.getCell(r, 4);
         check.value = `${row.done} / ${row.total}`;
         check.alignment = { horizontal: 'center' };
-        const time = ws.getCell(r, 4);
+        const time = ws.getCell(r, 5);
         time.value = row.totalMin || null;
         time.alignment = { horizontal: 'center' };
         for (let i = 1; i <= COL_COUNT; i++) {
