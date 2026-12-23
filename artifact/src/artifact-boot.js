@@ -215,22 +215,42 @@
   const CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリが手順書のデータを保存したため、保存を止めました。';
   const GC_MIN_AGE = 24 * 60 * 60 * 1000; // これより新しい画像は、参照されていなくても消さない（デスクトップ版が保存した直後の画像を消さないため）
 
-  // デスクトップ版（Electron の userData）のデータのフォルダ
+  const trimDir = (p) => String(p || '').trim().replace(/[\\/]+$/, '');
+  const isWinDir = (p) => typeof p === 'string' && /^([A-Za-z]:\\|\\\\)/.test(p);
+  const sameDir = (a, b) => trimDir(a).toLowerCase() === trimDir(b).toLowerCase();
+  const hasData = async (fs, dir) => { try { return await fs.exists(dir + '\\checklists.json'); } catch (_) { return false; } };
+  // 利用者が［デスクトップ版のデータを開く］で選んだ場所を覚えるファイル（6.1）。%APPDATA% が別の場所でも読めるよう、いつもホームの下に置く
+  const placeFile = (home) => home + '\\AppData\\Roaming\\CheckListMaker\\claude-data-location.json';
+  async function readPlace(fs, home) {
+    try {
+      const v = JSON.parse(await fs.readFile(placeFile(home), 'utf8'));
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch (_) { return {}; }
+  }
+
+  // デスクトップ版（Electron の userData）のデータのフォルダ。lost は、覚えた場所にデータがなく、別の場所を開く時の、覚えた場所
   async function desktopDataDir(desktop) {
     const platform = await desktop.os.platform();
-    const trim = (p) => String(p || '').trim().replace(/[\\/]+$/, '');
-    if (platform === 'win32') {
-      let base = '';
-      try {
-        const r = await desktop.childProcess.exec('echo %APPDATA%', { timeout: 5000 });
-        base = trim(r && r.stdout);
-      } catch (_) { /* 下の既定の場所を使う */ }
-      if (!/^([A-Za-z]:\\|\\\\)/.test(base) || base.includes('%')) base = trim(await desktop.os.homedir()) + '\\AppData\\Roaming';
-      return { dir: base + '\\CheckListMaker\\data', sep: '\\' };
-    }
-    const home = trim(await desktop.os.homedir());
-    if (platform === 'darwin') return { dir: home + '/Library/Application Support/CheckListMaker/data', sep: '/' };
-    return { dir: home + '/.config/CheckListMaker/data', sep: '/' };
+    const home = trimDir(await desktop.os.homedir());
+    if (platform !== 'win32') return { dir: home + (platform === 'darwin' ? '/Library/Application Support' : '/.config') + '/CheckListMaker/data', sep: '/' };
+    const chosen = trimDir((await readPlace(desktop.fs, home)).dataDir);
+    if (isWinDir(chosen) && await hasData(desktop.fs, chosen)) return { dir: chosen, sep: '\\' };
+    const dir = await usualDataDir(desktop, home);
+    return { dir, sep: '\\', lost: isWinDir(chosen) && !sameDir(chosen, dir) ? chosen : null };
+  }
+  // 決まった場所にデータがあれば、そこを使う。%APPDATA% を調べるための cmd.exe は、画面を開くたびには起動しない
+  // （起動の間に窓が手前に出て、利用者が打っている文字を奪う場合があるため。11.5）。本物の場所との違いは、checkDataPlace で見つける
+  async function usualDataDir(desktop, home) {
+    const usual = home + '\\AppData\\Roaming';
+    const usualDir = usual + '\\CheckListMaker\\data';
+    if (await hasData(desktop.fs, usualDir)) return usualDir;
+    let base = '';
+    try {
+      const r = await desktop.childProcess.exec('echo %APPDATA%', { timeout: 5000 });
+      base = trimDir(r && r.stdout);
+    } catch (_) { /* 下の既定の場所を使う */ }
+    if (!isWinDir(base) || base.includes('%')) base = usual;
+    return base + '\\CheckListMaker\\data';
   }
 
   function makeFileStorage(fs, dir, sep) {
@@ -465,7 +485,8 @@
       return dbStorage;
     }
     try {
-      const { dir, sep } = await desktopDataDir(desktop);
+      const { dir, sep, lost } = await desktopDataDir(desktop);
+      if (lost) notice = { kind: 'lost', lost, dir, desktop };
       recorderPlan = { desktop, dir, sep };
       filesDesktop = desktop;
       return makeFileStorage(desktop.fs, dir, sep);
@@ -483,6 +504,56 @@
   const RECORDER_NEEDS_WINDOWS = 'Claude 版のキャプチャ撮影は Windows で使えます。';
   window.recorderUnavailableReason = RECORDER_NEEDS_FILES;
   let recorderPlan = null;
+  let preparingBar = null; // 録画ガジェットの準備の間の通知
+  let windowBar = null; // 準備の間に別の窓が出たことの通知
+  const WINDOW_NOTE = '録画ガジェットの準備中に、別の窓が一瞬手前に出ることがあります。表示されるまで、文字を打たないでください。';
+
+  // ---- デスクトップ版のデータが、別の場所にある時（6.1） ----------------------------------------
+  // 画面を開く時は、窓が手前に出るのを避けるため、本物の %APPDATA% を調べない。録画ガジェットなどの返事で場所が分かった時に比べる。
+  // 自動では切り替えない。今開いているデータは、消さず、書き換えない
+  let placeChecked = false;
+  async function checkDataPlace(appData) {
+    if (placeChecked || !recorderPlan) return;
+    placeChecked = true;
+    const { desktop, dir } = recorderPlan;
+    const real = trimDir(appData) + '\\CheckListMaker\\data';
+    if (sameDir(real, dir) || !(await hasData(desktop.fs, real)) || await isSameFolder(desktop.fs, dir, real)) return;
+    const text = (s) => `${s}\n今開いているデータ: ${dir}\nデスクトップ版のデータ: ${real}`;
+    const n = noticeBar(text('デスクトップ版のデータは、別の場所にあります。'), { warn: true, cls: 'artifact-place-notice' });
+    n.add('デスクトップ版のデータを開く', async (b) => {
+      const rec = window.recorderAPI;
+      if (rec && rec.__active && rec.__active()) { n.msg.textContent = text('録画ガジェットを閉じてから、もう一度押してください。'); return; }
+      b.disabled = true;
+      try {
+        await window.clmFlushBeforeUnload(); // 今開いているデータの、入力中の文字を先に保存する
+        const { adapter } = window.__clmApp.store;
+        if (adapter && (adapter.conflict || adapter.lastError)) throw new Error('今開いているデータに、保存できていない変更があります');
+        if (rec && rec.__idle) await rec.__idle();
+        const home = trimDir(await desktop.os.homedir());
+        const file = placeFile(home);
+        const v = await readPlace(desktop.fs, home);
+        await desktop.fs.mkdir(file.slice(0, file.lastIndexOf('\\')), { recursive: true });
+        await desktop.fs.writeFile(file, JSON.stringify(Object.assign(v, { dataDir: real }), null, 2), 'utf8');
+      } catch (e) {
+        b.disabled = false;
+        n.msg.textContent = text(`切り替えられませんでした（${errText(e)}）。`);
+        return;
+      }
+      location.reload();
+    });
+  }
+  // 2 つの場所が、同じフォルダを指しているか（会社の設定で、フォルダがつながっている時）。片方に置いた空のファイルが、もう片方に見えるかで調べる
+  async function isSameFolder(fs, a, b) {
+    const name = `\\claude-same-${Math.random().toString(36).slice(2, 10)}.tmp`;
+    try {
+      await fs.writeFile(a + name, '', 'utf8');
+      return await fs.exists(b + name);
+    } catch (_) {
+      return false;
+    } finally {
+      await fs.rm(a + name).catch(() => {});
+    }
+  }
   async function setupRecorder() {
     if (!recorderPlan) return;
     const { desktop, dir, sep } = recorderPlan;
@@ -500,6 +571,13 @@
         userDataDir: dir.slice(0, dir.lastIndexOf(sep)), // ...\CheckListMaker\data の 1 つ上
         homeDir,
         notify: (text) => noticeBar(text, { warn: true }),
+        onPreparing: (on, shown) => {
+          for (const x of [preparingBar, windowBar]) if (x) x.bar.remove();
+          windowBar = null;
+          preparingBar = on ? noticeBar(shown ? `録画ガジェットを準備しています。${WINDOW_NOTE}` : '録画ガジェットを準備しています。表示されるまで、数秒かかります。', { closable: false, cls: 'artifact-recorder-preparing' }) : null;
+        },
+        onShownWindow: () => { windowBar = noticeBar(WINDOW_NOTE, { cls: 'artifact-recorder-window' }); },
+        onAppData: (p) => { checkDataPlace(p).catch((e) => console.warn('デスクトップ版のデータの場所を確かめられませんでした:', e)); },
       });
     } catch (e) {
       console.error('キャプチャ撮影を準備できませんでした:', e);
@@ -592,7 +670,9 @@
     if (!notice) return;
     const { kind, desktop } = notice;
     const reloadIfGranted = (st) => { if (st === 'granted') location.reload(); };
-    if (kind === 'install') {
+    if (kind === 'lost') {
+      noticeBar(`前に選んだデスクトップ版のデータが見つかりません。\n今開いているデータ: ${notice.dir}\n見つからないデータ: ${notice.lost}`, { warn: true, cls: 'artifact-place-notice' });
+    } else if (kind === 'install') {
       showInstallNotice(desktop);
     } else if (kind === 'prompt') {
       const n = noticeBar('パソコンのファイルを使う許可がないため、デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });

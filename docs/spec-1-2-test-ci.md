@@ -36,6 +36,9 @@
    Electron バイナリは `ELECTRON_SKIP_BINARY_DOWNLOAD=1` でダウンロードを省略する
    （テストは Electron 本体を使わないため）。
 6. Node は **20 系**（Actions の LTS）で実行。`npm test` = `node --test test/`。
+7. **Windows の job は、録画のプログラムの試験だけを動かす**（2026-12-23）。job は `recorder-windows`、
+   試験は `test/recorder-windows.test.js`。`npm install` をせず、上限は 5 分とする。ほかの環境では、
+   この試験を省略する。確かめることと、確かめられない時の扱いは `spec-claude-edition-mcp.md` の 11.5 に書く。
 
 ## 使い方
 
