@@ -469,7 +469,7 @@ function createRecorder(opts) {
     frameRefs.clear();
     if (!gadgetOpen) return;
     if (!wasReady) {
-      failStart(err ? String(err.message || err) : `終了コード ${code}`);
+      failStart(err ? (typeof window !== 'undefined' && window.clmReason ? window.clmReason(err) : String(err.message || err)) : `終了コード ${code}`);
       return;
     }
     // 想定外の終了（main.js の closed ハンドラと同じ）: セッションを確定して本体を戻す

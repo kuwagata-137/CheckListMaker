@@ -478,3 +478,46 @@ for (let part = 0; part < 3; part++) {
     assert.deepEqual(s.errors, []);
   });
 }
+
+// 要素の上の端が、履歴の見える範囲に入っているか
+const inLog = (t, css) => t.run((q) => { const e = [...document.querySelectorAll(`.cp-entry ${q}`)].pop(); const b = document.querySelector('.cp-log').getBoundingClientRect(); const r = e && e.getBoundingClientRect(); return !!r && r.top >= b.top - 1 && r.top < b.bottom - 8; }, css);
+browserTest('確認のカードで反映した後は、結果の先頭を見せ、入力先を動かさない。選んだ文を消した後は、修正指示の状態にしない', async (s) => {
+  for (const [w, h] of [[1366, 768], [1024, 650]]) {
+    const t = await start(s);
+    if (w < 1100) await t.run(() => window.__clmClaudePanel.setOpen(false));
+    await sentence(t);
+    await t.run(() => window.__clmClaudePanel.setOpen(true));
+    await t.page.setViewportSize({ width: w, height: h });
+    await t.order('この文を画像に書き写して、ここから消して', row(put(''), cannot({ request: '文を画像に書き写す', reason: '画像に文章を書き込む機能はありません。' }), DONE));
+    await t.card('.cc-approval');
+    await realClick(t.page, (label) => [...document.querySelectorAll('.cc-approval button')].find((b) => b.textContent === label), ONLY);
+    await wait(t, 1);
+    assert.match(await t.last(), /1 件を変更しました/);
+    assert.equal(await inLog(t, '.cp-result'), true, `${w}×${h}: 結果の先頭`);
+    assert.equal(await t.run(() => document.getElementById('cp-revise-mode').checked), false);
+    await shot(t, `after-approval-${w}`);
+    await t.page.close();
+  }
+  // 選んだ文が残っている時は、これまでどおり、修正指示の状態にする
+  const t = await start(s);
+  await sentence(t);
+  await t.order('言い換えて', row(put('電車とバスに払った合計を入れる。'), DONE));
+  await wait(t, 1);
+  assert.equal(await t.run(() => document.getElementById('cp-revise-mode').checked), true);
+});
+
+browserTest('範囲の外の変更で断った時は、1024×650 でも、対象を変えて依頼するボタンが赤い文のすぐ下に見える。場所の一覧はその後に書く', async (s) => {
+  const t = await start(s);
+  await t.run(() => window.__clmClaudePanel.setOpen(false));
+  await sentence(t);
+  await t.run(() => window.__clmClaudePanel.setOpen(true));
+  await t.page.setViewportSize({ width: 1024, height: 650 });
+  await t.order('注意の欄へ移して', row(caution(SENTENCE), DONE), row({ done: true, summary: '' }));
+  await wait(t, 1);
+  const [red, acts, places] = await t.run(() => { const e = [...document.querySelectorAll('.cp-entry .cp-outside')].pop(); return [e.className, e.nextElementSibling.className, e.nextElementSibling.nextElementSibling.textContent]; });
+  assert.match(red, /cp-outside/);
+  assert.match(acts, /cp-acts/);
+  assert.equal(places, PLACE);
+  assert.ok(await t.run(() => [...document.querySelectorAll('.cp-outside + .cp-acts .btn')].pop().getBoundingClientRect().bottom <= document.querySelector('.cp-log').getBoundingClientRect().bottom), 'ボタンの下の端まで見える');
+  await shot(t, 'outside-650');
+});

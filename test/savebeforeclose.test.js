@@ -146,6 +146,7 @@ function stuck(state, answers) {
   return { win, asked, ask, flushes: () => win.scripts.filter((x) => /clmFlushBeforeUnload/.test(x)).length };
 }
 const TEXT = '保存できていません。閉じると、最後に保存した後の変更は消えます。';
+const ESC = '閉じるのをやめる時は、Esc キーを押してください。';
 
 test('保存できない時は、閉じずに確認の窓を出す。初めに選ばれるのは［もう一度保存する］で、保存できたら閉じる', async () => {
   const state = { saved: false, why: '理由: 空き容量' };
@@ -155,7 +156,7 @@ test('保存できない時は、閉じずに確認の窓を出す。初めに�
   await waitFor(() => s.win.isDestroyed(), { label: '保存できた後に閉じる' });
   assert.equal(s.asked.length, 2);
   const [o] = s.asked;
-  assert.deepEqual([o.message, o.detail, o.buttons, o.defaultId, o.buttons[o.cancelId]], [TEXT, '理由: 空き容量', ['もう一度保存する', 'JSON で出力する', '保存せずに閉じる'], 0, undefined]);
+  assert.deepEqual([o.message, o.detail, o.buttons, o.defaultId, o.buttons[o.cancelId]], [TEXT, `理由: 空き容量\n${ESC}`, ['もう一度保存する', 'JSON で出力する', '保存せずに閉じる'], 0, undefined]);
   assert.equal(s.flushes(), 3);
 });
 
@@ -177,16 +178,18 @@ test('確認の窓: ［JSON で出力する］の後は、出力できたかを�
   guardCloseUntilSaved(s.win, { ask: s.ask });
   s.win.close();
   await waitFor(() => s.win.isDestroyed(), { label: '閉じる' });
-  assert.deepEqual(s.asked.map((o) => o.detail), ['', 'JSON で出力しました。', 'JSON で出力していません。']);
+  assert.deepEqual(s.asked.map((o) => o.detail), [ESC, `JSON で出力しました。\n${ESC}`, `JSON で出力していません。\n${ESC}`]);
 });
 
-test('確認の窓: 競合で保存を止めている時は、理由を書き、［もう一度保存する］で画面に戻る', async () => {
+test('確認の窓: 競合で保存を止めている時は、理由を書き、［画面に戻って選ぶ］で画面に戻る', async () => {
   const s = stuck({ saved: false, conflict: true }, [0]);
   let stay = 0;
   guardCloseUntilSaved(s.win, { ask: s.ask, onStay: () => { stay += 1; } });
   s.win.close();
   await waitFor(() => stay, { label: '画面に戻る' });
-  assert.match(s.asked[0].detail, /^ほかのアプリが先に保存したため、保存を止めています。.*画面に戻ります。/);
+  const [{ detail, buttons }] = s.asked;
+  assert.equal(detail, 'ほかのアプリが先に保存したため、保存を止めています。［画面に戻って選ぶ］を押した後に、画面の上の［読み込み直す］か［この画面の内容で上書きする］を選んでください。');
+  assert.deepEqual(buttons, ['画面に戻って選ぶ', 'JSON で出力する', '保存せずに閉じる']);
   assert.equal(s.win.isDestroyed(), false);
 });
 
@@ -195,7 +198,7 @@ test('画面が応答しない時も、確認の窓を出す。JSON で出力で
   guardCloseUntilSaved(s.win, { ask: s.ask, timeoutMs: 30 });
   s.win.close();
   await waitFor(() => s.win.isDestroyed(), { label: '閉じる', timeout: 8000 });
-  assert.deepEqual(s.asked.map((o) => [o.message, o.detail]), [[TEXT, ''], [TEXT, 'JSON で出力していません。']]);
+  assert.deepEqual(s.asked.map((o) => [o.message, o.detail]), [[TEXT, ESC], [TEXT, `JSON で出力していません。\n${ESC}`]]);
 });
 
 test('保存を待つ間に、もう一度✕を押すと、確認の窓を出す。その間に保存できたら、窓を閉じて終わる。続けて押しただけの時は出さない', async () => {
@@ -207,7 +210,7 @@ test('保存を待つ間に、もう一度✕を押すと、確認の窓を出�
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(s.asked.length, 0);
   await waitFor(() => s.asked.length === 1, { label: '確認の窓' });
-  assert.equal(s.asked[0].detail, 'まだ保存の途中です。');
+  assert.equal(s.asked[0].detail, `まだ保存の途中です。\n${ESC}`);
   assert.equal(s.flushes(), 1, '同じ保存を待ち続ける');
   done(true);
   await waitFor(() => s.win.isDestroyed(), { label: '保存できたので閉じる' });

@@ -2470,6 +2470,25 @@
     // ローカルログへの記録（Electron のみ。エラーループ対策で1セッション最大50件）
     let errorLogCount = 0;
     const ERROR_LOG_LIMIT = 50;
+    // 画面に出す失敗の理由（「。」は付けない）。よく起きる物は日本語で書き、ほかの英語の理由は、符号だけを括弧に入れる。元の文は記録に残す
+    const REASONS = [
+      [/ENOSPC|EDQUOT|QuotaExceeded/, 'ディスクの空き容量が足りません'],
+      [/EACCES|EPERM|EROFS|permission_denied|NotAllowedError/, 'ファイルかフォルダのアクセス権がありません'],
+      [/EBUSY|ETXTBSY|sharing violation/i, 'ほかのプログラムが使用中です'],
+      [/ENOENT|ENOTDIR/, 'ファイルかフォルダがありません'],
+    ];
+    const reasonsLogged = new Set();
+    const reasonText = window.clmReason = (e) => {
+      const code = String((e && typeof e === 'object' && e.code) || '');
+      const text = String((e && typeof e === 'object' ? e.message || e.error : e) || '');
+      const all = `${code} ${/^[^\s:]*:? *Error: /.test(text) ? text : `${(e && e.name) || ''} ${text}`}`;
+      const known = REASONS.find(([re]) => re.test(all));
+      if (!known && /[ぁ-んァ-ヶ一-龠]/.test(text)) return text;
+      if (text && !reasonsLogged.has(all)) { reasonsLogged.add(all); console.error('失敗の理由:', all.trim()); logError('reason', all.trim(), e && e.stack); }
+      if (known) return known[1];
+      const [mark] = [code, (/\b(E[A-Z][A-Z0-9]{2,})\b/.exec(text) || [])[1], /^[\w.-]{1,40}$/.test(text) && text, e && e.name !== 'Error' && e.name].filter(Boolean);
+      return `分かりませんでした${mark ? `（${mark}）` : ''}`;
+    };
     function logError(kind, message, stack, extra) {
       if (!window.appLogAPI || errorLogCount >= ERROR_LOG_LIMIT) return;
       errorLogCount++;
@@ -3159,10 +3178,12 @@
     function saveFailureHelp({ code, error }) {
       const e = `${code || ''} ${error || ''}`;
       if (code === 'locked') return 'ほかの窓で開いている CheckListMaker が、手順書を保存しています。その保存が終わると、この画面の変更も保存します。';
-      const why = `理由: ${error || '不明なエラー'}`;
-      if (/ENOSPC|EDQUOT/.test(e)) return `ディスクの空き容量が足りません。不要なファイルを消してください。\n${why}`;
-      if (/EACCES|EPERM|EROFS/.test(e)) return `データのフォルダに書き込めません。フォルダのアクセス権を確認してください。\n${why}`;
-      return why;
+      const why = reasonText({ code, message: error }); // 英語の理由は、ここで記録に残す
+      if (/ENOSPC|EDQUOT/.test(e)) return 'ディスクの空き容量が足りません。不要なファイルを消してください。';
+      if (/EACCES|EPERM|EROFS/.test(e)) return 'データのフォルダに書き込めません。フォルダのアクセス権を確認してください。';
+      if (/EBUSY|ETXTBSY/.test(e)) return 'ほかのプログラムが、データのファイルを使用中です。ほかのプログラムで開いている時は、閉じてください。';
+      if (/ENOENT|ENOTDIR/.test(e)) return 'データのフォルダがありません。フォルダを移したか、名前を変えた時は、元に戻してください。';
+      return `理由: ${why}`;
     }
     function showSaveRetry(res) {
       const text = `保存できていません。もう一度保存しています。\n${saveFailureHelp(res)}\nこの通知が消えるまで、画面を閉じないでください。`;
@@ -3563,14 +3584,14 @@
         if (res && res.saved && res.ticket) {
           showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', run: async () => {
             const r = await window.saveAPI.open(res.ticket);
-            if (r && r.error) showToast(`ファイルを開けませんでした: ${r.error}`, { type: 'error' });
+            if (r && r.error) showToast(`ファイルを開けませんでした: ${reasonText(r.error)}`, { type: 'error' });
           } } });
         }
         return res;
       } catch (e) {
         if (note) note.remove();
         if (ticket) window.saveAPI.drop(ticket).catch(() => {});
-        showToast(`${label} の出力に失敗しました: ${e.message}`, { type: 'error', duration: 60000 });
+        showToast(`${label} の出力に失敗しました: ${reasonText(e)}`, { type: 'error', duration: 60000 });
         return { error: e.message };
       }
     }
@@ -8818,7 +8839,7 @@
         console.error('ファイル保存を初期化できないため localStorage で続行します:', e);
         storageFallback = true;
         // Claude 版は artifact-boot.js が知らせる
-        if (!window.__CLM_ARTIFACT__) dataNotices.push(`手順書のデータを読み込めませんでした（${(e && e.message) || e}）。いつものデータは、消さずに残しています。\nこの画面で編集した内容は、いつものデータには入りません。アプリを閉じて、もう一度開いてください。`);
+        if (!window.__CLM_ARTIFACT__) dataNotices.push(`手順書のデータを読み込めませんでした（${reasonText(e)}）。いつものデータは、消さずに残しています。\nこの画面で編集した内容は、いつものデータには入りません。アプリを閉じて、もう一度開いてください。`);
         return new Store(new LocalStorageAdapter());
       }
     }
@@ -11573,7 +11594,7 @@
         colsSelect.value = String(opts.grid.cols);
         let layout;
         try { layout = await composePrintPages(await full, opts); } catch (e) {
-          if (my === renderSeq && sheetsEl.isConnected) sheetsEl.innerHTML = `<p class="loading-text" role="alert">ページを組めませんでした: ${escapeHtml(e.message)}</p>`;
+          if (my === renderSeq && sheetsEl.isConnected) sheetsEl.innerHTML = `<p class="loading-text" role="alert">ページを組めませんでした: ${escapeHtml(reasonText(e))}</p>`;
           return;
         }
         if (my !== renderSeq || !sheetsEl.isConnected) return;
@@ -11592,7 +11613,7 @@
       overlay.querySelector('[data-pp-print]').addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         setBusy(btn, true);
-        try { await printChecklist(await full); } catch (err) { showToast(`印刷できませんでした: ${err.message}`, { type: 'error' }); } finally { setBusy(btn, false); }
+        try { await printChecklist(await full); } catch (err) { showToast(`印刷できませんでした: ${reasonText(err)}`, { type: 'error' }); } finally { setBusy(btn, false); }
       });
       const pdfBtn = overlay.querySelector('[data-pp-pdf]');
       if (pdfBtn) {
@@ -12012,7 +12033,7 @@
           try {
             draft.logo = await compressImage(await blobToDataUrl(f), 400, 0.85);
             persist(); refresh();
-          } catch (err) { appAlert(err.message || '画像の追加に失敗しました'); }
+          } catch (err) { appAlert(/[ぁ-ん]/.test(err.message || '') ? err.message : `画像を追加できませんでした: ${reasonText(err)}`); }
         });
         inp.click();
       }
@@ -12133,7 +12154,7 @@
         );
         restore();
       } catch (err) {
-        appAlert(err.message || '画像の追加に失敗しました');
+        appAlert(/[ぁ-ん]/.test(err.message || '') ? err.message : `画像を追加できませんでした: ${reasonText(err)}`);
       }
     }
     async function addImageFromBlob(c, sectionId, itemId, blob) {
@@ -16234,7 +16255,7 @@
           if (saved) { openedSig = ieImageSig(findItemLive(c.id, sectionId, itemId), index); rememberPlace(); }
           return saved;
         } catch (e) {
-          appAlert('画像の保存に失敗しました: ' + (e.message || e));
+          appAlert(`画像の保存に失敗しました: ${reasonText(e)}`);
           return false;
         }
       }
@@ -17603,7 +17624,7 @@
             change: r.changes.find((x) => x.kind === 'editImage' && x.imageId === e.imageId) || null });
         } catch (err) {
           if (err && err.stop) throw err;
-          r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`);
+          r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${reasonText(err)}`);
           drop('editImage', e.imageId);
         }
       }
@@ -17626,7 +17647,7 @@
           if (err && err.stop) throw err;
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
           failedAdds.push(a);
-          r.rejected.push(`画像を追加できませんでした: ${err.message || err}`);
+          r.rejected.push(`画像を追加できませんでした: ${reasonText(err)}`);
           drop('addImage', a.imageId);
         }
       }

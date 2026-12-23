@@ -207,7 +207,8 @@
     st.last = entry;
     view.reviseRow.hidden = !entry;
     // 次の指示をすでに入力している時は、修正指示に変えない。変更できる手順を限った依頼（5・6 章）の後も、ほかの手順への指示を送れるように変えない
-    view.revise.checked = !!entry && !entry.only && !view.instr.value.trim() && !features.some((x) => x.count && x.count()); // 次の指示の範囲を選んである時も変えない
+    // 選んだ文を消した後など、前回の範囲を決められない時は、修正指示として送れない
+    view.revise.checked = !!entry && !entry.only && !!rangesAfter(entry) && !view.instr.value.trim() && !features.some((x) => x.count && x.count()); // 次の指示の範囲を選んである時も変えない
     syncForm();
   }
   function showMsg(text, error) {
@@ -562,24 +563,27 @@
       redraw(entry);
       return a;
     },
-    approve: (info) => present(entry, WAIT.approve, (done) => {
-      // 反映の前は、どの手順も、今の手順一覧の番号で書く（3.1）
-      const see = () => window.CLMChanges.foresee(info.request, lists(), (cid, title) => whereText(entry, cid, title));
-      see();
-      const { el, diffNode } = window.CLMPanelView;
-      const { loss } = info;
-      const card = window.CLMCards.approval(Object.assign({ live, toTop,
-        where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
-          const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
-          return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
-        }),
-        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.missed.some((x) => x.out) ? 'outside' : 'loss', items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
-        missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), cannots: window.CLMResultText.cannotText(loss.cannots), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
-      (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
-      const { renew } = card;
-      card.renew = () => { see(); renew(); };
-      return card;
-    }),
+    approve: (info) => {
+      entry.approved = true; // 確認のカードを見せた（process が、結果の見せ方を決める）
+      return present(entry, WAIT.approve, (done) => {
+        // 反映の前は、どの手順も、今の手順一覧の番号で書く（3.1）
+        const see = () => window.CLMChanges.foresee(info.request, lists(), (cid, title) => whereText(entry, cid, title));
+        see();
+        const { el, diffNode } = window.CLMPanelView;
+        const { loss } = info;
+        const card = window.CLMCards.approval(Object.assign({ live, toTop,
+          where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
+            const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
+            return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
+          }),
+          now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info, loss ? { loss: { kind: loss.missed.some((x) => x.out) ? 'outside' : 'loss', items: loss.items.map(({ range, now }) => ({ quote: window.CLMRange.quoteText(range), now: now && window.CLMRange.quoteText({ quote: now }) })),
+          missed: () => withSteps(() => window.CLMResultText.missedText(loss.missed, placeIn(entry), info.unitText)), cannots: window.CLMResultText.cannotText(loss.cannots), wider: () => widerLabel(entry), stop: () => missing(entry) } } : {}),
+        (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
+        const { renew } = card;
+        card.renew = () => { see(); renew(); };
+        return card;
+      });
+    },
     limit: (info) => present(entry, WAIT.limit, (done) => targeted(entry, window.CLMCards.limit(info, done))),
   }, ...features.map((x) => x.ui));
 
@@ -656,7 +660,8 @@
     recordCannot(entry);
     if (entry.afterShown) entry.afterShown();
     if (typed && inStatus && (view.status.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
-    if (free) toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
+    // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる。確認のカードで反映した後は、要望を確認の時に読んでいるため、何が変わったかを先に見せる
+    if (free) toTop(entry.node.querySelector(entry.cannot.length && !(entry.approved && entry.notice) ? '.cc-cannot' : '.cp-result') || entry.node);
     if (!st.open && !(entry.result && entry.result.wider)) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped, targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------

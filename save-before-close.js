@@ -6,6 +6,7 @@
 // ファイルへの書き込みが終わるのを待つ）を呼んでから閉じる。ページ側が応答しない時は、待ち時間で打ち切る。
 // 保存の途中と答えた時は、もう少し待つ。
 // 保存できない時は、閉じずに確認の窓を出し、［もう一度保存する］［JSON で出力する］［保存せずに閉じる］から選んでもらう（v1.3.0）。
+// 保存を止めている時（ほかのアプリが先に保存した時）は、もう一度書いても同じため、［もう一度保存する］の代わりに［画面に戻って選ぶ］を出す。
 // OS の終了の時は、確認の窓を出さず、終了を止めない。
 // 仕様は docs/spec-file-storage-migration.md「閉じる前と再読み込みの前の保存」。
 'use strict';
@@ -21,6 +22,7 @@ const PRESS_AGAIN_MS = 1000;
 const UNSAVED_SCRIPT = "typeof window.clmUnsaved === 'function' ? window.clmUnsaved() : null";
 const EXPORT_SCRIPT = "typeof window.clmExportAll === 'function' ? window.clmExportAll() : false";
 const WORDS = { close: '閉じる', reload: '再読み込みする' };
+const STAY = { close: '閉じるのをやめる', reload: '再読み込みをやめる' };
 
 // ms の間に終わらない時は null
 function within(work, ms) {
@@ -64,7 +66,7 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
       const left = await within(askPage(win, UNSAVED_SCRIPT).catch(() => undefined), 1000);
       const conflict = !!(left && left.conflict);
       const why = done === null ? 'まだ保存の途中です。' : conflict
-        ? 'ほかのアプリが先に保存したため、保存を止めています。［もう一度保存する］を押すと、画面に戻ります。画面の上の［読み込み直す］か［この画面の内容で上書きする］を選んでください。'
+        ? 'ほかのアプリが先に保存したため、保存を止めています。［画面に戻って選ぶ］を押した後に、画面の上の［読み込み直す］か［この画面の内容で上書きする］を選んでください。'
         : (left && left.why) || '';
       if (done === true || over()) return true;
       stop = new AbortController();
@@ -74,8 +76,8 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
         type: 'warning',
         title: 'CheckListMaker',
         message: `保存できていません。${go}と、最後に保存した後の変更は消えます。`,
-        detail: [note, why].filter(Boolean).join('\n'),
-        buttons: ['もう一度保存する', 'JSON で出力する', `保存せずに${go}`],
+        detail: [note, why, conflict ? '' : `${STAY[kind]}時は、Esc キーを押してください。`].filter(Boolean).join('\n'),
+        buttons: [conflict ? '画面に戻って選ぶ' : 'もう一度保存する', 'JSON で出力する', `保存せずに${go}`],
         defaultId: 0,
         cancelId: 3, // Esc・窓の✕は、進まずに画面に戻る
         noLink: true,

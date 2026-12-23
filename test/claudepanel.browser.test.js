@@ -250,3 +250,35 @@ browserTest('変更の一覧: 50 件を超える時も、見えていない行�
   assert.deepEqual(await t.run(() => { const it = window.__test__.store.state.checklists[0].sections[0].items; return [it[102].note, it[103].note, it[104].note]; }), ['メモ 98', '', 'メモ 100']);
   await t.page.close();
 });
+
+browserTest('低い画面: 一番上の案内が 2 つ出ても、［Claudeに送る］と［指示内容］が画面の中に見える', async (s) => {
+  const seen = (t) => t.run(() => {
+    const box = (q) => document.querySelector(q).getBoundingClientRect();
+    const [send, form, instr] = [box('.cp-send .btn.primary'), box('.cp-form'), box('#cp-instr')];
+    return [send.bottom <= innerHeight, Math.round(Math.min(instr.bottom, form.bottom) - Math.max(instr.top, form.top)) >= 20];
+  });
+  const bars = (t) => t.run(() => {
+    for (const name of ['一', '二']) {
+      const b = Object.assign(document.createElement('div'), { className: 'app-notice-bar warn' });
+      b.innerHTML = `<span class="app-notice-text">案内${name}。保存できていなかった文字があります（「経費精算」の手順 1「申請する」のメモ）。\n文字: あ\n今の内容: い</span><button class="btn">この文字に替える</button><button class="btn">文字をコピーする</button><button class="btn">消す</button>`;
+      if (document.activeElement) document.activeElement.blur();
+      window.CLMNotice.show(b, { rank: 'urgent' });
+    }
+    scrollTo(0, 0);
+  });
+  for (const [w, h] of [[1366, 768], [1366, 650], [1024, 650]]) {
+    for (const range of [false, true]) {
+      const t = await start(s);
+      if (range) await t.pick('.rb-body', '金額は', '入れる。');
+      await t.page.setViewportSize({ width: w, height: h });
+      await bars(t);
+      await t.page.waitForTimeout(400);
+      assert.equal(await t.run(() => document.querySelectorAll('body > .app-notice-bar').length), 2);
+      assert.deepEqual(await seen(t), [true, true], `履歴なし ${w}×${h} ${range ? '選んだ範囲' : ''}`);
+      await t.order('直して', row(range ? { op: 'replaceRange', range: 'r1', text: '払った合計を入れる。' } : { op: 'updateStep', stepId: 'a', note: '直した' }, DONE));
+      await t.page.waitForFunction(() => document.querySelector('.cp-entry') && document.querySelector('.cp-status').hidden);
+      assert.deepEqual(await seen(t), [true, true], `履歴あり ${w}×${h} ${range ? '選んだ範囲' : ''}`);
+      await t.page.close();
+    }
+  }
+});
