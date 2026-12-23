@@ -3905,19 +3905,23 @@
       })(top, []);
       return list.join('');
     }
-    // 1 行を html で置き換える。元の装飾は残さず、書かれた書式だけにする。文字も書式も同じ時は触らない
-    function setLineHtml(root, line, put) {
-      const parts = partsFor(line, put.textContent);
+    // parts の文字の写し。装飾の要素も含む
+    function copyParts(root, parts) {
       const [first, last] = [parts[0], parts[parts.length - 1]];
-      const box = blockAround(first.node, root);
-      const now = document.createElement('div');
       const r = document.createRange();
       r.setStart(first.node, first.a);
       r.setEnd(last.node, last.b);
       let copy = r.cloneContents();
-      for (let up = r.commonAncestorContainer; up !== box; up = up.parentNode) if (up.nodeType === 1) { const w = up.cloneNode(false); w.append(copy); copy = w; }
-      now.append(copy);
-      if (inlineSign(now) === inlineSign(put)) return;
+      for (let up = r.commonAncestorContainer; up !== blockAround(first.node, root); up = up.parentNode) if (up.nodeType === 1) { const w = up.cloneNode(false); w.append(copy); copy = w; }
+      const out = document.createElement('div');
+      out.append(copy);
+      return out;
+    }
+    // 1 行を html で置き換える。元の装飾は残さず、書かれた書式だけにする。文字も書式も同じ時は触らない
+    function setLineHtml(root, line, put, parts = partsFor(line, put.textContent)) {
+      const [first, last] = [parts[0], parts[parts.length - 1]];
+      const box = blockAround(first.node, root);
+      if (inlineSign(copyParts(root, parts)) === inlineSign(put)) return;
       const boxes = [first.node.parentElement, last.node.parentElement];
       const end = splitInline(box, last.node, last.b);
       for (let n = splitInline(box, first.node, first.a); n && n !== end;) { const next = n.nextSibling; n.remove(); n = next; }
@@ -3926,6 +3930,40 @@
       dropEmptyBoxes(root, boxes);
     }
     const setLine = (root, line, v) => (typeof v === 'string' ? setLineText : setLineHtml)(root, line, v);
+    // 文で書いた新しい行（lines）の、書式の元にする行を決める。place: [元の行ごとの新しい行の番号]。行は、どの位置に移っても、文が同じ元の行の書式を使う。
+    // 戻り値は、新しい行ごとの { from: 元の行の番号（ない時は -1）, put: 入れる内容 }。put が null の時は、その場所で文だけを直す
+    function sourcesOf(root, old, lines, place) {
+      const key = (v) => v.replace(/[\u00a0\t\r\n]/g, ' ').trim();
+      const a = old.map((x) => key(textOfParts(x.parts)));
+      const from = new Array(lines.length).fill(-1);
+      const free = new Set(old.keys());
+      const use = (j, i) => { from[j] = i; free.delete(i); };
+      if (old.length !== lines.length) place.forEach((j, i) => { if (j >= 0 && a[i] === key(lines[j])) use(j, i); });
+      lines.forEach((v, j) => { if (from[j] < 0) { const i = [...free].find((k) => a[k] === key(v)); if (i !== undefined) use(j, i); } });
+      // 文を直した行は、前後の文字の半分より多くが同じ行（その場所の行を優先する）を元にする。ない時は、その場所の行が残っていれば、そこで直す
+      const alike = (p, q) => {
+        let [x, y] = [0, 0];
+        while (x < p.length && x < q.length && p[x] === q[x]) x += 1;
+        while (y < p.length - x && y < q.length - x && p[p.length - 1 - y] === q[q.length - 1 - y]) y += 1;
+        return (x + y) * 2 > Math.max(p.length, q.length);
+      };
+      const here = (j) => { const i = place.indexOf(j); return free.has(i) ? i : -1; };
+      lines.forEach((v, j) => { const i = here(j); if (from[j] < 0 && i >= 0 && alike(a[i], key(v))) use(j, i); });
+      lines.forEach((v, j) => { if (from[j] < 0) { const i = [...free].find((k) => alike(a[k], key(v))); if (i !== undefined) use(j, i); } });
+      lines.forEach((v, j) => { const i = here(j); if (from[j] < 0 && i >= 0) use(j, i); });
+      return lines.map((v, j) => {
+        const i = from[j];
+        if (i >= 0 && place[i] === j) return { from: i, put: null };
+        const put = document.createElement('div');
+        if (i < 0) put.append(...textNodes(v));
+        else {
+          put.append(...copyParts(root, old[i].full).childNodes);
+          const map = rangeMap(put);
+          setLineText(put, rangeLines(map, 0, map.text.length)[0], v);
+        }
+        return { from: i, put };
+      });
+    }
     // 行数が違う時の、元の行と新しい行の対応。文が同じ行どうしを先に組にし、その間の行を順に組にする。
     // 戻り値 { to: [元の行ごとの新しい行の番号。削除する行は -1], add: [{ i: 新しい行の番号, at: この元の行の前に加える（元の行数なら最後の行の後） }] }
     function matchLines(old, lines, { head, tail, keepOrder }) {
@@ -3970,6 +4008,16 @@
         const hollow = old.some((x, i) => { const li = map.to[i] < 0 && firstOf(x).parentElement.closest('li'); return li && root.contains(li) && old.some((y, k) => map.to[k] >= 0 && li.contains(firstOf(y)) && blockOf(firstOf(y)) !== blockOf(firstOf(x))); });
         if (hollow) map = matchLines(old, lines, { head, tail, keepOrder: true });
       }
+      // 移った行は、文字の書式ごと移す。1 行だけの段落・項目で、種類が同じ時は、段落の書式（寄せ）も移す
+      const asText = typeof lines[0] === 'string';
+      const moves = asText ? sourcesOf(root, old, lines, map.to) : [];
+      const soloBox = (line) => { const b = blockAround(firstOf(line), root); return b !== root && /^(P|DIV|LI)$/.test(b.tagName) && b.textContent.trim() === textOfParts(line.parts).trim() ? b : null; };
+      const looks = asText ? old.map((x) => { const b = soloBox(x); return b && { tag: b.tagName, style: b.getAttribute('style') }; }) : [];
+      const dress = (box, from) => {
+        const look = looks[from];
+        if (!look || !box || box.tagName !== look.tag) return;
+        if (look.style) box.setAttribute('style', look.style); else box.removeAttribute('style');
+      };
       const nodesOf = (v) => (typeof v === 'string' ? textNodes(v) : [...v.childNodes]);
       const isEmpty = (r) => !r.toString().trim() && !r.cloneContents().querySelector('br, table');
       // 行を加える。after: line の後ろに加える
@@ -3989,7 +4037,7 @@
           const add = block.cloneNode(false);
           add.append(...nodesOf(v));
           block[after ? 'after' : 'before'](add);
-          return;
+          return add;
         }
         const put = after ? [document.createElement('br'), ...nodesOf(v)] : [...nodesOf(v), document.createElement('br')];
         const box = blockAround(node, root);
@@ -3999,9 +4047,11 @@
           const next = after ? splitInline(box, node, node.data.length) : splitInline(box, k);
           put.forEach((x) => box.insertBefore(x, next));
         } else k[after ? 'after' : 'before'](...put);
+        return null;
       };
-      map.add.filter((x) => x.at < m).forEach((x) => addLine(old[x.at], lines[x.i]));
-      map.add.filter((x) => x.at === m).reverse().forEach((x) => addLine(old[m - 1], lines[x.i], true));
+      const addAt = (line, i, after) => { const x = moves[i]; dress(addLine(line, x && x.from >= 0 ? x.put : lines[i], after), x ? x.from : -1); };
+      map.add.filter((x) => x.at < m).forEach((x) => addAt(old[x.at], x.i, false));
+      map.add.filter((x) => x.at === m).reverse().forEach((x) => addAt(old[m - 1], x.i, true));
       // 削除する行と、その改行
       const boxes = new Set();
       const all = [...root.querySelectorAll('br')];
@@ -4024,6 +4074,8 @@
         brs.forEach((br) => { boxes.add(br.parentElement); br.remove(); });
       }
       old.forEach((line, i) => {
+        const x = moves[map.to[i]];
+        if (x && x.put) { const box = soloBox(line); setLineHtml(root, line, x.put, line.full); dress(box, x.from); return; }
         if (map.to[i] >= 0) { setLine(root, line, lines[map.to[i]]); return; }
         line.full.forEach(({ node, a, b }) => {
           boxes.add(node.parentElement);

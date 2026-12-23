@@ -302,6 +302,40 @@ test('本文の範囲の置き換え: 変えていない行と文字の書式を
   assert.equal(put(`<p>前</p>${TABLE}`, tools.text(`<p>前</p>${TABLE}`).trim(), { html: '<p>要約</p>' }), '<p>要約</p>');
 });
 
+test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ行の書式が、行と一緒に移る', async (t) => {
+  const { tools } = await boot(t);
+  const put = (html, text, quote = tools.text(html).trim()) => { const at = tools.text(html).indexOf(quote); assert.ok(at >= 0, quote); const r = tools.replace(html, at, at + quote.length, { text }); assert.ok(tools.sameOutside(html, at, at + quote.length, r.html), `${text} の外は同じ`); return r.html; };
+  const [A, B, C] = ['<b>電源</b>を切る', 'カバーを<u>外す</u>', '<span style="color: red;">清掃</span>する'];
+  const ul = (...l) => `<ul>${l.map((x) => `<li>${x}</li>`).join('')}</ul>`;
+  const L = ul(A, B, C);
+  for (const [html, text, want, quote] of [
+    [L, 'カバーを外す\n電源を切る\n清掃する', ul(B, A, C)],
+    [L, '清掃する\nカバーを外す\n電源を切る', ul(C, B, A)],
+    [L, '電源を切る\n清掃する\n確認する', ul(A, C, '確認する')],
+    [L, '清掃する\n電源を切った\nカバーを外す', ul(C, '<b>電源</b>を切った', B)],
+    [L, 'カバーをはずす\n清掃する', ul('カバーを<u>はずす</u>', C)],
+    [L, 'カバーを必ず外す\n電源を必ず切る\n清掃する', ul('カバーを必ず<u>外す</u>', '<b>電源</b>を必ず切る', C)],
+    [L, '清掃する\n主電源を切る\nカバーを外す', ul(C, '<b>主電源</b>を切る', B)],
+    [L, '電源を切る\n安全を確かめる\n清掃する', ul(A, '安全を確かめる', C)],
+    // 行数が違う時の並べ替え
+    [L, '清掃する\n電源を切る', ul(C, A)],
+    [L, '清掃する\n確認する\n電源を切る\nカバーを外す', ul(C, '確認する', A, B)],
+    // 同じ文の行は、元の順に組にする
+    [ul('<b>確認</b>', A, '<i>確認</i>'), '電源を切る\n確認\n確認', ul(A, '<b>確認</b>', '<i>確認</i>')],
+    // 種類が違う行の間では、種類は位置の側のまま、文字の書式だけを移す
+    [`<p>${A}</p><ol><li>${B}</li></ol>${ul(C)}`, '清掃する\n電源を切る\nカバーを外す', `<p>${C}</p><ol><li>${A}</li></ol>${ul(B)}`],
+    [`<ul><li>${A}<ul><li>${B}</li></ul></li></ul>`, 'カバーを外す\n電源を切る', `<ul><li>${B}<ul><li>${A}</li></ul></li></ul>`],
+    [`<p>${A}<br>${B}<br>${C}</p>`, '清掃する\n電源を切る\nカバーを外す', `<p>${C}<br>${A}<br>${B}</p>`],
+    ['<p><b>一<br>二</b><br>三</p>', '三\n一\n二', '<p>三<b><br></b><b>一</b><br><b>二</b></p>'],
+    [`<p style="text-align: center;">${A}</p><p>${B}</p>`, 'カバーを外す\n電源を切る', `<p>${B}</p><p style="text-align: center;">${A}</p>`],
+    // 範囲の外に続く文は動かさない
+    [`<p>前の${A}</p><p>${B}、後</p>`, 'カバーを外す\n電源を切る', `<p>前の${B}</p><p>${A}、後</p>`, '電源を切る\nカバーを外す'],
+    ['<p>氏名<u>　　</u></p><p>電話</p>', '電話\n氏名', '<p>電話</p><p>氏名<u>　　</u></p>'],
+    // 表のセルは、位置のとおりに入れる
+    [`<table class="rb-table"><thead><tr><th>${A}</th><th>${B}</th></tr></thead><tbody></tbody></table>`, 'カバーを外す\n電源を切る', '<table class="rb-table"><thead><tr><th>カバーを外す</th><th>電源を切る</th></tr></thead><tbody></tbody></table>'],
+  ]) assert.equal(put(html, text, quote), want, `${html} → ${text}`);
+});
+
 test('何も変わらない返事は、変わらなかったことを理由として返す', async (t) => {
   const { tools } = await boot(t);
   const lists = book();
@@ -525,6 +559,28 @@ test('無作為: 文が元と同じ行は HTML が変わらない（行を直す
     seen[act] += 1;
   }
   assert.ok(Object.values(seen).every((v) => v > 50), JSON.stringify(seen));
+});
+
+test('無作為: 並べ替えた行は、文字も書式もそのまま移り、段落・項目の種類は位置の側に残る', async (t) => {
+  const { tools } = await boot(t);
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
+    const n = rng(seed);
+    const rows = Array.from({ length: 2 + n(4) }, (_, i) => `${rich(n)}行${n(4) ? i : 0}`);
+    const kinds = rows.map(() => n(4));
+    const wrap = (l) => `<p>前</p>${l.map((x, i) => [`<p>${x}</p>`, `<ul><li>${x}</li></ul>`, `<ol><li>${x}</li></ol>`, `<div>${x}</div>`][kinds[i]]).join('')}<p>後</p>`;
+    const order = rows.slice();
+    for (let i = order.length - 1; i > 0; i--) { const j = n(i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+    if (new Set(rows.map((x) => tools.text(x))).size < rows.length) continue; // 同じ文の行は、上の試験で確かめる
+    const added = order.slice();
+    if (n(2)) added[n(added.length)] = `★${seed}☆`;
+    const text = rows.map((x) => tools.text(x)).join('\n');
+    const r = tools.replace(wrap(rows), 2, 2 + text.length, { text: added.map((x) => tools.text(x)).join('\n') });
+    const label = `種 ${seed}: ${wrap(rows)} → ${r.html || r.error}`;
+    assert.ok(tools.sameOutside(wrap(rows), 2, 2 + text.length, r.html), label);
+    assert.equal(tools.text(r.html), tools.text(wrap(added)), label);
+    const flat = (v) => v.replace(/<(b|u|span|i)\b[^>]*>(★\d+☆)<\/\1>/g, '$2'); // その場所で直した行は、元の行の書式に合わせてよい
+    assert.equal(flat(r.html), wrap(added), label);
+  }
 });
 
 test('無作為: html の返事の書式は、書いたとおりになり、範囲の外の書式は変わらない', async (t) => {
