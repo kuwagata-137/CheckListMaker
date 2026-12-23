@@ -192,7 +192,7 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 
 - 削除を含む unit を丸ごと除き、残りの unit を `commit` に渡す。unit は「分けると内容が失われる物」を 1 件にまとめてあるため、削除する手順から移した画像、統合先の手順、削除するフェーズに出入りした手順も一緒に外れる。
 - 【実測】無作為な 3,785 通りで、手順の欠落と画像の欠落は 0 件だった。
-- 削除する手順の内容を、ほかの手順の本文に書き写した変更は、つながりを見分けられない。反映すると内容が重なるが、失われない。結果に「削除に関わる変更 ○ 件も反映していません。」と、同じ内容が重なっていないかの確認を促す文を表示する。
+- 削除する手順の内容を、ほかの手順の本文に書き写した変更は、つながりを見分けられない。反映すると内容が重なるが、失われない。結果に「削除に関わる変更 ○ 件も反映していません。」と表示する。手順の削除をやめた時だけ、同じ内容が重なっていないかの確認を促す文を続ける。
 - 残りの unit が 0 件の時は、このボタンを押せないようにし、理由を表示する。
 
 ## 6. 範囲の指定（基準 7-1〜7-3。`claude-range.js`）
@@ -752,15 +752,16 @@ onProgress({ phase: 'edit'|'look'|'verify'|'choose'|'approve'|'commit',
 CLMApproval.measure(preview) → {     // 同期。preview は draft.preview() の戻り値
   needs: boolean,                    // 削除が 1 件以上、または changed が 20 以上
   deletes: { unitId, stepId, no, text, listId, listTitle,
-             merged: boolean, into: { no, text, listId, listTitle } | null,      // into は統合先。新しく作った手順へ統合した時は null
+             merged: boolean, into: { id, no, text, listId, listTitle } | null,      // into は統合先。新しく作った手順へ統合した時は null
              emptied: boolean,                               // 手順は残り、文字と画像がすべてなくなる時
              lost: { images: number, texts: string[], moved: boolean } }[],  // 一緒に消える画像の枚数と、文字のある欄の名前。ほかの手順に残る物は含めない。moved は、残る画像がある時
   deletedLists: { unitId, id, title, steps, images }[],     // 手順の件数と、画像の枚数。中の手順は deletes に入れない
   changed: number,                   // 削除を除いた変更の件数
   fields: { label: string; n: number }[],   // 「本文」42 など
   deletingUnitIds: string[],
+  deletedSections: string[],         // フェーズを削除する unit の ID（1 件ずつ）
   byUnit: { [unitId]: number } }     // unit ごとの、削除を除いた変更の件数。withoutDeletion が使う
-CLMApproval.withoutDeletion(request, measure) → { unitIds: string[]; excluded: { deletes, changes } }
+CLMApproval.withoutDeletion(request, measure) → { unitIds: string[]; excluded: { lists, steps, sections, changes } }
 CLMApproval.total(measure) → number          // 変更と削除を合わせた件数
 CLMApproval.allUnits(request) → string[]     // keys が 1 つ以上ある unit
 ```
@@ -776,7 +777,7 @@ const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => String(i
 
 - `fields` の `label` は、手順の欄（「手順の内容」「注意」「所要時間」「メモ」「本文」「画像」）、「手順の移動」「チェック」「手順の追加」「文字のない手順の統合」「フェーズ名」「フェーズの追加」「フェーズの移動」「フェーズの削除」「題」「分類」「表紙」「手順書の作成」とし、この順に返す。1 件の手順が 2 つの欄に入るため、`n` の合計は `changed` と同じとは限らない。
 - 統合先も消えた時は、移した画像も失われるため、文字のない手順でも削除に数え、`merged` を false にする。
-- 手順書の削除は、`deletes` にも `changed` にも入らない。`deletedLists` で見分ける。`total` と `excluded.deletes` は、`deletedLists` も 1 冊で 1 件と数える。
+- 手順書の削除は、`deletes` にも `changed` にも入らない。`deletedLists` で見分ける。`total` は、`deletedLists` も 1 冊で 1 件と数える。`excluded` は、手順書（`lists`）・手順（`steps`）・フェーズ（`sections`）の削除と、ほかの変更（`changes`）を分けて数える。
 - 統合と画像の移動は、2 つの手順が変わるため `changed` を 2 件とするが、変更の一覧では 1 つの文で書く。
 - 数えない統合は `changed` に 1 件を加え、`fields` に「文字のない手順の統合」として入れる。［削除以外を反映する］でも反映する。
 - 注意は `caution`、分類は手順書の `category` とする（PR 5 の作業中の変更で確かめた名前）。
@@ -807,6 +808,8 @@ function forward(checklists, request, ids, { now = Date.now() } = {}) {
 `rebase` と `commit` は、`forward` に次を加えた `CLMChanges.carry(checklists, request, ids, { now })` を使う: 入れた変更 `changes`（適用した順）と、入れられなかった `unapplied`（14.1 の `Unapplied[]`）。
 
 一括の操作（`resetChecks`・`clearCompleted`）の変更には、対象にした手順の ID を `steps` に入れる（列挙されない項目とし、Claude に送る文や記録には出さない）。`tidy` は、これを使って件数を数え直し、`build` は、同じ手順の変更を 1 件にまとめる。手順の内容の比較では、画像の編集データと原寸の画像の配列（`imageEdits`・`imagesFull`）の長さだけの違いを、違いとしない。
+
+反映の前に見せる変更は、`CLMChanges.foresee(request, checklists, where)` で書く。今の手順書の番号を使い、ない手順は「新しい手順」とする。指示欄は、カードを表示する時と、手順の並びか表示中の手順書が変わった時に呼ぶ。反映した後は `renumber(request, checklists, where)` を使う。どちらも `where(手順書の ID, 題)` で、手順の前に書く「「○○」の」を決める。そのため、`checklist-ops.js` の変更の文は、手順書の題も部品（`parts` の `{ list, title, text }`）として持つ。画像の確認中の表示の番号は、`CLMFlow.run` の `now`（今の手順書を返す処理）で数える。
 
 `build` の unit に `changes`（その unit に入った `Change` の配列）を加える。`rebase` と `commit` が、反映した unit の `changes` だけを次の記録に渡すために使う。`keys` が空の unit（下書きの中で追加して削除した手順など）は、反映後の一覧に入れない。
 
