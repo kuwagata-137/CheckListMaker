@@ -180,10 +180,11 @@ JSON を基本とし、v1.3.0 では tools を使わない。試験ページの�
 
 `CLMApproval.measure(request)`（`claude-approval.js`）が、下書きの前後の比較で数える。Claude の書いた操作の数は使わない。
 
-- 削除: 前にあって、後にない手順の数。`deleteStep`・`clearCompleted`・手順書の削除に含まれる手順を数える。手順書の削除は、手順が 0 件でも確認する。
+- 削除: 前にあって、後にない手順の数。`deleteStep`・`clearCompleted` で消える手順を数える。手順書の削除は、中の手順を含めて 1 冊で 1 件とし、`deletedLists` だけに入れる。手順が 0 件でも確認する。別の手順書へ移した手順と統合した手順は、手順書の中身に含めない。
 - **統合（`mergeSteps`）で消える手順は、手順の内容・注意・所要時間・本文・メモのどれかに文字がある時だけ、削除に数える**。所要時間も、失われる物がある時は必ず確認するために含める（統括役の決定 2026-12-23）。統合では画像と注意だけが移り、消える手順のほかの文章は残らないためである。画像だけの手順の統合は、失われる物がないため、変更にだけ数える（統括役の決定）。「手順 9 旧システムで印刷する（手順 8 へ統合）」と表示する。
 - 変更: 内容か位置が変わった手順・追加した手順・フェーズ・手順書の題と表紙を、それぞれ 1 件と数える。同じ手順の複数の欄を変えても 1 件とする。新しい手順書は 1 冊で 1 件、チェックだけの一括変更は 1 回で 1 件とする。
-- **空になる手順**: 文字と画像がすべてなくなる手順は、手順が残っていても削除に数える（`emptied`）。画像だけがなくなり、文字が残る手順は、変更に数える。
+- **空になる手順**: 文字と画像がすべてなくなる手順は、手順が残っていても削除に数える（`emptied`）。画像だけがなくなり、文字が残る手順は、変更に数える。文字も画像も失われない時（画像だけの手順から画像を移した時）は、削除に数えない。
+- **移した画像**: 反映の後に、ほかの手順に残る画像は、失われる枚数（`lost.images`）に数えない。移した後に描き直した画像も、`record.sources` でたどって同じ物とみなす。
 - 確認する条件: 削除が 1 件以上、または変更が 20 件以上。欄ごとの内訳（本文 42 件・注意 3 件）も表示する。
 - ［○件の変更を表示］は、`claude-panel-view.js` の `diffNode` を、反映前の request で使う。
 
@@ -696,11 +697,11 @@ onProgress({ phase: 'edit'|'look'|'verify'|'choose'|'approve'|'commit',
 ```ts
 CLMApproval.measure(preview) → {     // 同期。preview は draft.preview() の戻り値
   needs: boolean,                    // 削除が 1 件以上、または changed が 20 以上
-  deletes: { unitId, stepId, no, text, listTitle,
-             merged: boolean, into: { no, text } | null,      // into は統合先。新しく作った手順へ統合した時は null
+  deletes: { unitId, stepId, no, text, listId, listTitle,
+             merged: boolean, into: { no, text, listId, listTitle } | null,      // into は統合先。新しく作った手順へ統合した時は null
              emptied: boolean,                               // 手順は残り、文字と画像がすべてなくなる時
-             lost: { images: number, texts: string[] } }[],  // 一緒に消える画像の枚数と、文字のある欄の名前。統合先へ移る物は含めない
-  deletedLists: { unitId, id, title, steps, images }[],     // 手順の件数と、画像の枚数
+             lost: { images: number, texts: string[], moved: boolean } }[],  // 一緒に消える画像の枚数と、文字のある欄の名前。ほかの手順に残る物は含めない。moved は、残る画像がある時
+  deletedLists: { unitId, id, title, steps, images }[],     // 手順の件数と、画像の枚数。中の手順は deletes に入れない
   changed: number,                   // 削除を除いた変更の件数
   fields: { label: string; n: number }[],   // 「本文」42 など
   deletingUnitIds: string[],
@@ -721,7 +722,8 @@ const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => String(i
 
 - `fields` の `label` は、手順の欄（「手順の内容」「注意」「所要時間」「メモ」「本文」「画像」）、「手順の移動」「チェック」「手順の追加」「文字のない手順の統合」「フェーズ名」「フェーズの追加」「フェーズの移動」「フェーズの削除」「題」「分類」「表紙」「手順書の作成」とし、この順に返す。1 件の手順が 2 つの欄に入るため、`n` の合計は `changed` と同じとは限らない。
 - 統合先も消えた時は、移した画像も失われるため、文字のない手順でも削除に数え、`merged` を false にする。
-- 手順が 0 件の手順書の削除は、`deletes` にも `changed` にも入らない。`deletedLists` で見分ける。
+- 手順書の削除は、`deletes` にも `changed` にも入らない。`deletedLists` で見分ける。`total` と `excluded.deletes` は、`deletedLists` も 1 冊で 1 件と数える。
+- 統合と画像の移動は、2 つの手順が変わるため `changed` を 2 件とするが、変更の一覧では 1 つの文で書く。
 - 数えない統合は `changed` に 1 件を加え、`fields` に「文字のない手順の統合」として入れる。［削除以外を反映する］でも反映する。
 - 注意は `caution`、分類は手順書の `category` とする（PR 5 の作業中の変更で確かめた名前）。
 - `withoutDeletion` は、`deletingUnitIds` を除いた unit を返す。`unitIds` が空の時は `canExclude` を false にする。`excluded.changes` は、外した unit に含まれる、削除以外の変更の件数とする。
@@ -749,6 +751,8 @@ function forward(checklists, request, ids, { now = Date.now() } = {}) {
 `forward` は、次の時も `edited` と同じ理由で入れない（今までの `guard` と同じ物を守るため）: チェックの付いた手順の一括削除の後に、利用者がチェックを外した手順。Claude が移動した手順を、利用者が同じフェーズの中で移動した時。分類だけを変えた手順書の `updatedAt` は変えない。
 
 `rebase` と `commit` は、`forward` に次を加えた `CLMChanges.carry(checklists, request, ids, { now })` を使う: 入れた変更 `changes`（適用した順）と、入れられなかった `unapplied`（14.1 の `Unapplied[]`）。
+
+一括の操作（`resetChecks`・`clearCompleted`）の変更には、対象にした手順の ID を `steps` に入れる（列挙されない項目とし、Claude に送る文や記録には出さない）。`tidy` は、これを使って件数を数え直し、`build` は、同じ手順の変更を 1 件にまとめる。手順の内容の比較では、画像の編集データと原寸の画像の配列（`imageEdits`・`imagesFull`）の長さだけの違いを、違いとしない。
 
 `build` の unit に `changes`（その unit に入った `Change` の配列）を加える。`rebase` と `commit` が、反映した unit の `changes` だけを次の記録に渡すために使う。`keys` が空の unit（下書きの中で追加して削除した手順など）は、反映後の一覧に入れない。
 
