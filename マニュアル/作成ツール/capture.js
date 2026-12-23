@@ -748,11 +748,11 @@ CH.m04 = async () => {
   await page.keyboard.press('Enter');
   await sleep(200);
   await click('.ie-tool[data-tool="select"]');
-  await page.mouse.click(...at(0.2, 0.9));
+  await page.mouse.click(...at(0.765, 0.63)); // 四角を選ぶ（図形を選んでいないと、色と太さが押せない表示になる）
   await sleep(300);
   await shot('m04_ie', {
     anno: [
-      { box: '.ie-tools', n: 1, pad: 2, at: 'b' },
+      { box: '.ie-tools', n: 1, pad: 2, at: 'b', bdx: 480 },
       { box: '.ie-help', n: 2, pad: 2, at: 'l' },
       { box: ['.ie-color', '.ie-fill'], n: 3, pad: 2, at: 'b' },
       { box: '.ie-size', n: 4, pad: 2, at: 'b' },
@@ -829,6 +829,8 @@ CH.m04 = async () => {
   await sleep(200);
 
   // 「色の設定」画面: 線色の色パレットで「🎨 その他の色…」を押して開いた画面を撮る
+  await click('.ie-tool[data-tool="arrow"]'); // 色を変えられるように、描く道具を選んでおく
+  await sleep(200);
   await click('.ie-color .ie-color-btn');
   await sleep(300);
   await click('#rb-palette .op-more');

@@ -142,39 +142,106 @@ test('2-1: 元に戻して最初の状態になった時は確認しない。や
   assert.equal(ed.dialog(), '');
 });
 
-test('2-2: 太さの変更を記憶し、ほかのツール・次に開いた画像・開き直しで使う。元に戻しても設定は戻らない', async (t) => {
+// 線の太さの数字の欄に入力する
+function setWidth(ed, v) {
+  const num = ed.$('.ie-size-num');
+  num.value = String(v);
+  num.dispatchEvent(new ed.win.Event('change', { bubbles: true }));
+}
+// 色のパレットを開き、「標準の色」の n 番目を押す
+function pickColor(ed, box, n) {
+  const btn = ed.$(`${box} .ie-color-btn`);
+  btn.dispatchEvent(new ed.win.MouseEvent('mousedown', { bubbles: true }));
+  btn.click();
+  const title = [...ed.doc.querySelectorAll('#rb-palette .op-title')].find((e) => e.textContent === '標準の色');
+  title.nextElementSibling.querySelectorAll('button')[n].dispatchEvent(new ed.win.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+}
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+test('2-2: 別のツールへ切り替えても、前のツールの設定を持ち越さない。戻ると前の設定になる（要望31）', async (t) => {
   const ed = await boot(t);
   await ed.open();
   ed.tool('rect');
-  ed.drag(50, 50, 150, 120); // 選択中の図形だけを変える
-  const num = ed.$('.ie-size-num');
-  num.value = '7';
-  num.dispatchEvent(new ed.win.Event('input', { bubbles: true }));
-  num.dispatchEvent(new ed.win.Event('change', { bubbles: true }));
-  ed.tool('arrow');
-  assert.equal(ed.$('.ie-size-num').value, '7', 'ほかのツールでも同じ値');
+  setWidth(ed, 7);
+  pickColor(ed, '.ie-color', 7);
+  pickColor(ed, '.ie-fill', 3);
+  const def = plain(ed.api.ieDefaultStyle('ellipse'));
+  ed.tool('ellipse');
+  assert.equal(ed.$('.ie-size-num').value, '2', '初めて使うツールは既定の太さ');
+  ed.drag(200, 50, 280, 120);
+  ed.tool('rect');
+  assert.equal(ed.$('.ie-size-num').value, '7', '戻ると前の太さ');
+  ed.drag(20, 50, 100, 120);
   await ed.save();
-  assert.equal(ed.style().width, 7);
+  const [ellipse, rect] = ed.objects('i1');
+  assert.deepEqual([ellipse.color, ellipse.fill], [def.color, def.fill], '線色も塗りも持ち越さない');
+  assert.notEqual(rect.color.toLowerCase(), def.color);
+  assert.ok(rect.fill);
+  assert.ok(rect.size > ellipse.size);
+});
+
+test('2-2: ツールごとの設定を記憶し、次に開いた画像・開き直しで使う。元に戻しても設定は戻らない', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('rect');
+  ed.drag(50, 50, 150, 120); // 描いた直後の、選択中の図形を変える
+  setWidth(ed, 7);
+  await ed.save();
+  assert.deepEqual(plain(ed.style()), { rect: { ...plain(ed.api.ieDefaultStyle('rect')), width: 7 } }, '使ったツールだけを保存する');
   assert.equal(ed.undoCount(), 1, '設定の記憶は「元に戻す」の回数に入らない');
   ed.api.store.undo();
   assert.equal(ed.objects('i1'), null, '画像の編集は 1 回で戻る');
-  assert.equal(ed.style().width, 7, '設定は戻らない');
+  assert.equal(ed.style().rect.width, 7, '設定は戻らない');
   await ed.open('i3', 0);
+  ed.tool('rect');
   assert.equal(ed.$('.ie-size-num').value, '7', '次に開いた画像でも同じ値');
+  await ed.nav('.ie-next', 3);
+  assert.equal(ed.$('.ie-size-num').value, '7', '前後の画像へ移っても同じ値');
 
-  const again = await boot(t, { settings: { imageEditStyle: { ...ed.style() } } });
+  const again = await boot(t, { settings: { imageEditStyle: plain(ed.style()) } });
   await again.open();
+  again.tool('rect');
   assert.equal(again.$('.ie-size-num').value, '7', '開き直した後も同じ値');
+  again.tool('arrow');
+  assert.equal(again.$('.ie-size-num').value, '2');
+});
+
+test('2-2: 選んだ図形を変えた時は、その種類のツールに記憶する。複数の種類を選んだ時は、それぞれに記憶する', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('rect'); ed.drag(20, 50, 100, 120);
+  ed.tool('ellipse'); ed.drag(200, 50, 280, 120);
+  ed.tool('arrow'); ed.drag(20, 200, 100, 250);
+  ed.tool('select');
+  assert.ok(ed.$('.ie-size-num').disabled && ed.$('.ie-color .ie-color-btn').disabled, '変える相手がない時は押せない');
+  ed.click(20, 80); // 四角の線
+  assert.ok(!ed.$('.ie-size-num').disabled);
+  ed.pointer('pointerdown', 200, 85, { ctrlKey: true }); ed.pointer('pointerup', 200, 85, { ctrlKey: true }); // 丸を加える
+  setWidth(ed, 9);
+  const width = {};
+  for (const name of ['rect', 'ellipse', 'arrow', 'pen']) { ed.tool(name); width[name] = ed.$('.ie-size-num').value; }
+  assert.deepEqual(width, { rect: '9', ellipse: '9', arrow: '2', pen: '2' });
+});
+
+test('2-2: テキストは枠線なし、吹き出しは白地から始まる。記憶できない値は無視する', async (t) => {
+  const { api } = await boot(t);
+  assert.equal(api.ieDefaultStyle('text').color, null);
+  assert.equal(api.ieDefaultStyle('callout').fill, '#ffffff');
+  assert.deepEqual(plain(api.ieDrawStyle('callout', { ...api.ieDefaultStyle('callout'), fill: null })), { color: '#ff3b30', fill: null }, '「塗りつぶしなし」を選んだ吹き出し');
+  assert.deepEqual(plain(api.ieDrawStyle('rect', { color: null, fill: null })), { color: '#ff3b30', fill: null }, '見えない四角は描かない');
+  const st = plain(api.ieStylesWith({}, ['arrow', 'text', 'number', 'select'], { color: null }));
+  assert.deepEqual(Object.keys(st), ['text'], '矢印と番号の色は「なし」にしない');
+  assert.deepEqual(plain(api.ieStylesWith({}, ['arrow', 'rect'], { fill: '#00ff00' })), { rect: { width: 2, color: '#ff3b30', fill: '#00ff00' } });
 });
 
 test('2-2: 記憶した値が壊れている時は、その項目だけ既定に戻す', async (t) => {
   const { api } = await boot(t);
-  const plain = (v) => JSON.parse(JSON.stringify(v));
-  const def = plain(api.IE_STYLE_DEFAULT);
-  for (const bad of [null, undefined, 'x', [], { width: -3, color: 'red', fill: 5, fontSize: '14', textColor: {} }]) {
-    assert.deepEqual(plain(api.normalizeIeStyle(bad)), def);
+  const def = (tool) => plain(api.ieDefaultStyle(tool));
+  for (const bad of [null, undefined, 'x', [], 5, { rect: null }, { rect: 'x' }, { rect: [] }, { width: 5, color: '#00ff00' }, { star: { width: 5 } }]) {
+    assert.deepEqual(plain(api.normalizeIeStyles(bad)), {});
   }
-  assert.deepEqual(plain(api.normalizeIeStyle({ width: 5, color: 'url(x)', fill: '#00FF00' })), { ...def, width: 5, fill: '#00ff00' });
+  assert.deepEqual(plain(api.normalizeIeStyles({ text: { width: -3, color: 'red', fill: 5, fontSize: '14', textColor: null } })), { text: def('text') });
+  assert.deepEqual(plain(api.normalizeIeStyles({ rect: { width: 5, color: 'url(x)', fill: '#00FF00', fontSize: 30 } })), { rect: { ...def('rect'), width: 5, fill: '#00ff00' } });
 });
 
 test('2-3・2-4: 押すたびに増える番号を置き、ダブルクリックで数を直し、移動・コピー・削除・元に戻すができる', async (t) => {

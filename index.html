@@ -645,6 +645,7 @@
   /* 「線なし」「塗りつぶしなし」は赤い斜線ハッチで示す */
   .ie-color-chip.none { background: repeating-linear-gradient(45deg, #fff 0 3px, #e24b4a 3px 4px); }
   .ie-size input { vertical-align: middle; }
+  .ie-size input:disabled { opacity: 0.45; }
   /* 線の太さ・透過率の数値入力（表示倍率 .ie-zoom-num と同じ見た目） */
   .ie-num {
     width: 52px;
@@ -8749,53 +8750,57 @@
       o.y = mode.includes('n') ? s.y + s.h - d : s.y;
     }
     // ── 描画設定の記憶（仕様 27.2）──
-    // 1 組の値をどのツールでも使い、手順書のデータの settings.imageEditStyle に保存する。
-    //   noLine … 四角・丸などの「線なし」。 textLine … テキストに枠線を付けるか（既定は付けない。24章）。
-    //   calloutNoFill … 吹き出しの「塗りつぶしなし」。選ばない限り、塗りの色がない時の吹き出しは白地（24章）。
-    const IE_STYLE_DEFAULT = {
-      width: 2, color: '#ff3b30', noLine: false, fill: null, calloutNoFill: false, fontSize: 14, textColor: '#ff3b30', textLine: false,
-    };
-    // 保存した値を確かめる。壊れている項目は既定に戻す
-    function normalizeIeStyle(v) {
-      const src = v && typeof v === 'object' ? v : {};
-      const d = IE_STYLE_DEFAULT;
-      const int = (k, a, b) => (Number.isInteger(src[k]) && src[k] >= a && src[k] <= b ? src[k] : d[k]);
-      const hex = (k) => (typeof src[k] === 'string' && /^#[0-9a-f]{6}$/i.test(src[k]) ? src[k].toLowerCase() : d[k]);
+    // 線の太さ・線色・塗り・文字の大きさ・文字色を、ツールごとに記憶する（ほかのツールへは持ち越さない。要望31）。
+    // 図形の種類は、それを描くツールの名前と同じ。color・fill の null は「なし」。
+    const IE_STYLE_KEYS = (() => {
+      const line = ['width', 'color'], area = [...line, 'fill'], text = [...area, 'fontSize', 'textColor'];
       return {
-        width: int('width', 1, 40), color: hex('color'), noLine: src.noLine === true, fill: hex('fill'), calloutNoFill: src.calloutNoFill === true,
-        fontSize: int('fontSize', 8, 200), textColor: hex('textColor'), textLine: src.textLine === true,
+        pen: line, marker: line, arrow: line, line, cross: line, rect: area, ellipse: area, freeform: area, text, callout: text,
+        number: ['color', 'fontSize'], // 色は丸の色。線はない
+        eraser: ['width'], mosaic: ['width'], // 消しゴムの太さと、モザイクの粗さ
       };
+    })();
+    const IE_DEFAULT_COLOR = '#ff3b30';
+    // 初めて使うツールの設定。テキストは枠線なし、吹き出しは白地で始める（仕様 24章）
+    function ieDefaultStyle(tool) {
+      const all = { width: 2, color: tool === 'text' ? null : IE_DEFAULT_COLOR, fill: tool === 'callout' ? '#ffffff' : null, fontSize: 14, textColor: IE_DEFAULT_COLOR };
+      return Object.fromEntries((IE_STYLE_KEYS[tool] || []).map((k) => [k, all[k]]));
     }
-    const LINE_ONLY_TYPES = ['arrow', 'line', 'cross', 'pen', 'marker', 'number']; // 線の色だけを使う（番号は丸の色）
-    // そのツールの色のボタンに表示する、次に描く線と塗りの色（null は「なし」）
-    function ieToolStyle(tool, m) {
-      if (LINE_ONLY_TYPES.includes(tool)) return { color: m.color, fill: null };
-      if (tool === 'text') return { color: m.textLine ? m.color : null, fill: m.fill };
-      if (tool === 'callout') return { color: m.noLine ? null : m.color, fill: m.fill || (m.calloutNoFill ? null : '#ffffff') };
-      return { color: m.noLine ? null : m.color, fill: m.fill };
+    // 「なし」を記憶できるか。線だけのツールと番号の色は、「なし」では何も見えないため記憶しない
+    const ieCanBeNone = (tool, key) => key === 'fill' || (key === 'color' && IE_STYLE_KEYS[tool].includes('fill'));
+    // その値を、そのツールの設定として使えるか
+    function ieStyleValueOk(tool, key, v) {
+      if (key === 'width') return Number.isInteger(v) && v >= 1 && v <= 40;
+      if (key === 'fontSize') return Number.isInteger(v) && v >= 8 && v <= 200;
+      return v === null ? ieCanBeNone(tool, key) : typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
     }
-    // 実際に描く時の色。線も塗りもない四角・丸・多角形は見えないため、線を付ける（closed=false は開いた多角形）
-    function ieDrawStyle(tool, m, closed = true) {
-      const st = ieToolStyle(tool, m);
-      if (!closed) st.fill = null;
-      if (!st.color && !st.fill && tool !== 'text' && tool !== 'callout') st.color = m.color;
-      return st;
-    }
-    // 色を選んだ時の記憶の更新。kinds は、色を変えた図形の種類（図形を選んでいない時は今のツール）
-    function ieStyleWithColor(m, key, value, kinds) {
-      const out = { ...m };
-      const hex = typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
-      if (value && !hex) return out;
-      if (key === 'textColor') { if (hex) out.textColor = hex; return out; }
-      if (key === 'fill') {
-        out.fill = hex;
-        if (kinds.includes('callout')) out.calloutNoFill = !hex;
-        return out;
+    // 保存した値（{ ツール: 設定 }）を確かめる。使ったことのあるツールだけを返し、壊れている項目は既定に戻す
+    function normalizeIeStyles(v) {
+      const src = v && typeof v === 'object' ? v : {};
+      const out = {};
+      for (const tool of Object.keys(IE_STYLE_KEYS)) {
+        const m = Object.prototype.hasOwnProperty.call(src, tool) ? src[tool] : null;
+        if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+        out[tool] = ieDefaultStyle(tool);
+        for (const k of IE_STYLE_KEYS[tool]) if (ieStyleValueOk(tool, k, m[k])) out[tool][k] = typeof m[k] === 'string' ? m[k].toLowerCase() : m[k];
       }
-      if (hex) out.color = hex;
-      if (kinds.includes('text')) out.textLine = !!hex;
-      if (kinds.some((k) => k !== 'text' && !LINE_ONLY_TYPES.includes(k))) out.noLine = !hex;
       return out;
+    }
+    // tools のそれぞれに changes を記憶した、新しい { ツール: 設定 } を返す。そのツールにない項目は無視する
+    function ieStylesWith(styles, tools, changes) {
+      const out = { ...styles };
+      for (const tool of new Set(tools)) {
+        if (!IE_STYLE_KEYS[tool]) continue;
+        const keys = IE_STYLE_KEYS[tool].filter((k) => k in changes && ieStyleValueOk(tool, k, changes[k]));
+        if (keys.length) out[tool] = { ...ieDefaultStyle(tool), ...out[tool], ...Object.fromEntries(keys.map((k) => [k, changes[k]])) };
+      }
+      return out;
+    }
+    // 描く図形に付ける線と塗り。線も塗りもない四角・丸・多角形は見えないため、線を付ける（closed=false は開いた多角形）
+    function ieDrawStyle(tool, m, closed = true) {
+      const st = { color: m.color || null, fill: (closed && m.fill) || null };
+      if (!st.color && !st.fill && tool !== 'text' && tool !== 'callout') st.color = IE_DEFAULT_COLOR;
+      return st;
     }
     // ── 変更の有無（仕様 27.1）──
     // 図形の並びを比べるための文字列。描くたびに計算し直す大きさ（文字で決まる幅と高さ）と、角度 0 は除く。
@@ -9410,11 +9415,11 @@
 
     // 描画設定（仕様 27.2）を保存する。［元に戻す］の対象にしないため、履歴の中の設定も同じ値にする
     // （履歴は設定も含めて控えているので、そのままでは手順書を元に戻した時に古い設定へ戻る）。
-    function saveIeStyle(style) {
-      const next = normalizeIeStyle(style);
-      if (JSON.stringify((store.state.settings || {}).imageEditStyle) === JSON.stringify(next)) return;
+    function saveIeStyles(styles) {
+      const next = normalizeIeStyles(styles);
+      if (JSON.stringify((store.state.settings || {}).imageEditStyle || {}) === JSON.stringify(next)) return;
       commitInPlace((s) => { s.settings = s.settings || {}; s.settings.imageEditStyle = next; }, { history: false });
-      for (const past of [...store.undoStack, ...store.redoStack]) past.settings = { ...(past.settings || {}), imageEditStyle: { ...next } };
+      for (const past of [...store.undoStack, ...store.redoStack]) past.settings = { ...(past.settings || {}), imageEditStyle: JSON.parse(JSON.stringify(next)) };
     }
     // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close }。
     // 開けた時は true を返す。
@@ -9597,11 +9602,15 @@
       const deselect = (id) => { const i = selectedIds.indexOf(id); if (i >= 0) selectedIds.splice(i, 1); };
 
       // ---- 描画設定の記憶（仕様 27.2）----
-      let style = normalizeIeStyle((store.state.settings || {}).imageEditStyle);
+      let styles = normalizeIeStyles((store.state.settings || {}).imageEditStyle);
       let styleTimer = 0;
-      const flushStyle = () => { clearTimeout(styleTimer); styleTimer = 0; saveIeStyle(style); };
-      function rememberStyle(patch) {
-        style = { ...style, ...patch };
+      const styleOf = (t) => styles[t] || ieDefaultStyle(t);
+      // 太さや色を変える相手: 選んでいる図形の種類。選んでいない時は今のツール
+      const styleTools = () => { const sels = selectedObjs(); return sels.length ? sels.map((o) => o.type) : [tool]; };
+      const canStyle = (key) => styleTools().some((t) => (IE_STYLE_KEYS[t] || []).includes(key));
+      const flushStyle = () => { clearTimeout(styleTimer); styleTimer = 0; saveIeStyles(styles); };
+      function rememberStyle(changes, tools = styleTools()) {
+        styles = ieStylesWith(styles, tools, changes);
         clearTimeout(styleTimer);
         styleTimer = setTimeout(flushStyle, 300); // つまみを動かしている間、1px ごとに保存しない
       }
@@ -9643,11 +9652,13 @@
       // ---- 線の太さ ----
       // 透過率と同じく、選択中の図形があればその太さを即時に変える（テキストの枠線・吹き出し・
       // 矩形などすべて。要望 2026-09-11: テキストの枠線の太さが作成時の値で固定だった）。
-      // 「次に描く太さ」は style.width（プレビュー px。既定は 2＝仕様 21章）。
+      // 「次に描く太さ」は、今のツールの設定の width（プレビュー px。既定は 2＝仕様 21章）。
       const sizeNum = overlay.querySelector('.ie-size-num');
+      // 図形を選んでいない［選択］など、変える相手がない時は、押しても何も変わらないため押せないようにする
+      const NO_STYLE_TITLE = 'この設定を使う図形か描画ツールを選ぶと、変えられます';
       // スライダーと数値入力の両方から呼ぶ。1〜40 に丸めて両方の欄へ映し、
       // 選択中の図形があれば即時反映する。丸めた値を返す。
-      // 「次に描く太さ」は選択の有無によらず常に更新する。描いた直後の図形は
+      // 図形を選んでいる時は、その種類のツールの「次に描く太さ」も更新する。描いた直後の図形は
       // 自動選択されるため、そこで調整した太さが次の図形へ引き継がれず「配置するたびに
       // リセットされる」ように見えていた（要望 2026-09-14。色・透過率と同じ扱いに揃える）。
       // 欄の値はプレビュー px（手順一覧で見える太さ。仕様 20章）。図形の o.size はキャンバス px
@@ -9677,7 +9688,10 @@
         const sel = selectedObj();
         let v = null;
         if (sel && Number.isFinite(sel.size)) v = Math.max(1, Math.min(40, Math.round(sizeToPrev(sel.size))));
-        else if (!selectedIds.length) v = style.width;
+        else if (!selectedIds.length) v = styleOf(tool).width || null;
+        const usable = canStyle('width');
+        sizeInput.disabled = sizeNum.disabled = !usable;
+        overlay.querySelector('.ie-size').title = usable ? '線の太さ' : NO_STYLE_TITLE;
         if (v === null) return;
         sizeInput.value = v;
         if (document.activeElement !== sizeNum) sizeNum.value = v;
@@ -9729,7 +9743,7 @@
       //  color … 線（枠線）の色。null = 線なし
       //  fill  … 塗りつぶしの色。null = 塗りなし
       //  textColor … 文字の色（テキスト・吹き出しだけ）
-      // 次に描く図形の色は style（記憶した 1 組の値）から、ツールごとに ieToolStyle・ieDrawStyle で決める。
+      // 次に描く図形の色は、今のツールの設定（styleOf）から ieDrawStyle で決める。
       const fillBtn = overlay.querySelector('.ie-fill .ie-color-btn');
       const fillChip = overlay.querySelector('.ie-fill .ie-color-chip');
       const textColorWrap = overlay.querySelector('.ie-textcolor');
@@ -9746,19 +9760,24 @@
       // 文字色は書式コントロールと同じ条件（テキスト・吹き出しのとき）だけ出す。
       function syncColorUI() {
         const sel = selectedObj();
-        const next = ieToolStyle(tool, style);
+        const next = styleOf(tool);
+        for (const [btn, key] of [[colorBtn, 'color'], [fillBtn, 'fill']]) {
+          if (!btn.dataset.title) btn.dataset.title = btn.title;
+          btn.disabled = !canStyle(key);
+          btn.title = btn.disabled ? NO_STYLE_TITLE : btn.dataset.title;
+        }
         paintChip(colorChip, sel ? sel.color : next.color);
         paintChip(fillChip, sel ? sel.fill : next.fill);
         const showText = isTextObj(sel) || (!sel && (tool === 'text' || tool === 'callout'));
         textColorWrap.hidden = !showText;
-        paintChip(textColorChip, isTextObj(sel) ? sel.textColor : style.textColor);
+        paintChip(textColorChip, isTextObj(sel) ? sel.textColor : next.textColor);
       }
       // 選択中オブジェクトへ色を反映する（連続操作を1回の undo にまとめる）。
       // 対象外の図形（例: 直線に塗り）には効かせない。
       function applyColor(key, col) {
         const value = col === 'none' ? null : col;
         const sels = selectedObjs();
-        rememberStyle(ieStyleWithColor(style, key, value, sels.length ? sels.map((o) => o.type) : [tool]));
+        rememberStyle({ [key]: value });
         // 選択中のうち、その色を持てる図形だけに効かせる（直線に塗りは無い・番号の丸に「なし」は無い等）。
         const targets = sels.filter((o) => colorTargets(o).includes(key) && !(o.type === 'number' && !value));
         if (!selectedIds.length) colorGestureFor = null;
@@ -9781,8 +9800,8 @@
       // 図形を選んでいれば図形の色、選んでいなければ次に描く色。「なし」は null（画面では白）。
       function currentColorFor(key) {
         const sel = selectedObj();
-        if (key === 'color' || key === 'fill') return sel ? sel[key] : ieToolStyle(tool, style)[key];
-        return isTextObj(sel) ? sel.textColor : style.textColor;
+        if (key === 'color' || key === 'fill') return sel ? sel[key] : styleOf(tool)[key];
+        return isTextObj(sel) ? sel.textColor : styleOf(tool).textColor;
       }
       // 色ボタン: Excel風パレットを開く。開いた状態でもう一度押したら閉じる
       //（document の mousedown が先に閉じるため、mousedown 時点で開いていたかを覚えておく）。
@@ -9812,7 +9831,7 @@
       // ---- 文字サイズの単位は「アプリで表示される大きさ（px）」（仕様 16章）----
       // 編集キャンバスは原寸（サムネより大きい）ため、入力された数字（表示px）を
       // そのまま fs にすると本文一覧では小さく見える。UI（入力欄・一覧・A˄A˅）と
-      // textFmt は表示px、オブジェクトの o.fs はキャンバスpx で持ち、applyTextFmt と
+      // ツールの設定は表示px、オブジェクトの o.fs はキャンバスpx で持ち、applyTextFmt と
       // syncTextFmtUI の2か所だけで換算する。
       // 基準の幅は、一覧でこの手順の画像が表示されている欄の実測幅（手順は字下げされるため
       // 本文幅 848px より狭い。枠線 1px×2 を除く）。高さは一覧と同じく画面の 70% まで（仕様 20章）。
@@ -9828,10 +9847,10 @@
       // 線の太さも同じ基準（仕様 20章）。UI の値（プレビュー px）⇔ 図形の値（キャンバス px）。
       const sizeToCanvas = (v) => prevToCanvasPx(v, fsScale());
       const sizeToPrev = (v) => canvasToPrevPx(v, fsScale());
-      const curSize = () => sizeToCanvas(Number(sizeInput.value)); // 次に描く太さ（キャンバス px）
-      // 新規作成の書式（fs は表示px）。文字の大きさは記憶した値（既定は一覧の本文 16px より少し小さい 14。仕様 21章）。
-      const textFmt = { fs: style.fontSize, bold: from ? from.bold : true, italic: from ? from.italic : false };
-      let fmtTarget = null; // その場編集中の入力欄が登録するフック { get(), set(changes) }
+      const curSize = (t = tool) => sizeToCanvas(styleOf(t).width || 2); // 次に描く太さ（キャンバス px）
+      // 新規作成の書式。文字の大きさ（表示px）はツールの設定から（既定は一覧の本文 16px より少し小さい 14。仕様 21章）。
+      const textFmt = { bold: from ? from.bold : true, italic: from ? from.italic : false };
+      let fmtTarget = null; // その場編集中の入力欄が登録するフック { type, get(), set(changes) }
       const isTextObj = (o) => !!o && (o.type === 'text' || o.type === 'callout');
       const isNumberObj = (o) => !!o && o.type === 'number';
       function syncTextFmtUI() {
@@ -9845,19 +9864,19 @@
         // 番号は文字の大きさだけを変えられる（丸も一緒に大きくなる。数字はいつも太字）
         boldBtn.hidden = italicBtn.hidden = !fmtTarget && (sel ? isNumberObj(sel) : tool === 'number');
         // 入力中のカーソルを飛ばさないよう、フォーカス中は値を書き戻さない。
-        // textFmt（新規の既定）は表示px、それ以外（オブジェクト・編集中フック）は
+        // ツールの設定（次に作る文字）は表示px、それ以外（オブジェクト・編集中フック）は
         // キャンバスpx なので表示px へ換算して映す。
         if (document.activeElement !== fontSizeInput) {
-          fontSizeInput.value = src === textFmt ? Math.round(Number(src.fs) || 16) : fsToDisp(src.fs);
+          fontSizeInput.value = src === textFmt ? styleOf(tool).fontSize : fsToDisp(src.fs);
         }
         boldBtn.classList.toggle('active', src.bold !== false);
         italicBtn.classList.toggle('active', !!src.italic);
       }
       // changes.fs は表示px で受け取る（UI から呼ばれるため）。オブジェクト・編集中
-      // フックへはキャンバスpx へ換算して渡し、textFmt には表示px のまま引き継ぐ。
+      // フックへはキャンバスpx へ換算して渡し、ツールの設定には表示px のまま記憶する。
       function applyTextFmt(changes) {
-        Object.assign(textFmt, changes); // 次回の新規作成にも引き継ぐ
-        if ('fs' in changes) rememberStyle({ fontSize: textFmt.fs });
+        if ('fs' in changes) rememberStyle({ fontSize: changes.fs }, fmtTarget ? [fmtTarget.type] : styleTools());
+        else Object.assign(textFmt, changes); // 太字・斜体は、次回の新規作成にも引き継ぐ
         const conv = ('fs' in changes) ? { ...changes, fs: fsToCanvas(changes.fs) } : changes;
         if (fmtTarget) { fmtTarget.set(conv); syncTextFmtUI(); return; }
         const targets = selectedObjs().filter((o) => isTextObj(o) || (isNumberObj(o) && 'fs' in conv));
@@ -9875,7 +9894,7 @@
         if (v >= 8 && v <= 200) applyTextFmt({ fs: Math.round(v) });
       });
       fontSizeInput.addEventListener('change', () => {
-        const v = clampFs(fontSizeInput.value) || textFmt.fs;
+        const v = clampFs(fontSizeInput.value) || 14;
         fontSizeInput.value = v;
         applyTextFmt({ fs: v });
       });
@@ -9900,7 +9919,7 @@
       const growBtn = overlay.querySelector('.ie-fmt-grow');
       const shrinkBtn = overlay.querySelector('.ie-fmt-shrink');
       const stepFontSize = (dir) => {
-        const cur = Number(fontSizeInput.value) || textFmt.fs || 24;
+        const cur = Number(fontSizeInput.value) || 24;
         const v = dir > 0 ? nextFontSize(IE_FONT_SIZES_PX, cur) : prevFontSize(IE_FONT_SIZES_PX, cur);
         const fs = clampFs(v);
         fontSizeInput.value = fs;
@@ -10206,8 +10225,8 @@
       }
       // 指定 ctx（プレビュー時は表示 ctx、確定時は annoCtx）へ描く。
       function setupStroke(g, alpha) {
-        g.strokeStyle = style.color;
-        g.fillStyle = style.color;
+        g.strokeStyle = styleOf(tool).color;
+        g.fillStyle = styleOf(tool).color;
         g.lineWidth = curSize();
         g.lineCap = 'round';
         g.lineJoin = 'round';
@@ -10216,7 +10235,7 @@
       function drawObjects(g) { objects.forEach((o) => drawObject(g, o)); }
       // ドラッグ中の始点・終点から図形オブジェクトを組み立てる（プレビューと確定で共用）。
       function shapeFromDrag(t, a, b, shift) {
-        const common = { ...ieDrawStyle(t, style), size: curSize(), u: fsScale(), opacity: toolAlpha(t) };
+        const common = { ...ieDrawStyle(t, styleOf(t)), size: curSize(t), u: fsScale(), opacity: toolAlpha(t) };
         let bb = b;
         if (t === 'line' && shift) { // Shift で 45° 刻みにスナップ
           const d = Math.hypot(b.x - a.x, b.y - a.y);
@@ -10473,8 +10492,8 @@
         pushUndo();
         const o = {
           id: newObjId(), type: 'freeform', pts, closed: !!closed,
-          ...ieDrawStyle('freeform', style, closed),
-          size: curSize(), u: fsScale(), opacity: toolAlpha('freeform'),
+          ...ieDrawStyle('freeform', styleOf('freeform'), closed),
+          size: curSize('freeform'), u: fsScale(), opacity: toolAlpha('freeform'),
         };
         objects.push(o);
         setSelection([o.id]); // 描いた直後は選択状態（すぐ動かせる）
@@ -10498,14 +10517,14 @@
         if (ff.pts.length >= 2) {
           drawFreeformObj(g, {
             pts: ff.pts, closed: false, fill: null,
-            color: style.color, size: curSize(), opacity: toolAlpha('freeform'),
+            color: ieDrawStyle('freeform', styleOf('freeform'), false).color, size: curSize('freeform'), opacity: toolAlpha('freeform'),
           });
         }
         // カーソルまでの次の辺（点線プレビュー）
         const last = ff.pts[ff.pts.length - 1];
         if (ff.cursor) {
           g.globalAlpha = 0.7;
-          g.strokeStyle = style.color;
+          g.strokeStyle = ieDrawStyle('freeform', styleOf('freeform'), false).color;
           g.lineWidth = Math.max(1, curSize() / 2);
           g.setLineDash([6 * s, 5 * s]);
           g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(ff.cursor.x, ff.cursor.y); g.stroke();
@@ -10559,14 +10578,14 @@
       function beginText(p, existing) {
         const scale = canvas.offsetWidth ? canvas.offsetWidth / canvas.width : 1;
         // 書式（サイズ・太字・斜体）: 既存の再編集はその値、新規はツールバーの既定値
-        //（textFmt.fs は表示px なのでキャンバスpx へ換算する）
+        //（文字の大きさの設定は表示px なのでキャンバスpx へ換算する）
         const fmt = existing
           ? { fs: existing.fs, bold: existing.bold !== false, italic: !!existing.italic }
-          : { fs: fsToCanvas(textFmt.fs), bold: textFmt.bold, italic: textFmt.italic };
+          : { fs: fsToCanvas(styleOf('text').fontSize), bold: textFmt.bold, italic: textFmt.italic };
         const pos = existing ? { x: existing.x, y: existing.y } : p;
         // 入力欄に映すのは文字色（枠線色 color とは別。旧データは textColor へ移行済み）
-        const textCol = existing ? existing.textColor : style.textColor;
-        const next = ieDrawStyle('text', style); // 新しいテキストの枠線と塗り（仕様 24章・27.2）
+        const textCol = existing ? existing.textColor : styleOf('text').textColor;
+        const next = ieDrawStyle('text', styleOf('text')); // 新しいテキストの枠線と塗り（仕様 24章・27.2）
         const ta = document.createElement('textarea');
         ta.className = 'ie-text-input';
         ta.rows = 1;
@@ -10593,6 +10612,7 @@
         };
         // 編集中はツールバーの書式変更を入力欄へ即時反映させる
         fmtTarget = {
+          type: 'text',
           get: () => fmt,
           set: (changes) => { Object.assign(fmt, changes); applyTaStyle(); fit(); },
         };
@@ -10628,8 +10648,8 @@
           const obj = {
             id: newObjId(), type: 'text', x: pos.x, y: pos.y, text,
             fs: fmt.fs, bold: fmt.bold, italic: fmt.italic,
-            textColor: textCol, ...ieDrawStyle('text', style), // そのときの線色・塗りを反映（仕様 24章）
-            size: curSize(), u: fsScale(), opacity: toolAlpha('text'),
+            textColor: textCol, ...ieDrawStyle('text', styleOf('text')), // そのときの線色・塗りを反映（仕様 24章）
+            size: curSize('text'), u: fsScale(), opacity: toolAlpha('text'),
           };
           objects.push(obj);
           setSelection([obj.id]); // 確定直後も選択状態にして、書式変更を続けられるように
@@ -10658,8 +10678,8 @@
         pushUndo();
         const o = setNumberFs({
           id: newObjId(), type: 'number', n: nextNumber(objects), x: p.x, y: p.y, w: 0, h: 0,
-          ...ieDrawStyle('number', style), size: curSize(), u: fsScale(), opacity: toolAlpha('number'),
-        }, fsToCanvas(textFmt.fs));
+          ...ieDrawStyle('number', styleOf('number')), size: curSize('number'), u: fsScale(), opacity: toolAlpha('number'),
+        }, fsToCanvas(styleOf('number').fontSize));
         objects.push(o);
         setSelection([o.id]); // 置いた直後は選択状態（色や大きさをすぐ変えられる）。続けて別の所を押すと次の番号を置く
         recomposite();
@@ -10721,7 +10741,7 @@
         // 書式: 既存の再編集はその値、新規はツールバーの既定値（表示px → キャンバスpx）
         const fmt0 = existing
           ? { fs: existing.fs, bold: existing.bold !== false, italic: !!existing.italic }
-          : { fs: fsToCanvas(textFmt.fs), bold: textFmt.bold, italic: textFmt.italic };
+          : { fs: fsToCanvas(styleOf('callout').fontSize), bold: textFmt.bold, italic: textFmt.italic };
         const ta = document.createElement('textarea');
         ta.className = 'ie-callout-input';
         ta.value = existing ? existing.text : 'ここをクリック';
@@ -10751,9 +10771,9 @@
         ac.render = () => {
           if (activeCallout !== ac) return;
           // 編集中の見た目は本体だけ描き、文字は textarea 側に出す。
-          const { color, fill } = existing || ieDrawStyle('callout', style); // 塗りの色を選んでいない時は白（仕様 24章）
-          const textCol = existing ? existing.textColor : style.textColor;
-          const size = existing ? existing.size : curSize();
+          const { color, fill } = existing || ieDrawStyle('callout', styleOf('callout')); // 塗りの色を選んでいない時は白（仕様 24章）
+          const textCol = existing ? existing.textColor : styleOf('callout').textColor;
+          const size = existing ? existing.size : curSize('callout');
           const u = existing ? existing.u : fsScale();
           const opacity = existing ? existing.opacity : toolAlpha('callout');
           if (ac.tipAuto) {
@@ -10790,6 +10810,7 @@
         };
         // 編集中はツールバーの書式変更を吹き出しへ即時反映させる
         fmtTarget = {
+          type: 'callout',
           get: () => ac,
           set: (changes) => { Object.assign(ac, changes); ac.render(); },
         };
@@ -10843,8 +10864,8 @@
           id: newObjId(), type: 'callout', x: ac.x, y: ac.y, text,
           fs: ac.fs, bold: ac.bold, italic: ac.italic,
           tip: { x: ac.tip.x, y: ac.tip.y },
-          ...ieDrawStyle('callout', style), textColor: style.textColor, // 塗りなしも選べる（仕様 24章）
-          size: curSize(), u: fsScale(), opacity: toolAlpha('callout'),
+          ...ieDrawStyle('callout', styleOf('callout')), textColor: styleOf('callout').textColor, // 塗りなしも選べる（仕様 24章）
+          size: curSize('callout'), u: fsScale(), opacity: toolAlpha('callout'),
         };
         objects.push(obj);
         setSelection([obj.id]); // 確定直後も選択状態にして、書式変更を続けられるように
@@ -11213,7 +11234,7 @@
             //（annoCtx へ直描きすると move ごとの重ね塗りで透過色が濃くなる）。
             liveStroke = {
               pts: [p],
-              color: style.color,
+              color: styleOf(tool).color,
               width: curSize() * (tool === 'marker' ? 3 : 1), // プレビュー px 基準の太さ（仕様 20章）
               alpha: toolAlpha(tool),
             };
@@ -11356,7 +11377,7 @@
           }
           // 番号の大きさをハンドルで変えた時も、文字の大きさとして記憶する（次の番号も同じ大きさになる）
           const sized = objDrag.moved && objDrag.mode !== 'move' && objDrag.items[0].obj;
-          if (isNumberObj(sized)) { textFmt.fs = clampFs(fsToDisp(numberFs(sized))); rememberStyle({ fontSize: textFmt.fs }); }
+          if (isNumberObj(sized)) rememberStyle({ fontSize: clampFs(fsToDisp(numberFs(sized))) }, ['number']);
           objDrag = null; canvas.style.cursor = ''; recomposite(); return;
         }
         if (tool === 'hand') { endPan(); return; }
@@ -11535,8 +11556,9 @@
           '左ボタンを押したまま右クリックすると、その場で「選択」と「ハンド」が入れ替わります（どちらのボタンを先に離しても同じです）。',
         ]],
         ['色と書式', [
-          '線の太さ・線色・塗りつぶし・文字の大きさ・文字色は、最後に使った値を記憶します。ほかのツール、次に開いた画像、アプリを開き直した後にも、同じ値で描けます。選択中の図形だけを変えた時も、その値を記憶します。',
-          'テキストは、テキストに線色を選ぶまで枠線が付きません。吹き出しは、塗りつぶしの色を選んでいない時は白になります。',
+          '線の太さ・線色・塗りつぶし・文字の大きさ・文字色は、ツールごとに最後に使った値を記憶します。次に開いた画像でも、アプリを開き直した後でも、同じ値で描けます。別のツールに切り替えると、そのツールで前に使った値になります（前のツールの設定は持ち越しません）。',
+          '選択中の図形を変えると、その種類の図形を描くツールの値として記憶します。',
+          'テキストは、線色を選ぶまで枠線が付きません。吹き出しは、白の塗りつぶしから始まります。',
           '色は「線色」「塗りつぶし」「文字色」の3つに分かれています。図形を選んでから変えると、その図形に反映されます（複数選んでいればまとめて）。',
           '色パレットで「🎨 その他の色…」を押すと、Office と同じ「色の設定」画面が開きます。タブ「標準」では六角形の色見本から、タブ「ユーザー設定」では色の面・明るさのバー・数値（RGB・HSL・16 進）で色を決めます。「OK」を押すと、色パレットの色見本を押した時と同じように色が変わります。六角形をダブルクリックしても同じです。「OK」で決めた色は、色パレットの「最近使用した色」に、新しい順で 10 色まで表示されます。',
           '「線の太さ」も同じで、図形を選んでから動かすとその図形の線（テキストボックスの枠線・吹き出しの枠も）が太くなったり細くなったりします。',
@@ -13285,8 +13307,8 @@
         // 吹き出しの行組みと文字の位置（仕様 26章）
         calloutLayout, calloutTextOffset,
         // 番号・描画設定の記憶・変更の有無・前後の画像（仕様 27章）
-        setNumberFs, numberFs, nextNumber, parseNumberText, numberTextColor, IE_STYLE_DEFAULT, normalizeIeStyle, ieToolStyle, ieDrawStyle,
-        ieStyleWithColor, saveIeStyle, ieObjectsKey, checklistImages, imagePlaceText, objToAiShape, aiShapeToObj, applyAiShapeFields,
+        setNumberFs, numberFs, nextNumber, parseNumberText, numberTextColor, IE_STYLE_KEYS, ieDefaultStyle, normalizeIeStyles, ieStylesWith, ieDrawStyle,
+        saveIeStyles, ieObjectsKey, checklistImages, imagePlaceText, objToAiShape, aiShapeToObj, applyAiShapeFields,
         // 同時に開いた時の保存（docs/spec-claude-edition-mcp.md 6.3。操作マニュアルの画面）
         showSaveConflict,
         // PDF出力の倍率・用紙・向き
