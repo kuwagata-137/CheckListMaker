@@ -263,7 +263,8 @@
   }
   // 同じ手順への変更は、手順の名前を 1 回だけ書いてつなぐ（「手順 1「申請する」のメモを変更、画像を 1 枚削除」）
   function rowText({ changes, deleted }) {
-    const tailOf = (c) => { const x = c.parts && c.parts[c.parts.length - 1]; return typeof x === 'string' && c.label.endsWith(x) ? x : ''; };
+    // 最後の手順の名前より後の文。材料が 2 つ以上に分かれていることもある（「の画像を編集（…」と「）」）
+    const tailOf = (c) => { const parts = (c.parts || []).map((p) => (p && p.screen ? p.screen : p)); const x = parts.slice(parts.findLastIndex((p) => typeof p !== 'string') + 1).join(''); return c.label.endsWith(x) ? x : ''; };
     if (deleted && deleted.emptied) {
       const at = changes.length ? changes[0].label.indexOf('」の画像を') : -1;
       return `${at < 0 ? `手順 ${deleted.no}「${ops().short(deleted.text)}」` : changes[0].label.slice(0, at + 1)}の画像を ${deleted.lost.images} 枚削除`;
@@ -289,7 +290,7 @@
       const same = seen.get(key);
       if (same) { // 同じ文は、画像の枚数をまとめて 1 回だけ書く
         same.n += 1;
-        const text = same.text.replace(/の画像を( 1 枚削除$)?/, (_, gone) => (gone ? `の画像を ${same.n} 枚削除` : `の画像 ${same.n} 枚を`));
+        const text = c.kind === 'removeImage' ? same.text.replace(/の画像を 1 枚削除$/, `の画像を ${same.n} 枚削除`) : c.kind === 'copyImage' ? same.text.replace('の画像を', `の画像 ${same.n} 枚を`) : same.text;
         out[same.at] = same.cut ? text.slice(1) : `${same.before}${text}`;
         continue;
       }
