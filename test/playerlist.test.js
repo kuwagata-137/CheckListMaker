@@ -253,6 +253,30 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     key('Escape');
   });
 
+  await t.test('窓が低い時の結果の画面は、キーで画面全体と表の両方を、端までスクロールできる', () => {
+    T.openPlayer(make('template', [['', 'a', 'b']]));
+    $$('.pl-step')[1].click();
+    key(' ');
+    const [page, table] = [$('.pl-summary'), $('.pl-tablebox')];
+    for (const [el, max] of [[page, 100], [table, 200]]) { // jsdom は、レイアウトを計算しない
+      let top = 0;
+      el.style.overflowY = 'auto';
+      Object.defineProperties(el, {
+        clientHeight: { value: 100 }, scrollHeight: { value: 100 + max },
+        scrollTop: { get: () => top, set: (v) => { top = Math.max(0, Math.min(max, v)); } },
+      });
+    }
+    const after = (...keys) => { keys.forEach((k) => key(k)); return [page.scrollTop, table.scrollTop]; };
+    assert.deepEqual(after('PageDown', 'PageDown'), [100, 0], '下へは、画面全体が先');
+    assert.deepEqual(after('PageDown', 'ArrowDown'), [100, 130], '続けて、表が動く');
+    assert.deepEqual(after('PageDown', 'PageDown'), [100, 200]);
+    assert.deepEqual(after('PageUp', 'ArrowUp'), [100, 70], '上へは、表が先');
+    assert.deepEqual(after('PageUp', 'ArrowUp'), [60, 0]);
+    assert.deepEqual(after('End'), [100, 200]);
+    assert.deepEqual(after('Home'), [0, 0]);
+    key('Escape');
+  });
+
   await t.test('一覧を隠す・表示する時に、読んでいた本文の段落を、同じ高さに残す', () => {
     const id = make('template', [['', 'a', 'b']]);
     items(id)[0].body = '<p>1</p><p>2</p><p>3</p>';

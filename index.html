@@ -8065,9 +8065,14 @@
           return;
         }
         // 長い本文を読む。窓の幅が狭い時は画像と文章をまとめて、完了の画面では結果の表をスクロールする
-        const long = [...overlay.querySelectorAll('.pl-pane, .pl-main, .pl-tablebox, .pl-summary')]
-          .find((x) => x.scrollHeight > x.clientHeight + 1 && getComputedStyle(x).overflowY === 'auto');
-        if (long && scrollByKey(long, e)) return;
+        const longs = [...overlay.querySelectorAll('.pl-pane, .pl-main, .pl-tablebox, .pl-summary')] // 外側の枠が先
+          .filter((x) => x.scrollHeight > x.clientHeight + 1 && getComputedStyle(x).overflowY === 'auto');
+        // 窓が低い時は、結果の画面の中で、表もスクロールする。下へは画面全体・表の順、上へは表・画面全体の順に動かし、
+        // 端まで動いたら次の枠へ切り替える（表が見えない所で動かないようにするため）。Home・End は、どちらも端まで動かす
+        const up = e.key === 'ArrowUp' || e.key === 'PageUp';
+        const next = (up ? longs.slice().reverse() : longs)
+          .find((x) => (up ? x.scrollTop >= 1 : x.scrollTop + x.clientHeight < x.scrollHeight - 1)) || longs[0];
+        if ((e.key === 'Home' || e.key === 'End' ? longs : longs.filter((x) => x === next)).map((x) => scrollByKey(x, e)).includes(true)) return;
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault(); // 完了の画面でも止める（後ろのボタンを押さない）
           if (view === 'step') complete();
