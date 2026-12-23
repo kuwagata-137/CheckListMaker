@@ -4,22 +4,19 @@
 //    （書式付き HTML）になった。renderCoverHtml がサニタイズしつつ書式を保つこと、
 //    危険な入力を落とすこと、旧データ（プレーン文字列）でも壊れないことを検証する。
 //  - 改訂履歴の日付はカレンダー入力（ISO）で持ち、表示は「yyyy年m月d日」に整形する。
-//  - Word 出力は表紙を SVG foreignObject(XML) に埋め込むため、<br> 等の空要素を自己終了に
-//    補正した結果が XML として解析できることを確認する。
+//  - Word 出力は表紙を SVG foreignObject(XML) に埋め込むため、coverXhtml が書き出した形が
+//    XML として解析でき、画面や印刷と同じ構造になることを確認する。
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const { bootApp } = require('./harness');
 
-// rasterizeCoverToPng が SVG へ埋め込む前に行う空要素の自己終了補正（index.html と同じ正規表現）。
-const selfClose = (html) => html.replace(/<(br|hr|img|col|wbr)\b([^>]*?)\s*\/?>/gi, '<$1$2/>');
-
 test('cover — 表紙のリッチ編集・日付整形・XML 埋め込み', async (t) => {
   const app = bootApp();
   t.after(() => app.close());
   const api = await app.api();
-  const { renderCoverHtml, formatCoverDate, toIsoDate } = api;
+  const { renderCoverHtml, coverXhtml, formatCoverDate, toIsoDate } = api;
 
   await t.test('テキスト欄の書式（太字・色）を保って出力する', () => {
     const html = renderCoverHtml(
@@ -74,13 +71,11 @@ test('cover — 表紙のリッチ編集・日付整形・XML 埋め込み', asy
   await t.test('リッチ書式を含む表紙が Word 出力用の XML(SVG) として解析できる', () => {
     const cover = {
       enabled: true, preset: 'doc-header',
-      title: '一行<br>二行<b>太</b>', subtitle: '<ul><li>あ</li><li>い</li></ul>',
+      title: '一行<br>二行<b>太</b>', subtitle: '<p>段落&nbsp;の文章</p><ul><li>あ</li><li>い</li></ul>',
       author: '<i>山田</i>', version: 'v1', docNumber: 'D-1', date: '2026-07-15',
       revisions: [{ id: 'r1', version: '1.0', date: '2026-07-15', author: '山', note: '初版<br>更新' }],
     };
-    const coverHtml = selfClose(renderCoverHtml(cover, 'F'));
-    assert.ok(coverHtml.includes('<br/>'), '空要素が自己終了になる');
-    assert.doesNotMatch(coverHtml, /<br>/, '未終了の <br> が残らない');
+    const coverHtml = coverXhtml(cover, 'F');
     const svg =
       '<svg xmlns="http://www.w3.org/2000/svg" width="794" height="1123">' +
       '<foreignObject x="0" y="0" width="794" height="1123">' +
@@ -88,5 +83,18 @@ test('cover — 表紙のリッチ編集・日付整形・XML 埋め込み', asy
       coverHtml + '</div></foreignObject></svg>';
     const d = new JSDOM(svg, { contentType: 'image/svg+xml' });
     assert.equal(d.window.document.querySelector('parsererror'), null, 'XML パースエラーが無い');
+    // サブタイトルの段落と箇条書きの入れ子が、画面や印刷（HTML として読んだ形）と同じ
+    const shape = (root) => [...root.querySelectorAll('p, ul, li, h1, div')].map((el) => `${el.parentElement.className}>${el.localName}`);
+    const screen = app.document.createElement('div');
+    screen.innerHTML = renderCoverHtml(cover, 'F');
+    assert.deepEqual(shape(d.window.document.querySelector('.cover')), shape(screen.querySelector('.cover')));
+  });
+
+  await t.test('表紙の段落と箇条書きの文字の大きさは、画面・印刷・Word で同じ（.cover で決める）', () => {
+    const el = app.document.createElement('div');
+    el.className = 'cover';
+    app.document.body.appendChild(el);
+    assert.equal(app.window.getComputedStyle(el).fontSize, '14px');
+    el.remove();
   });
 });
