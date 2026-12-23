@@ -508,6 +508,17 @@
         return { ok: false, error: errText(e) };
       }
     },
+    // 入力中の文字の控え（index.html の CLMDrafts。localStorage が使えない時だけ使う）。text が null の時は消す
+    async draftPut(id, text) {
+      const doc = (await getDb()).doc(`drafts/${docId(id)}`);
+      if (text === null) { await doc.delete(); return; }
+      if (new TextEncoder().encode(JSON.stringify(text)).length > CHUNK) throw new Error('控えが 1 件の上限を超えました');
+      await doc.set({ at: Date.now(), text });
+    },
+    async draftList() {
+      const s = await (await getDb()).collection('drafts').limit(100).get();
+      return s.docs.map((x) => ({ id: x.id, text: (x.data() || {}).text }));
+    },
     // 名寄せ辞書・Claudeメモリなどの記録（docs/spec-ai-knowledge.md 2.1）。読めない時・書けない時は例外を投げる。
     // 書く時は、鍵を取って読み直し、ほかの窓が登録した行に、この窓の変更を合わせる（CLMRecords.mergeOf）
     async knowledgeGet(name) { return readSettled(await getDb(), name); },
@@ -651,6 +662,17 @@
         } catch (e) {
           return { ok: false, error: errText(e) };
         }
+      },
+      async draftPut(id, text) {
+        const file = join(dir, 'drafts', `${id}.json`);
+        if (text === null) { await fs.rm(file).catch((e) => { if (!/^ENOENT/.test(errText(e))) throw e; }); return; }
+        await fs.mkdir(join(dir, 'drafts'), { recursive: true });
+        await fs.writeFile(file, text, 'utf8');
+      },
+      async draftList() {
+        const names = await fs.readdir(join(dir, 'drafts')).catch(() => []);
+        const list = names.map((x) => String((x && x.name) || x)).filter((n) => /^\w+\.json$/.test(n));
+        return Promise.all(list.map(async (n) => ({ id: n.slice(0, -5), text: await fs.readFile(join(dir, 'drafts', n), 'utf8') })));
       },
       // 本体が壊れている時だけ .bak を使う。使用中などで読めない時は、直前の登録が失われるため、.bak を使わずに例外を投げる（data-files.js の read）
       async knowledgeGet(name) { return ((await files.read(knowledgeFile, knowledgeOpts)).value || {})[name] || null; },
@@ -920,6 +942,8 @@
     imageDelete: (ref) => backend.imageDelete(ref),
     knowledgeGet: (name) => backend.knowledgeGet(name),
     knowledgeSave: (name, record) => { const work = Promise.resolve(backend.knowledgeSave(name, record)); return window.__clmApp ? window.__clmApp.showSaving(work) : work; },
+    draftPut: (id, text) => backend.draftPut(id, text),
+    draftList: () => backend.draftList(),
     onWaiting: (fn) => D.onWait(fn),
     // 保存できていない変更がある時に、閉じる前のブラウザの確認を出すか（index.html の beforeunload）
     confirmClose: () => inBrowser,

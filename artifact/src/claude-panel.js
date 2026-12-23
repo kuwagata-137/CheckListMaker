@@ -752,6 +752,7 @@
   // 入力欄を空にして送る。手順書を変更できなかった時は、入力した内容を戻す
   async function submit(entry, req, typed, busy = TEXT.busy) {
     view.instr.value = '';
+    app().drafts?.typed(view.instr); // 控えも消す
     attach.set([]);
     markChanged(null);
     let ok = false;
@@ -759,6 +760,7 @@
     if (ok || (entry.result && entry.result.wider)) return; // 対象を変えて送る時は、続けて送る依頼が、入力した内容を持つ
     if (view.instr.value.trim() || attach.list().length) return; // 次の指示を入力している時は、混ぜない
     view.instr.value = typed.text;
+    app().drafts?.typed(view.instr);
     attach.set(typed.files);
   }
   async function sendRequest() {
@@ -1068,6 +1070,7 @@
     syncView();
     const settings = app().store.state.settings || {};
     if (settings.claudePanelOpen) setOpen(true, { save: false });
+    app().drafts?.instr(view.instr); // 前の画面で送っていなかった指示内容を戻す
   }
 
   window.__clmClaudePanel = { setOpen: (on) => setOpen(on), setup }; // 試験とマニュアルの撮影用

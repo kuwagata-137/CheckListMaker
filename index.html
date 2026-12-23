@@ -3199,7 +3199,7 @@
       const reload = document.createElement('button');
       reload.className = 'btn';
       reload.textContent = '読み込み直す';
-      reload.addEventListener('click', () => window.clmReload());
+      reload.addEventListener('click', () => { CLMDrafts.forgetSteps(); window.clmReload(); }); // 消える変更を、控えから戻さない
       const over = document.createElement('button');
       over.className = 'btn';
       over.textContent = 'この画面の内容で上書きする';
@@ -8868,15 +8868,17 @@
     let recordsSaving = () => false; // 登録（名寄せ辞書など）の保存の途中か
     window.clmReload = () => { reloading = true; location.reload(); };
     window.addEventListener('beforeunload', (e) => {
+      const kept = CLMDrafts.waiting(); // 欄を離れる前に調べる
+      CLMDrafts.hurry();
       blurActiveField();
       const api = window.storageAPI;
       if (reloading || !api || !api.confirmClose || !api.confirmClose()) return;
-      if (!window.clmUnsaved() && !store.adapter.lastError && !recordsSaving()) return;
+      if (!window.clmUnsaved() && !store.adapter.lastError && !recordsSaving() && !kept) return;
       e.preventDefault();
       e.returnValue = true; // 古いブラウザのため
     });
     // 枠（iframe）ごと閉じられた時は beforeunload が届かない。ほかのタブに移った時にも保存し、非同期で保存する版（Claude 版）が、閉じる前に書き終えられるようにする
-    window.addEventListener('pagehide', blurActiveField);
+    window.addEventListener('pagehide', () => { CLMDrafts.hurry(); blurActiveField(); });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveActiveField(); });
     const app = document.getElementById('app');
     const fileInput = document.getElementById('file-input');
@@ -11678,6 +11680,7 @@
         root.classList.toggle('is-toast-top', top);
         const aside = document.querySelector('body > .modal-overlay') ? [] : document.querySelectorAll('#toast-host > .is-aside');
         aside.forEach((x) => x.classList.remove('is-aside'));
+        CLMDrafts.check(); // 閉じた窓の欄の控えを消す
         placeToasts(); // 窓が開いた時と閉じた時に、置く所を決め直す
         const on = [...document.body.children].some(coversPage);
         if (on === root.classList.contains('is-covered')) return;
@@ -12336,7 +12339,7 @@
       if (!fieldSaved.has(el)) noteSaved(el, fieldText(el));
       if (!CLMInput.composing()) fieldFirst.set(el, fieldText(el));
     }, true);
-    function noteSaved(el, stored) { fieldSaved.set(el, { shown: fieldText(el), stored }); }
+    function noteSaved(el, stored) { fieldSaved.set(el, { shown: fieldText(el), stored }); CLMDrafts.saved(el); }
     // 描き直しても同じ欄を探すための場所。文字を打つ欄でない時は null
     function fieldPath(a) {
       if (!a || !a.matches || !a.matches(TEXT_FIELDS)) return null;
@@ -12404,6 +12407,315 @@
     // 要素から root までの、要素の種類の並び
     function chain(el, root) { const out = []; for (let x = el; x !== root; x = x.parentNode) out.push(x.tagName); return out; }
     let savingField = false;
+
+    // ---- 文字の控え（v1.3.0。docs/spec-file-storage-migration.md の「入力中の文字の控え」）----
+    // 欄の内容は、欄を離れた時に手順書へ保存する。その前と、その保存が終わる前に画面が消えても字を失わないよう、1 字ごとに
+    // 控えを書き、次に開いた時に戻す。欄・入力先・元に戻すの履歴・手順書の保存には触れない。
+    // 書く場所は localStorage（同じ瞬間に書き終わる）。使えない時（枠の設定など）だけ、手順書の保存先に書く（storageAPI.draftPut）
+    const CLMDrafts = (() => {
+      const KEY = 'clm.draft.';
+      const LOCK = 'clm-draft-';
+      const { adapter } = store;
+      const api = window.storageAPI;
+      const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      const probe = () => { try { localStorage.setItem(`${KEY}probe`, '1'); localStorage.removeItem(`${KEY}probe`); return localStorage; } catch (_) { return null; } };
+      const on = adapter instanceof FileAdapter;
+      let local = on ? probe() : null;
+      const remote = on && api && api.draftPut ? api : null;
+      const nothing = () => {};
+      if (!local && !remote) return { typed: nothing, saved: nothing, check: nothing, hurry: nothing, waiting: () => false, recover: nothing, recoverLater: nothing, instr: nothing, forgetSteps: nothing };
+
+      // ---- 書く ----
+      const entries = new Map(); // 欄 → { kind, …, text, base（打つ前の内容）, seq（確定した内容の保存の番号。確定する前は null）, el }
+      let release = null; // この画面が開いている印（鍵）を外す関数
+      const put = { dirty: false, busy: 0, timer: 0, at: 0 }; // 手順書の保存先に書く時の状態
+      const FIELDS = { text: '手順の内容', note: 'メモ', caution: '注意', time: '所要時間', body: '本文', section: 'フェーズ名', title: 'タイトル' };
+      const WINDOWS = '.modal-overlay, .ie-overlay, .player-overlay, #cp-panel';
+      const TYPED = 'textarea:not([readonly]), input[type="text"], input:not([type]), [contenteditable="true"]';
+      const NOT_KEPT = '.rp-find, .rp-to, .iw-find, .iw-repl, .rb-size-in, .ocd-hx'; // 検索・置換と、大きさ・色の番号
+      const ids = new WeakMap();
+      let count = 0;
+      const plain = (e) => (e.field === 'body' ? htmlToPlainText(sanitizeBodyHtml(e.text)) : e.text);
+      const same = (e, a, b) => (e.field === 'body' ? sanitizeBodyHtml(a) === sanitizeBodyHtml(b) : a === b || (!a.trim() && !b.trim()));
+      const sectionOf = (c, e) => c.sections.find((s) => (e.item ? s.items.some((i) => i.id === e.item) : s.id === e.section));
+      // 控えの欄の、今の内容。欄がない時は undefined
+      function valueOf(e) {
+        const c = M.findChecklist(store.state, e.checklist);
+        if (!c) return undefined;
+        if (e.field === 'title') return c.title || '';
+        const sec = sectionOf(c, e);
+        if (!sec) return undefined;
+        return (e.item ? sec.items.find((i) => i.id === e.item)[e.field] : sec.title) || '';
+      }
+      function putValue(state, e) {
+        const c = M.findChecklist(state, e.checklist);
+        if (e.field === 'title') return M.renameChecklist(c, e.text);
+        const sec = sectionOf(c, e);
+        if (!e.item) return M.renameSection(c, sec.id, e.text);
+        return M.setItemField(c, sec.id, e.item, e.field, e.field === 'body' ? sanitizeBodyHtml(e.text) : e.text);
+      }
+      const short = (t, n) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
+      function placeOf(e) {
+        const c = M.findChecklist(store.state, e.checklist);
+        const list = `「${short(c && c.title, 30) || '無題'}」`;
+        if (e.field === 'title') return `${list}のタイトル`;
+        const sec = c && sectionOf(c, e);
+        const item = sec && e.item && sec.items.find((i) => i.id === e.item);
+        if (item) return e.field === 'text' ? `${list}の手順の内容「${short(item.text, 20)}」` : `${list}の手順「${short(item.text, 20) || '内容なし'}」の${FIELDS[e.field]}`;
+        return e.field === 'section' && sec ? `${list}のフェーズ名「${short(sec.title, 20)}」` : `${list}の${FIELDS[e.field]}`;
+      }
+      function describe(el) {
+        if (!el || !el.matches) return null;
+        if (fieldPath(el)) {
+          const c = drawnChecklist();
+          if (!c) return null;
+          const { item, section, action } = el.dataset;
+          const field = el.matches('.title-input') ? 'title' : el.matches('.rb-body') ? 'body' : action === 'edit-section' ? 'section' : action === 'edit-item' ? 'text' : action.slice(5);
+          return { key: [c.id, item || section || '', field].join('|'), kind: 'step', checklist: c.id, item: item || null, section: section || null, field, text: fieldText(el) };
+        }
+        if (el.id === 'cp-instr') return { key: 'instr', kind: 'instr', text: el.value };
+        const box = el.matches(TYPED) && !el.matches(NOT_KEPT) && el.closest(WINDOWS);
+        if (!box) return null;
+        if (!ids.has(el)) ids.set(el, `w${count += 1}`);
+        const head = box.id === 'cp-panel' ? null : box.querySelector('h3, h2');
+        const name = el.getAttribute('aria-label') || el.dataset.placeholder || el.placeholder || '';
+        return { key: ids.get(el), kind: 'window', where: [short(head && head.textContent, 30), short(name, 30)].filter(Boolean).join(' の '), text: el.value === undefined ? htmlToPlainText(el.innerHTML) : el.value };
+      }
+      function typed(el) {
+        const { key, ...now } = describe(el) || {};
+        if (!key) return;
+        if (now.kind !== 'step' && !now.text.trim()) { if (entries.delete(key)) write(); return; }
+        const was = entries.get(key); // まだ保存できていない間は、保存してある内容（base）を変えない
+        entries.set(key, Object.assign(now, { el, seq: null, base: now.kind !== 'step' ? '' : was ? was.base : valueOf(now) }));
+        write();
+      }
+      const record = () => (entries.size ? JSON.stringify({ at: Date.now(), entries: Object.fromEntries([...entries].map(([k, { el, seq, ...e }]) => [k, Object.assign(e, { place: e.kind === 'step' ? placeOf(e) : e.where })])) }) : null);
+      function write() {
+        const text = record();
+        hold(!!text);
+        if (local) {
+          try { if (text) local.setItem(KEY + id, text); else local.removeItem(KEY + id); return; } catch (e) {
+            console.error('文字の控えを書けませんでした:', e);
+            if (!remote) return;
+            try { local.removeItem(KEY + id); } catch (_) { /* 使えないまま、保存先に書く */ }
+            local = null;
+          }
+        }
+        put.dirty = true;
+        send();
+      }
+      // 手順書の保存先に書く。書いている間に打った分は、書き終わった後に 1 回で書く。画面が消える時（now）は、待たずに書く
+      function send(now) {
+        if (!put.dirty || (put.busy && !now)) return;
+        clearTimeout(put.timer);
+        const rest = put.at + 200 - Date.now();
+        if (rest > 0 && !now) { put.timer = setTimeout(send, rest); return; }
+        Object.assign(put, { busy: put.busy + 1, dirty: false, at: Date.now() });
+        let work;
+        try { work = Promise.resolve(remote.draftPut(id, record())); } catch (e) { work = Promise.reject(e); }
+        work.catch((e) => console.error('文字の控えを書けませんでした:', e)).then(() => { put.busy -= 1; send(); });
+      }
+      const locks = (() => { try { return navigator.locks && navigator.locks.request ? navigator.locks : null; } catch (_) { return null; } })();
+      // 控えがある間だけ、この画面が開いている印を持つ。ほかの窓が、打っている途中の控えを「閉じた画面の物」と間違えないため
+      function hold(need) {
+        if (!locks || !local || need === !!release) return;
+        if (!need) { release(); release = null; return; }
+        let off = false;
+        let end = () => { off = true; };
+        release = () => end();
+        locks.request(LOCK + id, () => (off ? null : new Promise((done) => { end = done; }))).catch(nothing);
+      }
+
+      // ---- 消す ----
+      const olds = []; // 戻した控え → 戻した内容の保存が終わったら消す { seq, done }
+      let checking = false;
+      function check() {
+        if (checking) return;
+        checking = true;
+        let changed = false;
+        for (const [k, e] of entries) {
+          if (e.kind === 'window' && e.seq === null && !e.el.isConnected) e.seq = adapter.asked; // 窓を閉じた時は、窓が保存した後か、利用者がやめた後
+          if (e.seq !== null && adapter.saved >= e.seq) { entries.delete(k); changed = true; }
+        }
+        for (const x of olds.filter((o) => adapter.saved >= o.seq)) { olds.splice(olds.indexOf(x), 1); x.done(); }
+        if (changed) write();
+        checking = false;
+      }
+      // 欄の内容を確定した後。確定は、この後すぐに終わる（noteSaved の呼び出し元）
+      function saved(el) {
+        const d = describe(el);
+        if (!d || !entries.has(d.key)) return;
+        queueMicrotask(() => {
+          const e = entries.get(d.key);
+          const v = e && valueOf(e);
+          if (!e || (v !== undefined && !same(e, v, e.text))) return; // 確定の後に、続けて打った
+          e.seq = adapter.asked;
+          check();
+        });
+      }
+      window.addEventListener('input', (e) => typed(e.target), true);
+      window.addEventListener('focusout', (e) => { // 欄を離れた後は、保存してある内容が、最後の内容
+        const d = describe(e.target);
+        if (!d || d.kind !== 'step' || !entries.has(d.key)) return;
+        setTimeout(() => {
+          const x = entries.get(d.key);
+          if (!x || document.activeElement === x.el) return;
+          x.seq = adapter.asked;
+          check();
+        });
+      }, true);
+
+      // ---- 戻す ----
+      const asks = [];
+      const instrs = [];
+      let instrField = null;
+      let bar = null;
+      const oldIds = () => { const out = []; for (let i = 0; i < local.length; i += 1) { const k = local.key(i); if (k.startsWith(KEY) && k !== KEY + id) out.push(k.slice(KEY.length)); } return out; };
+      const parse = (text) => { try { const v = JSON.parse(text); return v && v.entries && typeof v.entries === 'object' ? v : null; } catch (_) { return null; } };
+      // 閉じた画面の控えを受け取る。wait の間に受け取れない時（まだ開いている時）は null。窓が 1 つのデスクトップ版は、必ず受け取れる
+      function claim(old, wait) {
+        if (!locks) return Promise.resolve(api && api.confirmClose && !api.confirmClose() ? nothing : null);
+        return new Promise((done) => {
+          const stop = new AbortController();
+          if (wait) setTimeout(() => stop.abort(), wait);
+          locks.request(LOCK + old, wait ? { signal: stop.signal } : { ifAvailable: true }, (lock) => (lock ? new Promise((end) => { done(end); }) : done(null))).catch(() => done(null));
+        });
+      }
+      // sure: 画面を閉じた後の控えだと確かめられた
+      function take(old, text, { sure, drop, early }) {
+        const rec = parse(text);
+        if (!rec) { if (sure) drop(null); return; } // 確かめられない時は、ほかの窓が書いている途中のことがある
+        const left = Object.assign({}, rec.entries);
+        const done = (k) => { delete left[k]; drop(Object.keys(left).length ? JSON.stringify(Object.assign({}, rec, { entries: left })) : null); };
+        const back = [];
+        for (const [k, e] of Object.entries(rec.entries)) {
+          if (!e || typeof e.text !== 'string') { done(k); continue; }
+          const item = { e, sure, done: () => done(k) };
+          if (e.kind === 'instr') { instrs.push(item); continue; }
+          const v = e.kind === 'step' ? valueOf(e) : undefined;
+          if (v !== undefined && same(e, v, e.text)) done(k);
+          else if (v !== undefined && sure && typeof e.base === 'string' && same(e, v, e.base)) back.push(item);
+          else asks.push(item);
+        }
+        if (!back.length) return;
+        (early ? commitInPlace : (fn) => store.commit(fn))((s) => { back.forEach(({ e }) => putValue(s, e)); });
+        olds.push({ seq: adapter.asked, done: () => back.forEach((x) => x.done()) });
+        const where = back.length === 1 ? `${placeOf(back[0].e)}に` : `${back.length} か所の欄に`;
+        later(() => showToast(`前に開いていた画面で保存できていなかった文字を、${where}戻しました（Ctrl+Z で取り消せます）。`, { duration: 30000 }));
+      }
+      let ready = false;
+      const waits = [];
+      const later = (fn) => { if (ready) fn(); else waits.push(fn); };
+      // 最初に画面を描く前に呼ぶ。控えがない時は、待たない
+      function recover() {
+        if (!local) return null;
+        const list = oldIds();
+        if (!list.length) return null;
+        return Promise.all(list.map(async (old) => { if (!(await takeLocal(old, 0, true))) slow.push(old); }));
+      }
+      const slow = [];
+      async function takeLocal(old, wait, early) {
+        const end = await claim(old, wait);
+        const text = local && local.getItem(KEY + old);
+        if (end === null && (locks || !text)) return false;
+        if (text) {
+          take(old, text, { sure: !!end, early, drop: (rest) => { if (rest) local.setItem(KEY + old, rest); else { local.removeItem(KEY + old); if (end) end(); } } });
+        } else end();
+        return true;
+      }
+      // 画面ができてから呼ぶ
+      async function recoverLater() {
+        ready = true;
+        waits.splice(0).forEach((fn) => fn());
+        nextAsk();
+        // 読み込み直した時に、前の画面の印が外れるのが遅れることがある。3 秒を過ぎた物は、ほかの窓が開いている
+        slow.splice(0).forEach((old) => takeLocal(old, 3000).then(nextAsk));
+        if (!remote) return;
+        const list = await Promise.resolve().then(() => remote.draftList()).catch((e) => { console.error('文字の控えを読めませんでした:', e); return []; });
+        for (const x of list) if (x.id !== id) take(x.id, x.text, { sure: false, drop: (rest) => { remote.draftPut(x.id, rest).catch(nothing); } });
+        nextAsk();
+      }
+      // 指示欄ができた時に呼ぶ（claude-panel.js）。空の時だけ戻す
+      function instr(el) {
+        if (el) instrField = el;
+        if (!instrField) return;
+        for (const x of instrs.splice(0)) {
+          if (instrField.value.trim() || CLMInput.composing()) { asks.push(x); continue; }
+          instrField.value = x.e.text;
+          instrField.dispatchEvent(new Event('input', { bubbles: true })); // この画面の控えにもなる
+          x.done();
+          showToast('前に開いていた画面の指示内容を、指示欄に戻しました。', { duration: 30000 });
+        }
+        if (el) nextAsk();
+      }
+      function nextAsk() {
+        instr();
+        const x = !bar && asks.shift();
+        if (!x) return;
+        const { e } = x;
+        const text = plain(e);
+        const v = e.kind === 'step' ? valueOf(e) : undefined;
+        const place = e.kind === 'instr' ? '指示内容' : e.kind === 'step' && v !== undefined ? placeOf(e) : e.place || '窓の欄';
+        const why = e.kind !== 'step' ? '' : v === undefined ? 'この欄は、今の手順書にありません。' : x.sure ? '欄の内容が変わっているため、戻していません。' : 'ほかの窓で入力している途中のことがあるため、戻していません。';
+        const button = (label, run) => { const b = document.createElement('button'); b.className = 'btn'; b.type = 'button'; b.textContent = label; b.addEventListener('click', () => run(b)); return b; };
+        const close = () => { CLMNotice.drop(bar); bar = null; nextAsk(); };
+        const msg = document.createElement('span');
+        msg.className = 'app-notice-text';
+        const say = (shown, note) => CLMNotice.text(msg, [`前に開いていた画面で、保存できていなかった文字があります（${place}）。${why}`, `文字: ${shown || '（空）'}`].concat(note || []).join('\n'));
+        say(short(text, 80));
+        bar = document.createElement('div');
+        bar.className = 'app-notice-bar warn draft-bar';
+        bar.setAttribute('role', 'alert');
+        bar.append(msg);
+        if (v !== undefined) {
+          bar.append(button('この文字に替える', () => {
+            if (valueOf(e) !== undefined) {
+              store.commit((s) => putValue(s, e));
+              olds.push({ seq: adapter.asked, done: x.done });
+              showToast(`${placeOf(e)}を替えました（Ctrl+Z で取り消せます）。`);
+            }
+            close();
+          }));
+        }
+        if (text.trim()) {
+          bar.append(button('文字をコピーする', async (b) => {
+            if (await copyText(text)) b.textContent = 'コピーしました'; else say(text, 'コピーできませんでした。上の文字を選んで、Ctrl+C を押してください。');
+          }));
+        }
+        bar.append(button('消す', () => { x.done(); close(); }));
+        CLMNotice.show(bar, { rank: 'urgent' });
+      }
+      async function copyText(text) {
+        try { await navigator.clipboard.writeText(text); return true; } catch (_) { /* 枠の設定で使えない時は、下の方法 */ }
+        const t = document.createElement('textarea');
+        t.value = text;
+        t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+        document.body.append(t);
+        t.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (_) { /* 下で false を返す */ }
+        t.remove();
+        return ok;
+      }
+      return {
+        typed, saved, check, recover, recoverLater, instr,
+        hurry() { if (!local) send(true); },
+        waiting: () => !local && (put.dirty || put.busy > 0) && entries.size > 0,
+        forgetSteps() { for (const [k, e] of entries) if (e.kind === 'step') entries.delete(k); write(); },
+      };
+    })();
+    // Alt+←・Alt+→（ブラウザの「戻る」「進む」）を、文字の欄では働かせない。日本語の入力中に触れても、打っている画面を移さない。
+    // Mac の Option+←・→ は、語の単位の移動なので、そのまま
+    const IS_MAC = /Mac/.test(navigator.platform || '');
+    window.addEventListener('keydown', (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || IS_MAC || (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+      if (CLMInput.inField()) e.preventDefault();
+    }, true);
+    // デスクトップ版には「戻る」「進む」のボタンがないため、マウスの戻る・進むのボタンでも、画面を移さない
+    if (window.storageAPI && !window.__CLM_ARTIFACT__) {
+      for (const type of ['mousedown', 'mouseup']) window.addEventListener(type, (e) => { if (e.button === 3 || e.button === 4) e.preventDefault(); }, true);
+    }
+
     async function pickAndAddImage(c, sectionId, itemId) {
       // Electron: ネイティブダイアログで既定フォルダ（ピクチャ\CheckListMaker）を初期表示する。
       // 素のブラウザ・単体HTMLでは従来の <input type=file>（初期フォルダはブラウザ任せ）。
@@ -16278,7 +16590,7 @@
         work.then(done, done);
         return work;
       };
-      adapter.onChange = show;
+      adapter.onChange = () => { show(); CLMDrafts.check(); };
       recordsSaving = () => recordSaves.size > 0;
       if (window.storageAPI && window.storageAPI.onWaiting) window.storageAPI.onWaiting((on) => { others = on; show(); });
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
@@ -16867,6 +17179,8 @@
       const only = store.state.checklists[0];
       if (only) location.hash = '#/c/' + only.id;
     }
+    const drafts = CLMDrafts.recover(); // 前の画面で保存できていなかった文字を、描く前に戻す
+    if (drafts) await drafts;
     startRouter(() => {
       if (maybeImportShare()) return;
       render();
@@ -18020,10 +18334,12 @@
       // 選んだ範囲（docs/design-ai-editing.md 6 章）。画面は claude-range-view.js
       setImageTools(fn) { imageToolsHtml = fn; render(); },
       rangeTools, readSelection, takeSelection, takeImage,
+      drafts: CLMDrafts, // 指示内容の控え
       saveSetting: saveDisplaySetting,
     };
     document.dispatchEvent(new CustomEvent('clm:ready'));
     showDataNotices();
+    CLMDrafts.recoverLater();
 
     // ---- テスト専用フック ----
     // test/harness.js が起動前に window.__test__ = {} を用意したときだけ、
