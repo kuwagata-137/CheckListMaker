@@ -87,6 +87,7 @@
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
   // 削除の一覧。長い時は、続きの件数をボタンに書く
   const LIST_MAX = 6;
+  const LONG = 50; // 件数がこれを超える変更は、見えている所だけを配置する（claude-panel-view.js の CSS の is-long）
   function longList(texts) {
     const list = el('ul', { class: 'cc-list' }, ...texts.map((t) => el('li', null, ...[].concat(t))));
     if (texts.length <= LIST_MAX) return [list];
@@ -110,12 +111,13 @@
     const gone = new Set(deletes.filter((d) => !d.merged && !d.emptied).map((d) => d.stepId).concat(goneSections.map((s) => s.id)));
     const deleting = new Set(measure.deletingUnitIds);
     const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id] > goneSections.filter((s) => s.unitId === u.id).length)); // 削除だけの物は、上の一覧に出している
+    const rows = window.CLMApproval.rowsOf(request, measure);
     // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
     const unitNode = (u) => {
       const d = diff(request, u, gone);
-      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : u.labels.map((t) => el('p', { text: t }))));
+      return el('div', { class: 'cc-unit' }, ...(d && d.querySelector('.cp-diff-row') ? [d] : (rows.get(u.id) || []).filter((r) => !gone.has(r.key.slice(r.key.indexOf(':') + 1))).map((r) => el('p', { text: window.CLMApproval.rowText(r) }))));
     };
-    const more = el('div', { class: 'cc-more', hidden: true });
+    const more = el('div', { class: `cc-more${units.length > LONG ? ' is-long' : ''}`, hidden: true });
     const label = `${changed} 件の変更を表示`;
     const toggle = button(label, () => {
       if (!more.childNodes.length) more.append(...units.map(unitNode));

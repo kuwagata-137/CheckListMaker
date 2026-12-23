@@ -5865,15 +5865,17 @@
     function updateFoldHint() {
       const b = thumbsEl && thumbsEl.querySelector('.tsb-fold');
       if (!b || thumbsCollapsed()) return;
-      const editor = app.querySelector('.editor');
+      const editor = app.querySelector('.item.is-open') && app.querySelector('.editor'); // 手順を表示していない時は、幅を読まない（描き直しの途中で読むと、画面の全体を配置し直すため）
       const now = editor ? editor.offsetWidth : 0;
-      const widens = app.querySelector('.item.is-open') && now < SIDE_BY_SIDE && now + (thumbsWidth() - THUMBS_W_COLLAPSED) / editorZoom >= SIDE_BY_SIDE;
+      const widens = editor && now < SIDE_BY_SIDE && now + (thumbsWidth() - THUMBS_W_COLLAPSED) / editorZoom >= SIDE_BY_SIDE;
       b.title = widens ? '一覧を閉じる。閉じると、画像が文章の右に並びます' : '一覧を閉じる';
       if (widens) b.setAttribute('aria-label', '閉じる。閉じると、画像が文章の右に並びます');
       else b.removeAttribute('aria-label');
     }
     // render() から呼ぶ。編集画面のときだけ中身を作って出す（テンプレート型・ToDo 型の両方）。
-    function updateThumbSidebar(checklist) {
+    const thumbsTop = () => (thumbsEl && thumbsEl.querySelector('.tsb-scroll') || { scrollTop: 0 }).scrollTop;
+    // top は、一覧のスクロールの位置。本文を作り直す前に読んだ時に渡す（後で読むと、画面の全体をもう 1 回配置し直すため）
+    function updateThumbSidebar(checklist, top = null) {
       const on = !!checklist;
       if (!on || checklist.id !== pickFor) pickFor = null;
       document.body.classList.toggle('has-thumbs', on);
@@ -5883,12 +5885,12 @@
         return;
       }
       const el = ensureThumbsEl();
-      const keepTop = el.querySelector('.tsb-scroll')?.scrollTop || 0;
+      const keepTop = top == null ? thumbsTop() : top;
       el.innerHTML = renderThumbSidebar(checklist);
       el.classList.toggle('with-images', thumbsWithImages());
       el.setAttribute('aria-label', `${stepWordOf(checklist)}一覧`);
       const scroll = el.querySelector('.tsb-scroll');
-      if (scroll) scroll.scrollTop = keepTop;
+      if (scroll && keepTop) scroll.scrollTop = keepTop; // 0 の時は書かない（書くと、画面の全体を配置し直すため）
       applyThumbsChrome();
       attachDragAndDrop(el, handleMove, {
         item: '.tsb-card',
@@ -5932,6 +5934,8 @@
       const putTitle = (el, name) => put(el, 'title', [name, ...el.title.split('\n').slice(-2)].join('\n'));
       const p = progress(c);
       const template = c.type === MODES.TEMPLATE;
+      const cards = new Map(); // 手順の id → 行（手順ごとに一覧の全体を探すと、手順の数の 2 乗の時間がかかるため）
+      thumbsEl.querySelectorAll('.tsb-card').forEach((el) => { if (!cards.has(el.dataset.item)) cards.set(el.dataset.item, el); });
       thumbStepModel(c).forEach((sec, i) => {
         const head = thumbsEl.querySelector(`.tsb-phase-head[data-section="${CSS.escape(sec.id)}"]`);
         if (head) {
@@ -5949,7 +5953,7 @@
           box.querySelectorAll('.detail-phase').forEach((el) => { put(el, 'textContent', c.sections[i].title || ''); put(el, 'title', c.sections[i].title || ''); });
         }
         sec.items.forEach((it) => {
-          const card = thumbsEl.querySelector(`.tsb-card[data-item="${CSS.escape(it.id)}"]`);
+          const card = cards.get(it.id);
           if (!card) return;
           put(card.querySelector('.tsb-cap'), 'textContent', it.text || '（未入力）');
           putTitle(card, it.text || '（未入力）');
@@ -9517,11 +9521,12 @@
         if (!checklist) { goHome(); return; }
         // 描き直しの間は表示する 1 件がなくなり、ページが先頭へ戻る。同じ物を表示し続ける時は、元の位置に戻す
         const y = window.scrollY;
+        const listTop = thumbsTop();
         const was = lastDetailKey;
         const reopenTools = keepTools();
         app.innerHTML = renderEditor(checklist);
         attachImageDnD(app);
-        updateThumbSidebar(checklist);
+        updateThumbSidebar(checklist, listTop);
         applyDetail(checklist);
         reopenTools();
         if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
