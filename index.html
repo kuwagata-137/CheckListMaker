@@ -15486,7 +15486,7 @@
       async function applyNow(operations, { checklistId = null, attachments = null, only = null } = {}) {
         if (closed) throw stopError();
         try {
-          const r = ops.applyOperations(ctx.state, operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf });
+          const r = ops.applyOperations(ctx.state, operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, originOf, fullTitles: true });
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
           dropEmptyImageKeys(r.state.checklists, base);
@@ -15514,7 +15514,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: r.rejected, reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
         } finally {
           making.clear();

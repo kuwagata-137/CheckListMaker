@@ -295,6 +295,28 @@ test('結果: 待つ間に利用者が変えた手順を反映しなかったこ
   t.app.close();
 });
 
+test('手順書の題: 1 冊を対象にした時は、「受け付けなかった操作」にも、別の手順書かホーム画面を開いている間だけ書く。番号は今の並びに合わせる', async () => {
+  const t = await twoLists();
+  t.go('直して', row(note(t.ids[0]), note(t.ids[1]), { op: 'mergeSteps', stepId: t.ids[2], intoStepId: t.ids[2] }, { op: 'deleteStep', stepId: t.ids[2] }, DONE));
+  await t.card('.cc-approval');
+  t.A.store.commit((s) => { s.checklists.find((x) => x.id === t.first).sections[0].items[1].note = '利用者'; });
+  await t.show(t.other); // 反映する時に、別の手順書を開いている
+  await t.press('.cc-approval', 'すべて反映する');
+  await t.idle(1);
+  const rows = () => [...t.panel.querySelectorAll('.cp-rejected li')].map((x) => x.textContent);
+  const why = 'のメモを変更: Claude に送った後に編集されたため、反映しませんでした。';
+  const same = '3 件目（mergeSteps）: 同じ手順どうしは統合できません';
+  assert.deepEqual(rows(), [same, `「${t.firstTitle}」の手順 2「金額を確かめる」${why}`]);
+  await t.show(t.first);
+  assert.deepEqual(rows(), [same, `手順 2「金額を確かめる」${why}`], '元の手順書に戻ると、題を消す');
+  t.A.store.commit((s) => { const x = s.checklists.find((y) => y.id === t.first).sections[0]; x.items.push(x.items.shift()); });
+  t.d.dispatchEvent(new t.w.CustomEvent('clm:view'));
+  assert.equal(rows()[1], `手順 1「金額を確かめる」${why}`);
+  await t.show(null); // ホーム画面
+  assert.equal(rows()[1], `「${t.firstTitle}」の手順 1「金額を確かめる」${why}`);
+  t.app.close();
+});
+
 test('対応できなかった要望: カードと記録に残し、代わりの方法を同じ対象の新しい指示として送る。記録は 1 件ずつもすべても消せる', async () => {
   const t = await open();
   const cannot = { op: 'cannot', request: '操作の動画を入れる', reason: '動画を扱えないため', alternative: '画像を順に並べます' };

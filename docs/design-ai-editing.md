@@ -651,7 +651,9 @@ type Committed =
 | `stopText(r)` | `r.ended` で文を選ぶ |
 | 戻り値（false の時は、入力した指示を欄に戻す） | `failed`・`cancelled`・`discarded` は false。ほかは今と同じ判定 |
 
-`unapplied` は、`CLMFlow` が「変更の名前: 理由」の文にして `rejected` に加える。
+`unapplied` は、`CLMFlow` が「変更の名前: 理由」の文にして `rejected` に加える。文の材料は `result.reasons`（文 → `{ labels, tail, numbers }`）に入れる。指示欄は、手順の並びか表示中の手順書が変わった時に、`CLMOps.reasonText(材料, { before, after, say })` で題と番号を書き直す。操作の適用で受け付けなかった理由も、`applyOperations` の戻り値の `reasons` を使って同じ方法で書き直す。`Unapplied` には、番号を数えた時の対応表 `numbers` を加える。
+
+`applyOperations` の `fullTitles` は、切ると同じになる題を切らない指定とする。指示欄の下書きだけが使う。MCP連携の返事の文は、今までと同じである。
 
 ### 14.3 `CLMFlow.run(o)`
 
@@ -864,13 +866,15 @@ function forward(checklists, request, ids, { now = Date.now() } = {}) {
 //               noPlace →「入れる先のフェーズか手順書が削除されているため、反映しませんでした。」
 ```
 
-`forward` は、次の時も `edited` と同じ理由で入れない（今までの `guard` と同じ物を守るため）: チェックの付いた手順の一括削除の後に、利用者がチェックを外した手順。Claude が移動した手順を、利用者が同じフェーズの中で移動した時。分類だけを変えた手順書の `updatedAt` は変えない。
+`forward` は、次の時も `edited` と同じ理由で入れない（今までの `guard` と同じ物を守るため）: チェックの付いた手順の一括削除の後に、利用者がチェックを外した手順。Claude が移動した手順かフェーズを、利用者も移動した時（作成した手順書へ移した手順も同じ）。分類だけを変えた手順書の `updatedAt` は変えない。
 
 `rebase` と `commit` は、`forward` に次を加えた `CLMChanges.carry(checklists, request, ids, { now })` を使う: 入れた変更 `changes`（適用した順）と、入れられなかった `unapplied`（14.1 の `Unapplied[]`）。
 
-一括の操作（`resetChecks`・`clearCompleted`）の変更には、対象にした手順の ID を `steps` に入れる（列挙されない項目とし、Claude に送る文や記録には出さない）。`tidy` は、これを使って件数を数え直し、`build` は、同じ手順の変更を 1 件にまとめる。手順の内容の比較では、画像の編集データと原寸の画像の配列（`imageEdits`・`imagesFull`）の長さだけの違いを、違いとしない。
+一括の操作（`resetChecks`・`clearCompleted`）の変更には、対象にした手順の ID を `steps` に入れる（列挙されない項目とし、Claude に送る文や記録には出さない）。画像の移動とコピーの変更には、同じ扱いの `image`（画像の参照と、元の手順の ID）を入れる。`tidy` は、これを使って、途中で追加して削除した手順を通った画像を、元の手順からの変更に書き直す。`tidy` は、`steps` を使って件数を数え直し、`build` は、同じ手順の変更を 1 件にまとめる。手順の内容の比較では、画像の編集データと原寸の画像の配列（`imageEdits`・`imagesFull`）の長さだけの違いを、違いとしない。
 
 反映の前に見せる変更は、`CLMChanges.foresee(request, checklists, where)` で書く。今の手順書の番号を使い、ない手順は「新しい手順」とする。指示欄は、カードを表示する時と、手順の並びか表示中の手順書が変わった時に呼ぶ。反映した後は `renumber(request, checklists, where)` を使う。どちらも `where(手順書の ID, 題)` で、手順の前に書く「「○○」の」を決める。そのため、`checklist-ops.js` の変更の文は、手順書の題も部品（`parts` の `{ list, title, text }`）として持つ。画像の確認中の表示の番号は、`CLMFlow.run` の `now`（今の手順書を返す処理）で数える。
+
+完了のチェックは、手順の内容の比較に含めない。`undo` と `forward` は、手順を置き直す時に、今のすべての手順書からその手順を探し、変更した後に利用者が変えたチェックを残す。手順書の全体を置き直す時（作成・削除した手順書）も、中の手順に同じ処理を行う。
 
 `build` の unit に `changes`（その unit に入った `Change` の配列）を加える。`rebase` と `commit` が、反映した unit の `changes` だけを次の記録に渡すために使う。`keys` が空の unit（下書きの中で追加して削除した手順など）は、反映後の一覧に入れない。
 
