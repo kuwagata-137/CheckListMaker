@@ -58,6 +58,17 @@
 
   * { box-sizing: border-box; }
 
+  /* 編集画面では、縦のスクロールバーを常に表示する。長い手順と短い手順で手順詳細の幅が変わると、
+     画像の並べ方（右・下）が入れ替わるため（v1.3.0。docs/spec-split-view.md 2.5） */
+  @media screen {
+    html:has(> body.has-thumbs) { scrollbar-gutter: stable; }
+    html:not(.ie-open):has(> body.has-thumbs) { overflow-y: scroll; }
+  }
+  @media (prefers-color-scheme: dark) { /* 常に表示するスクロールバーが、暗い配色で白く目立たないようにする */
+    :root:not([data-theme]), :root:not([data-theme]) #thumbs { scrollbar-color: #56657a var(--bg); }
+    :root:not([data-theme]) body { scrollbar-color: auto; }
+  }
+
   body {
     margin: 0;
     font-family: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', Meiryo, sans-serif;
@@ -149,6 +160,8 @@
     /* 編集画面の表示ズーム（Ctrl+ホイール）。トップバーは等倍のまま内容だけ拡大縮小する。 */
     zoom: var(--editor-zoom, 1);
   }
+  /* 編集画面の右の余白。初めて開く窓（幅 1440px。枠を除くと約 1424px）でも、画像を右に並べられる広さにする（v1.3.0） */
+  body.has-thumbs #app { max-width: 1946px; padding-right: 10px; }
 
   /* ---- ボタン類 ---- */
   .btn {
@@ -423,17 +436,17 @@
   .detail-main .detail-label { margin-top: 0; }
   .detail-hint { margin-left: 12px; font-size: 0.92em; opacity: .9; }
   .img-hint { display: none; } /* 画像がない時の説明。横に並べた時だけ表示する */
-  @container detail (min-width: 1100px) {
+  @container detail (min-width: 1080px) {
     .editor > :is(.sections, .cover-card, .detail-nav) { max-width: none; }
     /* 左の余白は、手順一覧を閉じた時も、本文の表の左に行の操作ボタン（幅 76px）を置ける広さにする */
     .section-head, .item { padding-left: 24px; padding-right: 24px; }
     .detail-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); column-gap: 28px; align-items: start; }
     .detail-images > .detail-label { margin-top: 0; }
     /* 短い方の欄を画面に残し、長い方だけを送って見比べられるようにする。画面より長い欄は、下の端を画面の下端に合わせて残す
-       （--col-h は欄の高さ。watchDetailSize が入れる）。画面の寸法は拡大されないので、表示ズームで割る */
+       （--col-h は欄の高さ。watchDetailSize が入れる。--col-up は書式ボタンを開いた分。holdAt が入れる）。画面の寸法は拡大されないので、表示ズームで割る */
     .detail-texts, .detail-images {
       position: sticky;
-      top: min(calc(var(--list-top, 100px) / var(--editor-zoom, 1) + 12px), calc((100vh - 16px) / var(--editor-zoom, 1) - var(--col-h, 99999px)));
+      top: calc(min(calc(var(--list-top, 100px) / var(--editor-zoom, 1) + 12px), calc((100vh - 16px) / var(--editor-zoom, 1) - var(--col-h, 99999px))) - var(--col-up, 0px));
     }
     .item-images.is-large.no-images {
       align-items: center; justify-content: center; min-height: 220px; padding: 16px;
@@ -1712,16 +1725,19 @@
 
   /* =========================================================================
      リッチ本文（手順の本文：書式付きテキスト＋表）
-     contenteditable の本文。ツールバーはフォーカス時のみ表示。
+     contenteditable の本文。ツールバーは、入力中の欄にだけ表示。
      表の行列コントロールは body:hover 時に近接セルへフローティング表示する(#rb-tctl)。 */
   .rb { border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); margin: 0; }
   .rb:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent); }
   .rb-toolbar { display: none; align-items: center; gap: 2px; flex-wrap: wrap; padding: 5px 6px; background: var(--surface-2); border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; }
-  .rb:focus-within .rb-toolbar { display: flex; }
+  /* 開閉は setTools が行う（押している間は開かない）。長い本文を送っている間も、帯の下に残す（v1.3.0） */
+  .rb.is-tools .rb-toolbar { display: flex; position: sticky; top: calc(var(--list-top, 100px) / var(--editor-zoom, 1)); z-index: 3; }
+  .rb.is-tools.is-low .rb-toolbar { position: relative; top: var(--bar-low, 0px); box-shadow: 0 -1px 0 var(--border); }
+  .rb-cover.is-tools .rb-toolbar { top: 0; }
   .rb-btn { min-width: 28px; height: 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; font-size: 0.9rem; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; font-family: inherit; }
   .rb-btn:hover { background: var(--surface); border-color: var(--border); }
-  /* 書式ボタンは、記号の下に名称を表示する（v1.2.0） */
-  .rb-toolbar .rb-btn { flex-direction: column; height: 40px; gap: 2px; line-height: 1; }
+  /* 書式ボタンは、記号の下に名称を表示する（v1.2.0）。左右の余白は、幅 1920px で画像を右に並べた時も 1 段に収まる広さにする */
+  .rb-toolbar .rb-btn { flex-direction: column; height: 40px; padding: 0 3px; gap: 2px; line-height: 1; }
   .rb-ic { display: inline-flex; align-items: center; height: 18px; }
   .rb-lb { font-size: 0.66rem; color: var(--muted); font-weight: 400; white-space: nowrap; }
   .rb-sep { width: 1px; height: 18px; background: var(--border); margin: 0 3px; }
@@ -1756,7 +1772,7 @@
       color-scheme: light; background: #fff; color: var(--text);
     }
     :root:not([data-theme]) .rb-body { border-radius: 7px; }
-    :root:not([data-theme]) .rb:focus-within .rb-body { border-radius: 0 0 7px 7px; }
+    :root:not([data-theme]) .rb.is-tools .rb-body { border-radius: 0 0 7px 7px; }
     /* 表の操作ボタンは白いので、文字と枠も明るい配色の色にする */
     :root:not([data-theme]) #rb-tctl { --primary: #b45309; --muted: #5f6b7a; --border: #c4cbd3; }
   }
@@ -1767,6 +1783,7 @@
   #rb-tctl { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
   #rb-tctl[hidden] { display: none; }
   .rb-tctl { position: fixed; width: 76px; height: 20px; border-radius: 10px; white-space: nowrap; border: 1px solid var(--border); background: #fff; color: var(--primary); font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 0.7rem; line-height: 1; padding: 0; pointer-events: auto; }
+  .rb-tctl[data-rb-tctl$="row"] { width: 42px; height: 30px; border-radius: 8px; white-space: pre-line; line-height: 1.15; } /* 表の左の余白に収まるように 2 行にする */
   .rb-tctl.rb-tctl-del { color: var(--muted); }
   /* 色パレット */
   /* Excel/Office 風カラーパレット（モーダル(z=100)の上にも出すため z を高く） */
@@ -1836,7 +1853,7 @@
     #topbar, #app { display: none !important; }
     /* サムネイルサイドバーは紙面に出さない（左パディングごと戻す） */
     #thumbs { display: none !important; }
-    body { padding-left: 0 !important; }
+    body { padding-left: 0 !important; min-height: 0 !important; }
     /* プレビューモーダルを開いたまま印刷/PDF化するため、モーダル類も紙面から除く */
     .modal-overlay { display: none !important; }
     .player-overlay, .img-zoom { display: none !important; }
@@ -3864,6 +3881,7 @@
           <p>${ways.length > 1 ? '作り方を選んでください。' : ''}後から手順や画像を追加できます。</p>
           <div class="first-ways">${ways.map(([action, name, text]) =>
             `<button type="button" class="mode-card" data-action="${action}"><strong>${name}</strong><span>${text}</span></button>`).join('')}</div>
+          <p class="first-wait" role="status" hidden>キャプチャ撮影の途中です。撮影を終えると使えます。</p>
           <p>ほかのパソコンで作った手順書は、右上の［インポート］で読み込めます。</p>
         </div>`;
     }
@@ -4168,6 +4186,7 @@
       });
       app.querySelectorAll('.item').forEach((el) => el.classList.toggle('is-open', !!t.item && el.dataset.item === t.item));
       app.querySelector('.cover-card')?.classList.toggle('is-open', !!t.cover);
+      dropTools();
       if (t.cover) scaleCoverStages(app); // 隠れている間は幅を測れないので、表示した時に合わせる
       if (t.item) addBase = { item: t.item };
       else if (t.section) addBase = { section: t.section };
@@ -4187,6 +4206,7 @@
         if (move) move.disabled = c.sections.length < 2;
         syncDetailOps();
       }
+      updateFoldHint();
       const nav = app.querySelector('.detail-nav');
       if (nav) {
         nav.querySelector('.detail-pos').textContent = at < 0 ? `全 ${order.length} 件` : `${at + 1} / ${order.length}`;
@@ -4210,21 +4230,41 @@
     // ---- 手順詳細の幅が変わった時（画像を右に並べる・下に並べるの切り替えなど）の表示位置（v1.3.0。docs/spec-split-view.md 2.5）----
     // 並べ方は CSS が決める。ここでは、入力中の欄（なければ、いちばん上に見えている欄か画像）を覚えておき、幅が変わった後も
     // 画面の同じ高さに残す。覚えるのは、送った後・カーソルが動いた後・描き直した後。
-    let detailSpot = null; // { el, top（画面の上からの距離）, y（ページの位置） }
+    let detailSpot = null; // { el, at（本文の中の文字の位置）, top（画面の上からの距離）, y（ページの位置）, typing }
+    let lastCaret = null;  // 最後に本文で入力していた行 { el, at }。指示欄などへ移った後も、見えている間は基準にする
     let detailWidth = 0;
     let detailUnit = [1, 1]; // [表示ズーム, getBoundingClientRect の 1 が画面の何 px か]
     let detailSizes = null;
     let spotTimer = 0;
-    function screenBox(el) {
+    function screenUnit() {
       if (detailUnit[0] !== editorZoom) {
         const ruler = printRuler(app);
         detailUnit = [editorZoom, editorZoom / ruler.unit];
         ruler.remove();
       }
+      return detailUnit[1];
+    }
+    // 本文の中のカーソルの位置 { node, offset }。本文でない欄と、カーソルがない時は null
+    function caretAt(el) {
       const sel = window.getSelection();
-      const caret = el.isContentEditable && sel.rangeCount && el.contains(sel.focusNode) && sel.getRangeAt(0).getClientRects()[0];
-      const r = caret || el.getBoundingClientRect(); // 長い本文は、カーソルのある行を基準にする
-      return { top: r.top * detailUnit[1], bottom: r.bottom * detailUnit[1] };
+      return el.matches('[data-rb-edit]') && sel.rangeCount && el.contains(sel.focusNode) ? { node: sel.focusNode, offset: sel.focusOffset } : null;
+    }
+    // 位置 at の行の四角。空の行は文字の四角がないため、改行か、その段落・セルの四角を使う
+    function rowRect(el, { node, offset }) {
+      const range = document.createRange();
+      range.setStart(node, Math.min(offset, node.nodeType === 1 ? node.childNodes.length : node.data.length));
+      const r = range.getClientRects()[0];
+      if (r) return r;
+      const at = node.nodeType === 1 ? node.childNodes[offset] || node.childNodes[offset - 1] || node : node;
+      if (at.nodeType !== 1 && at.data) { range.selectNodeContents(at); if (range.getClientRects()[0]) return range.getClientRects()[0]; }
+      const box = at.nodeType === 1 ? at : at.parentElement;
+      return box === el ? null : box.getClientRects()[0] || (box.parentElement !== el && box.parentElement.getClientRects()[0]);
+    }
+    // el の画面での上下の位置。長い本文は、文字の位置 at のある行を測る（省くと、今のカーソルの行）
+    function screenBox(el, at = caretAt(el)) {
+      const unit = app.contains(el) ? screenUnit() : 1; // 窓の中の欄は拡大されない
+      const r = (at && el.contains(at.node) && rowRect(el, at)) || el.getBoundingClientRect();
+      return { top: r.top * unit, bottom: r.bottom * unit };
     }
     const spotSeen = (box) => box.bottom > document.getElementById('topbar').getBoundingClientRect().bottom && box.top < window.innerHeight;
     function noteDetailSpot() {
@@ -4236,11 +4276,16 @@
       const cols = [...open.querySelectorAll('.detail-texts, .detail-images')];
       // 横に並べた時は、画面に残る短い欄ではなく、送っている長い欄を基準にする
       if (cols[0].offsetLeft !== cols[1].offsetLeft) cols.sort((a, b) => b.offsetHeight - a.offsetHeight);
-      const rows = cols.flatMap((col) => [...col.querySelectorAll('.detail-main, .rb-body, .step-note-input, .thumb-wrap, .add-image')]);
-      if (field && open.contains(field) && (field.isContentEditable || field.matches('textarea, input:not([type="checkbox"])'))) rows.unshift(field);
-      for (const el of rows) {
-        const box = screenBox(el);
-        if (spotSeen(box)) { detailSpot = { el, top: box.top, y: window.scrollY, typing: el === field }; return; }
+      // 本文は長いので、段落・箇条書き・表の行ごとに見る
+      const spots = cols.flatMap((col) => [...col.querySelectorAll('.detail-main, .rb-body :is(p, li, tr), .rb-body:not(:has(p, li, tr)), .step-note-input, .thumb-wrap, .add-image')])
+        .map((el) => ({ el, at: null }));
+      if (field && open.contains(field) && field.matches('[data-rb-edit], textarea, input:not([type="checkbox"])')) {
+        spots.unshift({ el: field, at: caretAt(field), typing: true });
+        lastCaret = spots[0].at && spots[0];
+      } else if (lastCaret && open.contains(lastCaret.el) && lastCaret.el.contains(lastCaret.at.node)) spots.unshift(lastCaret);
+      for (const spot of spots) {
+        const box = screenBox(spot.el, spot.at);
+        if (spotSeen(box)) { detailSpot = { typing: false, ...spot, top: box.top, y: window.scrollY }; return; }
       }
       detailSpot = null;
     }
@@ -4251,16 +4296,17 @@
       const spot = detailSpot;
       const changed = detailWidth && detailWidth !== width;
       detailWidth = width;
+      updateFoldHint();
       if (!changed) return;
       fitGrowFields(); // 欄の幅が変わると折り返しの行数も変わる
       if (spot && spot.el.isConnected && spot.el.getClientRects().length) {
-        const box = screenBox(spot.el);
+        const box = screenBox(spot.el, spot.at); // 焦点が指示欄へ移っていても、覚えた時と同じ行を測る
         // ページの先頭を表示していた時は、入力中の行が画面の外へ出る時だけ動かす
         const stay = spot.y < 2 && (!spot.typing || (spotSeen(box) && box.bottom <= window.innerHeight));
-        const dy = Math.round(box.top - spot.top);
         if (stay) window.scrollTo(0, 0);
-        else if (dy) window.scrollBy({ top: dy, behavior: 'instant' });
+        else holdAt(spot, spot.top);
       }
+      padScroll(); // 書式ボタンの段の数も変わる
       noteDetailSpot();
     }
     // 表示中の手順の、文章の欄と画像の欄の高さを測り続ける（CSS の --col-h。短い方の欄を画面に残すため）
@@ -4282,6 +4328,181 @@
       detailSizes.observe(editor);
       app.querySelectorAll('.item.is-open > .detail-cols > *').forEach((el) => detailSizes.observe(el));
       noteDetailSpotSoon();
+    }
+    // ---- 本文の書式ボタンの開閉（v1.3.0。docs/spec-split-view.md 2.6）----
+    // マウスのボタンを押している間は開閉せず、離した後に行う。開閉で増減する高さは、ページを送って打ち消し、
+    // 押した行と選んだ文字を、画面の同じ高さに残す（ダブルクリックとドラッグで、押した場所の文字を選べるようにする）。
+    let toolsRb = null;    // 書式ボタンを開いている欄（.rb）
+    let mouseHeld = false;  // マウスのボタンを押している間
+    let dndActive = false;
+    let heldEl = null;
+    let pageRoom = null;   // ページを送るために足した高さ { el, height }。送った分が戻ったら消す
+    let toolsTimer = 0;
+    const scrollerOf = (el) => el.closest('.ce-body') || document.scrollingElement || document.documentElement;
+    function trimRoom() {
+      if (!pageRoom) return;
+      const box = scrollerOf(pageRoom.el);
+      const height = box.scrollTop + box.clientHeight;
+      if (pageRoom.el.isConnected && box.scrollTop > 0) {
+        if (height < pageRoom.height) { pageRoom.height = height; pageRoom.el.style.minHeight = `${height}px`; }
+        return;
+      }
+      pageRoom.el.style.minHeight = '';
+      pageRoom = null;
+    }
+    // 基準の行（el と、その中の文字の位置 at）を、画面の高さ y に戻す。戻しきれなかった距離を返す。
+    // 書式ボタンの開閉と、幅の変更（onDetailResize）で共通に使う。keepCol は、画面に残している欄の位置も動かしてよいか
+    function holdAt({ el, at }, y, keepCol) {
+      const col = keepCol && el.closest('.detail-texts');
+      const off = () => screenBox(el, at).top - y;
+      if (col) {
+        col.style.removeProperty('--col-up');
+        for (const x of col.parentElement.children) x.style.setProperty('--col-h', `${x.offsetHeight}px`);
+      }
+      let d = off();
+      if (col && d > 0.5) { // 画面に残している欄は、ページを送っても動かないため、残す位置を上げる
+        col.style.setProperty('--col-up', `${d / editorZoom}px`);
+        d = off();
+      }
+      const box = scrollerOf(el);
+      const from = [box.scrollTop, Math.abs(d)];
+      for (let i = 0; i < 5 && Math.abs(d) > 0.5; i++) { // 画面に残している欄は、残す位置を過ぎるまで動かないので、足りなければ続けて送る
+        const need = box.scrollTop + d + box.clientHeight;
+        if (need > box.scrollHeight) { // ページの下に、送るだけの高さがない時（短い手順）
+          pageRoom = { el: el.closest('.ce-form') || document.body, height: Math.ceil(need) };
+          pageRoom.el.style.minHeight = `${pageRoom.height}px`;
+        }
+        box.scrollTop += d;
+        d = off();
+      }
+      if (Math.abs(d) > 0.5 && Math.abs(d) >= from[1] - 0.5) box.scrollTop = from[0]; // 送っても近づかない時は、送らない
+      const up = col && col.style.getPropertyValue('--col-up');
+      if (up) { // ページを送るだけで足りた時は、残す位置を元に戻す
+        const rest = off();
+        col.style.removeProperty('--col-up');
+        if (Math.abs(off() - rest) > 0.5) col.style.setProperty('--col-up', up);
+      }
+      trimRoom();
+      return off();
+    }
+    const TOOLS_OPEN = ['is-tools', 'is-low'];
+    // rb の書式ボタンを開き、ほかの欄の物を閉じる（null は閉じるだけ）。el を画面の同じ高さに残す。
+    // must の時、同じ高さに残せなければ閉じない（ページの先頭など。送った後にもう一度試す）
+    function setTools(rb, el, must) {
+      const was = toolsRb;
+      const spot = { el, at: null }; // 欄の中の行は、欄と一緒に動く
+      const y = screenBox(el, null).top;
+      if (was) was.classList.remove(...TOOLS_OPEN);
+      if (rb) rb.classList.add('is-tools');
+      toolsRb = rb;
+      if (Math.abs(holdAt(spot, y, true)) >= 1 && must && was && !rb) {
+        was.classList.add('is-tools');
+        toolsRb = was;
+        holdAt(spot, y, true);
+      }
+      padScroll();
+    }
+    // 矢印キーなどで行を送る時に、帯と書式ボタンの裏へ入れない
+    function padScroll() {
+      const bar = toolsRb && app.contains(toolsRb) && toolsRb.querySelector('.rb-toolbar');
+      document.documentElement.style.scrollPaddingTop = bar
+        ? `${Math.ceil(document.getElementById('topbar').getBoundingClientRect().bottom + bar.offsetHeight * editorZoom + 6)}px` : '';
+    }
+    // カーソルのある行と、画面に残した書式ボタンの下端
+    function toolsLine(rb) {
+      const unit = app.contains(rb) ? screenUnit() : 1;
+      const line = screenBox(rb.querySelector('[data-rb-edit]'));
+      return { top: line.top, bottom: Math.min(line.bottom, line.top + 40), bar: rb.querySelector('.rb-toolbar').getBoundingClientRect().bottom * unit };
+    }
+    // ページを送った後・行を移った後。入力中の行に重ならなくなったら、画面の上に残す位置へ戻す
+    function settleBar() {
+      if (!toolsRb || !toolsRb.classList.contains('is-low')) return;
+      toolsRb.classList.remove('is-low');
+      const { top, bottom, bar } = toolsLine(toolsRb);
+      const height = toolsRb.querySelector('.rb-toolbar').offsetHeight * (app.contains(toolsRb) ? editorZoom : 1);
+      if (top < bar - 1 && bottom > bar - height) lowerBar(toolsRb);
+    }
+    const viewEnd = (rb) => { const box = scrollerOf(rb); return box.matches('.ce-body') ? box.getBoundingClientRect().bottom : window.innerHeight; };
+    // 画面の上に残すと入力中の行に重なる時は、見えている範囲の下端に置く。次にページを送るまで
+    function lowerBar(rb) {
+      const unit = app.contains(rb) ? screenUnit() : 1;
+      const bar = rb.querySelector('.rb-toolbar');
+      rb.classList.add('is-low');
+      bar.style.setProperty('--bar-low', '0px');
+      const end = Math.min(viewEnd(rb) - 8, rb.getBoundingClientRect().bottom * unit);
+      bar.style.setProperty('--bar-low', `${Math.max(0, end - bar.getBoundingClientRect().bottom * unit) / (app.contains(rb) ? editorZoom : 1)}px`);
+    }
+    function syncTools({ key = false } = {}) {
+      if (toolsRb && !toolsRb.isConnected) toolsRb = null;
+      const a = document.activeElement;
+      if (toolsRb && a && a.closest('.rb-palette, #rb-tctl, #ocd-dlg')) return; // 色を選んでいる間は開いたままにする
+      const rb = (a && a.closest('.rb')) || null;
+      if (rb === toolsRb) return;
+      if (rb) {
+        setTools(rb, rb.querySelector('[data-rb-edit]'));
+        const { top, bottom, bar } = toolsLine(rb);
+        if (!key) { if (top < bar - 1) lowerBar(rb); return; }
+        const box = scrollerOf(rb);
+        const end = viewEnd(rb) - 12;
+        if (top < bar) box.scrollTop -= bar - top + 6;
+        else if (bottom > end) box.scrollTop += bottom - end;
+        return;
+      }
+      const at = key ? a : heldEl;
+      const near = at && at.isConnected && !at.contains(toolsRb) && !toolsRb.contains(at) && scrollerOf(at) === scrollerOf(toolsRb)
+        && (app.contains(at) || !app.contains(toolsRb));
+      setTools(null, near ? at : toolsRb.querySelector('[data-rb-edit]'), near);
+    }
+    // 描き直しの後も、同じ手順の書式ボタンを開いておく（行の高さを変えない）。フォーカスが戻らなければ閉じる
+    function keepTools() {
+      const item = toolsRb && toolsRb.closest('.item');
+      if (!item) return () => {};
+      const names = TOOLS_OPEN.filter((x) => toolsRb.classList.contains(x));
+      const up = item.querySelector('.detail-texts').style.getPropertyValue('--col-up');
+      return () => {
+        const rb = app.querySelector(`.item.is-open[data-item="${CSS.escape(item.dataset.item)}"] .rb`);
+        if (!rb) return;
+        rb.classList.add(...names);
+        if (up) rb.closest('.detail-texts').style.setProperty('--col-up', up);
+        toolsRb = rb;
+        setTimeout(() => syncTools({ key: true }));
+      };
+    }
+    // 表示する手順が変わった時。隠れた欄の書式ボタンを閉じる
+    function dropTools() {
+      if (!toolsRb || !toolsRb.closest('.item') || toolsRb.closest('.item.is-open')) { if (toolsRb && !toolsRb.isConnected) { toolsRb = null; padScroll(); } return; }
+      toolsRb.classList.remove(...TOOLS_OPEN);
+      toolsRb.closest('.detail-texts').style.removeProperty('--col-up');
+      toolsRb = null;
+      padScroll();
+      setTimeout(trimRoom);
+    }
+    function wireTools() {
+      const release = () => {
+        if (!mouseHeld) return;
+        mouseHeld = dndActive = false;
+        // 本文と文字の欄は、離した時の文字の選択が終わってから開閉する。ほかは、押した物の処理（画面の描き直しなど）の前に済ませる
+        if (heldEl && heldEl.closest && heldEl.closest('[data-rb-edit], textarea, input')) setTimeout(() => { if (!mouseHeld) syncTools(); });
+        else syncTools();
+      };
+      document.addEventListener('pointerdown', (e) => { mouseHeld = true; dndActive = false; heldEl = e.target; }, true);
+      document.addEventListener('pointerup', release, true);
+      document.addEventListener('dragstart', () => { dndActive = true; }, true);
+      document.addEventListener('pointercancel', () => { if (!dndActive) release(); }, true);
+      document.addEventListener('dragend', release, true);
+      document.addEventListener('pointermove', (e) => { if (mouseHeld && !e.buttons) release(); }, true); // 画面の外で離した時
+      document.addEventListener('focusin', () => { if (!mouseHeld) syncTools({ key: true }); });
+      document.addEventListener('focusout', (e) => { if (!mouseHeld && !e.relatedTarget) setTimeout(() => { if (!mouseHeld) syncTools({ key: true }); }); });
+      document.addEventListener('keyup', settleBar);
+      document.addEventListener('scroll', () => {
+        clearTimeout(toolsTimer);
+        toolsTimer = setTimeout(() => {
+          trimRoom();
+          if (!toolsRb || mouseHeld) return;
+          settleBar();
+          syncTools({ key: true });
+        }, 150);
+      }, { capture: true, passive: true });
     }
     // 内容が変わった・増えた手順とフェーズの id。並び順だけの変化は含めない
     // 中身が同じか。画像を含むデータを文字列に直して比べると、大きい手順書で元に戻すのが遅くなるため、値のまま比べる
@@ -4721,6 +4942,19 @@
       document.documentElement.style.setProperty('--thumbs-w', w + 'px');
       const grip = thumbsEl && thumbsEl.querySelector('.tsb-resizer');
       if (grip) grip.setAttribute('aria-valuenow', String(w));
+      updateFoldHint();
+    }
+    // 手順一覧を閉じれば画像を右に並べられる幅の時は、［閉じる］の説明でそのことを伝える（v1.3.0）
+    const SIDE_BY_SIDE = 1080; // 画像を右に並べる手順詳細の幅（CSS の @container detail と同じ値）
+    function updateFoldHint() {
+      const b = thumbsEl && thumbsEl.querySelector('.tsb-fold');
+      if (!b || thumbsCollapsed()) return;
+      const editor = app.querySelector('.editor');
+      const now = editor ? editor.offsetWidth : 0;
+      const widens = app.querySelector('.item.is-open') && now < SIDE_BY_SIDE && now + (thumbsWidth() - THUMBS_W_COLLAPSED) / editorZoom >= SIDE_BY_SIDE;
+      b.title = widens ? '一覧を閉じる。閉じると、画像が文章の右に並びます' : '一覧を閉じる';
+      if (widens) b.setAttribute('aria-label', '閉じる。閉じると、画像が文章の右に並びます');
+      else b.removeAttribute('aria-label');
     }
     // render() から呼ぶ。編集画面のときだけ中身を作って出す（テンプレート型・ToDo 型の両方）。
     function updateThumbSidebar(checklist) {
@@ -5248,7 +5482,7 @@
           </div>`;
     }
     // 手順の「リッチ本文」: 書式付きテキスト＋表を編集できる contenteditable 領域。
-    // ツールバーはフォーカス時のみ表示。保存はフォーカスアウト時に sanitize して commit。
+    // ツールバーは入力中だけ表示（開閉は setTools）。保存はフォーカスアウト時に sanitize して commit。
     // 本文に表示する物がない時は true（文字も表もない。改行だけの時も）
     const rbIsBlank = (el) => !el.textContent.trim() && !el.querySelector('table');
     const rbBlankClass = (html) => {
@@ -5937,6 +6171,7 @@
     let rbHideTimer = null;
     const RB_TCTL_NEAR = 36; // カーソルが表の上端・左端からこの px 以内のときだけ表示
     const RB_TCTL_W = 76; // .rb-tctl の幅（CSS と同じ値）
+    const RB_TCTL_ROW = { W: 42, H: 30 }; // 行のボタンの幅と高さ（CSS と同じ値）
     function rbEnsureTctl() {
       if (rbTctlEl) return;
       rbTctlEl = document.createElement('div');
@@ -5944,9 +6179,9 @@
       rbTctlEl.hidden = true;
       rbTctlEl.innerHTML =
         '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-col" title="ここに列を挿入">＋ 列を挿入</button>' +
-        '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-row" title="ここに行を挿入">＋ 行を挿入</button>' +
+        '<button type="button" class="rb-tctl rb-tctl-add" data-rb-tctl="ins-row" title="ここに行を挿入">＋ 行を\n挿入</button>' +
         '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-col" title="この列を削除">− 列を削除</button>' +
-        '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-row" title="この行を削除">− 行を削除</button>';
+        '<button type="button" class="rb-tctl rb-tctl-del" data-rb-tctl="del-row" title="この行を削除">− 行を\n削除</button>';
       document.body.appendChild(rbTctlEl);
     }
     function rbHideTctl() { if (rbTctlEl) rbTctlEl.hidden = true; rbCtx = null; }
@@ -5981,7 +6216,9 @@
       const [insCol, insRow, delCol, delRow] = rbTctlEl.children;
       const W = RB_TCTL_W, H = 20, GAP = 2;
       // 左に置く幅がない時（狭い画面）は、表の右の外側に置く
-      const onRight = t.left < W + GAP + 2 && window.innerWidth - t.right >= W + GAP + 2;
+      const R = RB_TCTL_ROW;
+      const edge = thumbsEl && app.contains(rbCtx.table) ? thumbsEl.getBoundingClientRect().right : 0; // 手順一覧には重ねない
+      const onRight = t.left - edge < R.W + GAP && window.innerWidth - t.right >= R.W + GAP + 2;
       const nearTop = e.clientY - t.top <= RB_TCTL_NEAR;
       const nearSide = (onRight ? t.right - e.clientX : e.clientX - t.left) <= RB_TCTL_NEAR;
       const atColEdge = Math.abs(e.clientX - insColX) <= c.width / 3;
@@ -5991,12 +6228,12 @@
         if (show) { el.style.left = Math.max(2, x) + 'px'; el.style.top = y + 'px'; }
       };
       const colY = t.top - H - GAP;
-      const rowX = onRight ? t.right + GAP : t.left - W - GAP;
+      const rowX = onRight ? t.right + GAP : Math.max(edge, t.left - R.W - GAP);
       place(insCol, nearTop && atColEdge, insColX - W / 2, colY);
       place(delCol, nearTop && !atColEdge, c.left + c.width / 2 - W / 2, colY);
-      place(insRow, nearSide && atRowEdge, rowX, insRowY - H / 2);
+      place(insRow, nearSide && atRowEdge, rowX, insRowY - R.H / 2);
       const atHeadTop = inHead && e.clientY - c.top <= c.height / 3; // 見出しの上には行を挿入できないため、何も表示しない
-      place(delRow, nearSide && !atRowEdge && !atHeadTop, rowX, c.top + c.height / 2 - H / 2);
+      place(delRow, nearSide && !atRowEdge && !atHeadTop, rowX, c.top + c.height / 2 - R.H / 2);
       rbTctlEl.hidden = !(nearTop || nearSide);
     }
     function rbHandleTctl(action) {
@@ -6166,6 +6403,7 @@
     // すべての配線を一度だけ行う
     function rbInit() {
       rbEnsureTctl();
+      wireTools();
       // ツールバー / 行列コントロール / パレット閉じ
       document.addEventListener('mousedown', (e) => {
         const cmdBtn = e.target.closest && e.target.closest('[data-rb-cmd]');
@@ -8269,6 +8507,7 @@
       document.querySelectorAll('.first-ways [data-action^="first-"]').forEach((b) => {
         b.disabled = isRecording || isGadgetActive;
         b.title = b.disabled ? 'キャプチャ撮影の途中です。撮影を終えると使えます' : '';
+        document.querySelector('.first-wait').hidden = !b.disabled;
       });
       const btn = document.querySelector('[data-action="import-rec"]');
       if (!btn) return;
@@ -8288,10 +8527,12 @@
         // 描き直しの間は表示する 1 件がなくなり、ページが先頭へ戻る。同じ物を表示し続ける時は、元の位置に戻す
         const y = window.scrollY;
         const was = lastDetailKey;
+        const reopenTools = keepTools();
         app.innerHTML = renderEditor(checklist);
         attachImageDnD(app);
         updateThumbSidebar(checklist);
         applyDetail(checklist);
+        reopenTools();
         if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
       } else {
         app.innerHTML = renderHome(store.state);
@@ -8386,7 +8627,7 @@
         <div class="mode-choices">
           <button class="mode-card" data-mode="template">
             <strong>テンプレート型</strong>
-            <span>点検表・持ち物・手順など、繰り返し使う。チェック後に一括リセットして再利用。</span>
+            <span>手順書は、こちらを選びます。点検表・持ち物・手順など、繰り返し使う。チェック後に一括リセットして再利用。</span>
           </button>
           <button class="mode-card" data-mode="todo">
             <strong>ToDo型</strong>
