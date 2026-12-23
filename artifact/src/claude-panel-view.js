@@ -239,7 +239,7 @@
     if (unit.keys.length && !undone) acts.append(button('元に戻す', () => act.undo(entry, [unit.id])));
     if (undone) acts.append(el('span', { class: 'cp-note', text: '元に戻しました。' }));
     const failed = entry.unitErrors.get(unit.id);
-    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: window.CLMResultText.plain(t) })), acts,
+    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
       failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
   }
 

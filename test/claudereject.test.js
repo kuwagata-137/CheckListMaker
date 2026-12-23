@@ -1,5 +1,5 @@
 'use strict';
-// 受け付けなかった理由を、画面の言葉で書く（CLMResultText.rejection・plain）の試験（docs/spec-ai-panel.md 2.3）
+// 受け付けなかった理由を、画面の言葉で書く（CLMResultText.rejection）の試験（docs/spec-ai-panel.md 2.3）
 //   checklist-ops.js のソースから理由の文をすべて取り出し、どれも 1 回は起こして、画面の文に英語の操作名・ID・項目名がないことを確かめる
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,6 +8,7 @@ const path = require('path');
 const { ROOT } = require('./harness');
 const Ops = require('../checklist-ops.js');
 const Text = require('../artifact/src/claude-result-text.js');
+const Changes = require('../artifact/src/claude-changes.js');
 
 // 文字数・操作・画像の追加の上限は、今は「なし」のため、起こせない。文は残っているため、文のまま確かめる
 const UNREACHABLE = ['操作が 300 件を超えたため、301 件目以降は適用しませんでした', '1 件目（updateStep）: 手順の内容が 300 字を超えています', '1 件目（createChecklist）: 題が 300 字を超えています',
@@ -125,6 +126,36 @@ test('受け付けなかった理由: すべての操作の名前を日本語で
 test('変更の一覧: 図形で使えない項目は、画面の言葉で書く', () => {
   const r = Ops.applyOperations({ checklists: lists() }, [change('num', { n: 3, w: 5, h: 5, zz: 1 })], { checklistId: 'c1', newId: () => 'n', today: '2026-12-23', now: 2 });
   assert.match(r.changes[0].label, /使えない項目は反映していません: 番号の w・h・zz/, 'Claude と MCP連携へ返す文は変えない');
-  assert.equal(Text.plain(r.changes[0].label), '手順 1「手順甲」の画像を編集（図形 1 つを変更。使えない項目は反映していません: 番号の幅・高さ・ほかの項目）');
-  assert.match(Text.rejection(`${r.changes[0].label}: 反映しませんでした。`), /番号の幅・高さ・ほかの項目）: 反映しませんでした。$/);
+  const say = (o) => Ops.reasonText({ labels: [r.changes[0].parts], tail: '', numbers: { before: [], after: [new Map([['a', 1]])] } }, { say: Changes.sayWith(() => '', o) });
+  assert.equal(say(), '手順 1「手順甲」の画像を編集（図形 1 つを変更。使えない項目は反映していません: 番号の幅・高さ・ほかの項目）');
+  assert.match(say({ forClaude: true }), /反映していません: 番号の w・h・zz）$/, '修正指示で Claude へ送る文は、英語の名前のまま');
+  const name = '使えない項目は反映していません: 矢印の x・foo（updateStep）';
+  assert.equal(Text.rejection(`手順 1「${name}」のメモを変更: 反映しませんでした。`), `手順 1「${name}」のメモを変更: 反映しませんでした。`, '利用者が書いた手順の名前は書き換えない');
+});
+
+test('知らない名前: constructor・toString・__proto__ などの操作名・図形の種類・項目名・ID でも、誤りで止まらずに断り、ほかの変更は反映する', () => {
+  const bad = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf', '__defineGetter__'];
+  const full = (ops, opts) => Ops.applyOperations({ checklists: lists() }, [].concat(ops), Object.assign({ checklistId: 'c1', newId: () => 'n', today: '2026-12-23', now: 2 }, opts));
+  const own = (key, value) => JSON.parse(`{${JSON.stringify(key)}:${JSON.stringify(value)}}`); // __proto__ も、項目として持たせる
+  for (const name of bad) {
+    const cases = {
+      操作名: { op: name, stepId: 'a' },
+      図形の種類: shape(Object.assign({ type: name }, box)),
+      図形の項目: { op: 'editImage', imageId: 'a#0', update: [Object.assign(own(name, 1), { id: 'old', x: 9 })] },
+      手順の項目: Object.assign(own(name, 1), { op: 'updateStep', stepId: 'a' }),
+      ID: { op: 'deleteStep', stepId: name },
+      フェーズの位置: { op: 'moveSection', sectionId: 's1', afterSectionId: name },
+      表紙のデザイン: cover({ preset: name }),
+      読めないID: { op: 'deleteStep', stepId: own(name, 1) },
+    };
+    for (const [what, op] of Object.entries(cases)) for (const opts of [{}, { only: { ops: ['updateStep', 'editImage'], steps: ['a'] } }, guard(() => {})]) {
+      const r = full([op, up({ note: '新しいメモ' })], opts);
+      assert.equal(r.state.checklists[0].sections[0].items[0].note, '新しいメモ', `${what} ${name}`);
+      for (const x of r.rejected) assert.doesNotMatch(Text.rejection(x), /is not a function|undefined|native code/, `${what} ${name}`);
+      if (what === '操作名' && !opts.only) assert.deepEqual(r.rejected.map((x) => Text.rejection(x)), ['編集: アプリにない操作です']);
+      if (what === '図形の種類' && !opts.only) assert.deepEqual(r.rejected.map((x) => Text.rejection(x)), ['画像の編集: アプリにない種類の図形です']);
+    }
+    const item = full({ op: 'editImage', imageId: 'a#0', update: [Object.assign(own(name, 1), { id: 'old', x: 9 })] }).changes[0];
+    assert.match(item.label, new RegExp(`使えない項目は反映していません: 四角の ${name}`), name);
+  }
 });

@@ -15504,8 +15504,9 @@
             // 同じ画像を続けて直した時は、変更を 1 件にまとめる（追加した枠を動かした時は、追加だけを書く）
             if (d.change && trail.length > 1 && gone && trail.every((x) => x.change.stepId === d.stepId)) {
               const objectsOf = (edit) => (edit && edit.v === 1 && Array.isArray(edit.objects) ? edit.objects : []);
-              const text = ops.imageEditsLabel(trail.map((x) => x.edit), objectsOf(first && first.edit), d.objects);
-              d.change.parts.splice(-1, 1, `の画像を編集（${text || 'この指示の前の画像に戻す'}）`);
+              const text = ops.imageEditsParts(trail.map((x) => x.edit), objectsOf(first && first.edit), d.objects);
+              const { parts } = d.change;
+              parts.splice(parts.findIndex((p) => typeof p === 'string' && p.startsWith('の画像を編集（')), parts.length, ...text);
               trail.slice(0, -1).forEach((x) => replaced.add(x.change));
             }
             trails.set(d.ref, trail);

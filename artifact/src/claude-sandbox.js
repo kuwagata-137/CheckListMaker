@@ -270,7 +270,7 @@
   function errorText(error) {
     const e = error || {};
     const line = e.line ? `（${e.line} 行目）` : '';
-    return `${KIND[e.kind] || '誤り'}${line} — ${e.name ? `${e.name}: ` : ''}${e.message || '内容は分かりません'}`.slice(0, LIMITS.errorText);
+    return `${(has(KIND, e.kind) && KIND[e.kind]) || '誤り'}${line} — ${e.name ? `${e.name}: ` : ''}${e.message || '内容は分かりません'}`.slice(0, LIMITS.errorText);
   }
 
   return { LIMITS, available, run, checkOperations, errorText, _launch: launch }; // _launch は試験用（機能を消さない Worker で、CSP だけの効き目を確かめる）

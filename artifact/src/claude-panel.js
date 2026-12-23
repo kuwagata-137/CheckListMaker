@@ -544,11 +544,10 @@
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
   const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; });
-  // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時は、この文のまま使う
-  function rejectedOf(entry, { rejected, reasons, request }) {
+  // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時（forClaude）は、この文のまま使う
+  function rejectedOf(entry, { rejected, reasons, request }, forClaude = false) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
-    const numbers = window.CLMOps.stepNumbers(lists());
-    const now = { before, after: [numbers, ...after], say: window.CLMChanges.sayNow(numbers, lists(), (cid, title) => whereText(entry, cid, title)) };
+    const now = { before, after: [window.CLMChanges.numbered(lists()), ...after], say: window.CLMChanges.sayWith((cid, title) => whereText(entry, cid, title), { forClaude }) };
     return rejected.map((text) => (reasons && reasons.has(text) ? window.CLMOps.reasonText(reasons.get(text), now) : text));
   }
   // 結果を entry に入れる。手順書を変更していない時（失敗・中止・反映しない・すべての操作を受け付けなかった時）は、false を返す（もう一度依頼できるようにする）
@@ -677,7 +676,7 @@
       '前回の利用者の指示:', last.instruction,
       '前回の依頼で適用した変更（下の「手順書」は、適用した後の内容です）:', fence(mark, '前回の変更', labelsOf(false, 8) || '（なし）'),
       ...(unitsOf(last, true).length ? ['前回の依頼で適用した後に、利用者が元に戻した変更（修正指示にない限り、もう一度適用しないでください）:', fence(mark, '元に戻した変更', labelsOf(true, 16))] : []),
-      ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(rejectedOf(last, last.result), Math.floor(maxPromptBytes / 16)))] : []),
+      ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(rejectedOf(last, last.result, true), Math.floor(maxPromptBytes / 16)))] : []),
     ].join('\n');
     const entry = addEntry({ title: text, target: targetAfter(last, scope), step: last.step, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, attachments: files, listIds: last.listIds });
     return submit(entry, async () => {
