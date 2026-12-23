@@ -35,7 +35,7 @@ const PANEL = [
   'claude-memory.js', 'claude-dictionary.js', 'claude-learning.js', 'claude-records.js', 'claude-knowledge.js',
   'claude-job.js', 'claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js',
   'claude-change-rows.js', 'claude-review.js', 'claude-step-edit.js',
-  'claude-images.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-cards.js', 'claude-requests.js', 'claude-examples.js',
+  'claude-images.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-cards.js', 'claude-requests.js', 'claude-examples.js', 'claude-shortcuts.js',
   'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel.js',
 ];
 
