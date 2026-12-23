@@ -111,6 +111,79 @@ test('一覧の［分類］— 変更・［元に戻す］・最終更新日・�
   await waitFor(() => b.get('c4').category === '保安', { label: '分類' });
 });
 
+test('［分類］の窓 — 同じ分類のほかの手順書も、まとめて変える。［元に戻す］1 回で戻る', async (t) => {
+  const b = await boot(t);
+  const cats = () => ['c1', 'c2', 'c3', 'c4'].map((id) => b.get(id).category || '');
+  const open = async (id) => {
+    b.$(`.card[data-id="${id}"] [data-action="category"]`).click();
+    await waitFor(() => b.$('.cat-name'), { label: '分類の窓' });
+  };
+  const ok = async (name) => { b.$('.cat-name').value = name; b.$('.modal-overlay [data-ok]').click(); await b.tick(); };
+  const before = cats();
+  await open('c2');
+  assert.equal(b.$('.cat-all'), null, '同じ分類の手順書がほかにない時は、表示しない');
+  b.$('.modal-overlay [data-close]').click();
+  await open('c4');
+  assert.equal(b.$('.cat-all'), null, '「分類なし」の時は、表示しない');
+  b.$('.modal-overlay [data-close]').click();
+  await open('c1');
+  assert.equal(b.$('.cat-all').textContent.trim(), '同じ分類「経理」の、ほかの 1 冊も変更する');
+  assert.equal(b.$('.cat-all input').checked, false);
+  await ok('財務');
+  assert.deepEqual(cats(), ['財務', '保安', '経理', ''], 'チェックを付けない時は、1 冊だけ');
+  b.T.store.undo();
+  await open('c1');
+  b.$('.cat-all input').checked = true;
+  await ok('経 理'); // 変える相手の今の名前と表記だけが違っても、似た名前の確認は出さない
+  assert.deepEqual(cats(), ['経 理', '保安', '経 理', '']);
+  assert.deepEqual(['c1', 'c3'].map((id) => b.get(id).updatedAt), [1, 1]);
+  b.T.store.undo();
+  assert.deepEqual(cats(), before);
+});
+
+test('検索 — 分類の名前も対象にする。置換の対象にはしない', async (t) => {
+  const b = await boot(t);
+  const hit = (id, q) => plain(b.T.searchChecklist(b.get(id), b.T.searchTerms(q)));
+  assert.deepEqual(hit('c2', '保安'), { title: false, category: true, hits: [] });
+  assert.equal(hit('c1', '保安'), null);
+  assert.deepEqual(hit('c1', '経理 精算'), { title: true, category: true, hits: [] }, '題名と分類に、語が 1 つずつある');
+  assert.equal(hit('c4', '分類なし'), null);
+  assert.ok(!JSON.stringify(plain(b.T.replaceTargets(b.get('c1')))).includes('経理'));
+  b.win.location.hash = '#/c/c2';
+  await waitFor(() => b.$('.detail-texts'), { label: '編集画面' });
+  b.$('#tb-search').value = '保安';
+  b.$('#tb-search').dispatchEvent(new b.win.Event('input', { bubbles: true }));
+  assert.equal(b.$('#search-pop').textContent, '分類が該当しました。ほかに該当する箇所はありません。');
+});
+
+test('注意の欄 — 入力例と説明を表示し、空白と改行だけの時は、欄を離れた時に空にする', async (t) => {
+  const b = await boot(t);
+  b.win.location.hash = '#/c/c1';
+  const el = await waitFor(() => b.$('.step-caution-input'), { label: '注意の欄' });
+  assert.equal(el.placeholder, '例: 申請した後は、金額を直せません');
+  assert.match(b.$('.step-note-input').closest('label').textContent, /補足や、知っておくと便利なこと/);
+  const id = el.dataset.item;
+  for (const field of ['caution', 'note']) {
+    const x = b.$(`.step-${field}-input[data-item="${id}"]`);
+    x.value = ' \n　';
+    x.dispatchEvent(new b.win.Event('change', { bubbles: true }));
+    assert.deepEqual([x.value, b.get('c1').sections[0].items.find((i) => i.id === id)[field]], ['', ''], field);
+    const n = b.T.store.undoStack.length;
+    x.value = '  ';
+    x.dispatchEvent(new b.win.Event('change', { bubbles: true }));
+    assert.deepEqual([x.value, b.T.store.undoStack.length], ['', n], `${field}: 値が変わらない時は、元に戻すの履歴を増やさない`);
+  }
+});
+
+test('画像の拡大 — 注意を上の帯の下に表示する。注意がない時は表示しない', async (t) => {
+  const b = await boot(t);
+  const zoom = b.T.openImageZoom({ images: ['data:image/png;base64,AA=='], caution: '<b>控えを\n捨てない' });
+  assert.match(b.$('.iz-caution').textContent, /注意.*<b>控えを\n捨てない/);
+  zoom.close();
+  b.T.openImageZoom({ images: ['data:image/png;base64,AA=='] }).close();
+  assert.equal(b.$('.iz-caution'), null);
+});
+
 test('データ — 以前の手順書をそのまま開き、分類の項目がないファイルで更新しても分類を残す', async (t) => {
   const b = await boot(t);
   assert.equal(b.T.categoryOf(b.get('c4')), '');
@@ -120,6 +193,13 @@ test('データ — 以前の手順書をそのまま開き、分類の項目が
   assert.deepEqual([b.get('c1').title, b.get('c1').category], ['新しい版', '経理']);
   b.T.store.commit((s) => { b.M.mergeChecklistsInto(s, file({ category: '' })); });
   assert.equal(b.get('c1').category, '', '空の分類が書いてある時は、分類なしにする');
+  // 注意も、項目がない時は同じ手順の今の注意を残し、空の時は空にする。フェーズを移した手順も同じ
+  const items = () => b.get('c1').sections.flatMap((s) => s.items);
+  assert.equal(items().find((x) => x.id === 'a').caution, CAUTION);
+  b.T.store.commit((s) => { b.M.mergeChecklistsInto(s, { checklists: [{ ...list('c1', '別の版', 'template', []), sections: [{ id: 'new', title: '', items: [item('z', '追加'), item('a', '入力')] }] }] }); });
+  assert.deepEqual(items().map((x) => x.caution), [undefined, CAUTION]);
+  b.T.store.commit((s) => { b.M.mergeChecklistsInto(s, { checklists: [list('c1', '別の版', 'template', [item('a', '入力', { caution: '' })])] }); });
+  assert.equal(items()[0].caution, '');
   const bad = b.T.tidyChecklist(list('x', 'x', 'template', [item('y', 'y', { caution: { a: 1 } })], { category: 5 }));
   const c = bad || {};
   if (c.sections) assert.deepEqual([c.category, 'caution' in c.sections[0].items[0]], ['', false]);
@@ -157,6 +237,10 @@ test('手順の統合 — 注意を改行でつなぎ、同じ文は重ねない
   c.sections[0].items = [item('1', 'A', { caution: '注意1' }), item('2', 'B', { caution: '注意2' }), item('3', 'C', { caution: '注意1' }), item('4', 'D', { caution: ' ' })];
   for (const id of ['2', '3', '4']) b.M.mergeItemUp(c, c.sections[0].id, id);
   assert.equal(c.sections[0].items[0].caution, '注意1\n注意2');
+  const join = (x, y) => b.M.mergeItemInto({ caution: x }, { caution: y }).caution;
+  assert.equal(join('管理者の承認なしに削除しない', '削除しない'), '管理者の承認なしに削除しない\n削除しない', '一部だけが同じ注意は残す');
+  assert.equal(join('A\nB', 'B \nC\n\nA'), 'A\nB\nC');
+  assert.deepEqual([join('', 'A'), join('A', ' '), join('A', 'A')], ['A', 'A', 'A']);
 });
 
 test('検索と置換 — 注意も対象にする。ToDo 型に残っている注意は対象にしない', async (t) => {
@@ -249,6 +333,23 @@ test('Claude — 注意の変更・追加・手順の統合での引き継ぎ', 
   assert.equal(m.changes.length, 1, reasons(m));
   assert.equal(find(m.state, 'c1').sections[0].items.find((x) => x.id === 'c').caution, CAUTION);
   assert.match(m.changes[0].label, /注意を移動/);
+  // 一部だけが同じ注意も移し、まったく同じ行だけを省く
+  const s = state();
+  const at = (id) => s.checklists[0].sections[0].items.find((x) => x.id === id);
+  at('a').caution = '削除しない\n控えを取る';
+  at('c').caution = '管理者の承認なしに削除しない\n控えを取る';
+  const p = apply(s, [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'c' }]);
+  assert.equal(find(p.state, 'c1').sections[0].items.find((x) => x.id === 'c').caution, '管理者の承認なしに削除しない\n控えを取る\n削除しない');
+  assert.match(p.changes[0].label, /注意を移動/);
+  // ToDo どうしの統合は断らない。データに残っている注意は消さず、一覧には書かない
+  const todo2 = state();
+  todo2.checklists.find((x) => x.id === 'c3').sections[0].items.push(item('e2', '資料を配る'));
+  const q = apply(todo2, [{ op: 'mergeSteps', stepId: 'e', intoStepId: 'e2' }]);
+  assert.equal(q.changes.length, 1, reasons(q));
+  assert.doesNotMatch(q.changes[0].label, /注意/);
+  assert.deepEqual(find(q.state, 'c3').sections[0].items.map((x) => [x.id, x.caution]), [['e2', 'ToDo の注意']]);
+  // 注意の欄がない ToDo 型へは、手順書型の注意のある手順を統合も移動もしない
+  for (const op of [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'e' }, { op: 'moveStep', stepId: 'a', sectionId: 'c3-s' }]) assert.match(reasons(apply(state(), [op])), /手順書型だけ/, op.op);
 });
 
 test('Claude — 分類の変更。最終更新日は変えず、表記だけが違う分類は知らせる', () => {
@@ -258,6 +359,7 @@ test('Claude — 分類の変更。最終更新日は変えず、表記だけが
   assert.equal(find(apply(state(), [{ op: 'updateChecklist', checklistId: 'c1', category: '' }]).state, 'c1').category, '');
   assert.match(apply(state(), [{ op: 'updateChecklist', checklistId: 'c1', category: '保 安' }]).changes[0].label, /「保安」とは別の分類/);
   assert.equal(apply(state(), [{ op: 'updateChecklist', checklistId: 'c1' }]).changes.length, 0);
+  for (const op of [{ op: 'createChecklist', title: 'x', category: 5 }, { op: 'updateChecklist', checklistId: 'c1', category: 5 }]) assert.match(reasons(apply(state(), [op])), /分類が文字ではありません/, op.op);
   const n = apply(state(), [{ op: 'createChecklist', title: '新しい手順書', category: '保安', sections: [{ title: 'A', steps: [{ text: 'B', caution: 'C' }] }] }]);
   const made = n.state.checklists.find((c) => c.title === '新しい手順書');
   assert.deepEqual([made.category, made.sections[0].items[0].caution], ['保安', 'C']);
@@ -278,6 +380,9 @@ test('Claude の変更内容の画面 — 注意と分類の変更を表示し�
   const req = Changes.build([{ before: plain(before), after: plain(r.state.checklists), changes: r.changes }]);
   const rows = req.units.flatMap((u) => Rows.describe(req, u.id));
   assert.deepEqual(rows.map((x) => [x.field, x.after]).sort(), [['分類', '総務'], ['注意', '控えを捨てない']].sort());
+  const m = apply({ checklists: plain(before) }, [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'c' }]);
+  const merged = Changes.build([{ before: plain(before), after: plain(m.state.checklists), changes: m.changes }]);
+  assert.ok(merged.units.flatMap((x) => Rows.describe(merged, x.id)).some((x) => x.field === '注意' && x.after === CAUTION), '統合で移した注意も、変更の内容に表示する');
   const u = Changes.undo(plain(r.state.checklists), req, req.units.map((x) => x.id), { now: 3000 });
   assert.deepEqual([u.failed, u.checklists], [[], before]);
 });

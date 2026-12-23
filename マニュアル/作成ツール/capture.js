@@ -1108,7 +1108,7 @@ CH.m09 = async () => {
   await shot('m09_summary');
   // 小窓（guide.html）
   await openFile('guide.html', 320, 560, { fn: guideStub });
-  await ev((im) => window.__g.step({ title: '交通費を精算する手順', sectionTitle: '② 入力：交通費を入力する', index: 4, total: 6,
+  await ev((im) => window.__g.step({ title: '交通費を精算する手順', sectionTitle: '② 入力：交通費を入力する', index: 4, total: 6, done: 3,
     text: '利用日・区間・金額・目的を入力して「確認へ進む」を押す', caution: '申請した後は、金額を直せません。領収書の金額と同じか確かめてから進んでください。', note: '', stdMin: 5, seconds: 75, image: im, imageIndex: 1, imageCount: 2,
     body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>金額は片道ではなく、実際に払った合計を入れる</li></ul>' }), IMG.form);
   await sleep(400);

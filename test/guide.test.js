@@ -90,6 +90,7 @@ test('guide — プレイヤーの小窓モード（guideAPI スタブ）', asyn
     await waitFor(() => calls.update.length === 1, { label: 'guide update' });
     assert.equal(M.findChecklist(store.state, c.id).sections[0].items[0].done, true);
     assert.equal(calls.update[0].index, 2);
+    assert.deepEqual([calls.open[0].done, calls.update[0].done], [0, 1], '進み具合の線は、完了した件数で伸ばす');
 
     // 最後のステップを完了 → focusMain 付きで閉じ、全画面に戻ってサマリ表示（決定2）
     stub.actionCb('complete');
@@ -99,6 +100,33 @@ test('guide — プレイヤーの小窓モード（guideAPI スタブ）', asyn
       { label: 'サマリ表示' });
     overlay.querySelector('[data-pl="exit"]').click();
     assert.equal(doc.querySelector('.player-overlay'), null);
+  });
+
+  await t.test('本体で完了を元に戻すと、小窓の進み具合もすぐに変わる。最後の未実施が済むと、途中の手順でも結果を表示する', async () => {
+    const d = M.createChecklist('template', '元に戻す');
+    ['a', 'b', 'c'].forEach((x) => M.addItem(d, d.sections[0].id, x));
+    store.commit((s) => M.addChecklist(s, d));
+    const { stub, calls } = stubGuideAPI();
+    win.guideAPI = stub;
+    const overlay = T.openPlayer(d.id, null, { gadget: true });
+    await waitFor(() => calls.open.length === 1, { label: 'guide open' });
+    stub.actionCb('complete');
+    await waitFor(() => calls.update.length === 1, { label: 'guide update' });
+    store.undo();
+    await waitFor(() => calls.update.length === 2, { label: '元に戻した後の update' });
+    assert.deepEqual(calls.update.map((p) => [p.index, p.done]), [[2, 1], [2, 0]], '手順は移らず、件数だけが変わる');
+    store.commit((s) => { M.findChecklist(s, d.id).title = '別の変更'; });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.update.length, 2, '完了の件数が変わらない変更では、送り直さない');
+    store.commit((s) => { M.findChecklist(s, d.id).sections[0].items.forEach((x, i) => { x.done = i !== 1; }); });
+    await waitFor(() => calls.update.length === 3, { label: '本体で完了にした後の update' });
+    stub.actionCb('complete'); // 手順 2 / 3
+    await waitFor(() => calls.close.length === 1 && /実行完了/.test(overlay.textContent), { label: '結果の表示' });
+    assert.equal(calls.update.length, 3);
+    overlay.querySelector('[data-pl="exit"]').click();
+    store.undo();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.update.length, 3, '作業を終えた後は送らない');
   });
 
   await t.test('小窓の ✕（closed 通知）: 全画面の実行モードへ戻る', async () => {
@@ -213,13 +241,15 @@ test('guide.html — 本文・画像の切り替えの表示（v1.3.0 4-6）', (
   const { dom, doc, $, key, step, sent } = openGuideHtml(t);
   const base = STEP;
 
+  step({ ...base, index: 3, done: 1 });
+  assert.equal($('bar').style.width, '33%', '表示中の位置ではなく、完了した件数で伸ばす');
   step(base);
   assert.equal($('detail').hidden, false);
   assert.ok($('detail').querySelector('table td'));
   assert.equal($('imgnav').hidden, false);
   assert.equal($('imgCount').textContent, '1 / 2枚');
   assert.deepEqual([$('imgPrev').disabled, $('imgNext').disabled], [true, false]);
-  assert.match($('imgPrev').textContent + $('imgNext').textContent, /前の画像.*次の画像/);
+  assert.deepEqual(['imgPrev', 'imgNext'].map((i) => [$(i).textContent, $(i).getAttribute('aria-label')]), [['← 前', '前の画像'], ['次 →', '次の画像']]);
 
   $('body').scrollTop = 50;
   $('imgNext').click();

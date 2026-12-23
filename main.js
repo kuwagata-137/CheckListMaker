@@ -288,11 +288,17 @@ async function showMcpSettings() {
 }
 
 // ── ウィンドウ生成 ──────────────────────────────────────────
+// 初めて開く時の窓の大きさ。画像を右に並べる編集画面と、作業中の手順一覧が、窓を広げなくても表示される広さにし、
+// 画面の作業領域（タスクバーを除いた範囲）に収める（v1.3.0）
+function firstWindowSize(area) {
+  return { defaultWidth: Math.min(1440, area.width), defaultHeight: Math.min(900, area.height) };
+}
+
 function createMainWindow() {
   // 前回のウインドウの位置・大きさ・最大化を <userData>/window-state.json に覚えて復元する
-  //（ユーザー要望 2026-09-11。毎回 1100×800 に戻るのを止める）。画面外に出た保存値は
+  //（ユーザー要望 2026-09-11。毎回同じ大きさに戻るのを止める）。画面外に出た保存値は
   // ライブラリが既定値に戻す。ガジェット窓・ガイド窓は固定サイズなので対象外。
-  const winState = windowStateKeeper({ defaultWidth: 1100, defaultHeight: 800 });
+  const winState = windowStateKeeper(firstWindowSize(screen.getPrimaryDisplay().workArea));
   mainWin = new BrowserWindow({
     x: winState.x,
     y: winState.y,

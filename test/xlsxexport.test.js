@@ -169,3 +169,26 @@ test('xlsxexport — 境界: 未設定項目・寸法0の画像・空リスト',
     assert.equal(rb.worksheets[0].getCell('D4').value, '0 / 0');
   });
 });
+
+// 1px = 9525 EMU、1pt = 12700 EMU。列の幅は「文字数×7+5」px、幅のない列は 64px
+test('xlsxexport — 画像は次の行にも、隣の画像にも重ならない', async () => {
+  const sizes = [[[909, 540]], [[203, 540]], [[500, 300], [500, 400], [500, 200]], [[960, 540], [960, 540], [960, 540]], [[203, 540], [909, 540]], [[60, 20]]];
+  const data = sampleData();
+  data.rows = sizes.map((row) => ({ kind: 'images', images: row.map(([width, height]) => ({ dataUrl: PNG_1PX, width, height })) }));
+  const ws = (await roundtrip(data)).worksheets[0];
+  const rows = sizes.map(() => []);
+  for (const { range } of ws.getImages()) {
+    let left = range.tl.nativeColOff / 9525;
+    for (let i = 1; i <= range.tl.nativeCol; i++) left += ws.getColumn(i).width ? ws.getColumn(i).width * 7 + 5 : 64;
+    rows[range.tl.nativeRow].push({ left, right: left + range.ext.width, bottom: range.tl.nativeRowOff / 12700 + range.ext.height * 0.75 });
+  }
+  rows.forEach((imgs, n) => {
+    const height = ws.getRow(n + 1).height;
+    assert.equal(imgs.length, sizes[n].length);
+    assert.ok(height <= 409, `行の高さ ${height}`);
+    imgs.sort((a, b) => a.left - b.left).forEach((im, i) => {
+      assert.ok(im.bottom <= height, `${n + 1} 行目: 画像の下端 ${im.bottom}pt は、行の高さ ${height}pt に収まる`);
+      if (i) assert.ok(im.left >= imgs[i - 1].right, `${n + 1} 行目: ${i + 1} 枚目は、左の画像の右から始まる`);
+    });
+  });
+});

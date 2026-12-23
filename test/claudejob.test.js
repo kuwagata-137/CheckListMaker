@@ -764,6 +764,14 @@ test('textGroups: 同じフェーズで続いて並び、後ろの文章が前�
   assert.deepEqual(pairsOf([{ id: 'a', text: '保存する' }, { id: 'b', text: '保存する', sec: 'sec2' }]), []);
   // 後ろの本文が前の本文に含まれる
   assert.deepEqual(pairsOf([{ id: 'a', text: '保存する', body: '<p>確認画面が表示される。注意: 金額を確かめる</p>' }, { id: 'b', text: '保存する', body: '<p>確認画面が表示される。</p>' }]), ['a+b']);
+  // 注意だけは行ごとに比べ、一部だけが同じ行は、同じとみなさない。手順名・メモ・説明文は、含まれていれば候補にする
+  for (const k of ['text', 'caution', 'note', 'body']) {
+    const [x, y] = [{ id: 'a', text: '保存する' }, { id: 'b', text: '保存する' }];
+    x[k] = '管理者の承認なしに削除しない'; y[k] = '削除しない';
+    assert.deepEqual(pairsOf([x, y]), k === 'caution' ? [] : ['a+b'], k);
+    x[k] = '管理者の承認なしに削除しない\n削除しない';
+    assert.deepEqual(pairsOf([x, y]), ['a+b'], k);
+  }
   // 後ろにだけある注意書き（統合すると消える文章）がある時は、候補にしない
   assert.deepEqual(pairsOf([{ id: 'a', text: '保存する', body: '確認画面が表示される。' }, { id: 'b', text: '保存する', body: '確認画面が表示される。注意: 金額を確かめる' }]), []);
   assert.deepEqual(pairsOf([{ id: 'a', text: '保存する' }, { id: 'b', text: '保存する', note: '月末は締め日を確かめる' }]), []);

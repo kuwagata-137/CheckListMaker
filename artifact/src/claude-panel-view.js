@@ -14,6 +14,7 @@
   body.cp-open #toast-host { right: calc(var(--ai-w, 0px) + 16px); max-width: min(420px, calc(100vw - var(--ai-w, 0px) - 32px)); }
   .cp-panel { position: fixed; right: 0; top: var(--list-top, 0px); bottom: 0; width: var(--ai-w, 400px); z-index: 30; display: flex; flex-direction: column;
     background: var(--surface); color: var(--text); border-left: 1px solid var(--border-strong); font-size: 0.92rem; }
+  html.is-covered .cp-panel { right: var(--bar-w, 0px); } /* 裏のスクロールバーを隠した幅だけ、右に余白を残す（index.html の watchCovers） */
   .cp-panel[hidden], .cp-panel [hidden] { display: none; }
   .cp-panel.is-over { box-shadow: var(--shadow-hover); max-width: 100vw; }
   .cp-panel p { margin: 0; }

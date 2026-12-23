@@ -56,7 +56,15 @@
     return t && isFinite(t) ? new Date(t).toISOString() : '';
   };
 
-  // ---- 分類（docs/spec-category-caution.md）----
+  // ---- 注意と分類（docs/spec-category-caution.md）----
+  const NO_TODO_CAUTION = '注意（caution）は手順書型だけにあります。ToDo では text に書いてください';
+  // 注意をつなぐ。行ごとに比べ、まったく同じ行だけを省く。index.html の joinCaution と同じ決まり
+  function joinCaution(into, from) {
+    if (!into.trim() || !from.trim()) return into.trim() ? into : from;
+    const have = new Set(into.split('\n').map((x) => x.trim()));
+    const more = from.split('\n').filter((x) => !x.trim() || !have.has(x.trim())).join('\n').replace(/^(\s*\n)+|\s+$/g, '');
+    return more ? `${into}\n${more}` : into;
+  }
   // 画面（index.html の cleanCategory・categoryKey）と同じ決まり。空と「分類なし」は、分類なしにする
   const cleanCategory = (v) => { const s = str(v).replace(/\s+/g, ' ').trim(); return s === '分類なし' ? '' : s; };
   const categoryKey = (v) => cleanCategory(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
@@ -539,7 +547,7 @@
     // type は手順を入れる手順書の型。注意の欄は手順書型だけにある
     function stepFields(op, base, type) {
       const out = {};
-      if (type === 'todo' && str(op.caution).trim()) return { error: '注意（caution）は手順書型だけにあります。ToDo では text に書いてください' };
+      if (type === 'todo' && str(op.caution).trim()) return { error: NO_TODO_CAUTION };
       for (const f of STEP_FIELDS) {
         if (!(f in op) || op[f] === undefined || op[f] === null) continue;
         if (f === 'time') {
@@ -774,6 +782,7 @@
           if (!f) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
           if (!s) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
           if (op.afterStepId != null && op.afterStepId !== '' && real(op.afterStepId) === f.item.id) { reject(i, op, '手順を自分の後ろへは移せません'); return; }
+          if (s.checklist.type === 'todo' && f.checklist.type !== 'todo' && str(f.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
           f.section.items.splice(f.index, 1);
           if (!insertAt(s.section, op.afterStepId, f.item)) {
             f.section.items.splice(f.index, 0, f.item); // 戻す
@@ -791,10 +800,11 @@
           if (a.item.id === b.item.id) { reject(i, op, '同じ手順どうしは統合できません'); return; }
           const label = [...stepLabel(a.checklist, a.item, 'before'), 'を', ...stepLabel(b.checklist, b.item, 'before'), 'へ統合'];
           const moved = recs.get(a.item.id) || [];
-          // 注意は、消える手順と一緒に失われないように、残す手順へ足す（同じ文がある時は足さない）
-          const [from, into] = [str(a.item.caution).trim(), str(b.item.caution)];
-          const carried = !!from && !into.includes(from);
-          if (carried) b.item.caution = into.trim() ? `${into}\n${from}` : from;
+          // 注意は、消える手順と一緒に失われないように、残す手順へ足す（まったく同じ行だけは足さない）
+          if (b.checklist.type === 'todo' && a.checklist.type !== 'todo' && str(a.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
+          const joined = joinCaution(str(b.item.caution), str(a.item.caution));
+          const carried = b.checklist.type !== 'todo' && joined.trim() !== str(b.item.caution).trim(); // ToDo 型の注意は画面に表示しないため、一覧に書かない
+          b.item.caution = joined;
           recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
           const t = had.get(b.item.id), u = had.get(a.item.id) || {};
           had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });
@@ -962,6 +972,8 @@
           const title = str(op.title).trim();
           if (!title) { reject(i, op, '題（title）がありません'); return; }
           if (title.length > LIMITS.title) { reject(i, op, `題が ${LIMITS.title} 字を超えています`); return; }
+          const e = op.category == null ? '' : checkText(op.category, LIMITS.title, '分類');
+          if (e) { reject(i, op, e); return; }
           const type = op.type === 'todo' ? 'todo' : 'template';
           let sections;
           try { sections = sectionsFromSpec(op.sections, type); } catch (e) { reject(i, op, e.message); return; }

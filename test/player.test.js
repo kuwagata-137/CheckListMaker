@@ -59,15 +59,17 @@ test('player — 実行モードの純関数', async (t) => {
   await t.test('playerSummary — 完了/スキップ/合計実測/合計標準（time は分）', () => {
     const { c } = buildChecklist(M, [{ time: '1' }, { time: '2' }, { time: '' }]);
     const steps = T.playerSteps(c);
-    const sum = T.playerSummary(steps, [
-      { status: 'done', seconds: 30 },
-      { status: 'skip', seconds: 15 },
-      { status: 'pending', seconds: 0 },
-    ]);
+    const results = [{ skipped: false, seconds: 30 }, { skipped: true, seconds: 15 }, { skipped: false, seconds: 0 }];
+    steps[0].item.done = true;
+    const sum = T.playerSummary(steps, results);
     assert.deepEqual(
       JSON.parse(JSON.stringify(sum)),
-      { total: 3, done: 1, skipped: 1, seconds: 45, stdSeconds: 180 }
+      { total: 3, done: 1, skipped: 1, pending: 1, seconds: 45, stdSeconds: 180 }
     );
+    steps[0].item.done = false; // 完了は、手順書の今の状態で数える
+    steps[1].item.done = true;
+    const now = T.playerSummary(steps, results);
+    assert.deepEqual([now.done, now.skipped, now.pending], [1, 0, 2]);
     const empty = T.playerSummary([], []);
     assert.equal(empty.total, 0);
     assert.equal(empty.stdSeconds, 0);

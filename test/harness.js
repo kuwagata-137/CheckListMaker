@@ -68,6 +68,8 @@ function bootApp({ storage = null, localStorage = null, logs = null, recorder = 
       window.CLMOps = require(path.join(ROOT, 'checklist-ops.js'));
       window.alert = () => {};
       window.confirm = () => true;
+      // jsdom は配置を計算しないため、文字の範囲の四角もない
+      if (!window.Range.prototype.getClientRects) window.Range.prototype.getClientRects = () => [];
       if (!window.CSS) window.CSS = { escape: (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1') };
       if (localStorage) {
         for (const [k, v] of Object.entries(localStorage)) window.localStorage.setItem(k, v);

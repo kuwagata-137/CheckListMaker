@@ -35,18 +35,23 @@ function imageFromDataUrl(dataUrl) {
   return { base64: m[2], extension: ext };
 }
 
-// 列番号（1始まり）と累積px幅から、exceljs の小数 col アンカーを近似する。
-// Excel の列 px 幅は「文字数幅×7+5」で近似（既定フォント Calibri 11 相当）。
-// 数 px の誤差は許容（仕様の補足既定）。
-function colAtPx(px, columns) {
-  let x = 0;
-  for (let i = 0; i < columns.length; i++) {
-    const w = (columns[i].width || 10) * 7 + 5;
-    if (px < x + w) return i + (px - x) / w;
-    x += w;
+// シートの左端からの距離（px）を、画像の左上の位置（列と、列の中のずれ）に直す。
+// Excel の列 px 幅は「文字数幅×7+5」で近似（既定フォント Calibri 11 相当）。数 px の誤差は許容（仕様の補足既定）。
+// 表の右端より先は、幅を決めていない列（64px）が続くものとして数える。
+// exceljs に小数の列・行で渡すと、ずれが実際より小さい横位置と、行が高いほど大きい縦位置になり、画像が隣の画像や
+// 次の行に重なる。そのため、ずれは EMU（1px = 9525、1pt = 12700）で直接指定する。
+const EMU_PX = 9525;
+const EMU_PT = 12700;
+function anchorAtPx(px, row, topPt, columns) {
+  let col = 0;
+  let left = px;
+  for (;;) {
+    const w = columns[col] ? (columns[col].width || 10) * 7 + 5 : 64;
+    if (left < w) break;
+    left -= w;
+    col++;
   }
-  const last = (columns[columns.length - 1].width || 10) * 7 + 5;
-  return columns.length - 1 + Math.min(1, (px - (x - last)) / last);
+  return { nativeCol: col, nativeColOff: Math.round(left * EMU_PX), nativeRow: row, nativeRowOff: Math.round(topPt * EMU_PT) };
 }
 
 function addCoverSheet(wb, cover) {
@@ -195,7 +200,8 @@ function buildXlsxWorkbook(ExcelJS, data) {
         const imgs = (row.images || []).filter((im) => im.width > 0 && im.height > 0);
         const maxH = imgs.reduce((a, im) => Math.max(a, im.height), 0);
         if (!maxH) break; // 全滅（読めない画像だけ）なら空行のまま
-        ws.getRow(r).height = Math.ceil(maxH * 0.75) + 4;
+        // 画像の上に 2pt、下に 2pt 以上の余白。画像の高さは 540px（405pt）までなので、行の高さの上限 409pt に収まる
+        ws.getRow(r).height = Math.min(409, Math.ceil(maxH * 0.75) + 4);
         let x = 8; // 左端の余白(px)。項目列の頭に揃えるため No 列ぶん進める
         const noColPx = (data.columns[0].width || 6) * 7 + 5;
         x += noColPx;
@@ -204,7 +210,7 @@ function buildXlsxWorkbook(ExcelJS, data) {
           if (!image) continue;
           const id = wb.addImage(image);
           ws.addImage(id, {
-            tl: { col: colAtPx(x, data.columns), row: r - 1 + 0.05 },
+            tl: anchorAtPx(x, r - 1, 2, data.columns),
             ext: { width: im.width, height: im.height },
             editAs: 'oneCell',
           });

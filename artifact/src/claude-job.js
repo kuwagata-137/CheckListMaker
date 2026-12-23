@@ -610,6 +610,11 @@
   const htmlText = (s) => str(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
   // 比べる前に、全角と半角をそろえ、続く空白を 1 つにする。記号は除かない（「1.5」と「15」を同じにしないため）
   const normText = (t) => str(t).normalize('NFKC').replace(/\s+/g, ' ').trim();
+  // 注意の行
+  const textLines = (t) => str(t).split(/\r?\n/).map(normText).filter(Boolean);
+  // b の行が、すべて a に同じ行としてあるか。文字の一部の一致では「ある」としない（「削除しない」が
+  // 「管理者の承認なしに削除しない」に含まれるとみなすと、消してはいけない注意が候補に入るため）
+  const hasLines = (a, b) => b.every((x) => a.includes(x));
   // 対象の手順を、手順書の順に並べた情報。
   // 戻り値: Map（手順の ID → { checklistId, sectionId, order, no, name（番号付き）, text, caution, note, body（タグを除いた文字）, time, prev, next, images（画像の ID） }）
   function stepInfo(full) {
@@ -633,7 +638,7 @@
     return map;
   }
   // 説明の候補の組（12.7.3）。同じフェーズの中で続いて並ぶ 2 つの手順のうち、後ろの手順の文章（手順名・注意・メモ・本文）が
-  // 前の手順と同じか、その中に含まれ、所要時間が空か同じ組。後ろの手順を削除しても、失われる文章がない組だけである。
+  // 前の手順と同じか、その中に含まれ（注意だけは、行がすべて前の手順の注意に同じ行としてあり）、所要時間が空か同じ組。後ろの手順を削除しても、失われる文章がない組だけである。
   // 戻り値: [{ g, stepIds（[前, 後ろ]）, line（Claude に送る 1 行） }]
   function textGroups(info) {
     const list = [...info].sort((x, y) => x[1].order - y[1].order);
@@ -644,7 +649,7 @@
       if (a.checklistId !== b.checklistId || a.sectionId !== b.sectionId) continue;
       const name = normText(b.text);
       if (!name || !normText(a.text).includes(name)) continue;
-      if (!normText(a.caution).includes(normText(b.caution)) || !normText(a.note).includes(normText(b.note)) || !normText(a.body).includes(normText(b.body))) continue;
+      if (!hasLines(textLines(a.caution), textLines(b.caution)) || !normText(a.note).includes(normText(b.note)) || !normText(a.body).includes(normText(b.body))) continue;
       if (normText(b.time) && normText(b.time) !== normText(a.time)) continue;
       const g = out.length + 1;
       const steps = [[aId, a], [bId, b]].map(([id, x]) => ({ id, step: x.name, caution: x.caution, note: x.note, body: x.body }));
