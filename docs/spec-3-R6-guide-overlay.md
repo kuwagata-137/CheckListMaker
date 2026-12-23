@@ -31,13 +31,29 @@
   ②実行モード下部バー「🧭 小窓に切替」（進行状態を引き継ぐ。小窓の✕で全画面へ戻る）。
   ブラウザ単体・書き出しHTMLではボタンを出さない（`window.guideAPI` の有無で判定）。
 
+## 本文と画像の切り替え（v1.3.0 の 4-6）
+
+- 本文を、手順の内容とメモの間に表示する。太字・色・ハイライト・箇条書き・表を保つ。文字の色とハイライトを編集画面と同じに
+  見せるため、本文は白い面に表示する。
+- 長い時は、手順の内容・本文・メモの部分だけをスクロールする（ホイールか ↑↓）。画像とボタンの位置は変わらない。
+  横に長い表は、表だけを横にスクロールする。
+- 読んでいた位置は、画像の切り替え・［▾ たたむ］・画像の拡大から戻った時も変えない。次の手順では先頭に戻す。
+- 画像が 2 枚以上ある時は、画像の下に［← 前の画像］「1 / 2枚」［次の画像 →］を表示する。先頭と末尾では押せない。
+  表示中の画像は本体が持ち、小窓を閉じて全画面に戻っても、同じ画像を表示する。
+- 本文がない手順は、前の版と同じ表示にする。ToDo 型と、中身が空の本文も、本文なしとする。
+- 画像を押した時の窓は 900×700 にする（v1.2.0 までは 420×620）。前の大きさでは、横 1920px の画像が横 390px になり、
+  文字が読めなかった。画面が小さい時は、画面に収まる大きさにする。右上の位置を基準にする動きは変えない。
+  もっと大きく見る時は、［✕ 閉じる］で全画面に戻り、［画像を拡大］を使う。拡大したまま画像のない手順へ進むと、元の大きさに戻す。
+- 本文の HTML は、本体の `sanitizeBodyHtml` を通した物だけを送る（リンク・画像・スクリプトは入らない）。加えて、main.js で、
+  小窓の画面が別のページへ移る操作と、新しい窓を開く操作を止める。
+
 ## 実装方式
 
 - **main.js**: `guideWin`（frameless・transparent・alwaysOnTop(screen-saver)・
   skipTaskbar・`setContentProtection`）。IPC:
   - `guide:open` / `guide:update`（本体→小窓へステップ描画データを中継）
   - `guide:close`（`focusMain` オプションで本体を前面へ）
-  - `guide:action`（小窓→本体: complete / skip / prev）
+  - `guide:action`（小窓→本体: complete / skip / prev / image-prev / image-next）
   - `guide:resize`（折りたたみ/展開/一時拡大に合わせた小窓のサイズ変更）
   - ✕やOSで閉じられたら本体へ `guide:closed`（プレイヤーは全画面表示に復帰）
   - `isOnOwnWindow` に `guideWin` を追加（決定6）
@@ -53,16 +69,17 @@
 ## ペイロード形式（本体→小窓）
 
 ```
-{ title, sectionTitle, index, total, text, note, stdMin, seconds, image }
+{ title, word, sectionTitle, index, total, text, body, note, stdMin, seconds, image, imageIndex, imageCount }
 ```
 
 - `index` は 1 始まり。`stdMin` は分（0=未設定）。`seconds` はそのステップの実測累計秒。
 - `image` は解決済み dataURL（無ければ null。純関数 `guideStepPayload` は null のまま返し、
-  呼び出し側が非同期で埋める）。
+  呼び出し側が非同期で埋める）。送るのは、表示中の 1 枚だけ。
+- `body` は安全化した HTML（本文がない時は空の文字列）。`imageIndex` は 1 始まり、`imageCount` は手順の画像の枚数。
 
 ## テスト
 
 `test/guide.test.js` — `guideStepPayload` の単体テストと、`window.guideAPI` スタブを
 使った小窓モードの DOM テスト（小窓モードでオーバーレイが隠れる／action で完了が
 同期して update が飛ぶ／closed で全画面へ復帰／完走で focusMain 付き close＋サマリ）。
-guide.html 自体（Electron 窓）は実機検証項目とする。
+guide.html の表示は jsdom で試験し（v1.3.0）、窓の大きさと位置は Electron で確かめる。

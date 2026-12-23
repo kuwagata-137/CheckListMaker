@@ -831,7 +831,10 @@
     margin: 0 auto;
     border-radius: 6px;
   }
-  .pl-thumbs { display: flex; flex: none; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .pl-shot .pl-img { cursor: zoom-in; }
+  .pl-shotbar { display: flex; flex: none; align-items: flex-end; gap: 10px; margin-top: 8px; }
+  .pl-shotbar .btn { flex: none; margin-left: auto; }
+  .pl-thumbs { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
   .pl-thumbs img {
     width: 64px; height: 48px; object-fit: cover; border-radius: 4px;
     border: 2px solid transparent; cursor: pointer;
@@ -901,6 +904,20 @@
     .pl-shot .pl-img { flex: none; max-height: 62vh; }
     .pl-pane { overflow-y: visible; }
   }
+
+  /* ---- 画像の拡大（v1.3.0。docs/spec-3-R5-player.md）。作業中の画面の構成に左右されないよう、body の直下に置く ---- */
+  .img-zoom { position: fixed; inset: 0; z-index: 95; /* 作業中の画面(90)の上・モーダル(100)の下 */ display: flex; flex-direction: column; background: #14181f; }
+  .iz-bar {
+    flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 14px;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .iz-count { min-width: 5em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .iz-hint { flex: 1; min-width: 0; text-align: right; color: var(--muted); font-size: 0.85rem; }
+  .iz-stage { flex: 1; min-height: 0; position: relative; overflow: auto; overscroll-behavior: contain; display: grid; cursor: zoom-out; }
+  .iz-stage:focus { outline: none; }
+  .iz-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+  .img-zoom.is-large .iz-img { position: static; height: auto; max-width: none; margin: auto; }
+  .img-zoom.is-large .iz-stage.is-drag { cursor: grabbing; }
 
   /* ---- モーダル ---- */
   .modal-overlay {
@@ -1717,7 +1734,7 @@
     body { padding-left: 0 !important; }
     /* プレビューモーダルを開いたまま印刷/PDF化するため、モーダル類も紙面から除く */
     .modal-overlay { display: none !important; }
-    .player-overlay { display: none !important; }
+    .player-overlay, .img-zoom { display: none !important; }
     #print-root { display: block !important; }
     /* ページを組むときの測定用の箱（プレビューの組み直しと印刷が重なっても紙面に出さない） */
     .print-measure { display: none !important; }
@@ -7207,9 +7224,16 @@
       return { total: steps.length, done, skipped, seconds, stdSeconds };
     }
 
+    // 作業中の画面と小窓に表示する本文（安全化した HTML）。本文の欄がない ToDo 型と、中身が空の本文は ''。
+    function playerBodyHtml(checklist, item) {
+      if (checklist.type === MODES.TODO || !item.body) return '';
+      const html = sanitizeBodyHtml(item.body);
+      return /<table/i.test(html) || htmlToPlainText(html).trim() ? html : '';
+    }
+
     // ガイド小窓（3-R6）へ送る描画データ。image は null のまま返し、
     // 呼び出し側が resolveImageAsync で dataURL に解決して埋める。
-    function guideStepPayload(checklist, steps, idx, results) {
+    function guideStepPayload(checklist, steps, idx, results, imgIndex = 0) {
       const st = steps && steps[idx];
       if (!checklist || !st) return null;
       return {
@@ -7219,11 +7243,133 @@
         index: idx + 1,
         total: steps.length,
         text: st.item.text || '',
+        body: playerBodyHtml(checklist, st.item),
         note: st.item.note || '',
         stdMin: parseInt(st.item.time, 10) || 0,
         seconds: (results && results[idx] && Number(results[idx].seconds)) || 0,
         image: null,
+        imageIndex: imgIndex + 1,
+        imageCount: Array.isArray(st.item.images) ? st.item.images.length : 0,
       };
+    }
+
+    // 画像の拡大（v1.3.0 案 11。docs/spec-3-R5-player.md）。画面いっぱいに表示し、閉じた時に、表示していた画像の
+    // 番号を onClose へ渡す。表示元の画面の構成に左右されないよう、body の直下に置き、キー操作はすべてここで止める。
+    function openImageZoom({ images, index = 0, word = '手順', onClose = () => {} }) {
+      const many = images.length > 1;
+      const box = document.createElement('div');
+      box.className = 'img-zoom';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      box.setAttribute('aria-label', '画像の拡大');
+      box.innerHTML = `
+        <div class="iz-bar">
+          ${many ? `<button class="btn" data-iz="prev" type="button">← 前の画像</button>
+          <span class="iz-count" aria-live="polite"></span>
+          <button class="btn" data-iz="next" type="button">次の画像 →</button>` : ''}
+          <span class="iz-hint"></span>
+          <button class="btn" data-iz="size" type="button">さらに大きく表示</button>
+          <button class="btn" data-iz="close" type="button">✕ 閉じる</button>
+        </div>
+        <div class="iz-stage" tabindex="-1"><img class="iz-img" draggable="false" /></div>`;
+      const $ = (sel) => box.querySelector(sel);
+      const stage = $('.iz-stage');
+      const img = $('.iz-img');
+      let large = false; // true: 全体表示の 2 倍（元の大きさより小さくはしない）。はみ出す所はスクロールとドラッグで見る
+      function layout() {
+        box.classList.toggle('is-large', large);
+        $('[data-iz="size"]').textContent = large ? '全体を表示' : 'さらに大きく表示';
+        $('.iz-hint').textContent = large ? 'ドラッグで表示する場所を動かせます' : '画像を押すと戻ります';
+        const w = img.naturalWidth, h = img.naturalHeight;
+        const fit = w && h ? Math.min(stage.clientWidth / w, stage.clientHeight / h) : 0;
+        img.style.width = large && fit ? `${Math.round(w * Math.max(1, fit * 2))}px` : '';
+      }
+      function center() {
+        stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
+        stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
+      }
+      function show() {
+        const src = images[index];
+        if (isImgRef(src)) img.dataset.imgRef = src; else delete img.dataset.imgRef;
+        img.alt = `${word}の画像 ${index + 1}`;
+        img.src = resolveImageSync(src);
+        if (!many) return;
+        $('.iz-count').textContent = `${index + 1} / ${images.length}枚`;
+        $('[data-iz="prev"]').disabled = index === 0;
+        $('[data-iz="next"]').disabled = index === images.length - 1;
+        if (!box.contains(document.activeElement) || document.activeElement.disabled) stage.focus();
+      }
+      function go(step) {
+        if (!images[index + step]) return;
+        index += step;
+        show();
+      }
+      function close() {
+        window.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('resize', layout);
+        box.remove();
+        onClose(index);
+      }
+      function onKey(e) {
+        e.stopPropagation(); // 作業中の画面へ渡さない（完了・手順の移動・終了を働かせない）
+        const btn = e.target.closest && box.contains(e.target) && e.target.closest('button');
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          close();
+        } else if (e.ctrlKey || e.metaKey || e.altKey) {
+          // ブラウザの操作に任せる
+        } else if (many && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          e.preventDefault();
+          go(e.key === 'ArrowLeft' ? -1 : 1);
+        } else if ((e.key === ' ' || e.key === 'Enter') && !btn) {
+          e.preventDefault();
+        } else if (e.key === 'Tab') { // 後ろの画面のボタンへ移らないようにする
+          const list = [...box.querySelectorAll('button:not(:disabled)')];
+          const at = list.indexOf(btn);
+          e.preventDefault();
+          list[(at + (e.shiftKey ? (at < 0 ? 0 : -1) : 1) + list.length) % list.length].focus();
+        }
+      }
+      let drag = null;
+      stage.addEventListener('pointerdown', (e) => {
+        const r = stage.getBoundingClientRect();
+        const onBar = e.clientX >= r.left + stage.clientWidth || e.clientY >= r.top + stage.clientHeight; // スクロールバー
+        drag = { x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop, on: large && !onBar && e.button === 0 && e.pointerType === 'mouse', moved: onBar };
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!drag || !drag.on) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+        if (!drag.moved) {
+          drag.moved = true;
+          stage.setPointerCapture(e.pointerId);
+          stage.classList.add('is-drag');
+        }
+        stage.scrollLeft = drag.left - dx;
+        stage.scrollTop = drag.top - dy;
+      });
+      for (const type of ['pointerup', 'pointercancel']) {
+        stage.addEventListener(type, () => { if (drag) drag.on = false; stage.classList.remove('is-drag'); });
+      }
+      stage.addEventListener('click', () => { if (!drag || !drag.moved) close(); }); // 動かした後に離した時は閉じない
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-iz]');
+        const op = b && b.dataset.iz;
+        if (op === 'close') close();
+        else if (op === 'prev') go(-1);
+        else if (op === 'next') go(1);
+        else if (op === 'size') { large = !large; layout(); center(); }
+        if (op && e.detail && box.isConnected) stage.focus(); // マウスで押した後は、矢印キーで画像を動かせるようにする
+      });
+      img.addEventListener('load', () => { layout(); center(); }); // 画像は後から読み込まれることがある
+      // window の capture で受け、作業中の画面の keydown（document の capture）より先に止める
+      window.addEventListener('keydown', onKey, true);
+      window.addEventListener('resize', layout);
+      document.body.appendChild(box);
+      show();
+      layout();
+      stage.focus();
+      return { close };
     }
 
     // プレイヤー本体。checklistId（＋任意で sectionId）を受けて全画面オーバーレイを開く。
@@ -7266,11 +7412,12 @@
       // 小窓は表示専用（操作は onAction で受けて同じ complete/skip/prev を呼ぶ）。
       const canGuide = !!(window.guideAPI && window.guideAPI.available);
       let guideOn = false;
+      let guideSeq = 0; // 小窓へ送る順番。画像の読み込みが遅れた古い内容で、新しい手順の表示を上書きしない
       async function guidePayloadWithImage() {
-        const p = guideStepPayload(checklist, steps, idx, results);
-        const imgs = Array.isArray(steps[idx].item.images) ? steps[idx].item.images : [];
+        const p = guideStepPayload(checklist, steps, idx, results, imgIndex);
+        const imgs = stepImages();
         if (p && imgs.length) {
-          try { p.image = await resolveImageAsync(imgs[0]); } catch (_) { /* 画像なしで続行 */ }
+          try { p.image = await resolveImageAsync(imgs[imgIndex]); } catch (_) { /* 画像なしで続行 */ }
         }
         return p;
       }
@@ -7283,6 +7430,8 @@
           if (action === 'complete') complete();
           else if (action === 'skip') skip();
           else if (action === 'prev') prev();
+          else if (action === 'image-prev') moveImage(-1);
+          else if (action === 'image-next') moveImage(1);
         });
         window.guideAPI.onClosed(() => {
           // ✕・OS 操作で小窓が閉じられた → 全画面の実行モードに戻る
@@ -7303,6 +7452,7 @@
       function close() {
         clearInterval(timer);
         document.removeEventListener('keydown', onKey, true);
+        if (zoom) zoom.close();
         if (guideOn) {
           guideOn = false;
           window.guideAPI.close({});
@@ -7352,9 +7502,38 @@
         imgIndex = 0;
         renderPlayer();
       }
+      const stepImages = () => (Array.isArray(steps[idx].item.images) ? steps[idx].item.images : []);
+      function moveImage(step) {
+        if (!stepImages()[imgIndex + step]) return;
+        imgIndex += step;
+        renderPlayer();
+      }
+      // 画像だけを差し替える（本文のスクロールの位置を変えない）
+      function renderShot() {
+        const el = overlay.querySelector('.pl-shot');
+        if (el) el.outerHTML = shotHtml();
+      }
+      let zoom = null; // 画像の拡大（openImageZoom）
+      function zoomImage(byKey) {
+        if (zoom || !stepImages().length) return;
+        zoom = openImageZoom({
+          images: stepImages(), index: imgIndex, word,
+          onClose: (i) => {
+            zoom = null;
+            if (i !== imgIndex) { imgIndex = i; renderShot(); }
+            if (byKey) overlay.querySelector('button[data-pl="zoom"]')?.focus(); // キーで開いた時は、元のボタンへ戻す
+          },
+        });
+      }
       function onKey(e) {
         if (!overlay.isConnected) return;
         if (guideOn) return; // 小窓モード中のキーボードは小窓側が受ける（決定5）
+        if (e.repeat && ['Escape', 'Enter', ' '].includes(e.key)) { // 押し続けても 1 回だけ（拡大を閉じた Esc で終了しない）
+          e.preventDefault();
+          return;
+        }
+        // Tab で［画像を拡大］へ移って押した時は、完了ではなく拡大にする
+        if ((e.key === ' ' || e.key === 'Enter') && e.target.closest && e.target.closest('button[data-pl="zoom"]')) return;
         if (e.key === 'Escape') {
           e.preventDefault();
           close();
@@ -7375,8 +7554,8 @@
       // capture: リッチ本文等のドキュメントリスナーより先に受ける（プレイヤー表示中は編集UIが無い）
       document.addEventListener('keydown', onKey, true);
 
-      function shotHtml(item) {
-        const imgs = Array.isArray(item.images) ? item.images : [];
+      function shotHtml() {
+        const imgs = stepImages();
         if (!imgs.length) return '';
         if (imgIndex >= imgs.length) imgIndex = 0;
         const src = imgs[imgIndex];
@@ -7392,15 +7571,15 @@
             : '';
         return `<figure class="pl-shot" style="margin:0">
           <img class="pl-img" src="${resolveImageSync(src)}"${isImgRef(src) ? ` data-img-ref="${src}"` : ''}
-               alt="${word}の画像" />
-          ${thumbs}
+               alt="${word}の画像" data-pl="zoom" title="押すと、画像を画面いっぱいに表示します" />
+          <div class="pl-shotbar">${thumbs}<button class="btn small" data-pl="zoom" type="button">画像を拡大</button></div>
         </figure>`;
       }
       function stepHtml() {
         const st = steps[idx];
         const item = st.item;
-        const shot = shotHtml(item);
-        const body = item.body ? sanitizeBodyHtml(item.body) : '';
+        const shot = shotHtml();
+        const body = playerBodyHtml(checklist, item);
         const stdMin = parseInt(item.time, 10) || 0;
         return `
           <div class="pl-top">
@@ -7493,8 +7672,9 @@
             });
             return;
           }
+          const seq = ++guideSeq;
           guidePayloadWithImage().then((p) => {
-            if (guideOn && p) window.guideAPI.update(p);
+            if (guideOn && p && seq === guideSeq) window.guideAPI.update(p);
           });
           return;
         }
@@ -7504,7 +7684,7 @@
         const thumb = e.target.closest('[data-pl-img]');
         if (thumb) {
           imgIndex = Number(thumb.dataset.plImg) || 0;
-          renderPlayer();
+          renderShot();
           return;
         }
         const btn = e.target.closest('[data-pl]');
@@ -7515,6 +7695,7 @@
         else if (op === 'skip') skip();
         else if (op === 'prev') prev();
         else if (op === 'guide') enterGuide();
+        else if (op === 'zoom') zoomImage(e.detail === 0);
         else if (op === 'again') {
           initRun();
           renderPlayer();
@@ -13633,7 +13814,7 @@
         tidyFolded, replaceRanges, replaceInBody, replaceTargets, findReplacements, applyReplacements, countWidthVariants, openReplaceDialog,
         // 実行モード（3-R5）とガイド小窓（3-R6）
         playerSteps, playerStartIndex, formatPlayerTime, playerSummary, openPlayer,
-        guideStepPayload,
+        guideStepPayload, playerBodyHtml, openImageZoom,
         // Excel/CSV 出力（3-A）の純関数
         buildXlsxSheetData, buildCsvText, htmlToPlainText, excelSheetName, capImageSize,
         // Word 出力の本文 HTML（改行の <br> 化の確認用。v1.0.11）

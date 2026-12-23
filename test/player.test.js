@@ -4,7 +4,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bootApp } = require('./harness');
+const { bootApp, PX_JPEG, PX_PNG } = require('./harness');
 
 // steps: [{done, time, text}] の略記からチェックリストを組む
 function buildChecklist(M, spec) {
@@ -159,5 +159,127 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
     key('Escape');
     assert.equal(T.openPlayer(c2.id, c2.sections[0].id), undefined, '空セクションは開かない');
     assert.ok(doc.querySelector('#toast-host .toast'), '案内トーストが出る');
+  });
+});
+
+test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  const T = await app.api();
+  const { M, store } = T;
+  const doc = app.document;
+  const key = (k, over = {}, el = doc.activeElement || doc.body) =>
+    el.dispatchEvent(new app.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...over }));
+  const zoom = () => doc.querySelector('.img-zoom');
+  const $z = (op) => zoom().querySelector(`[data-iz="${op}"]`);
+  const open = (type, images) => {
+    const c = M.createChecklist(type, 'A');
+    for (const im of [images, []]) {
+      const it = M.createItem('x');
+      it.images = im;
+      c.sections[0].items.push(it);
+    }
+    store.commit((s) => M.addChecklist(s, c));
+    const overlay = T.openPlayer(c.id);
+    return { overlay, items: () => M.findChecklist(store.state, c.id).sections[0].items, step: () => overlay.querySelector('.pl-counter').textContent };
+  };
+
+  await t.test('画像か［画像を拡大］を押すと開き、もう一度押すか、Esc か［閉じる］で戻る', () => {
+    const p = open('template', [PX_JPEG]);
+    const button = () => p.overlay.querySelector('button[data-pl="zoom"]');
+    assert.equal(button().textContent, '画像を拡大');
+    p.overlay.querySelector('.pl-img').click();
+    assert.equal(zoom().parentElement, doc.body, '作業中の画面の構成に左右されない位置に置く');
+    assert.equal(zoom().getAttribute('role'), 'dialog');
+    assert.equal($z('prev'), null, '画像が 1 枚の時は、前後のボタンを表示しない');
+    zoom().querySelector('.iz-img').click();
+    assert.equal(zoom(), null);
+    button().click();
+    $z('close').click();
+    assert.equal(zoom(), null);
+    button().click();
+    key('Escape');
+    assert.equal(zoom(), null);
+    assert.ok(p.overlay.isConnected, '拡大中の Esc では、作業を終了しない');
+    key('Escape', { repeat: true });
+    assert.ok(p.overlay.isConnected, 'Esc を押し続けても、作業を終了しない');
+    key('Escape');
+    assert.equal(p.overlay.isConnected, false);
+  });
+
+  await t.test('← → で画像を切り替え、手順は進めない。完了のキーも働かせない', () => {
+    const p = open('template', [PX_JPEG, PX_PNG, PX_JPEG]);
+    p.overlay.querySelector('.pl-img').click();
+    const count = () => zoom().querySelector('.iz-count').textContent;
+    assert.equal(count(), '1 / 3枚');
+    assert.equal($z('prev').disabled, true);
+    key('ArrowLeft');
+    assert.equal(count(), '1 / 3枚');
+    $z('size').click();
+    key('ArrowRight');
+    assert.equal(count(), '2 / 3枚');
+    assert.equal(zoom().querySelector('.iz-img').getAttribute('src'), PX_PNG);
+    assert.ok(zoom().classList.contains('is-large'), '大きさは、画像を切り替えても変えない');
+    $z('next').click();
+    assert.equal(count(), '3 / 3枚');
+    assert.equal($z('next').disabled, true);
+    key(' ', {}, zoom().querySelector('.iz-stage'));
+    key('Enter', {}, zoom().querySelector('.iz-stage'));
+    assert.match(p.step(), /手順 1 \/ 2/);
+    assert.equal(p.items()[0].done, false);
+    key('Escape');
+    assert.equal(p.overlay.querySelector('.pl-thumbs .active').dataset.plImg, '2', '最後に見た画像を表示する');
+    key('ArrowRight');
+    assert.match(p.step(), /手順 2 \/ 2/, '閉じた後は、キー操作が元に戻る');
+    assert.equal(p.overlay.querySelector('[data-pl="zoom"]'), null, '画像のない手順には、ボタンを表示しない');
+    key('Escape');
+  });
+
+  await t.test('［さらに大きく表示］と［全体を表示］で切り替える', () => {
+    const p = open('todo', [PX_JPEG]);
+    p.overlay.querySelector('.pl-img').click();
+    const img = zoom().querySelector('.iz-img');
+    const stage = zoom().querySelector('.iz-stage');
+    Object.defineProperty(img, 'naturalWidth', { value: 2000 });
+    Object.defineProperty(img, 'naturalHeight', { value: 1000 });
+    Object.defineProperty(stage, 'clientWidth', { value: 1200, configurable: true });
+    Object.defineProperty(stage, 'clientHeight', { value: 700 });
+    assert.equal(img.alt, '項目の画像 1', 'ToDo 型は「項目」');
+    assert.equal($z('size').textContent, 'さらに大きく表示');
+    $z('size').click();
+    assert.equal(img.style.width, '2400px', '全体表示の 2 倍');
+    assert.equal($z('size').textContent, '全体を表示');
+    Object.defineProperty(stage, 'clientWidth', { value: 400, configurable: true });
+    app.window.dispatchEvent(new app.window.Event('resize'));
+    assert.equal(img.style.width, '2000px', '元の大きさより小さくしない');
+    $z('size').click();
+    assert.equal(img.style.width, '');
+    key('Escape');
+    key('Escape');
+  });
+
+  await t.test('［画像を拡大］へ移って Enter を押した時は、完了にしない', () => {
+    const p = open('template', [PX_JPEG]);
+    const b = p.overlay.querySelector('button[data-pl="zoom"]');
+    b.focus();
+    key('Enter', {}, b);
+    assert.equal(p.items()[0].done, false);
+    b.click(); // ブラウザは、Enter の後に click を送る
+    key('Escape');
+    assert.equal(doc.activeElement, b, '閉じた後は、元のボタンへ戻す');
+    p.overlay.querySelector('[data-pl="exit"]').click();
+  });
+
+  await t.test('単体の HTML でも、拡大できる', async (t2) => {
+    const c = M.createChecklist('template', '単体');
+    const it = M.createItem('x');
+    it.images = [PX_JPEG, PX_PNG];
+    c.sections[0].items.push(it);
+    const solo = bootApp({ html: T.buildStandaloneHtml(c) });
+    t2.after(() => solo.close());
+    await solo.api();
+    solo.document.querySelector('[data-action="play"]').click();
+    solo.document.querySelector('.player-overlay .pl-img').click();
+    assert.equal(solo.document.querySelector('.iz-count').textContent, '1 / 2枚');
   });
 });

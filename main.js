@@ -735,6 +735,9 @@ function createGuideWindow(payload) {
   // 録画ガジェットと同じ（再生用は撮影と無関係のため隠す代替はしない）。
   if (!IS_LINUX) guideWin.setContentProtection(true);
   guideWin.setAlwaysOnTop(true, 'screen-saver');
+  // 小窓の画面を、別のページへ移さない（本文の中のリンク・ファイルのドロップ）
+  guideWin.webContents.on('will-navigate', (e) => e.preventDefault());
+  guideWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   guideWin.loadFile('guide.html');
   guideWin.webContents.on('did-finish-load', () => sendGuideStep(payload));
   guideWin.on('closed', () => {
@@ -766,15 +769,13 @@ ipcMain.handle('guide:close', (_e, opts) => {
   if (opts && opts.focusMain) restoreMainWindow(); // 完走時は本体を前面に（決定2）
   return { ok: true };
 });
-// 小窓 → 本体: 操作（complete / skip / prev）を中継する
+// 小窓 → 本体: 操作（complete / skip / prev / image-prev / image-next）を中継する
 ipcMain.on('guide:action', (_e, action) => {
   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('guide:action', action);
 });
 // 折りたたみ／展開／画像の一時拡大に合わせた小窓のサイズ変更
 ipcMain.on('guide:resize', (_e, size) => {
   if (!guideWin || guideWin.isDestroyed() || !size) return;
-  const w = Math.max(220, Math.min(560, Math.round(size.width) || 320));
-  const h = Math.max(48, Math.min(720, Math.round(size.height) || 430));
   // 右上の位置を変えずに大きさを変える（ボタンの位置が動かない）。画面からはみ出す時は作業領域に収め、
   // 次に大きさを変える時は、ユーザーが窓を動かしていなければ、収める前の位置を基準にする
   try {
@@ -782,6 +783,8 @@ ipcMain.on('guide:resize', (_e, size) => {
     const moved = !guidePlaced || guidePlaced.x !== b.x || guidePlaced.y !== b.y || guidePlaced.width !== b.width;
     const anchor = moved ? { right: b.x + b.width, top: b.y } : guidePlaced.anchor;
     const area = screen.getDisplayMatching(b).workArea;
+    const w = Math.max(220, Math.min(900, area.width, Math.round(size.width) || 320));
+    const h = Math.max(48, Math.min(720, area.height, Math.round(size.height) || 430));
     const fit = (v, from, room) => Math.max(from, Math.min(v, from + room));
     guideWin.setBounds({
       x: fit(anchor.right - w, area.x, area.width - w), y: fit(anchor.top, area.y, area.height - h), width: w, height: h,
