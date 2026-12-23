@@ -288,11 +288,17 @@ async function showMcpSettings() {
 }
 
 // ── ウィンドウ生成 ──────────────────────────────────────────
+// 初めて開く時の窓の大きさ。画像を右に並べる編集画面と、作業中の手順一覧が、窓を広げなくても表示される広さにし、
+// 画面の作業領域（タスクバーを除いた範囲）に収める（v1.3.0）
+function firstWindowSize(area) {
+  return { defaultWidth: Math.min(1440, area.width), defaultHeight: Math.min(900, area.height) };
+}
+
 function createMainWindow() {
   // 前回のウインドウの位置・大きさ・最大化を <userData>/window-state.json に覚えて復元する
-  //（ユーザー要望 2026-09-11。毎回 1100×800 に戻るのを止める）。画面外に出た保存値は
+  //（ユーザー要望 2026-09-11。毎回同じ大きさに戻るのを止める）。画面外に出た保存値は
   // ライブラリが既定値に戻す。ガジェット窓・ガイド窓は固定サイズなので対象外。
-  const winState = windowStateKeeper({ defaultWidth: 1100, defaultHeight: 800 });
+  const winState = windowStateKeeper(firstWindowSize(screen.getPrimaryDisplay().workArea));
   mainWin = new BrowserWindow({
     x: winState.x,
     y: winState.y,
@@ -702,20 +708,25 @@ function restoreMainWindow() {
 // ── ガイド小窓（3-R6・仕様は docs/spec-3-R6-guide-overlay.md）────────
 // 実行モード（3-R5）の再生用オーバーレイ。録画ガジェットと同じ
 // 「常時最前面・撮影に写らない」小窓で、表示専用（実行状態は本体レンダラー側）。
+const GUIDE_SIZE = { width: 320, height: 560 }; // 通常の大きさ（guide.html の SIZES.normal と同じ）
+// 小窓の大きさと位置。右上の位置（anchor）を変えずに大きさを変え、作業領域からはみ出す時は収める
+function guideBounds(anchor, size, area) {
+  const width = Math.max(220, Math.min(900, area.width, Math.round(size.width) || GUIDE_SIZE.width));
+  const height = Math.max(48, Math.min(720, area.height, Math.round(size.height) || GUIDE_SIZE.height));
+  const fit = (v, from, room) => Math.max(from, Math.min(v, from + room));
+  return { x: fit(anchor.right - width, area.x, area.width - width), y: fit(anchor.top, area.y, area.height - height), width, height };
+}
+let guideStep = null; // 小窓に表示する最新の内容
 function createGuideWindow(payload) {
   if (guideWin && !guideWin.isDestroyed()) {
     guideWin.show();
     sendGuideStep(payload);
     return;
   }
-  const display = screen.getPrimaryDisplay();
-  const { width } = display.workAreaSize;
-  guidePlaced = null;
+  const area = screen.getPrimaryDisplay().workArea;
+  const anchor = { right: area.x + area.width - 24, top: area.y + 24 };
   guideWin = new BrowserWindow({
-    width: 320,
-    height: 430,
-    x: width - 344,
-    y: 24,
+    ...guideBounds(anchor, GUIDE_SIZE, area),
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -731,12 +742,17 @@ function createGuideWindow(payload) {
       nodeIntegration: false,
     },
   });
+  guidePlaced = { ...guideWin.getBounds(), anchor };
   // 画面キャプチャから除外（決定3）。Linux/X11 で効かない既知事項は
   // 録画ガジェットと同じ（再生用は撮影と無関係のため隠す代替はしない）。
   if (!IS_LINUX) guideWin.setContentProtection(true);
   guideWin.setAlwaysOnTop(true, 'screen-saver');
+  // 小窓の画面を、別のページへ移さない（本文の中のリンク・ファイルのドロップ）
+  guideWin.webContents.on('will-navigate', (e) => e.preventDefault());
+  guideWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  guideStep = payload;
   guideWin.loadFile('guide.html');
-  guideWin.webContents.on('did-finish-load', () => sendGuideStep(payload));
+  guideWin.webContents.on('did-finish-load', () => sendGuideStep(guideStep)); // 読み込みの間に手順が変わっても、最新の内容を表示する
   guideWin.on('closed', () => {
     guideWin = null;
     // ✕・OS 操作で閉じられたら本体へ通知（プレイヤーは全画面表示へ戻る）
@@ -744,6 +760,7 @@ function createGuideWindow(payload) {
   });
 }
 function sendGuideStep(payload) {
+  if (payload) guideStep = payload;
   if (guideWin && !guideWin.isDestroyed() && payload) {
     guideWin.webContents.send('guide:step', payload);
   }
@@ -766,15 +783,13 @@ ipcMain.handle('guide:close', (_e, opts) => {
   if (opts && opts.focusMain) restoreMainWindow(); // 完走時は本体を前面に（決定2）
   return { ok: true };
 });
-// 小窓 → 本体: 操作（complete / skip / prev）を中継する
+// 小窓 → 本体: 操作（complete / skip / prev / image-prev / image-next）を中継する
 ipcMain.on('guide:action', (_e, action) => {
   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('guide:action', action);
 });
 // 折りたたみ／展開／画像の一時拡大に合わせた小窓のサイズ変更
 ipcMain.on('guide:resize', (_e, size) => {
   if (!guideWin || guideWin.isDestroyed() || !size) return;
-  const w = Math.max(220, Math.min(560, Math.round(size.width) || 320));
-  const h = Math.max(48, Math.min(720, Math.round(size.height) || 430));
   // 右上の位置を変えずに大きさを変える（ボタンの位置が動かない）。画面からはみ出す時は作業領域に収め、
   // 次に大きさを変える時は、ユーザーが窓を動かしていなければ、収める前の位置を基準にする
   try {
@@ -782,10 +797,7 @@ ipcMain.on('guide:resize', (_e, size) => {
     const moved = !guidePlaced || guidePlaced.x !== b.x || guidePlaced.y !== b.y || guidePlaced.width !== b.width;
     const anchor = moved ? { right: b.x + b.width, top: b.y } : guidePlaced.anchor;
     const area = screen.getDisplayMatching(b).workArea;
-    const fit = (v, from, room) => Math.max(from, Math.min(v, from + room));
-    guideWin.setBounds({
-      x: fit(anchor.right - w, area.x, area.width - w), y: fit(anchor.top, area.y, area.height - h), width: w, height: h,
-    });
+    guideWin.setBounds(guideBounds(anchor, size, area));
     guidePlaced = { ...guideWin.getBounds(), anchor };
   } catch (_) { /* noop */ }
 });

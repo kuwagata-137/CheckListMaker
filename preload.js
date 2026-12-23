@@ -90,7 +90,7 @@ contextBridge.exposeInMainWorld('guideAPI', {
   update: (payload) => ipcRenderer.invoke('guide:update', payload),
   // 小窓を閉じる。{ focusMain:true } で本体ウィンドウを前面に出す（完走時）。
   close: (opts) => ipcRenderer.invoke('guide:close', opts),
-  // 小窓からの操作（'complete' | 'skip' | 'prev'）。
+  // 小窓からの操作（'complete' | 'skip' | 'prev' | 'image-prev' | 'image-next'）。
   onAction: (cb) => {
     ipcRenderer.removeAllListeners('guide:action');
     ipcRenderer.on('guide:action', (_e, action) => cb(action));
