@@ -15084,13 +15084,14 @@
           sweepDraftImages();
         }
       }
-      // 描いた画像 → 元の画像（コピーした後に描いた画像のつながりを保つため）。to は、参照の置き換え（使わない画像は undefined）
-      const sourcesOf = (to) => Object.fromEntries([...origins].map(([ref, o]) => [to(ref), to(o.src)]).filter(([ref, src]) => ref && src));
+      // 描いた画像 → 元の画像（コピーした後に描いた画像のつながりを保つため）
+      const sourcesOf = () => Object.fromEntries([...origins].map(([ref, o]) => [ref, o.src]).filter(([, src]) => src));
       function preview() {
         if (!shown) {
           const after = clone(ctx.state.checklists);
           const given = changes.slice();
-          shown = { request: Changes.build([{ before: base, after, changes: given, sources: sourcesOf((ref) => ref) }]), before: base, after, changes: given };
+          shown = { request: Changes.build([{ before: base, after, changes: given, sources: sourcesOf() }]), before: base, after, changes: given };
+          shown.request.sources = sourcesOf(); // commit に渡す。ほかの下書きの変更を合わせて反映する時は、合わせた物を入れる（claude-plans.js）
         }
         return shown;
       }
@@ -15113,6 +15114,8 @@
         const stored = new Map(); // 下書きの参照 → 保存した画像の参照
         const fail = (code, message) => Object.assign(new Error(message), { code });
         const checkStop = () => { if (signal && signal.aborted) throw stopError(); };
+        const storedRef = (ref) => (isDraftRef(ref) ? stored.get(ref) : ref);
+        const storedSources = (sources) => Object.fromEntries(Object.entries(sources).map((pair) => pair.map(storedRef)).filter(([ref, src]) => ref && src));
         // 保存した画像のうち、手順書で使わなかった物を消す
         async function discard(used = new Set()) {
           for (const ref of stored.values()) {
@@ -15152,7 +15155,7 @@
             // 記録は、手順書を変える前に作る（ここで誤りが出ても、手順書を変えないため）
             const before = JSON.parse(beforeJson);
             const [was, is] = [before, r.checklists].map((x) => new Set(x.map((c) => c.id)));
-            const record = { before, after: clone(r.checklists), changes: r.changes, sources: sourcesOf((ref) => (isDraftRef(ref) ? stored.get(ref) : ref)) };
+            const record = { before, after: clone(r.checklists), changes: r.changes, sources: storedSources({ ...sourcesOf(), ...request.sources }) };
             const done = { ok: true, record, request: Changes.build([record]), changes: r.changes, created: [...is].filter((id) => !was.has(id)),
               deleted: [...was].filter((id) => !is.has(id)), unapplied: r.unapplied };
             writeAll(r.checklists, done.created, beforeJson);

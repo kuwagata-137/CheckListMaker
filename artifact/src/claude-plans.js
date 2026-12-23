@@ -160,18 +160,17 @@
         used.push(...r.changes);
         dropped.push(...r.unapplied);
       }
-      shown = { request: changes.build([{ before, after: lists, changes: used }]), before, after: lists, changes: used };
+      // コピーした後に描いた画像のつながりは、案の下書きごとに分かれているため、合わせて渡す（片方だけを元に戻して、画像が失われないようにする）
+      const sources = Object.assign({}, ...plans.map((p) => p.draft.preview().request.sources));
+      const request = Object.assign(changes.build([{ before, after: lists, changes: used, sources }]), { sources });
+      shown = { request, before, after: lists, changes: used };
       return dropped;
     }
     merge();
     return {
       preview: () => shown,
       rebase: () => ({ dropped: merge() }), // 何回呼んでも、選んだ案のすべてを今の手順書に入れ直す
-      // 画像を増やした案の下書きで反映する。コピーした後に描いた画像のつながりは、その下書きだけが知っている
-      commit(opts) {
-        const by = plans.find((p) => p.draft.preview().changes.some((c) => c.kind === 'addImage')) || plans[0];
-        return by.draft.commit(opts);
-      },
+      commit: (opts) => plans[0].draft.commit(opts), // 案の画像は、どの下書きからも使える
       imageIdOf: () => null,
       dispose() {}, // 下書きは、create の dispose が捨てる
     };

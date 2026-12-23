@@ -291,3 +291,76 @@ browserTest('今までの適用（MCP連携）: 画像の編集を、1 回の履
   assert.deepEqual(r.undo, [true, true, true]);
   await page.close();
 });
+
+// 1 件ずつの［元に戻す］で、画像が失われないか。元の画像は、写しか、写しに描いた画像が 1 枚でもあれば、残っているとみなす
+browserTest('下書きの画像: 複製・移動・描画・削除・統合を無作為に重ねても、どの順に 1 件ずつ戻しても画像が失われず、全部戻すと元と同じになる', async ({ url, browser }) => {
+  const page = await open(url, browser);
+  const seeds = Number(process.env.CLM_SEEDS) || 25;
+  const r = await page.evaluate(async (count) => {
+    const { T } = window;
+    const A = window.__test__;
+    const colors = ['#dc2626', '#16a34a', '#2563eb', '#ca8a04'];
+    const pairs = [];
+    for (const c of colors) {
+      const cv = Object.assign(document.createElement('canvas'), { width: 160, height: 90 });
+      const g = cv.getContext('2d');
+      g.fillStyle = c; g.fillRect(0, 0, 160, 90);
+      pairs.push(await A.storeImagePair(cv.toDataURL('image/png')));
+    }
+    const plain = (lists) => JSON.stringify(lists.map((c) => ({ ...c, updatedAt: 0 })));
+    const out = { bad: [], units: 0, linked: 0 };
+    for (let seed = 1; seed <= count; seed++) {
+      let n = seed * 7919;
+      const rand = (k) => { n = (n * 1103515245 + 12345) % 2147483648; return Math.floor(n / 2147483648 * k); };
+      const pick = (list) => list[rand(list.length)];
+      A.store.commit((s) => { s.checklists = [{ id: 'c1', title: '題', type: 'template', createdAt: 1, updatedAt: 1000, sections: [{ id: 's1', title: '章', items: [0, 1, 2, 3, 4].map((i) => {
+        const p = pairs[i];
+        return { id: `k${i}`, text: `手順 ${i}`, done: false, caution: '', note: '', time: '', body: '', images: p ? [p.thumb] : [], imagesFull: p ? [p.full] : [], imageEdits: p ? [null] : [] };
+      }) }] }]; });
+      const before = JSON.parse(T.json());
+      const d = T.bridge.openDraft({ lists: ['c1'] });
+      const log = [];
+      for (let i = 0; i < 9; i++) {
+        const items = d.preview().after[0].sections[0].items;
+        const ids = items.flatMap((it) => it.images.map((_, k) => `${it.id}#${k}`));
+        if (!ids.length || items.length < 2) break;
+        const id = pick(ids);
+        const op = [() => ({ op: 'copyImage', imageId: id, toStepId: pick(items).id }), () => ({ op: 'copyImage', imageId: id, toStepId: pick(items).id }), () => ({ op: 'moveImage', imageId: id, toStepId: pick(items).id }),
+          () => ({ op: 'editImage', imageId: id, add: [{ type: 'rect', x: 10 + rand(40), y: 10 + rand(40), w: 20, h: 20, width: 4 }] }), () => ({ op: 'editImage', imageId: id, redo: true, add: [{ type: 'rect', x: 10 + rand(40), y: 10, w: 30, h: 20, width: 4 }] }),
+          () => ({ op: 'removeImage', imageId: id }), () => ({ op: 'removeImage', imageId: id }), () => (rand(2) ? { op: 'deleteStep', stepId: pick(items).id } : { op: 'mergeSteps', stepId: items[1].id, intoStepId: items[0].id })][rand(8)]();
+        log.push(op);
+        await T.apply(d, [op]);
+      }
+      const c = await d.commit(T.all(d));
+      d.dispose();
+      if (!c.ok) { out.bad.push({ seed, why: c.message }); continue; }
+      if (!c.record) continue;
+      const { sources } = c.record;
+      out.linked += Object.keys(sources).length;
+      const rootOf = (ref) => (sources[ref] ? rootOf(sources[ref]) : ref);
+      const roots = (lists) => new Set(lists.flatMap((x) => x.sections.flatMap((s) => s.items.flatMap((it) => it.images.map(rootOf)))));
+      const kept = [...roots(before)].filter((x) => roots(c.record.after).has(x));
+      const ids = c.request.units.filter((u) => u.keys.length).map((u) => u.id);
+      out.units += ids.length;
+      for (let turn = 0; turn < 4; turn++) {
+        const order = ids.map((x) => [rand(1000), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+        let lists = JSON.parse(T.json());
+        const undone = new Set();
+        for (const id of order) {
+          const u = window.CLMChanges.undo(lists, c.request, [id], { undone });
+          if (u.failed.length) out.bad.push({ seed, why: u.failed[0].reason, log });
+          undone.add(id);
+          lists = u.checklists;
+          const now = roots(lists);
+          if (kept.some((x) => !now.has(x))) out.bad.push({ seed, why: '画像が失われた', log });
+        }
+        if (plain(lists) !== plain(before)) out.bad.push({ seed, why: '元と違う', log });
+      }
+    }
+    return out;
+  }, seeds);
+  assert.deepEqual(r.bad.slice(0, 3).map((b) => JSON.stringify(b)), []);
+  assert.ok(r.units > seeds && r.linked > seeds / 2, JSON.stringify({ units: r.units, linked: r.linked }));
+  if (process.env.CLM_SEEDS) console.log(r.units, r.linked);
+  await page.close();
+});

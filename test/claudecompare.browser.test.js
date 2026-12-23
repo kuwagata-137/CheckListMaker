@@ -107,17 +107,17 @@ browserTest('文章と画像の 2 か所: キーだけで選び、選び直し�
   assert.equal(t.lead, '手順 4 の本文（1 / 2 か所目）。選んだ案だけを手順書に反映します。');
   assert.equal(t.rest, '残り 1 か所を選ぶと、手順書に反映します。');
   assert.deepEqual(t.titles, ['今の内容', '案 1　短くまとめる', '案 2　例を付ける', '案 3　間違いやすい点を書く']);
-  assert.deepEqual([t.cells[0], t.cells[1], t.go, t.focus], [['金額は片道ではなく、実際に払った合計を入れる'], ['往復で払った合計の金額を入力する。'], '案 1 を反映する', '1']);
+  assert.deepEqual([t.cells[0], t.cells[1], t.go, t.focus], [['金額は片道ではなく、実際に払った合計を入れる'], ['往復で払った合計の金額を入力する。'], '案 1 を選んで次へ', '1']);
   await page.keyboard.press('ArrowRight');
   await ui.shot('01_文章_1366x768_明');
-  assert.equal((await ui.text()).go, '案 2 を反映する');
+  assert.equal((await ui.text()).go, '案 2 を選んで次へ', '選ぶ場所が残っている間は、反映すると読める名前にしない');
   await page.keyboard.press('Escape');
   assert.match((await ui.text()).msg, /反映しない/);
   await page.keyboard.press('Enter');
   await ui.ready();
   t = await ui.text();
   assert.equal(t.lead, '手順 4 の画像 1（2 / 2 か所目）。囲んだ範囲の周りを拡大しています。選んだ案だけを手順書に反映します。');
-  assert.equal(t.rest, '');
+  assert.deepEqual([t.rest, t.go], ['選び終わると、前の 1 か所で選んだ案も、まとめて手順書に反映します。', '案 1 を反映する']);
   await ui.shot('02_画像_1366x768_明');
   assert.equal(await page.evaluate(() => window.K.json() === window.K.before), true, '最後の場所を選ぶまで、手順書は変わらない');
   // 前の場所に戻ると、選んだ案が残っている。Tab は窓の中を回る
@@ -161,11 +161,13 @@ browserTest('反映しない・1 案だけ・複数の行: 選ばなかった場
   await ui.ready();
   let t = await ui.text();
   assert.equal(t.lead, '手順 4 の内容・メモ・本文（1 / 2 か所目）。選んだ案だけを手順書に反映します。');
-  assert.deepEqual([t.titles.length, t.cells[0].length, t.go], [2, 3, '案 1 を反映する']);
+  assert.deepEqual([t.titles.length, t.cells[0].length, t.go], [2, 3, '案 1 を選んで次へ']);
   assert.equal(await page.evaluate(() => document.querySelectorAll('.cc-dialog table').length), 1);
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('.cc-dialog .btn')].some((b) => b.textContent === '別の案を作る')), false, '送信の関数がない時は表示しない');
   await ui.shot('03_一案だけ_1366x768_明');
   await ui.press('反映しない');
+  t = await ui.text();
+  assert.deepEqual([t.rest, t.go], ['', '案 1 を反映する'], '前の場所で選んだ案がない時は、まとめて反映する文を表示しない');
   await ui.press('案 1 を反映する');
   const r = await ui.result();
   assert.deepEqual([Object.values(r.choice), r.committed.ok, r.depth], [[null, 1], true, 1]);
@@ -219,13 +221,60 @@ browserTest('比べている間に利用者が手順書を直した時: その�
   const { page } = ui;
   await page.evaluate((c) => window.K.start(c), TEXTS.concat(plan('p3', 1, '短く', { op: 'updateStep', stepId: 'c', text: '申請する' })));
   await page.evaluate(() => window.__test__.store.commit((s) => { s.checklists[0].sections[1].items[0].body = '<p>利用者が直した本文</p>'; s.checklists[0].sections[0].items.push({ id: 'n', text: '利用者が足した手順', done: false, note: '', time: '', images: [], body: '' }); }));
-  await ui.press('案 1 を反映する');
+  await ui.press('案 1 を選んで次へ');
   await ui.press('案 1 を反映する');
   const r = await ui.result();
   assert.deepEqual([r.dropped.length, r.dropped[0].reason, r.committed.ok, r.depth], [1, 'Claude に送った後に編集されたため、反映しませんでした。', true, 2], '履歴は、利用者の編集と反映の 2 回');
   assert.deepEqual(await page.evaluate(() => [window.K.step('b').body, window.K.step('c').text, window.K.step('n').text]), ['<p>利用者が直した本文</p>', '申請する', '利用者が足した手順']);
   await page.evaluate(() => window.__test__.store.undo());
   assert.deepEqual(await page.evaluate(() => [window.K.step('b').body, window.K.step('c').text]), ['<p>利用者が直した本文</p>', '内容を確かめて「申請する」を押す']);
+  await page.close();
+});
+
+// 画像をコピーし、コピーに描き、元の画像を消す案を 2 か所で選ぶ。描いたつながりは、案の下書きごとに分かれている
+browserTest('2 か所の案がどちらも、コピーした画像に描いて元を消す時: どの順に 1 件ずつ戻しても画像が失われず、全部戻すと元と同じになる', async ({ url, browser }) => {
+  const { page } = await open(url, browser);
+  for (const split of [false, true]) { // split: コピーして描く案と、元の画像を消す案を、別の場所で選ぶ
+    const r = await page.evaluate(async ([FRAME, split]) => {
+      const A = window.__test__;
+      const K = window.K;
+      const [one, two] = [await A.storeImagePair(window.formUrl), await A.storeImagePair(window.formUrl)];
+      A.store.commit((s) => {
+        const [x, y] = s.checklists[0].sections.map((sec) => sec.items);
+        Object.assign(x[2], { images: [two.thumb], imagesFull: [two.full], imageEdits: [null] });
+        Object.assign(y[0], { images: [one.thumb], imagesFull: [one.full], imageEdits: [null] });
+      });
+      const before = JSON.parse(K.json());
+      const S = window.CLMPlans.create({ open: () => window.__clmApp.aiBridge.openDraft({ lists: ['c1'] }), apply: (d, o) => d.apply(o, { checklistId: 'c1' }) });
+      const copy = (place, imageId, toStepId) => ({ op: 'plan', place, plan: 1, title: '移して囲む', operations: [{ op: 'copyImage', imageId, toStepId }] });
+      const remove = (imageId) => ({ op: 'removeImage', imageId });
+      const added = await S.add(split ? [copy('1', 'b#0', 'c'), { op: 'plan', place: '2', plan: 1, title: '消す', operations: [remove('b#0')] }] : [copy('1', 'b#0', 'c'), copy('2', 'a3#0', 'a2')]);
+      const [p, q] = S.places().map((x) => x.plans[0].draft);
+      const draw = async (d, imageId, more) => (await d.apply([{ op: 'editImage', imageId, add: [FRAME] }].concat(more), { checklistId: 'c1' })).rejected.length;
+      const rejected = await draw(p, 'c#0', split ? [] : [remove('b#0')]) + (split ? 0 : await draw(q, 'a2#0', [remove('a3#0')]));
+      const d = S.choose(Object.fromEntries(S.places().map((x) => [x.id, 1])));
+      const { request } = d.preview();
+      const c = await d.commit({ request, unitIds: window.CLMApproval.allUnits(request) });
+      S.dispose();
+      const pictures = (lists) => lists[0].sections.flatMap((s) => s.items).reduce((n, it) => n + it.images.length, 0);
+      const plain = (lists) => JSON.stringify(lists.map((x) => ({ ...x, updatedAt: 0 })));
+      const ids = c.request.units.filter((u) => u.keys.length).map((u) => u.id);
+      const counts = [ids, ids.slice().reverse()].map((order) => {
+        let lists = A.store.state.checklists;
+        const undone = new Set();
+        const out = order.map((id) => { const u = window.CLMChanges.undo(lists, c.request, [id], { undone }); undone.add(id); lists = u.checklists; return pictures(lists); });
+        return { out, back: plain(lists) === plain(before) };
+      });
+      const all = plain(window.CLMChanges.undo(A.store.state.checklists, c.request, ids).checklists) === plain(before);
+      const after = pictures(A.store.state.checklists);
+      A.store.undo();
+      return { places: added.places, rejected, ok: c.ok, asked: request.units.length, after, had: pictures(before), counts, all, undo: K.json() === JSON.stringify(before), linked: Object.keys(c.record.sources).length };
+    }, [FRAME, split]);
+    const units = split ? 1 : 2;
+    const had = 2;
+    const order = { out: Array(units).fill(had), back: true };
+    assert.deepEqual(r, { places: 2, rejected: 0, ok: true, asked: units, after: had, had, counts: [order, order], all: true, undo: true, linked: split ? 1 : 2 }, `split ${split}`);
+  }
   await page.close();
 });
 
@@ -247,7 +296,7 @@ browserTest('窓の配置: 1366×768 と 1920×1080 で、今の内容と 3 案�
       await ui.ready();
       assert.deepEqual(await fits(), { dialog: true, buttons: true, cards: true, tall: false, wide: false }, `${name} 文章`);
       await ui.shot(`05_文章_${name}`);
-      await ui.press('案 1 を反映する');
+      await ui.press('案 1 を選んで次へ');
       await ui.ready();
       assert.deepEqual(await fits(), { dialog: true, buttons: true, cards: true, tall: false, wide: false }, `${name} 画像`);
       await ui.shot(`06_画像_${name}`);

@@ -90,7 +90,14 @@
 
     const say = (text, isError = false) => { msg.textContent = text; msg.classList.toggle('is-error', isError); };
     const picked = () => { const x = cards.querySelector('input:checked'); return x ? Number(x.value) : null; };
-    const syncGo = () => { go.textContent = `案 ${picked()} を反映する`; };
+    const isLast = () => at === order.length - 1;
+    // 最後の場所までは手順書に反映しないため、名前を分ける
+    const syncGo = () => { go.textContent = `案 ${picked()} を${isLast() ? '反映する' : '選んで次へ'}`; };
+    const chosenBefore = () => order.slice(0, at).filter((x) => choice[x]).length;
+    const restText = () => {
+      if (!isLast()) return `残り ${order.length - 1 - at} か所を選ぶと、手順書に反映します。`;
+      return chosenBefore() ? `選び終わると、前の ${chosenBefore()} か所で選んだ案も、まとめて手順書に反映します。` : '';
+    };
 
     // 画像は、文章を表示した後に、上から順に 1 枚ずつ読み込む
     async function loadImages(jobs, turn) {
@@ -111,7 +118,7 @@
       const jobs = [];
       const many = order.length > 1;
       lead.textContent = `${v.name}${many ? `（${at + 1} / ${order.length} か所目）` : ''}。${{ range: '囲んだ範囲の周りを拡大しています。', changed: '変えた所の周りを拡大しています。' }[v.zoom] || ''}選んだ案だけを手順書に反映します。`;
-      rest.textContent = at < order.length - 1 ? `残り ${order.length - 1 - at} か所を選ぶと、手順書に反映します。` : '';
+      rest.textContent = restText();
       const image = (alt) => (pic) => { const node = el('img', { alt }); jobs.push({ pic, node }); return node; };
       const cellsOf = (get, name) => v.rows.map((r) => el('div', { class: 'cc-cell' }, v.rows.length > 1 ? el('span', { class: 'cc-label', text: r.label }) : null, cellNode(get(r), image(`${name}の画像`))));
       const chosen = v.plans.some((p) => p.no === choice[order[at]]) ? choice[order[at]] : v.plans[0].no;
@@ -171,7 +178,7 @@
     function decide(no) {
       stopMaking();
       choice[order[at]] = no;
-      if (at < order.length - 1) { at += 1; show(); } else finish.done(choice);
+      if (!isLast()) { at += 1; show(); } else finish.done(choice);
     }
     form.addEventListener('submit', (e) => { e.preventDefault(); decide(picked()); });
     overlay.addEventListener('keydown', (e) => {
