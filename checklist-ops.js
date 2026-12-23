@@ -34,7 +34,7 @@
   });
   // 追加できる画像の形式（addImage。3.6）。MCP の path は mcp-server.js がこの形の data URL に変える
   const IMAGE_DATA_RE = /^data:image\/(png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/;
-  const STEP_FIELDS = ['text', 'note', 'time', 'body'];
+  const STEP_FIELDS = ['text', 'caution', 'note', 'time', 'body'];
   // 操作が変更する、すでにある手順を指す項目（適用しない操作の判定に使う）
   const STEP_REFS = {
     updateStep: ['stepId'], deleteStep: ['stepId'], moveStep: ['stepId'], mergeSteps: ['stepId', 'intoStepId'],
@@ -43,7 +43,7 @@
   const IMAGE_REF_OPS = ['removeImage', 'moveImage', 'editImage'];
   const LIST_OPS = ['deleteChecklist', 'clearCompleted'];
   const META_OPS = ['updateChecklist', 'updateCover', 'addRevision', 'updateRevision', 'removeRevision'];
-  const FIELD_LABEL = { text: '手順の内容', note: 'メモ', time: '所要時間', body: '本文' };
+  const FIELD_LABEL = { text: '手順の内容', caution: '注意', note: 'メモ', time: '所要時間', body: '本文' };
 
   const clone = (v) => JSON.parse(JSON.stringify(v));
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -54,6 +54,17 @@
     const t = c && Number(c.updatedAt);
     return t && isFinite(t) ? new Date(t).toISOString() : '';
   };
+
+  // ---- 分類（docs/spec-category-caution.md）----
+  // 画面（index.html の cleanCategory・categoryKey）と同じ決まり。空と「分類なし」は、分類なしにする
+  const cleanCategory = (v) => { const s = str(v).replace(/\s+/g, ' ').trim(); return s === '分類なし' ? '' : s; };
+  const categoryKey = (v) => cleanCategory(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+  // 使用中の分類と表記だけが違う時に、変更の一覧に書く注記（自動では直さない）
+  function similarCategoryNote(state, name) {
+    const inUse = state.checklists.map((c) => cleanCategory(c.category)).filter(Boolean);
+    const near = !name || inUse.includes(name) ? '' : inUse.find((x) => categoryKey(x) === categoryKey(name));
+    return near ? `。使用中の分類「${near}」とは別の分類になりました（表記だけが違います）` : '';
+  }
 
   // ---- 説明文の文字 ----------------------------------------------------------
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' };
@@ -87,6 +98,7 @@
       id: checklist.id,
       title: str(checklist.title),
       type: checklist.type === 'todo' ? 'todo' : 'template',
+      category: cleanCategory(checklist.category),
       updatedAt: stampOf(checklist),
     };
     if (o.type === 'template' && opts.cover !== false) o.cover = coverOutline(checklist.coverPage);
@@ -104,6 +116,7 @@
           return im;
         });
         const step = { id: it.id, no, text: str(it.text), note: str(it.note), time: str(it.time), body: str(it.body), images };
+        if (o.type === 'template') step.caution = str(it.caution); // 注意の欄は手順書型だけ
         step.done = !!it.done; // テンプレート型にもチェックがある（使った後に resetChecks で外す）
         return step;
       }),
@@ -150,7 +163,7 @@
         : `手順書が大きいため、${parts.length} 部分に分けて返しています。これが最後の部分です。`,
     });
   }
-  // checklistIds を省略すると全部。対象外の手順書は、ID・題・型・手順数だけを others に入れる
+  // checklistIds を省略すると全部。対象外の手順書は、ID・題・型・分類・手順数だけを others に入れる
   //（新しい手順書を作る時に、既存の題と重ならないようにするため）。
   function outlineState(state, opts = {}) {
     const all = (state && Array.isArray(state.checklists)) ? state.checklists : [];
@@ -159,7 +172,7 @@
     const others = [];
     for (const c of all) {
       if (!ids || ids.has(c.id)) checklists.push(outline(c, opts));
-      else others.push({ id: c.id, title: str(c.title), type: c.type === 'todo' ? 'todo' : 'template',
+      else others.push({ id: c.id, title: str(c.title), type: c.type === 'todo' ? 'todo' : 'template', category: cleanCategory(c.category),
         steps: (c.sections || []).reduce((a, s) => a + (s.items || []).length, 0) });
     }
     return { checklists, others };
@@ -419,6 +432,7 @@
     const changes = [];
     const rejected = [];
     const touched = new Set();
+    const relabeled = new Set(); // 分類だけを変えた手順書。最終更新日は変えない（画面の［分類］と同じ）
     const created = [];
     const deleted = [];
 
@@ -478,8 +492,10 @@
     const reject = (i, op, why) => rejected.push(`${i + 1} 件目（${(op && op.op) || '不明'}）: ${why}`);
     const add = (c, change) => { if (c) touched.add(c.id); changes.push(change); };
 
-    function stepFields(op, base) {
+    // type は手順を入れる手順書の型。注意の欄は手順書型だけにある
+    function stepFields(op, base, type) {
       const out = {};
+      if (type === 'todo' && str(op.caution).trim()) return { error: '注意（caution）は手順書型だけにあります。ToDo では text に書いてください' };
       for (const f of STEP_FIELDS) {
         if (!(f in op) || op[f] === undefined || op[f] === null) continue;
         if (f === 'time') {
@@ -488,7 +504,7 @@
           out.time = t.value;
           continue;
         }
-        const max = f === 'text' ? LIMITS.text : f === 'note' ? LIMITS.note : LIMITS.body;
+        const max = f === 'text' ? LIMITS.text : f === 'body' ? LIMITS.body : LIMITS.note;
         const e = checkText(op[f], max, FIELD_LABEL[f]);
         if (e) return { error: e };
         out[f] = f === 'body' ? sanitize(op[f]) : op[f];
@@ -507,7 +523,7 @@
       section.items.splice(i + 1, 0, item);
       return true;
     }
-    const newStep = (fields) => Object.assign({ id: newId(), text: '', done: false, note: '', time: '', images: [], body: '' }, fields);
+    const newStep = (fields) => Object.assign({ id: newId(), text: '', done: false, caution: '', note: '', time: '', images: [], body: '' }, fields);
 
     // 表紙の項目（updateCover・createChecklist の cover）。誤りは { error }。
     function coverFields(op) {
@@ -557,7 +573,7 @@
       return { fields: out };
     }
     // 手順書の中身（フェーズと手順）を spec から作る（createChecklist）。誤りは例外。
-    function sectionsFromSpec(list) {
+    function sectionsFromSpec(list, type) {
       const src = Array.isArray(list) && list.length ? list : [{ title: '', steps: [] }];
       return src.map((s) => {
         const st = str(s && s.title);
@@ -565,7 +581,7 @@
         const sec = { id: newId(), title: st, items: [] };
         if (s && typeof s.ref === 'string' && s.ref) refs.set(s.ref, sec.id);
         for (const p of Array.isArray(s && s.steps) ? s.steps : []) {
-          const r = stepFields(isObj(p) ? p : {}, null);
+          const r = stepFields(isObj(p) ? p : {}, null, type);
           if (r.error) throw new Error(r.error);
           const item = newStep(r.fields);
           if (isObj(p) && typeof p.ref === 'string' && p.ref) refs.set(p.ref, item.id);
@@ -620,7 +636,7 @@
         case 'updateStep': {
           const f = findStep(op.stepId);
           if (!f) { reject(i, op, `手順「${str(op.stepId)}」が見つかりません`); return; }
-          const r = stepFields(op, f.item);
+          const r = stepFields(op, f.item, f.checklist.type);
           if (r.error) { reject(i, op, r.error); return; }
           const keys = Object.keys(r.fields);
           if (!keys.length) return; // 変更なし
@@ -632,7 +648,7 @@
         case 'addStep': {
           const f = findSection(op.sectionId);
           if (!f) { reject(i, op, `フェーズ「${str(op.sectionId)}」が見つかりません`); return; }
-          const r = stepFields(op, null);
+          const r = stepFields(op, null, f.checklist.type);
           if (r.error) { reject(i, op, r.error); return; }
           const item = newStep(r.fields);
           if (!insertAt(f.section, op.afterStepId, item)) { reject(i, op, `手順「${str(op.afterStepId)}」がフェーズの中に見つかりません`); return; }
@@ -675,13 +691,17 @@
           if (a.item.id === b.item.id) { reject(i, op, '同じ手順どうしは統合できません'); return; }
           const label = `${stepLabel(a.checklist, a.item)}を${stepLabel(b.checklist, b.item)}へ統合`;
           const moved = recs.get(a.item.id) || [];
+          // 注意は、消える手順と一緒に失われないように、残す手順へ足す（同じ文がある時は足さない）
+          const [from, into] = [str(a.item.caution).trim(), str(b.item.caution)];
+          const carried = !!from && !into.includes(from);
+          if (carried) b.item.caution = into.trim() ? `${into}\n${from}` : from;
           recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
           const t = had.get(b.item.id), u = had.get(a.item.id) || {};
           had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });
           a.section.items.splice(a.index, 1);
           recs.delete(a.item.id);
           touched.add(a.checklist.id);
-          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, fromStepId: a.item.id, label: label + (moved.length ? `（画像 ${moved.length} 枚を移動）` : '') });
+          add(b.checklist, { kind: 'mergeSteps', stepId: b.item.id, fromStepId: a.item.id, label: label + (moved.length || carried ? `（${[moved.length ? `画像 ${moved.length} 枚` : '', carried ? '注意' : ''].filter(Boolean).join('と')}を移動）` : '') });
           return;
         }
         // ---- 画像 ----
@@ -841,8 +861,10 @@
           if (title.length > LIMITS.title) { reject(i, op, `題が ${LIMITS.title} 字を超えています`); return; }
           const type = op.type === 'todo' ? 'todo' : 'template';
           let sections;
-          try { sections = sectionsFromSpec(op.sections); } catch (e) { reject(i, op, e.message); return; }
-          const c = { id: newId(), title, type, sections, createdAt: now, updatedAt: now };
+          try { sections = sectionsFromSpec(op.sections, type); } catch (e) { reject(i, op, e.message); return; }
+          const category = cleanCategory(op.category);
+          const near = similarCategoryNote(state, category);
+          const c = { id: newId(), title, type, category, sections, createdAt: now, updatedAt: now };
           if (isObj(op.cover) && type === 'template') {
             const r = coverFields(op.cover);
             if (r.error) { reject(i, op, r.error); return; }
@@ -853,7 +875,7 @@
           track(c);
           created.push(c.id);
           const n = sections.reduce((a, s) => a + s.items.length, 0);
-          add(c, { kind: 'createChecklist', checklistId: c.id, label: `手順書「${short(title)}」を作成（フェーズ ${sections.length}、手順 ${n}）` });
+          add(c, { kind: 'createChecklist', checklistId: c.id, label: `手順書「${short(title)}」を作成（フェーズ ${sections.length}、手順 ${n}${category ? `、分類「${short(category)}」` : ''}）${near}` });
           return;
         }
         case 'duplicateChecklist': {
@@ -897,13 +919,23 @@
         case 'updateChecklist': {
           const c = target(op);
           if (!c) { reject(i, op, '手順書が見つかりません'); return; }
-          const e = checkText(op.title, LIMITS.title, '題');
+          const has = (k) => op[k] !== undefined && op[k] !== null;
+          if (!has('title') && !has('category')) { reject(i, op, '変える項目（title か category）がありません'); return; }
+          const e = (has('title') && checkText(op.title, LIMITS.title, '題')) || (has('category') && checkText(op.category, LIMITS.title, '分類'));
           if (e) { reject(i, op, e); return; }
-          if (!op.title.trim()) { reject(i, op, '題が空です'); return; }
-          if (c.title === op.title) return;
-          const before = c.title;
-          c.title = op.title;
-          add(c, { kind: 'updateChecklist', checklistId: c.id, label: `手順書の題「${short(before)}」を「${short(op.title)}」に変更` });
+          if (has('title') && !op.title.trim()) { reject(i, op, '題が空です'); return; }
+          if (has('title') && c.title !== op.title) {
+            const before = c.title;
+            c.title = op.title;
+            add(c, { kind: 'updateChecklist', checklistId: c.id, label: `手順書の題「${short(before)}」を「${short(op.title)}」に変更` });
+          }
+          const category = cleanCategory(op.category);
+          if (has('category') && cleanCategory(c.category) !== category) {
+            const near = similarCategoryNote({ checklists: state.checklists.filter((x) => x !== c) }, category);
+            c.category = category;
+            relabeled.add(c.id);
+            changes.push({ kind: 'updateChecklist', checklistId: c.id, label: `${where(c)}分類を「${short(category) || '分類なし'}」に変更${near}` });
+          }
           return;
         }
         case 'updateCover': {
@@ -972,7 +1004,7 @@
       }
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
-    return { state, changes, rejected, created, deleted, touched: [...touched], imageEdits, imageAdds };
+    return { state, changes, rejected, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds };
   }
 
   // ---- Claude に送った後の編集の検出（docs/spec-ai-panel.md 4 章） ----
@@ -1117,7 +1149,7 @@
     for (const s of checklist.sections || []) {
       for (const it of s.items || []) {
         no += 1;
-        const text = [str(it.text), str(it.note), htmlToText(it.body)].filter(Boolean).join('\n');
+        const text = [str(it.text), str(it.caution), str(it.note), htmlToText(it.body)].filter(Boolean).join('\n');
         if (text.replace(/\s+/g, '').length >= minChars) steps.push({ id: it.id, no, grams: bigrams(text) });
       }
     }
@@ -1143,11 +1175,11 @@
     '新しく作る手順書・フェーズ・手順に ref（任意の名前）を付けると、同じ返事の後の操作で ID の代わりに ref を書いて指せます。',
     '',
     '## 手順',
-    '- {"op":"updateStep","stepId":"手順の ID","text":"手順名","note":"メモ","time":"所要時間（分。整数の文字）","body":"説明文（HTML）","done":true/false}  変える項目だけを書く。done はチェックの状態',
-    '- {"op":"addStep","sectionId":"フェーズの ID","afterStepId":"この手順の後ろに追加（省略時はフェーズの先頭）","text":"...","note":"...","time":"...","body":"...","ref":"..."}',
+    '- {"op":"updateStep","stepId":"手順の ID","text":"手順名","caution":"注意","note":"メモ","time":"所要時間（分。整数の文字）","body":"説明文（HTML）","done":true/false}  変える項目だけを書く。done はチェックの状態',
+    '- {"op":"addStep","sectionId":"フェーズの ID","afterStepId":"この手順の後ろに追加（省略時はフェーズの先頭）","text":"...","caution":"...","note":"...","time":"...","body":"...","ref":"..."}',
     '- {"op":"deleteStep","stepId":"..."}',
     '- {"op":"moveStep","stepId":"...","sectionId":"移動先のフェーズの ID","afterStepId":"この手順の後ろへ（省略時は先頭）"}',
-    '- {"op":"mergeSteps","stepId":"統合して消す手順","intoStepId":"残す手順"}  画像だけを移す。残す手順の文章は updateStep で書き直す',
+    '- {"op":"mergeSteps","stepId":"統合して消す手順","intoStepId":"残す手順"}  画像と注意（caution）を、残す手順へ移す。ほかの文章は移らないので、残す手順の文章を updateStep で書き直す',
     '## 画像',
     '画像の ID は「手順書」に書かれた ID のまま使う（同じ返事の中で画像を移動・統合した後も ID は変わらない）。',
     '- {"op":"removeImage","imageId":"画像の ID"}',
@@ -1164,10 +1196,10 @@
     '- {"op":"moveSection","sectionId":"...","afterSectionId":"このフェーズの後ろへ（省略時は先頭）"}',
     '- {"op":"deleteSection","sectionId":"..."}  手順が残っているフェーズは削除できない',
     '## 手順書',
-    '- {"op":"createChecklist","title":"題","type":"template","ref":"...","sections":[{"title":"フェーズ名","ref":"...","steps":[{"text":"...","note":"...","time":"...","body":"...","ref":"..."}]}],"cover":{表紙の項目}}',
+    '- {"op":"createChecklist","title":"題","type":"template","category":"分類（省略可）","ref":"...","sections":[{"title":"フェーズ名","ref":"...","steps":[{"text":"...","caution":"...","note":"...","time":"...","body":"...","ref":"..."}]}],"cover":{表紙の項目}}',
     '- {"op":"duplicateChecklist","checklistId":"複製元","title":"新しい題（省略時は「元の題（コピー）」）","ref":"..."}',
     '- {"op":"deleteChecklist","checklistId":"..."}  checklistId は省略できない',
-    '- {"op":"updateChecklist","checklistId":"...","title":"手順書の題"}',
+    '- {"op":"updateChecklist","checklistId":"...","title":"手順書の題","category":"分類（空の文字で「分類なし」）"}  変える項目だけを書く',
     '- {"op":"updateCover","checklistId":"...","enabled":true/false,"includeToc":true/false,"preset":"デザイン","accent":"#RRGGBB","title":"表紙の題","subtitle":"副題","author":"作成者","date":"YYYY-MM-DD","version":"版数","docNumber":"文書番号"}  変える項目だけを書く',
     '  preset は centered（中央）・left-top（左上）・top-band（上帯）・side-band（左帯）・framed（枠）・hero（特大）・logo-top（ロゴ上）・split（分割）・minimal（余白）・doc-header（文書）のどれか',
     '- {"op":"addRevision","checklistId":"...","version":"版数","date":"YYYY-MM-DD","author":"作成者","note":"改訂内容"}',
@@ -1178,7 +1210,9 @@
     '- type は template（手順書）か todo（チェックリスト）。新しく作る時は、利用者が「チェックリスト」「ToDo」と言った時だけ todo にする。',
     '- text（手順名）は、何をするかを 1 行で書く。プレーンテキスト。',
     '- body（説明文）は HTML。使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。見出しタグ・画像・リンクは使わない。',
-    '- note（メモ）は短い補足・注意。プレーンテキスト。',
+    '- caution（注意）は、間違えると困る点（取り消せない操作・事故や大きなやり直しにつながる点）を、短い文で書く。プレーンテキスト（改行は可）。作業中の画面・印刷・Word で強調して表示される。該当する点がない手順には書かない。type が todo の手順書にはない。',
+    '- note（メモ）は短い補足。プレーンテキスト。',
+    '- category（分類）は、手順書を部署や業務で分ける名前で、1 冊に 1 つ。使用中の分類（「手順書」の category）に合うものがあれば、同じ名前を使う。指示がない時は変えない。',
     '- 画像を絵として描いて作ることはできない。画像の操作は、削除・移動・コピー、editImage による編集（図形・モザイク・トリミング）、利用者が添付した画像の追加（addImage）だけ。',
     '- 指示にない箇所は変更しない。説明文を書き換える時は、今の説明文の正しい内容を消さず、添付資料の内容を自然な文章で加える。',
     '- 添付資料に書かれていないことを推測で書かない。',

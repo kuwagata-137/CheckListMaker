@@ -208,7 +208,7 @@
   //   違う所が小さい組は、違う所を切り出して Claude に見せ、見た目の状態だけの違い（state）か、
   //   入力した値だけの違い（input）か、それ以外（change）かを答えさせる。
   //   同じ・state・input でつながった画像の並びは、最後の 1 枚を残し、前の画像を削除する。
-  //   画像をすべて削除した手順は、メモ・説明文・所要時間がなければ、最後の画像を残した手順へ統合する。
+  //   画像をすべて削除した手順は、注意・メモ・説明文・所要時間がなければ、最後の画像を残した手順へ統合する。
   // 説明文: 続いて並ぶ手順のうち、後ろの文章が前の文章に含まれ、後ろの画面が前の画面と同じ組だけを Claude に全文で見せ、
   //   同じ作業を誤って重ねて書いたものかを組ごとに 1 行で答えさせる。同じなら、後ろの手順を前の手順へ統合する（12.7.3）。
   const COMPARE = {
@@ -597,7 +597,7 @@
     '- 迷う時は、別（"same":false）。',
     '',
     '# 組の形',
-    '{"g":組の番号,"before":組の前の手順名,"steps":[前の手順,後ろの手順],"after":組の後の手順名}。手順は {"id","step"（番号付きの手順名）,"note"（メモ）,"body"（説明文）}。',
+    '{"g":組の番号,"before":組の前の手順名,"steps":[前の手順,後ろの手順],"after":組の後の手順名}。手順は {"id","step"（番号付きの手順名）,"caution"（注意）,"note"（メモ）,"body"（説明文）}。',
     '',
     '# 返事の形',
     '1 行に 1 組を書く。例: {"g":1,"same":true}',
@@ -607,7 +607,7 @@
   // 比べる前に、全角と半角をそろえ、続く空白を 1 つにする。記号は除かない（「1.5」と「15」を同じにしないため）
   const normText = (t) => str(t).normalize('NFKC').replace(/\s+/g, ' ').trim();
   // 対象の手順を、手順書の順に並べた情報。
-  // 戻り値: Map（手順の ID → { checklistId, sectionId, order, no, name（番号付き）, text, note, body（タグを除いた文字）, time, prev, next, images（画像の ID） }）
+  // 戻り値: Map（手順の ID → { checklistId, sectionId, order, no, name（番号付き）, text, caution, note, body（タグを除いた文字）, time, prev, next, images（画像の ID） }）
   function stepInfo(full) {
     const map = new Map();
     let order = 0;
@@ -620,7 +620,7 @@
         order += 1;
         map.set(st.id, {
           checklistId: c.id, sectionId: x.sectionId, order, no: st.no, name: name(x),
-          text: str(st.text).trim(), note: str(st.note).trim(), body: htmlText(st.body), time: str(st.time).trim(),
+          text: str(st.text).trim(), caution: str(st.caution).trim(), note: str(st.note).trim(), body: htmlText(st.body), time: str(st.time).trim(),
           prev: name(steps[i - 1]), next: name(steps[i + 1]),
           images: (st.images || []).map((im) => (im && typeof im === 'object' ? im.id : im)).filter(Boolean),
         });
@@ -628,7 +628,7 @@
     }
     return map;
   }
-  // 説明文の候補の組（12.7.3）。同じフェーズの中で続いて並ぶ 2 つの手順のうち、後ろの手順の文章（手順名・メモ・説明文）が
+  // 説明文の候補の組（12.7.3）。同じフェーズの中で続いて並ぶ 2 つの手順のうち、後ろの手順の文章（手順名・注意・メモ・説明文）が
   // 前の手順と同じか、その中に含まれ、所要時間が空か同じ組。後ろの手順を削除しても、失われる文章がない組だけである。
   // 戻り値: [{ g, stepIds（[前, 後ろ]）, line（Claude に送る 1 行） }]
   function textGroups(info) {
@@ -640,10 +640,10 @@
       if (a.checklistId !== b.checklistId || a.sectionId !== b.sectionId) continue;
       const name = normText(b.text);
       if (!name || !normText(a.text).includes(name)) continue;
-      if (!normText(a.note).includes(normText(b.note)) || !normText(a.body).includes(normText(b.body))) continue;
+      if (!normText(a.caution).includes(normText(b.caution)) || !normText(a.note).includes(normText(b.note)) || !normText(a.body).includes(normText(b.body))) continue;
       if (normText(b.time) && normText(b.time) !== normText(a.time)) continue;
       const g = out.length + 1;
-      const steps = [[aId, a], [bId, b]].map(([id, x]) => ({ id, step: x.name, note: x.note, body: x.body }));
+      const steps = [[aId, a], [bId, b]].map(([id, x]) => ({ id, step: x.name, caution: x.caution, note: x.note, body: x.body }));
       out.push({ g, stepIds: [aId, bId], line: JSON.stringify({ g, before: a.prev, steps, after: b.next }) });
     }
     return out;
@@ -830,7 +830,7 @@
       if (!out.stopped) out.imageMissing = [...linkIn.values()].filter((k) => k === 'missing').length;
     }
     // 画像をすべて削除した手順は、並びの最後の画像を残した手順へ統合する（12.7.2）。
-    // メモ・説明文・所要時間がある手順は、その文章が失われるため、統合せずに残す
+    // 注意・メモ・説明文・所要時間がある手順は、その文章が失われるため、統合せずに残す
     const removed = new Set(removeIds);
     const imageMerges = []; // [{ stepId, intoStepId }]
     const mergedByImage = new Set();
@@ -841,7 +841,7 @@
       for (const [sid, x] of [...info].sort((p, q) => p[1].order - q[1].order)) {
         const imgs = x.images || [];
         if (!imgs.length || !imgs.every((id) => removed.has(id))) continue;
-        if (normText(x.note) || normText(x.body) || normText(x.time)) continue;
+        if (normText(x.caution) || normText(x.note) || normText(x.body) || normText(x.time)) continue;
         const into = stepOf.get(keptOf(imgs[imgs.length - 1]));
         if (!into || into === sid) continue;
         imageMerges.push({ stepId: sid, intoStepId: into });
