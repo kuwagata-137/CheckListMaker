@@ -12,10 +12,37 @@ const PIC = (n) => `data:image/jpeg;base64,PIC${n}`;
 const item = (id, text, images = []) => ({ id, text, done: false, note: '', time: '', body: '', images });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function boot(t, { settings = {} } = {}) {
+// 層の中身を文字で持つ canvas のスタブ。画像を描くとその画像の中身になり、トリミングの切り出しは「>crop」、
+// モザイクは「>mosaic」を足す。画素は比べられないが、どの層の中身を保存したかを確かめられる。
+function trackPaint(win, ctx) {
+  const srcText = (v) => (v && v._src !== undefined ? String(v._src).replace(/^data:image\/\w+;base64,/, '') : (v && v._paint) || '');
+  win.HTMLCanvasElement.prototype.getContext = function () {
+    const cv = this;
+    return cv._ctx || (cv._ctx = new Proxy(ctx, {
+      get: (o, k) => {
+        if (k === 'drawImage') return (img, ...a) => {
+          const text = srcText(img) + (a.length === 8 ? '>crop' : '');
+          if (text && text !== '>crop' && !(cv._paint || '').startsWith(text)) cv._paint = (cv._paint || '') + text;
+        };
+        if (k === 'clearRect') return () => { cv._paint = ''; };
+        if (k === 'getImageData') return (...a) => { cv._read = true; return o.getImageData(...a); };
+        if (k === 'fillRect') return () => { if (cv._read) { cv._read = false; cv._paint = `${cv._paint || ''}>mosaic`; } }; // 読んでから塗るのはモザイクだけ
+        return o[k];
+      },
+      set: (o, k, v) => { o[k] = v; return true; },
+    }));
+  };
+  for (const k of ['width', 'height']) { // 大きさを決め直すと、中身は消える
+    const d = Object.getOwnPropertyDescriptor(win.HTMLCanvasElement.prototype, k);
+    Object.defineProperty(win.HTMLCanvasElement.prototype, k, { ...d, set(v) { this._paint = ''; d.set.call(this, v); } });
+  }
+  win.HTMLCanvasElement.prototype.toDataURL = function (type = 'image/png') { return `data:${type};base64,${this._paint || ''}`; };
+}
+
+async function boot(t, { settings = {}, type = 'template', paint = false } = {}) {
   const state = {
     checklists: [{
-      id: 'c1', title: '精算', type: 'template', createdAt: 1, updatedAt: 1,
+      id: 'c1', title: '精算', type, createdAt: 1, updatedAt: 1,
       sections: [
         { id: 's1', title: '準備', items: [item('i1', '開く', [PIC(1)]), item('i2', '画像なし')] },
         { id: 's2', title: '入力', items: [item('i3', '入力する', [PIC(2), PIC(3)])] },
@@ -45,6 +72,7 @@ async function boot(t, { settings = {} } = {}) {
   });
   win.HTMLCanvasElement.prototype.getContext = () => ctx;
   win.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/jpeg;base64,EDITED';
+  if (paint) trackPaint(win, ctx);
   win.HTMLCanvasElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 });
   win.requestAnimationFrame = later;
   win.cancelAnimationFrame = (id) => clearTimeout(id);
@@ -59,9 +87,11 @@ async function boot(t, { settings = {} } = {}) {
     open: async (id = 'i1', n = 0) => {
       doc.querySelectorAll(`#app .item[data-item="${id}"] img.thumb`)[n].dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }));
       await waitFor(() => $('.ie-overlay .ie-count'), { label: '画像編集' });
+      await wait(10); // 画像を読み込み終えるまで
     },
     isOpen: () => !!$('.ie-overlay'),
     dialog: () => { const m = $('.app-dialog-msg'); return m ? m.textContent : ''; },
+    buttons: () => [...doc.querySelectorAll('.app-dialog-msg ~ .modal-actions button')].map((b) => b.textContent),
     press: (label) => [...doc.querySelectorAll('button')].filter((b) => b.textContent.trim() === label).pop().click(),
     tool: (name) => $(`.ie-tool[data-tool="${name}"]`).click(),
     pointer: (type, x, y, opt = {}) => {
@@ -73,7 +103,7 @@ async function boot(t, { settings = {} } = {}) {
     click: (x, y) => { ed.pointer('pointerdown', x, y); ed.pointer('pointerup', x, y); },
     dbl: (x, y) => $('.ie-canvas').dispatchEvent(new win.MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: x, clientY: y })),
     key: (key, opt = {}) => (doc.activeElement || doc.body).dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...opt })),
-    nav: async (cls, count) => { $(cls).click(); await waitFor(() => $('.ie-count') && $('.ie-count').textContent.startsWith(`${count} /`), { label: `${count} 枚目` }); },
+    nav: async (cls, count) => { $(cls).click(); await waitFor(() => $('.ie-count') && $('.ie-count').textContent.startsWith(`${count} /`), { label: `${count} 枚目` }); await wait(10); },
     save: async () => { $('.ie-save').click(); await waitFor(() => !ed.isOpen(), { label: '保存して閉じる' }); },
     item: (id) => api.store.state.checklists[0].sections.flatMap((s) => s.items).find((i) => i.id === id),
     objects: (id, n = 0) => { const e = (ed.item(id).imageEdits || [])[n]; return e ? JSON.parse(JSON.stringify(e.objects)) : null; },
@@ -97,7 +127,7 @@ test('2-1: 変更がない時は確認せずに閉じる', async (t) => {
   assert.equal(ed.undoCount(), 0);
 });
 
-test('2-1: 変更がある時は、キャンセル・Esc・背景のどれでも確認する。戻ると編集は残り、破棄すると手順書は変わらない', async (t) => {
+test('2-1: 変更がある時は、キャンセル・Esc・背景のどれでも確認する。戻ると編集は残り、保存せずに閉じると手順書は変わらない', async (t) => {
   const ed = await boot(t);
   await ed.open();
   ed.tool('number');
@@ -110,14 +140,16 @@ test('2-1: 変更がある時は、キャンセル・Esc・背景のどれでも
   for (const [name, close] of Object.entries(ways)) {
     close();
     await waitFor(() => ed.dialog(), { label: `${name}の確認` });
-    assert.equal(ed.dialog(), '変更を破棄しますか？');
+    assert.equal(ed.dialog(), 'この画像の変更を保存せずに閉じますか？');
+    assert.deepEqual(ed.buttons(), ['編集に戻る', '保存して閉じる', '保存せずに閉じる']);
+    assert.equal(ed.doc.activeElement.textContent, '編集に戻る', '最初に選ばれているボタン');
     ed.press('編集に戻る');
     await wait(0);
     assert.ok(ed.isOpen() && !ed.dialog(), `${name}: 編集に戻る`);
   }
   ed.$('.ie-cancel').click();
-  ed.press('破棄する');
-  await waitFor(() => !ed.isOpen(), { label: '破棄で閉じる' });
+  ed.press('保存せずに閉じる');
+  await waitFor(() => !ed.isOpen(), { label: '保存せずに閉じる' });
   assert.equal(ed.objects('i1'), null);
   assert.equal(ed.undoCount(), 0);
 });
@@ -132,7 +164,7 @@ test('2-1: 元に戻して最初の状態になった時は確認しない。や
   ed.$('.ie-redo').click();
   await wait(10);
   ed.$('.ie-cancel').click();
-  assert.equal(ed.dialog(), '変更を破棄しますか？');
+  assert.equal(ed.dialog(), 'この画像の変更を保存せずに閉じますか？');
   ed.press('編集に戻る');
   await wait(0);
   ed.$('.ie-undo').click();
@@ -280,7 +312,7 @@ test('2-3: 番号の数と色と大きさの部品', async (t) => {
   const { api } = await boot(t);
   assert.equal(api.nextNumber([]), 1);
   assert.equal(api.nextNumber([{ type: 'number', n: 3 }, { type: 'rect', n: 50 }, { type: 'number', n: 21 }]), 22);
-  assert.equal(api.nextNumber([{ type: 'number', n: 999 }]), 999);
+  assert.equal(api.nextNumber([{ type: 'number', n: 999 }]), null, '999 の次は置けない');
   const cases = { 5: 5, '２１': 21, '③': 3, ' 120 ': 120, 0: null, '': null, 1000: null, '1.5': null, あ: null, '-1': null };
   for (const [k, v] of Object.entries(cases)) assert.equal(api.parseNumberText(k), v, k);
   assert.equal(api.numberTextColor('#ff3b30'), '#ffffff');
@@ -306,7 +338,8 @@ test('2-6・2-7: 前後の画像へ移り、変更がある時だけ自動で保
   assert.equal(ed.doc.querySelectorAll('.ie-overlay').length, 1);
   assert.equal(ed.dialog(), '', '確認しない');
   assert.match(ed.$('.ie-where').textContent, /手順 3「入力する」の画像 1/);
-  assert.match(ed.$('.ie-notice').textContent, /保存しました/);
+  assert.equal(ed.$('.ie-notice').textContent, '手順 1 の画像を保存しました');
+  assert.equal(ed.$('.ie-notice').nextElementSibling, ed.$('.ie-prev'), '知らせは［前の画像］のすぐ左');
   assert.equal(ed.objects('i1').length, 1);
   assert.equal(ed.undoCount(), 1);
   assert.ok(ed.$('.ie-tool[data-tool="number"]').classList.contains('active'), 'ツールを引き継ぐ');
@@ -323,6 +356,369 @@ test('2-6・2-7: 前後の画像へ移り、変更がある時だけ自動で保
   ed.api.store.undo();
   assert.equal(ed.objects('i3', 1), null, '画像 1 枚の変更は「元に戻す」1 回');
   assert.equal(ed.objects('i1').length, 1);
+});
+
+test('2-6: 端の画像で押せないボタンは、説明（title）で理由が分かる', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  assert.equal(ed.$('.ie-prev').title, '最初の画像です');
+  assert.match(ed.$('.ie-next').title, /次の画像を編集します/);
+  await ed.nav('.ie-next', 2);
+  assert.match(ed.$('.ie-prev').title, /前の画像を編集します/);
+  await ed.nav('.ie-next', 3);
+  assert.equal(ed.$('.ie-next').title, '最後の画像です');
+});
+
+test('2-6: 同じツールをもう一度押しても、そのツールのまま描ける。［選択］ボタンと右クリックで［選択］に戻る', async (t) => {
+  const ed = await boot(t);
+  const active = () => ed.$('.ie-tool.active').dataset.tool;
+  await ed.open();
+  ed.tool('rect');
+  await ed.nav('.ie-next', 2);
+  ed.tool('rect');
+  assert.equal(active(), 'rect');
+  ed.drag(50, 50, 150, 120);
+  ed.tool('select');
+  assert.equal(active(), 'select');
+  ed.tool('number');
+  ed.$('.ie-canvas').dispatchEvent(new ed.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 250 }));
+  assert.equal(active(), 'select');
+  await ed.save();
+  assert.deepEqual(ed.objects('i3', 0).map((o) => o.type), ['rect']);
+});
+
+test('2-6: 知らせは対象を書く。1 件に画像が複数ある時は何枚目かも書き、ToDo では「項目」と書く', async (t) => {
+  const ed = await boot(t, { type: 'todo' });
+  await ed.open('i3', 0);
+  ed.tool('number');
+  ed.click(100, 100);
+  await ed.nav('.ie-prev', 1);
+  assert.equal(ed.$('.ie-notice').textContent, '項目 3 の 1 枚目の画像を保存しました');
+});
+
+test('2-1: 閉じる前の確認で「保存して閉じる」を選べる。前後の画像で保存した分があることも書く', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('number');
+  ed.click(100, 100);
+  await ed.nav('.ie-next', 2);
+  ed.click(100, 100);
+  ed.$('.ie-cancel').click();
+  assert.equal(ed.dialog(), 'この画像の変更を保存せずに閉じますか？ほかの画像の変更は保存済みです。');
+  ed.press('保存して閉じる');
+  await waitFor(() => !ed.isOpen(), { label: '保存して閉じる' });
+  assert.equal(ed.objects('i3', 0).length, 1);
+  assert.equal(ed.undoCount(), 2);
+});
+
+test('確認の窓: これまでの呼び出しの戻り値は変わらない。ボタンを 3 つ渡すと、押したボタンの値を返す', async (t) => {
+  const ed = await boot(t);
+  const { appDialog } = ed.api;
+  const answer = async (opt, act) => { const p = appDialog(opt); act(); return p; };
+  const esc = () => ed.key('Escape');
+  assert.equal(await answer({ message: 'a' }, () => ed.press('OK')), true);
+  assert.equal(await answer({ message: 'a' }, esc), true);
+  assert.equal(await answer({ message: 'a', cancel: 'やめる' }, () => ed.press('やめる')), false);
+  assert.equal(await answer({ message: 'a', cancel: 'やめる' }, esc), false);
+  assert.equal(await answer({ message: 'a', cancel: 'やめる', input: { value: 'x' } }, () => ed.press('OK')), 'x');
+  assert.equal(await answer({ message: 'a', cancel: 'やめる', input: { value: 'x' } }, esc), null);
+  const buttons = [{ value: 1, label: 'い' }, { value: 2, label: 'ろ' }, { value: 3, label: 'は', dismiss: true }];
+  assert.equal(await answer({ message: 'a', buttons }, () => ed.press('ろ')), 2);
+  assert.equal(await answer({ message: 'a', buttons }, esc), 3);
+});
+
+test('2-7: トリミングの範囲を変えてある時は、保存・移動の前に適用するかを聞く。全体のままなら聞かない', async (t) => {
+  const ed = await boot(t, { paint: true });
+  const cropMsg = 'トリミングを適用しますか？';
+  const image = (id, n = 0) => ed.item(id).images[n];
+  await ed.open();
+  ed.tool('crop');
+  await ed.nav('.ie-next', 2);
+  assert.equal(ed.dialog(), '', '範囲が画像全体のまま');
+  assert.equal(ed.undoCount(), 0);
+
+  ed.tool('crop');
+  ed.drag(50, 50, 200, 200);
+  ed.$('.ie-next').click();
+  assert.equal(ed.dialog(), cropMsg);
+  assert.deepEqual(ed.buttons(), ['適用する', '適用しない', '編集に戻る']);
+  ed.press('編集に戻る');
+  await wait(10);
+  assert.match(ed.$('.ie-count').textContent, /^2 /, '移らない');
+  assert.ok(!ed.$('.ie-crop-actions').hidden, '範囲は残る');
+  ed.$('.ie-next').click();
+  ed.press('適用しない');
+  await waitFor(() => ed.$('.ie-count').textContent.startsWith('3 /'), { label: '3 枚目' });
+  assert.equal(ed.undoCount(), 0, '切り取らず、保存もしない');
+
+  await wait(10);
+  ed.tool('crop');
+  ed.drag(50, 50, 200, 200);
+  ed.$('.ie-save').click();
+  ed.press('適用する');
+  await waitFor(() => !ed.isOpen(), { label: '保存して閉じる' });
+  assert.match(image('i3', 1), /PIC3>crop/);
+  assert.equal(ed.undoCount(), 1);
+
+  // 閉じる前の確認でも、範囲を変えてあれば「変更あり」とみなす
+  await ed.open();
+  ed.tool('crop');
+  ed.$('.ie-cancel').click();
+  await waitFor(() => !ed.isOpen(), { label: '全体のままなら確認しない' });
+  await ed.open();
+  ed.tool('crop');
+  ed.drag(50, 50, 200, 200);
+  ed.$('.ie-cancel').click();
+  assert.match(ed.dialog(), /^この画像の変更を保存せずに閉じますか？/);
+  ed.press('編集に戻る');
+  await wait(0);
+  ed.$('.ie-crop-apply').click();
+  assert.ok(ed.$('.ie-crop-actions').hidden, '［適用］で切り取る');
+  await ed.save();
+  assert.match(image('i1'), /PIC1>crop/);
+});
+
+test('2-7: 自動保存した画像に戻っても、元に戻す・やり直すを続きから使える。戻した内容が保存され、閉じた後の元に戻すも働く', async (t) => {
+  const ed = await boot(t, { paint: true });
+  const undo = () => { ed.$('.ie-undo').click(); return wait(10); };
+  const redo = () => { ed.$('.ie-redo').click(); return wait(10); };
+  const image = () => ed.item('i1').images[0].replace(/^.*base64,/, '');
+  await ed.open();
+  ed.tool('mosaic'); ed.drag(50, 50, 150, 150);          // 1: モザイク
+  ed.tool('number'); ed.click(200, 200);                 // 2: 番号
+  await ed.nav('.ie-next', 2);
+  assert.ok(ed.$('.ie-undo').disabled, '初めて開いた画像には履歴がない');
+  assert.match(image(), /PIC1>mosaic/);
+  await ed.nav('.ie-prev', 1);
+  assert.ok(!ed.$('.ie-undo').disabled);
+  ed.$('.ie-cancel').click();
+  assert.equal(ed.dialog(), '', '戻っただけでは「変更あり」にしない');
+  await waitFor(() => !ed.isOpen(), { label: '閉じる' });
+  await ed.open();
+  assert.ok(ed.$('.ie-undo').disabled, '画像編集を閉じると履歴はなくなる');
+  await wait(10);
+
+  ed.tool('mosaic'); ed.drag(50, 50, 150, 150);
+  await ed.nav('.ie-next', 2);
+  await ed.nav('.ie-prev', 1);
+  const before = image();
+  await undo(); await redo();
+  await ed.nav('.ie-next', 2);
+  assert.equal(image(), before, 'やり直して同じ状態に戻った時は保存しない');
+  assert.equal(ed.undoCount(), 2);
+  await ed.nav('.ie-prev', 1);
+  await undo();
+  await ed.nav('.ie-next', 2);
+  assert.equal((image().match(/>mosaic/g) || []).length, 1, '2 回目のモザイクだけを戻した絵を保存する');
+  assert.equal(ed.objects('i1').length, 1);
+  await ed.nav('.ie-prev', 1);
+  assert.ok(ed.$('.ie-undo').disabled);
+  await redo();
+  await ed.save();
+  assert.equal((image().match(/>mosaic/g) || []).length, 2, 'やり直した絵を保存する');
+
+  // 閉じた後の［元に戻す］は、保存した順にさかのぼる
+  const count = [];
+  while (ed.undoCount()) { ed.api.store.undo(); count.push((image().match(/>mosaic/g) || []).length); }
+  assert.deepEqual(count, [1, 2, 1, 0]);
+  assert.equal(image(), 'PIC1');
+});
+
+test('2-7: 離れている間に画像が変わっていた時は、前の履歴を使わない', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('number'); ed.click(100, 100);
+  await ed.nav('.ie-next', 2);
+  ed.api.store.commit((s) => { s.checklists[0].sections[0].items[0].images[0] = PIC(9); });
+  await ed.nav('.ie-prev', 1);
+  assert.ok(ed.$('.ie-undo').disabled);
+});
+
+test('2-7: 履歴のデータの合計が上限を超えたら、古い画像の古い操作から捨てる。今の画像の履歴は残す', async (t) => {
+  const { api } = await boot(t);
+  const snap = (rev, n) => ({ baseRev: rev, annoRev: 0, base: 'x'.repeat(n), anno: 'y' });
+  const h = (...undo) => ({ undo, redo: [] });
+  assert.equal(api.ieHistoryBytes(h(snap(1, 100), snap(1, 100), snap(2, 50))), 151, '同じ層は 1 回だけ数える');
+  const map = new Map([['a', h(snap(1, 100), snap(2, 100))], ['b', h(snap(1, 100))], ['c', h(snap(1, 100), snap(2, 100))]]);
+  const left = () => [...map].map(([k, v]) => k + v.undo.length).join(' ');
+  api.trimIeHistories(map, 1000); assert.equal(left(), 'a2 b1 c2');
+  api.trimIeHistories(map, 450); assert.equal(left(), 'a1 b1 c2');
+  api.trimIeHistories(map, 320); assert.equal(left(), 'b1 c2');
+  api.trimIeHistories(map, 10); assert.equal(left(), 'c2');
+});
+
+test('2-2: 太さと色を変えられない時は、理由を案内する。色の見本は「色なし」の斜線にしない', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  const hint = ed.$('.ie-style-hint'), chip = ed.$('.ie-color .ie-color-chip');
+  for (const name of ['select', 'hand']) {
+    ed.tool(name);
+    assert.ok(!hint.hidden && ed.$('.ie-opacity').hidden, name);
+    assert.match(hint.textContent, /図形か描画ツールを選ぶと、太さと色を変えられます/);
+    assert.ok(chip.classList.contains('off') && !chip.classList.contains('none'));
+  }
+  ed.tool('rect');
+  assert.ok(hint.hidden && !ed.$('.ie-opacity').hidden);
+  assert.ok(!chip.classList.contains('off'));
+  assert.ok(ed.$('.ie-fill .ie-color-chip').classList.contains('none'), '塗りつぶしなしは斜線のまま');
+  ed.drag(50, 50, 150, 120);
+  ed.tool('select');
+  assert.ok(!hint.hidden);
+  ed.click(50, 80);
+  assert.ok(hint.hidden, '図形を選ぶと消える');
+});
+
+test('2-3: 番号の時は、色のボタンの名前を「色」にする', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  const name = () => ed.$('.ie-color .ie-toolname').textContent;
+  ed.tool('rect'); assert.equal(name(), '線色');
+  ed.tool('number'); assert.equal(name(), '色');
+  assert.match(ed.$('.ie-color .ie-color-btn').title, /番号の丸の色/);
+  ed.click(100, 100);
+  ed.tool('select'); assert.equal(name(), '線色');
+  ed.click(100, 100); assert.equal(name(), '色', '番号を選んだ時');
+});
+
+test('選択中の道具は、マウスを載せても選択中の配色のまま', () => {
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(css, /\.ie-tool\.active, \.ie-tool\.active:hover:not\(:disabled\) \{ background: var\(--primary\); color: var\(--primary-text\)/);
+});
+
+test('2-1: 頂点 1 個だけの多角形は「変更あり」にしない。2 個以上なら変更とみなし、確定して保存する', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('freeform');
+  ed.click(100, 100);
+  ed.click(101, 100); // 重なった頂点は 1 個と数える
+  await ed.nav('.ie-next', 2);
+  assert.equal(ed.$('.ie-notice').textContent, '');
+  assert.equal(ed.undoCount(), 0);
+  assert.equal(ed.objects('i1'), null);
+  await wait(10);
+  ed.click(100, 100); ed.click(200, 100);
+  await ed.nav('.ie-prev', 1);
+  assert.equal(ed.objects('i3', 0)[0].pts.length, 2);
+  assert.equal(ed.undoCount(), 1);
+});
+
+test('2-3: 番号のすぐ隣（四隅のハンドルの当たり判定の中）にも続けて置ける。ドラッグすれば大きさが変わる', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('number');
+  ed.click(100, 100);
+  ed.click(118, 118);
+  ed.click(118, 82);
+  await ed.save();
+  assert.deepEqual(ed.objects('i1').map((o) => o.n), [1, 2, 3]);
+  await ed.open();
+  ed.tool('number');
+  ed.click(300, 200);
+  ed.drag(318, 218, 340, 240);
+  await ed.save();
+  const list = ed.objects('i1');
+  assert.equal(list.length, 4);
+  assert.ok(list[3].w > list[0].w + 10, '四隅のドラッグで大きくなる');
+});
+
+test('2-3: 番号の欄の 1〜999 以外は元の数のまま。999 の次は置かずに知らせる', async (t) => {
+  const ed = await boot(t);
+  const type = (x, v) => { ed.dbl(x, 100); const f = ed.$('.ie-number-input'); assert.ok(f.maxLength > 3, '4 文字目を切り捨てない'); f.value = v; ed.key('Enter'); };
+  await ed.open();
+  ed.tool('number');
+  ed.click(100, 100);
+  for (const bad of ['1000', '0', 'あ', '']) {
+    type(100, bad);
+    assert.match(ed.$('.ie-notice').textContent, /1〜999 の数にしてください。1 のままにしました/, bad);
+  }
+  type(100, '999');
+  ed.click(200, 200);
+  assert.equal(ed.$('.ie-notice').textContent, '番号は 999 までです');
+  await ed.save();
+  assert.deepEqual(ed.objects('i1').map((o) => o.n), [999]);
+});
+
+test('2-7: 保存できない時は、描いた内容が画面に残っていることを知らせ、移らない', async (t) => {
+  const ed = await boot(t);
+  await ed.open();
+  ed.tool('number');
+  ed.click(100, 100);
+  const store = ed.api.store, commit = store.commit;
+  store.commit = function (...a) { const r = commit.apply(this, a); store.lastSaveOk = false; return r; };
+  ed.$('.ie-next').click();
+  await waitFor(() => ed.$('#toast-host .toast'), { label: '通知' });
+  const text = ed.$('#toast-host .toast').textContent;
+  assert.match(text, /描いた内容はこの画面に残っています/);
+  assert.doesNotMatch(text, /取り消しました/);
+  await wait(10);
+  assert.match(ed.$('.ie-count').textContent, /^1 /);
+  store.commit = commit;
+  store.lastSaveOk = true;
+  await ed.save();
+  assert.equal(ed.objects('i1').length, 1);
+});
+
+const gone = /編集している間に手順書から削除されたため、保存できません/;
+test('2-7: 編集中に画像や手順が消された時は、保存・移動の時に理由を知らせ、描いた内容の扱いを選べる', async (t) => {
+  const ed = await boot(t);
+  const drawThen = async (remove) => {
+    await ed.open('i1');
+    ed.tool('number');
+    ed.click(100, 100);
+    ed.api.store.commit(remove);
+  };
+  await drawThen((s) => { s.checklists[0].sections[0].items.shift(); }); // 手順を削除
+  const before = JSON.stringify(ed.api.store.state.checklists);
+  ed.$('.ie-next').click();
+  await waitFor(() => ed.dialog(), { label: '確認' });
+  assert.match(ed.dialog(), gone);
+  assert.deepEqual(ed.buttons(), ['編集に戻る', '画像をコピーして閉じる', '保存せずに閉じる']);
+  ed.press('編集に戻る');
+  await wait(10);
+  assert.ok(ed.isOpen(), '描いた内容は残る');
+  let copied = 0;
+  ed.win.HTMLCanvasElement.prototype.toBlob = (f) => f(new ed.win.Blob(['x']));
+  ed.win.ClipboardItem = class {};
+  Object.defineProperty(ed.win.navigator, 'clipboard', { configurable: true, value: { write: async () => { if (!copied++) throw new Error('x'); } } });
+  ed.win.alert = () => {};
+  const copy = async () => { ed.$('.ie-save').click(); await waitFor(() => ed.dialog(), { label: '確認' }); ed.press('画像をコピーして閉じる'); await wait(10); };
+  await copy();
+  assert.ok(ed.isOpen(), 'コピーできない時は閉じない');
+  await copy();
+  assert.ok(!ed.isOpen());
+  assert.equal(JSON.stringify(ed.api.store.state.checklists), before, '手順書は変わらない');
+});
+
+test('2-7: 編集中に前の画像が消されて番号がずれても、編集していた画像に保存する。変更がなければ、消されたことを知らせて隣へ移る', async (t) => {
+  const ed = await boot(t);
+  await ed.open('i3', 1);
+  ed.tool('number');
+  ed.click(100, 100);
+  ed.api.store.commit((s) => { s.checklists[0].sections[1].items[0].images.shift(); });
+  await ed.save();
+  assert.equal(ed.item('i3').images.length, 1);
+  assert.equal(ed.objects('i3', 0).length, 1);
+
+  await ed.open('i1');
+  ed.api.store.commit((s) => { s.checklists[0].sections[0].items[0].images = []; });
+  ed.$('.ie-next').click();
+  await waitFor(() => /入力する/.test(ed.$('.ie-where').textContent), { label: '隣の画像' });
+  assert.equal(ed.$('.ie-count').textContent, '1 / 1枚');
+  assert.equal(ed.$('.ie-notice').textContent, '前の画像は、手順書から削除されていました');
+});
+
+test('2-7: 2 枚あるうちの 1 枚目を編集中に、その画像だけが消された時、残った画像を上書きしない', async (t) => {
+  const ed = await boot(t);
+  await ed.open('i3', 0);
+  ed.tool('number');
+  ed.click(100, 100);
+  ed.api.store.commit((s) => { s.checklists[0].sections[1].items[0].images.shift(); });
+  ed.$('.ie-save').click();
+  await waitFor(() => ed.dialog(), { label: '確認' });
+  assert.match(ed.dialog(), gone);
+  ed.press('保存せずに閉じる');
+  await waitFor(() => !ed.isOpen(), { label: '閉じる' });
+  assert.deepEqual([...ed.item('i3').images], [PIC(3)]);
 });
 
 test('2-5: Claude の番号と画面の番号を相互に変換する', async (t) => {

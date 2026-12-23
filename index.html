@@ -621,7 +621,7 @@
     padding: 0;
   }
   .ie-tool:hover:not(:disabled) { background: var(--surface-2); }
-  .ie-tool.active { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+  .ie-tool.active, .ie-tool.active:hover:not(:disabled) { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
   .ie-tool:disabled { opacity: 0.45; cursor: default; }
   .ie-tool:disabled + .ie-toolname { opacity: 0.55; }
   /* アイコンは全て線画のインライン SVG（文字グリフは使わない）。currentColor で
@@ -644,8 +644,12 @@
   }
   /* 「線なし」「塗りつぶしなし」は赤い斜線ハッチで示す */
   .ie-color-chip.none { background: repeating-linear-gradient(45deg, #fff 0 3px, #e24b4a 3px 4px); }
+  .ie-color-chip.off { background: var(--border-strong); } /* 今は変えられない時。「色なし」の斜線と区別する */
   .ie-size input { vertical-align: middle; }
   .ie-size input:disabled { opacity: 0.45; }
+  /* 太さと色を変えられない時の案内。その時は使わない「透過率」の場所に表示する（仕様 27.2） */
+  .ie-style-hint { align-self: center; min-width: 200px; font-size: 0.8rem; line-height: 1.4; color: var(--muted); }
+  .ie-style-hint[hidden] { display: none; }
   /* 線の太さ・透過率の数値入力（表示倍率 .ie-zoom-num と同じ見た目） */
   .ie-num {
     width: 52px;
@@ -745,10 +749,11 @@
   .ie-crop-actions .btn { padding: 6px 10px; }
   .ie-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
   .ie-actions > .btn, .ie-nav > * { flex: 0 0 auto; }
-  .ie-notice { flex: 0 0 auto; font-size: 0.85rem; color: var(--primary); white-space: nowrap; }
   /* 前後の画像への移動（v1.3.0。仕様 27.4）。手順の名前が長い時は、名前だけを「…」で省く */
   .ie-nav { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0; }
   .ie-nav > .ie-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; color: var(--muted); }
+  .ie-nav > .ie-notice { flex: 0 0 auto; max-width: calc(100% - 340px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; font-weight: 600; color: var(--primary); }
+  .ie-nav > .btn:disabled, .ie-nav > .btn:disabled:hover { opacity: 0.4; background: var(--surface); box-shadow: none; cursor: default; }
   .ie-count { min-width: 5em; text-align: center; font-size: 0.9rem; white-space: nowrap; }
   .ie-overlay.is-busy { cursor: progress; }
   .ie-overlay.is-busy .img-editor { pointer-events: none; }
@@ -968,6 +973,9 @@
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   /* 画面の中の確認の窓（appAlert・appConfirm・appPrompt。v1.1.0） */
   .app-dialog-msg { white-space: normal; margin: 4px 0 10px; }
+  .modal.app-dialog-choices { max-width: 540px; } /* ボタンが 3 つでも 1 行に収める */
+  .app-dialog-choices .modal-actions { flex-wrap: wrap; }
+  .app-dialog-choices .btn { white-space: nowrap; }
   .app-dialog-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
   /* JSON 取り込みの3択ダイアログ */
   .modal-actions.import-modes { flex-wrap: wrap; }
@@ -1684,6 +1692,8 @@
     display: flex; flex-direction: column; gap: 8px;
     max-width: min(420px, calc(100vw - 32px));
   }
+  /* 画像編集を開いている間は、下端の［保存］や前後の画像のボタンに重ならない高さに表示する */
+  html.ie-open #toast-host { bottom: 72px; }
   .toast {
     background: var(--surface); color: var(--text);
     border: 1px solid var(--border); border-left: 4px solid var(--accent);
@@ -7990,30 +8000,39 @@
     const IS_ARTIFACT = !!window.__CLM_ARTIFACT__;
     // danger は、ok を押すと入力した内容などが失われる時に付ける。ok を赤い字にし、最初に選ばれているボタンを cancel にする
     // （Enter の連打で失わないように。v1.3.0）。
-    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null, danger = false }) {
+    // 3 つ以上から選ぶ時は、ok・cancel の代わりに buttons を渡す（v1.3.0）: [{ value, label, cls, dismiss }]。押したボタンの value を返す。
+    // 最初に選ばれているのは先頭のボタンで、Esc と背景は dismiss のボタンを押したのと同じにする。
+    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null, danger = false, buttons = null }) {
       return new Promise((resolve) => {
         const overlay = buildModal(`
           ${title ? `<h3>${escapeHtml(title)}</h3>` : ''}
           <p class="app-dialog-msg">${htmlWithBreaks(message)}</p>
           ${input ? `<input class="app-dialog-input" type="text" value="${escapeHtml(input.value || '')}" aria-label="${escapeHtml(message)}" />` : ''}
           <div class="modal-actions">
+            ${buttons ? buttons.map((b, i) => `<button class="btn ${b.cls || ''}" data-dlg="${b.dismiss ? 'cancel' : `b${i}`}">${escapeHtml(b.label)}</button>`).join('') : `
             <button class="btn ${danger ? 'danger' : 'primary'}" data-dlg="ok">${escapeHtml(ok)}</button>
-            ${cancel ? `<button class="btn${danger ? ' primary' : ''}" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}
+            ${cancel ? `<button class="btn${danger ? ' primary' : ''}" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}`}
           </div>`);
+        if (buttons) overlay.querySelector('.modal').classList.add('app-dialog-choices');
         let done = false;
         const field = overlay.querySelector('.app-dialog-input');
         const finish = (v) => { if (done) return; done = true; obs.disconnect(); if (overlay.isConnected) closeModal(overlay); resolve(v); };
-        overlay.querySelector('[data-dlg="ok"]').addEventListener('click', () => finish(field ? field.value : true));
-        const cb = overlay.querySelector('[data-dlg="cancel"]');
-        if (cb) cb.addEventListener('click', () => finish(field ? null : false));
+        const dismissed = buttons ? (buttons.find((b) => b.dismiss) || {}).value : (field ? null : !cancel); // Esc・背景で閉じた時の値
+        if (buttons) {
+          overlay.querySelectorAll('[data-dlg]').forEach((el, i) => el.addEventListener('click', () => finish(buttons[i].value)));
+        } else {
+          overlay.querySelector('[data-dlg="ok"]').addEventListener('click', () => finish(field ? field.value : true));
+          const cb = overlay.querySelector('[data-dlg="cancel"]');
+          if (cb) cb.addEventListener('click', () => finish(field ? null : false));
+        }
         overlay.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { e.preventDefault(); finish(field ? null : (cancel ? false : true)); }
+          if (e.key === 'Escape') { e.preventDefault(); finish(dismissed); }
           else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); finish(field.value); }
         });
         // 背景のクリックで閉じた時（buildModal が閉じる）
-        const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(field ? null : (cancel ? false : true)); });
+        const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(dismissed); });
         obs.observe(document.body, { childList: true });
-        (field || overlay.querySelector(danger && cancel ? '[data-dlg="cancel"]' : '[data-dlg="ok"]')).focus();
+        (field || overlay.querySelector(buttons ? '[data-dlg]' : danger && cancel ? '[data-dlg="cancel"]' : '[data-dlg="ok"]')).focus();
         if (field) field.select();
       });
     }
@@ -8376,11 +8395,12 @@
       return sec ? sec.items.find((x) => x.id === itemId) : null;
     }
     // 保存に失敗（localStorage 上限）したら取り消して false を返す。
-    function commitImage(mutator) {
+    // message は、取り消した後の状態に合わせた説明（画像編集では、描いた内容が画面に残る）。
+    function commitImage(mutator, message = '保存容量の上限に達したため、この画像は保存できませんでした（変更は取り消しました）。') {
       store.commit(mutator);
       if (store.lastSaveOk === false) {
         store.undo();
-        notifySaveError('保存容量の上限に達したため、この画像は保存できませんでした（変更は取り消しました）。\n不要な画像やリストを減らすか、JSON エクスポートで退避してください。', { force: true });
+        notifySaveError(message + '\n不要な画像やリストを減らすか、JSON エクスポートで退避してください。', { force: true });
         return false;
       }
       return true;
@@ -8725,10 +8745,11 @@
       o.w = d; o.h = d; o.x = cx - d / 2; o.y = cy - d / 2;
       return o;
     }
-    // 次に置く番号＝その画像にある番号の最大値＋1
+    // 次に置く番号＝その画像にある番号の最大値＋1。999 まで使っている時は null（置けない）
     function nextNumber(objects) {
       const used = (Array.isArray(objects) ? objects : []).filter((o) => o && o.type === 'number').map((o) => Number(o.n) || 0);
-      return Math.min(NUMBER_MAX, Math.max(0, ...used) + 1);
+      const n = Math.max(0, ...used) + 1;
+      return n > NUMBER_MAX ? null : n;
     }
     // 入力した文字を番号にする（全角の数字と ①〜⑳ も受け付ける）。番号にできない時は null
     function parseNumberText(v) {
@@ -8825,6 +8846,34 @@
     function imagePlaceText(checklist, im) {
       const nth = im.of > 1 ? `の画像 ${im.index + 1}` : '';
       return `${stepWordOf(checklist)} ${im.no}${im.text ? `「${im.text.replace(/\s+/g, ' ')}」` : '（未入力）'}${nth}（${im.phase}）`;
+    }
+    // 自動保存の知らせ。「手順 1 の画像を保存しました」「手順 3 の 2 枚目の画像を保存しました」
+    const imageSavedText = (checklist, im) => `${stepWordOf(checklist)} ${im.no} の${im.of > 1 ? ` ${im.index + 1} 枚目の` : ''}画像を保存しました`;
+    // ── 画像ごとの［元に戻す］の履歴（仕様 27.5）──
+    // 画像編集を閉じるまで残す。上限は、画像データの文字数（1 文字 = 1 バイト）の合計で決める
+    const IE_HISTORY_BYTES = 200 * 1024 * 1024;
+    // 保存されている画像が、履歴を取った時と同じかを見分ける値
+    function ieImageSig(item, index) {
+      const edit = (item.imageEdits || [])[index] || {};
+      return [item.images[index], (item.imagesFull || [])[index] || '', edit.base || '', edit.strokes || '', ieObjectsKey(edit.objects)];
+    }
+    // 中身が同じ層（番号 baseRev・annoRev が同じ）は、履歴の中で 1 つのデータを共有しているので、1 回だけ数える
+    function ieHistoryBytes(h) {
+      const layers = new Map();
+      for (const s of [...h.undo, ...h.redo]) { layers.set(`b${s.baseRev}`, s.base.length); layers.set(`a${s.annoRev}`, s.anno.length); }
+      return [...layers.values()].reduce((a, n) => a + n, 0);
+    }
+    // 上限を超えた分を、最後に開いたのが古い画像の、古い操作から捨てる。今の画像（末尾）の履歴は捨てない
+    function trimIeHistories(histories, limit = IE_HISTORY_BYTES) {
+      let total = 0;
+      for (const h of histories.values()) total += ieHistoryBytes(h);
+      while (total > limit && histories.size > 1) {
+        const [key, h] = histories.entries().next().value;
+        const before = ieHistoryBytes(h);
+        (h.undo.length ? h.undo : h.redo).shift();
+        total -= before - ieHistoryBytes(h);
+        if (!h.undo.length && !h.redo.length) histories.delete(key);
+      }
     }
     // 選択オブジェクトの操作ハンドル一覧（kind はドラッグ時の役割）。
     // ── テキストの自動折り返し（仕様は docs/spec-image-editor-enhancements.md 14章）──
@@ -9422,11 +9471,13 @@
       commitInPlace((s) => { s.settings = s.settings || {}; s.settings.imageEditStyle = next; }, { history: false });
       for (const past of [...store.undoStack, ...store.redoStack]) past.settings = { ...(past.settings || {}), imageEditStyle: JSON.parse(JSON.stringify(next)) };
     }
-    // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close }。
+    // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close, run }。
+    // run は、画像編集を開いてから閉じるまで引き継ぐ: { histories: 画像ごとの履歴, saved: 自動で保存した画像 }（キーは「手順の id:何枚目」）。
     // 開けた時は true を返す。
     async function openImageEditor(c, sectionId, itemId, index, from = null) {
       const item = findItemLive(c.id, sectionId, itemId);
       if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return false;
+      let openedSig = ieImageSig(item, index);
       // 参照化されている場合は実データ（dataURL）に解決してから編集を開く
       const srcUrl = await resolveImageAsync(item.images[index]);
       // 原寸（3-B）: 原寸があれば編集も原寸解像度で行い、印刷まで鮮明に保つ。
@@ -9448,6 +9499,29 @@
       const images = liveImages();
       const at = hereIn(images);
       if (at < 0) return false;
+      const run = from ? from.run : { histories: new Map(), saved: new Set() };
+      const imageKey = () => `${itemId}:${index}`;
+      // 編集中に手順や画像が動いた時は、今の場所に追従する（保存先を間違えないように。仕様 27.6）。消されていた時は false。
+      const openedCount = images[at].of;
+      const hasTwin = images.some((im) => im.itemId !== itemId && refOf(im) === openedSig[0]); // 同じ画像がほかの手順にもある時は、手順をまたいで探さない
+      function refOf(im) { return findItemLive(c.id, im.sectionId, im.itemId).images[im.index]; }
+      function locate() {
+        const list = liveImages();
+        const here = list.find((im) => im.itemId === itemId && im.index === index);
+        const same = (im) => refOf(im) === openedSig[0];
+        const im = (here && same(here) && here) || list.find((x) => x.itemId === itemId && same(x)) || (!hasTwin && list.find(same))
+          || (here && here.of === openedCount && here); // 同じ場所で中身だけが変わった
+        if (!im) return false;
+        ({ sectionId, itemId, index } = im);
+        return true;
+      }
+      // 前に開いた時の履歴。画像編集を離れた後に、Claude などが画像を変えていた時は使わない
+      const kept = run.histories.get(imageKey());
+      const history = kept && kept.sig.every((v, i) => v === openedSig[i]) ? kept
+        : { sig: openedSig, undo: [], redo: [], layerSeq: 0, baseRev: 0, annoRev: 0 };
+      run.histories.delete(imageKey());
+      run.histories.set(imageKey(), history); // 末尾 = 今の画像
+      trimIeHistories(run.histories);
 
       const overlay = document.createElement('div');
       overlay.className = 'modal-overlay ie-overlay'; // 開いている間は html.ie-open で背面のスクロールを止める（close で戻す）
@@ -9504,6 +9578,7 @@
                   <button type="button" class="ie-fmt ie-fmt-italic" title="斜体"><i>I</i></button>
                 </span>
               </span>
+              <span class="ie-style-hint" hidden>図形か描画ツールを選ぶと、<br>太さと色を変えられます</span>
               <label class="ie-opacity ie-field" title="透過率（0%=不透明）">
                 <span class="ie-fieldname">透過率</span>
                 <span class="ie-fieldbody"><input type="range" min="0" max="90" step="10" value="0" /><input type="number" class="ie-num ie-opacity-num" min="0" max="90" step="10" value="0" aria-label="透過率（％）" />%</span>
@@ -9528,6 +9603,7 @@
               <span class="ie-toolitem"><button class="ie-tool ie-undo" title="元に戻す (Ctrl+Z)"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M4 9.5h11a5 5 0 0 1 0 10h-5"/><path d="M4 9.5 8 5.5"/><path d="m4 9.5 4 4"/></svg></button><span class="ie-toolname">元に戻す</span></span>
               <span class="ie-toolitem"><button class="ie-tool ie-redo" title="やり直す (Ctrl+Y)"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M20 9.5H9a5 5 0 0 0 0 10h5"/><path d="m20 9.5-4-4"/><path d="m20 9.5-4 4"/></svg></button><span class="ie-toolname">やり直す</span></span>
               <span class="ie-crop-actions" hidden>
+                <button type="button" class="btn primary ie-crop-apply" title="選んだ範囲で画像を切り取る">適用</button>
                 <button type="button" class="btn ie-crop-cancel" title="トリミングをやめる（適用しない）">取消</button>
               </span>
             </div>
@@ -9536,9 +9612,9 @@
           <div class="ie-actions">
             <button class="btn primary ie-save">保存</button>
             <button class="btn ie-cancel">キャンセル</button>
-            <span class="ie-notice" role="status"></span>
             <div class="ie-nav" role="group" aria-label="前後の画像">
               <span class="ie-where"></span>
+              <span class="ie-notice" role="status"></span>
               <button type="button" class="btn ie-prev" title="前の画像を編集します。変更は自動で保存します">← 前の画像</button>
               <span class="ie-count"></span>
               <button type="button" class="btn ie-next" title="次の画像を編集します。変更は自動で保存します">次の画像 →</button>
@@ -9565,8 +9641,8 @@
       const DEFAULT_TOOLS = ['select', 'hand'];
       let tool = 'select';
       let lastDefaultTool = 'select'; // 描画ツール中に右クリックしたときの戻り先
-      const undoStack = [];
-      const redoStack = []; // やり直し（Redo）。新規操作で空になる
+      const undoStack = history.undo;
+      const redoStack = history.redo; // やり直し（Redo）。新規操作で空になる
       // 続けた操作を元に戻す1回にまとめる印。色（colorGestureFor）・文字の書式（fmtGestureFor）・
       // 矢印キーでの移動（nudgeGestureFor）は、同じ印のあいだは pushUndo しない。どの印も pushUndo と
       // 元に戻す・やり直すのたびに空へ戻すので、ほかの操作が挟まると次の操作は別の1回になる（仕様 23章。
@@ -9752,23 +9828,34 @@
       const textColorChip = overlay.querySelector('.ie-textcolor .ie-color-chip');
       const colorBtn = overlay.querySelector('.ie-color .ie-color-btn');
       const colorChip = overlay.querySelector('.ie-color .ie-color-chip');
+      const styleHint = overlay.querySelector('.ie-style-hint');
       // 「なし」は色ではないので、チップは赤い斜線ハッチ（.none）で示す。
-      function paintChip(chip, col) {
-        chip.classList.toggle('none', !col || col === 'none');
-        chip.style.background = !col || col === 'none' ? '' : col;
+      // 今は変えられない色は、「なし」と見分けられるように灰色（.off）にする。
+      function paintChip(chip, col, usable = true) {
+        const none = !col || col === 'none';
+        chip.classList.toggle('off', !usable);
+        chip.classList.toggle('none', usable && none);
+        chip.style.background = !usable || none ? '' : col;
       }
       // 選択中があればその図形の色を、無ければ「次に描く色」をチップに映す。
       // 文字色は書式コントロールと同じ条件（テキスト・吹き出しのとき）だけ出す。
       function syncColorUI() {
         const sel = selectedObj();
         const next = styleOf(tool);
-        for (const [btn, key] of [[colorBtn, 'color'], [fillBtn, 'fill']]) {
-          if (!btn.dataset.title) btn.dataset.title = btn.title;
+        const isNumber = styleTools().every((t) => t === 'number'); // 番号の色は線でなく丸の色
+        colorBtn.nextElementSibling.textContent = isNumber ? '色' : '線色';
+        for (const [btn, chip, key, title] of [
+          [colorBtn, colorChip, 'color', isNumber ? '番号の丸の色（Excel風パレットから選択）' : '線の色（Excel風パレットから選択）'],
+          [fillBtn, fillChip, 'fill', '塗りつぶしの色（Excel風パレットから選択）'],
+        ]) {
           btn.disabled = !canStyle(key);
-          btn.title = btn.disabled ? NO_STYLE_TITLE : btn.dataset.title;
+          btn.title = btn.disabled ? NO_STYLE_TITLE : title;
+          paintChip(chip, sel ? sel[key] : next[key], !btn.disabled);
         }
-        paintChip(colorChip, sel ? sel.color : next.color);
-        paintChip(fillChip, sel ? sel.fill : next.fill);
+        // 太さも色も変えられない時（図形を選んでいない［選択］など）は、その理由を案内する
+        const idle = !selectedIds.length && tool !== 'crop' && !canStyle('width') && !canStyle('color');
+        styleHint.hidden = !idle;
+        opacityWrap.hidden = idle;
         const showText = isTextObj(sel) || (!sel && (tool === 'text' || tool === 'callout'));
         textColorWrap.hidden = !showText;
         paintChip(textColorChip, isTextObj(sel) ? sel.textColor : next.textColor);
@@ -10096,30 +10183,31 @@
       function toggleDefaultTool() {
         selectTool(tool === 'hand' ? 'select' : 'hand');
       }
-      // 同じツールを再クリックしたら既定モード（選択）へ戻す。
+      // 同じツールをもう一度押しても、そのツールのままにする（前後の画像へツールを引き継ぐため。仕様 27.4）。
+      // ［選択］へ戻るのは、［選択］ボタンか、何も無い所の右クリック。
       // トリミングだけは、もう一度押したら「適用」（Office 製品と同じ挙動。仕様 16章）。
       toolBtns.forEach((b) => b.addEventListener('click', () => {
         const t = b.dataset.tool;
         if (t === 'crop' && tool === 'crop') { applyCrop(); return; }
-        selectTool(t === tool ? 'select' : t);
+        selectTool(t);
       }));
 
       // ---- 変更の有無（仕様 27.1）----
       // 元画像の層と手描き線の層には、中身を変えるたびに新しい番号を付け、元に戻すとその時の番号に戻す。
       let loaded = false;      // 画像を読み込み終えたか。終えるまでは、保存しない（空の画像で上書きするのを防ぐ）
-      let layerSeq = 0, baseRev = 0, annoRev = 0;
-      let openedKey = '';      // 開いた時の図形
+      let { layerSeq, baseRev, annoRev } = history; // 前に開いた時の履歴がある時は、その続きの番号にする
+      const openedBaseRev = baseRev, openedAnnoRev = annoRev;
+      const openedKey = ieObjectsKey(objects); // 開いた時の図形
       let openedStrokes = null; // 開いた時の手描き線（画像。無ければ null）
       const touchBase = () => { baseRev = ++layerSeq; };
       const touchAnno = () => { annoRev = ++layerSeq; };
       function markOpened(strokesImg) {
         openedStrokes = strokesImg;
-        openedKey = ieObjectsKey(objects);
         loaded = true;
       }
       // 手描き線が開いた時と同じか。何もない所を消しゴムでなぞった時や、描いた線をすべて消した時は、同じとみなす
       function annoAsOpened() {
-        if (annoRev === 0) return true;
+        if (annoRev === openedAnnoRev) return true;
         const t = document.createElement('canvas');
         t.width = annoCanvas.width; t.height = annoCanvas.height;
         const g = t.getContext('2d');
@@ -10131,7 +10219,8 @@
           return true;
         } catch (_) { return false; }
       }
-      const isChanged = () => loaded && (!!activeFreeform || baseRev !== 0 || ieObjectsKey(objects) !== openedKey || !annoAsOpened());
+      const cropPending = () => cropMode && !!cropRect && !cropIsWhole(cropRect, canvas.width, canvas.height); // 範囲を変えて、まだ適用していない
+      const isChanged = () => loaded && (freeformPoints().length >= 2 || cropPending() || baseRev !== openedBaseRev || ieObjectsKey(objects) !== openedKey || !annoAsOpened());
 
       const baseImg = new Image();
       baseImg.onload = () => {
@@ -10154,10 +10243,13 @@
       // ---- Undo / Redo（base+anno のスナップショット＋オブジェクト一覧の複製） ----
       const IE_HISTORY_MAX = 20;
       function snapshotEdit() {
+        // 中身が同じ層は、前に控えたデータを使い回す（図形だけの変更で、大きな画像を何度も持たないように）
+        const past = [...undoStack, ...redoStack];
+        const sameBase = past.find((s) => s.baseRev === baseRev), sameAnno = past.find((s) => s.annoRev === annoRev);
         return {
           w: canvas.width, h: canvas.height,
-          base: baseCanvas.toDataURL('image/png'),
-          anno: annoCanvas.toDataURL('image/png'),
+          base: sameBase ? sameBase.base : baseCanvas.toDataURL('image/png'),
+          anno: sameAnno ? sameAnno.anno : annoCanvas.toDataURL('image/png'),
           objects: JSON.parse(JSON.stringify(objects)),
           baseRev, annoRev,
         };
@@ -10167,6 +10259,7 @@
         try { undoStack.push(snapshotEdit()); } catch (_) {}
         if (undoStack.length > IE_HISTORY_MAX) undoStack.shift();
         redoStack.length = 0; // 新規操作でやり直し履歴は消える（一般的な履歴規約）
+        trimIeHistories(run.histories);
         syncHistoryButtons();
       }
       let restoring = Promise.resolve(); // 元に戻した絵を読み込み終えるまで。保存はこれを待つ
@@ -10188,7 +10281,7 @@
         ai.src = snap.anno;
       }
       function undoEdit() {
-        if (!undoStack.length) return;
+        if (!undoStack.length || !loaded) return; // 読み込む前は、控えるべき今の絵がまだない
         endUndoGestures();
         // トリミング中なら終えて［選択］に戻る（Esc・［取消］と同じ。質問 Q6 の回答 2026-11-17）。
         // 範囲だけを消すと［トリミング］が選ばれたまま残り、Esc で画像編集画面が閉じていた（v1.0.14・計画外）
@@ -10199,7 +10292,7 @@
         syncHistoryButtons();
       }
       function redoEdit() {
-        if (!redoStack.length) return;
+        if (!redoStack.length || !loaded) return;
         endUndoGestures();
         if (tool === 'crop') selectTool('select'); // トリミング中なら終えて［選択］に戻る（undoEdit と同じ）
         try { undoStack.push(snapshotEdit()); } catch (_) {}
@@ -10479,16 +10572,19 @@
         pts.push(p);
         renderFreeformPreview();
       }
-      function commitFreeform(closed) {
-        const ff = activeFreeform;
-        activeFreeform = null;
-        if (!ff) { return; }
-        // ダブルクリック確定などで重なった連続頂点は間引く
+      // 描きかけの多角形の頂点。ダブルクリック確定などで重なった連続頂点は間引く。2 個以上で図形になる
+      function freeformPoints() {
         const pts = [];
-        for (const pt of ff.pts) {
+        for (const pt of activeFreeform ? activeFreeform.pts : []) {
           const prev = pts[pts.length - 1];
           if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 2) pts.push(pt);
         }
+        return pts;
+      }
+      function commitFreeform(closed) {
+        if (!activeFreeform) { return; }
+        const pts = freeformPoints();
+        activeFreeform = null;
         if (pts.length < 2) { recomposite(); return; } // 頂点1つ以下は破棄
         pushUndo();
         const o = {
@@ -10676,9 +10772,11 @@
 
       // ---- 番号（押した所に置く。数はダブルクリックで直す。仕様 27.3）----
       function placeNumber(p) {
+        const n = nextNumber(objects);
+        if (n === null) { showNotice(`番号は ${NUMBER_MAX} までです`); return; }
         pushUndo();
         const o = setNumberFs({
-          id: newObjId(), type: 'number', n: nextNumber(objects), x: p.x, y: p.y, w: 0, h: 0,
+          id: newObjId(), type: 'number', n, x: p.x, y: p.y, w: 0, h: 0,
           ...ieDrawStyle('number', styleOf('number')), size: curSize('number'), u: fsScale(), opacity: toolAlpha('number'),
         }, fsToCanvas(styleOf('number').fontSize));
         objects.push(o);
@@ -10693,7 +10791,7 @@
         const ta = document.createElement('textarea');
         ta.className = 'ie-text-input ie-number-input';
         ta.rows = 1;
-        ta.maxLength = 3;
+        ta.maxLength = 10; // 3 で切ると、「1000」が 100 になる
         ta.setAttribute('inputmode', 'numeric');
         ta.setAttribute('aria-label', '番号（1〜999）');
         ta.title = '1〜999 の数を入力します。Enter で確定、Esc で取りやめ';
@@ -10712,7 +10810,8 @@
         const finishEdit = (ok) => {
           if (done) return; done = true;
           editingText = false;
-          const n = ok ? parseNumberText(ta.value) : null; // 数でない時は、元の番号のまま
+          const n = ok ? parseNumberText(ta.value) : null; // 1〜999 の数でない時は、元の番号のまま
+          if (ok && n === null) showNotice(`番号は 1〜${NUMBER_MAX} の数にしてください。${o.n} のままにしました`);
           ta.remove();
           if (n !== null && n !== o.n) { pushUndo(); o.n = n; }
           recomposite();
@@ -10992,6 +11091,7 @@
         recomposite();
       }
       if (cropActions) {
+        overlay.querySelector('.ie-crop-apply').addEventListener('click', applyCrop);
         overlay.querySelector('.ie-crop-cancel').addEventListener('click', () => selectTool('select'));
       }
       selectTool('select'); // 初期は選択モード（crop 系関数の定義後に呼ぶ）
@@ -11030,7 +11130,7 @@
       // 直後の contextmenu は「吹き出し入力中は無視」に当たって切替が起きなかった
       //（不具合報告 2026-09-11）。右ボタンを押した瞬間（pointermove の button===2）に切り替え、
       // そのジェスチャの残り（pointermove / pointerup / 直後の contextmenu）は捨てる。
-      const chord = { active: false, at: 0 };
+      const chord = { active: false, at: -Infinity };
       function chordToggle() {
         discardDrawing();
         toggleDefaultTool();
@@ -11112,6 +11212,7 @@
         // （左を押したままの右押下は通常 pointermove で届くが、別ポインタとして来た場合の保険）
         if (e.button === 2 && (drawing || pendingPlace)) { chordToggle(); return; }
         if (e.button !== 0) return;
+        if (!loaded) return; // 画像を読み込み終える前に描くと、［元に戻す］で空の画像に戻ってしまう
         if (chord.active) return; // 右クリックで切り替えた直後のジェスチャの残りは無視
         // テキスト編集中に枠外を左クリック → 確定（空なら破棄）のみ。新規テキストは作らない。
         if (editingText) {
@@ -11266,7 +11367,9 @@
         if (objDrag) {
           const p = xy(e);
           if (!objDrag.moved) {
-            if (Math.hypot(p.x - objDrag.sx, p.y - objDrag.sy) < 2 * dispScale()) return; // クリックの揺れは無視
+            // クリックの揺れは無視。番号ツールの四隅では、押すと次の番号を置くので、揺れを広めに取る
+            const slip = tool === 'number' && objDrag.mode !== 'move' ? 4 : 2;
+            if (Math.hypot(p.x - objDrag.sx, p.y - objDrag.sy) < slip * dispScale()) return;
             // 履歴はここで1回だけ積む。以後の複製の作成・破棄は積まない
             //（objects 丸ごとのスナップショットなので Ctrl+Z 一回で全部戻る）。
             pushUndo();
@@ -11370,6 +11473,14 @@
           return;
         }
         if (objDrag) {
+          // 番号ツールで四隅のハンドルを動かさずに離した時は、大きさを変えるのでなく、そこに次の番号を置く
+          //（番号のすぐ隣は四隅の当たり判定に入り、続けて置けないため。仕様 27.3）
+          if (tool === 'number' && !objDrag.moved && objDrag.mode !== 'move' && e.type === 'pointerup' && e.button === 0) {
+            const at = { x: objDrag.sx, y: objDrag.sy };
+            objDrag = null; canvas.style.cursor = '';
+            placeNumber(at);
+            return;
+          }
           // 動かさずに離したクリックの後始末。Ctrl＋クリックは選択済みを外し、
           // 素のクリックは掴んだ1つだけの選択に畳む（Office と同じ）。
           if (!objDrag.moved && objDrag.mode === 'move' && objDrag.clickId) {
@@ -11544,19 +11655,21 @@
           '直線は <kbd>Shift</kbd> を押しながらで45°刻みになります。',
           '矢印・直線モードでは、既存の線の端点や図形の頂点の近くでダブルクリックすると、その点を始点に描き始められます（カーソルに線が付いてくるので、クリックで終点を決めます。<kbd>Esc</kbd> か右クリックで中止）。',
           '「番号」は、画像を押すたびに 1・2・3 と増える番号を置きます。次の番号は、その画像にある番号の最大値＋1 です。番号をダブルクリックすると数を直せます（1〜999）。',
-          '番号の丸の色は「線色」、大きさは「文字の書式」の数字で変えられます。数字は白で、明るい色の丸では黒になります。',
+          '番号の丸の色は「色」、大きさは「文字の書式」の数字で変えられます。数字は白で、明るい色の丸では黒になります。',
           'テキストと吹き出しは、ダブルクリックで文字を編集し直せます。<kbd>Enter</kbd> で確定、<kbd>Shift</kbd>+<kbd>Enter</kbd> か <kbd>Alt</kbd>+<kbd>Enter</kbd> で改行します。',
           'テキストと吹き出しの文字は全角12字で自動的に折り返します。テキストボックスは左右の白丸ハンドルで幅を変えられ、変えた後はその幅で折り返して高さだけが文字量に合わせて変わります。',
           '吹き出しは、1つだけ選ぶと四角と同じく四隅と各辺の中央に白丸のハンドルが表示され、ドラッグで幅と高さを変えられます。幅を変えた後はその幅で折り返します。高さは文字が入る高さより小さくできません。大きさを変えても、尻尾の先は動きません。',
           '消しゴムで消えるのは描いた注釈だけです（スクリーンショット本体は残ります）。',
         ]],
         ['モードの切り替え', [
-          '「選択」と「ハンド」が既定のモードです。',
-          '何も無い所を右クリックすると、この2つが入れ替わります。',
-          '描画ツールを使っている最中に右クリックすると、直前の既定モードへ戻ります（描きかけは取りやめ）。',
+          '描画ツールは、もう一度押しても、そのツールのままです。続けて描けます。前後の画像へ移っても、同じツールで描けます。',
+          '「選択」に戻るときは、「選択」ボタンを押すか、画像の何も無い所を右クリックします。',
+          '「選択」と「ハンド」が既定のモードです。どちらかのときに何も無い所を右クリックすると、この2つが入れ替わります。',
+          '描画ツールを使っている最中に右クリックすると、直前の既定モードへ戻ります（描きかけは取りやめ）。最初は「選択」に戻ります。',
           '左ボタンを押したまま右クリックすると、その場で「選択」と「ハンド」が入れ替わります（どちらのボタンを先に離しても同じです）。',
         ]],
         ['色と書式', [
+          '線の太さと色は、図形か描画ツールを選ぶと変えられます（「選択」や「ハンド」で図形を選んでいないときは変えられません）。',
           '線の太さ・線色・塗りつぶし・文字の大きさ・文字色は、ツールごとに最後に使った値を記憶します。次に開いた画像でも、アプリを開き直した後でも、同じ値で描けます。別のツールに切り替えると、そのツールで前に使った値になります（前のツールの設定は持ち越しません）。',
           '選択中の図形を変えると、その種類の図形を描くツールの値として記憶します。',
           'テキストは、線色を選ぶまで枠線が付きません。吹き出しは、白の塗りつぶしから始まります。',
@@ -11577,17 +11690,18 @@
         ]],
         ['取り消し', [
           '元に戻す＝<kbd>Ctrl</kbd>+<kbd>Z</kbd>、やり直す＝<kbd>Ctrl</kbd>+<kbd>Y</kbd>（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>も同じ）。',
-          '直前の20操作までさかのぼれます。',
+          '画像ごとに、直前の20操作までさかのぼれます。前後の画像へ移ってから戻った後でも、画像編集を閉じるまでは、前の操作を元に戻せます（画像が大きく、履歴のデータが合計 200MB を超えたときは、前に編集した画像の古い操作から戻せなくなります）。',
         ]],
         ['保存と前後の画像', [
-          '「保存」で手順の画像に反映して閉じます。変更があるときに「キャンセル」か <kbd>Esc</kbd> を押すと、変更を破棄するかを確認します。',
-          '右下の「← 前の画像」「次の画像 →」で、手順書のすべての画像を順番に編集できます。変更は自動で保存します。画像 1 枚の変更は、画像編集を閉じた後の「元に戻す」1 回で戻ります。',
+          '「保存」で手順の画像に反映して閉じます。変更があるときに「キャンセル」か <kbd>Esc</kbd> を押すと、「保存して閉じる」「保存せずに閉じる」「編集に戻る」から選べます。',
+          '右下の「← 前の画像」「次の画像 →」で、手順書のすべての画像を順番に編集できます。変更は自動で保存し、ボタンの左に「手順 1 の画像を保存しました」のように表示します。',
+          '画像 1 枚を 1 回保存した分は、画像編集を閉じた後の「元に戻す」1 回で戻ります。',
         ]],
         ['トリミングと表示', [
           '「トリミング」ボタンを押すと、画像全体がトリミング範囲になります。画像の上をドラッグすると、押した所から離した所までの長方形が新しいトリミング範囲になります（範囲選択と同じ操作です）。',
           '範囲を決めた後も、範囲の外側（暗い所）からドラッグすると範囲を描き直せます。範囲を動かすときは、範囲の青い線（境界線）の □ 以外の所をドラッグします。範囲の内側をドラッグしても、何も起きません。',
           '範囲の四隅と各辺の中央にある □（境界アイコン）をドラッグすると、範囲の大きさを変えられます。',
-          '範囲を決めてから、もう一度「トリミング」ボタンを押すと適用されます（Office と同じ）。やめるときは「取消」か <kbd>Esc</kbd>、別のツールへの切り替えでも取り消せます。トリミング中に「元に戻す」「やり直す」を押した時も、トリミングを終えて「選択」に戻ります。',
+          '範囲を決めてから、「適用」を押すか、もう一度「トリミング」ボタンを押すと切り取ります（Office と同じ）。範囲を変えたまま保存するときや、前後の画像へ移るときは、適用するかを確認します。やめるときは「取消」か <kbd>Esc</kbd>、別のツールへの切り替えでも取り消せます。トリミング中に「元に戻す」「やり直す」を押した時も、トリミングを終えて「選択」に戻ります。',
           'ハンドで画像を動かせます。ホイールで拡大縮小（ハンド以外のツールは <kbd>Ctrl</kbd>＋ホイール）。',
           '表示倍率は編集中の見え方だけを変えるもので、保存される画像の仕上がりは変わりません。100% が編集画面で見える大きさです。開いたときとトリミングの後は、画像編集の枠いっぱい（フィット）で表示します。拡大縮小した後も「フィット」で枠いっぱいに戻せます。',
         ]],
@@ -11631,7 +11745,7 @@
           if (ev.key === 'Escape') { ev.preventDefault(); closeHelp(); }
           return;
         }
-        // 破棄の確認を開いている間も同じ。窓の外を押した後の Esc は窓に届かないので、ここで［編集に戻る］にする。
+        // 確認の窓を開いている間も同じ。窓の外を押した後の Esc は窓に届かないので、ここで［編集に戻る］にする。
         if (asking) {
           if (ev.key === 'Escape' && !ev.defaultPrevented) { ev.preventDefault(); document.querySelector('[data-dlg="cancel"]')?.click(); }
           return;
@@ -11700,7 +11814,7 @@
       document.addEventListener('keydown', onDragMod);
       document.addEventListener('keyup', onDragMod);
       // ---- 閉じる前の確認（仕様 27.1）----
-      let asking = false; // 破棄の確認を開いている間
+      let asking = false; // 確認の窓を開いている間
       let busy = false;   // 保存・前後の画像への移動の途中
       // 入力欄に入力中の文字と番号は、欄の外を押した時と同じく確定する
       function commitInputs() {
@@ -11708,15 +11822,53 @@
         if (ta) ta.blur();
         commitCallout();
       }
+      async function ask(message, buttons) {
+        rbClosePalette();
+        asking = true;
+        try { return await appDialog({ message, buttons }); } finally { asking = false; }
+      }
+      // トリミングの範囲を変えてある時は、保存や移動の前に、適用するかを聞く。［編集に戻る］の時は false
+      async function settleCrop() {
+        if (!cropPending()) return true;
+        const answer = await ask('トリミングを適用しますか？', [
+          { value: 'apply', label: '適用する', cls: 'primary' },
+          { value: 'skip', label: '適用しない' },
+          { value: 'back', label: '編集に戻る', dismiss: true },
+        ]);
+        if (answer === 'back') return false;
+        if (answer === 'apply') applyCrop(); else selectTool('select');
+        return true;
+      }
+      // 編集中に、手順や画像が別の操作（Claude など）で消されていた時。理由を示し、描いた内容をどうするかを選んでもらう
+      async function askRemoved(out) {
+        const answer = await ask(`この画像は、編集している間に手順書から削除されたため、保存できません。\n描いた内容を残す時は、［画像をコピーして閉じる］を押し、残したい${stepWordOf(c)}に貼り付けてください（Ctrl＋V）。`, [
+          { value: 'back', label: '編集に戻る', cls: 'primary', dismiss: true },
+          { value: 'copy', label: '画像をコピーして閉じる' },
+          { value: 'discard', label: '保存せずに閉じる', cls: 'danger' },
+        ]);
+        if (answer === 'copy') {
+          try {
+            const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          } catch (e) { appAlert('画像をコピーできませんでした。描いた内容は、画像編集に残っています。'); return; }
+          showToast('画像をコピーしました');
+        }
+        if (answer !== 'back') close();
+      }
       async function requestClose() {
         if (asking || busy) return;
         commitInputs();
         if (!isChanged()) { close(); return; }
-        rbClosePalette();
-        asking = true;
-        const discard = await appDialog({ message: '変更を破棄しますか？', ok: '破棄する', cancel: '編集に戻る', danger: true });
-        asking = false;
-        if (discard) close();
+        const notes = [];
+        if ([...run.saved].some((k) => k !== imageKey())) notes.push('ほかの画像の変更は保存済みです。');
+        if (run.saved.has(imageKey())) notes.push('この画像の、前に自動で保存した変更は残ります。');
+        const answer = await ask(['この画像の変更を保存せずに閉じますか？', ...notes].join('\n'), [
+          { value: 'back', label: '編集に戻る', cls: 'primary', dismiss: true },
+          { value: 'save', label: '保存して閉じる' },
+          { value: 'discard', label: '保存せずに閉じる', cls: 'danger' },
+        ]);
+        if (answer === 'discard') close();
+        else if (answer === 'save') await saveAndClose();
       }
       overlay.querySelector('.ie-cancel').addEventListener('click', requestClose);
       overlay.addEventListener('pointerdown', (e) => { if (e.target === overlay) requestClose(); }); // 背景
@@ -11735,7 +11887,7 @@
         commitInputs(); // 入力中のテキスト・吹き出し・番号を確定してから書き出す
         finishFreeformIfAny(); // 描きかけのフリーフォームも確定してから書き出す
         // トリミング中なら終えて［選択］に戻る（保存に失敗して画像編集画面に残った時も、［トリミング］が
-        // 選ばれたまま残らないように。質問 Q6 の回答。v1.0.14・計画外）
+        // 選ばれたまま残らないように。質問 Q6 の回答。v1.0.14・計画外）。範囲を変えてある時は、先に settleCrop で聞いている
         if (tool === 'crop') selectTool('select');
         clearSelection();
         flushStyle();
@@ -11775,9 +11927,12 @@
             storedThumb = await storeImage(composite); // ブラウザは従来どおり単一
             storedFull = null;
           }
-          return commitImage((s) =>
-            M.replaceItemImage(M.findChecklist(s, c.id), sectionId, itemId, index, storedThumb, edit, storedFull)
-          );
+          if (!locate()) { await askRemoved(out); return false; }
+          const saved = commitImage((s) =>
+            M.replaceItemImage(M.findChecklist(s, c.id), sectionId, itemId, index, storedThumb, edit, storedFull),
+          '保存容量の上限に達したため、この画像は保存できませんでした。描いた内容はこの画面に残っています。閉じると失われます。');
+          if (saved) openedSig = ieImageSig(findItemLive(c.id, sectionId, itemId), index);
+          return saved;
         } catch (e) {
           appAlert('画像の保存に失敗しました: ' + (e.message || e));
           return false;
@@ -11790,7 +11945,11 @@
         overlay.classList.add('is-busy');
         try { await fn(); } finally { busy = false; overlay.classList.remove('is-busy'); }
       }
-      overlay.querySelector('.ie-save').addEventListener('click', () => whileBusy(async () => { if (await saveEdits()) close(); }));
+      async function saveAndClose() {
+        if (busy || asking || !(await settleCrop())) return;
+        await whileBusy(async () => { if (await saveEdits()) close(); });
+      }
+      overlay.querySelector('.ie-save').addEventListener('click', saveAndClose);
 
       // ---- 前後の画像（仕様 27.4）----
       const prevBtn = overlay.querySelector('.ie-prev');
@@ -11805,26 +11964,37 @@
       const where = overlay.querySelector('.ie-where');
       where.textContent = where.title = imagePlaceText(c, images[at]);
       overlay.querySelector('.ie-count').textContent = `${at + 1} / ${images.length}枚`;
-      prevBtn.disabled = at === 0;
-      nextBtn.disabled = at === images.length - 1;
+      if (at === 0) { prevBtn.disabled = true; prevBtn.title = '最初の画像です'; }
+      if (at === images.length - 1) { nextBtn.disabled = true; nextBtn.title = '最後の画像です'; }
       // 変更がある時だけ自動で保存してから、dir（-1・1）の画像を開く
-      const goImage = (dir) => whileBusy(async () => {
+      async function goImage(dir) {
+        if (busy || asking || !(await settleCrop())) return;
+        await whileBusy(() => moveImage(dir));
+      }
+      async function moveImage(dir) {
         await restoring;
         commitInputs();
         const changed = isChanged();
         if (changed && !(await saveEdits())) return;
-        const list = liveImages(); // 開いた後に、Claude などが手順書を変えていることがある
-        const now = hereIn(list);
-        const to = now < 0 ? null : list[now + dir];
-        if (!to) return;
-        const notice = changed ? '変更を保存しました' : '';
+        // 開いた後に、Claude などが手順書を変えていることがある。画像が消されていた時は、元の位置の前後の画像へ移る
+        const found = locate();
+        const list = liveImages();
+        const now = found ? hereIn(list) : Math.min(at, list.length) - (dir > 0 ? 1 : 0);
+        const to = list[now + dir];
+        if (!to) { showNotice(`${dir > 0 ? '次' : '前'}の画像はありません${found ? '' : '。この画像は、手順書から削除されています'}`); return; }
+        const notice = changed ? imageSavedText(c, list[now]) : found ? '' : '前の画像は、手順書から削除されていました';
+        if (changed) run.saved.add(imageKey());
+        // 戻ってきた時に続きから［元に戻す］を使えるよう、今の層の番号と、保存されている画像を控える
+        Object.assign(history, { layerSeq, baseRev, annoRev, sig: openedSig });
+        for (const [k, h] of run.histories) if (h === history) run.histories.delete(k);
+        if (found) run.histories.set(imageKey(), history);
         // 手順詳細も、編集する画像の手順にする（閉じた時に、編集した手順が表示されるように）
         if (to.itemId !== itemId) { selectThumb(to.itemId, {}); setDetail({ item: to.itemId }); }
         const opened = await openImageEditor(c, to.sectionId, to.itemId, to.index, {
-          tool: tool === 'crop' ? 'select' : tool, lastDefaultTool, toolOpacity, bold: textFmt.bold, italic: textFmt.italic, notice, close,
+          tool: tool === 'crop' ? 'select' : tool, lastDefaultTool, toolOpacity, bold: textFmt.bold, italic: textFmt.italic, notice, close, run,
         });
         if (!opened && notice) showNotice(notice);
-      });
+      }
       prevBtn.addEventListener('click', () => goImage(-1));
       nextBtn.addEventListener('click', () => goImage(1));
       if (from) {
@@ -12743,7 +12913,7 @@
       const o = { id: 'o' + Date.now().toString(36) + '-ai' + (aiObjSeq++), type, color: '#ff3b30', fill: null,
         size: prevToCanvasPx(2, k), u: k, opacity: 1 };
       if (type === 'freeform') o.closed = true;
-      if (type === 'number') setNumberFs(Object.assign(o, { n: nextNumber(objects), x: 0, y: 0 }), Math.max(1, Math.round(14 * k)));
+      if (type === 'number') setNumberFs(Object.assign(o, { n: nextNumber(objects) || NUMBER_MAX, x: 0, y: 0 }), Math.max(1, Math.round(14 * k)));
       if (type === 'text' || type === 'callout') {
         Object.assign(o, { fs: Math.max(1, Math.round(14 * k)), bold: true, italic: false, textColor: '#ff3b30' });
         if (type === 'text') o.color = null;
@@ -13309,7 +13479,7 @@
         calloutLayout, calloutTextOffset,
         // 番号・描画設定の記憶・変更の有無・前後の画像（仕様 27章）
         setNumberFs, numberFs, nextNumber, parseNumberText, numberTextColor, IE_STYLE_KEYS, ieDefaultStyle, normalizeIeStyles, ieStylesWith, ieDrawStyle,
-        saveIeStyles, ieObjectsKey, checklistImages, imagePlaceText, objToAiShape, aiShapeToObj, applyAiShapeFields,
+        saveIeStyles, ieObjectsKey, checklistImages, imagePlaceText, imageSavedText, ieHistoryBytes, trimIeHistories, appDialog, objToAiShape, aiShapeToObj, applyAiShapeFields,
         // 同時に開いた時の保存（docs/spec-claude-edition-mcp.md 6.3。操作マニュアルの画面）
         showSaveConflict,
         // PDF出力の倍率・用紙・向き

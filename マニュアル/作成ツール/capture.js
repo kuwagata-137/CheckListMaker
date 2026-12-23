@@ -876,7 +876,8 @@ CH.m04 = async () => {
       { box: '.ie-tool[data-tool="crop"]', n: 1, pad: 2, at: 'r' }, // 下に置くとボタン名「トリミング」に重なる
       { box: { c: [cx0, cy0, cx1 - cx0, cy1 - cy0] }, n: 2, pad: 4, at: 'tr', dash: true },
       { box: { c: [cx1 - 16, cy1 - 16, 16, 16] }, n: 3, pad: 3, at: 'br' },
-      { box: '.ie-crop-cancel', n: 4, pad: 2, at: 'b' },
+      { box: '.ie-crop-apply', n: 4, pad: 2, at: 'b', bdy: 14 },
+      { box: '.ie-crop-cancel', n: 5, pad: 2, at: 'b', bdy: 14 },
     ] });
   await click('.ie-crop-cancel');
   await sleep(300);
@@ -892,8 +893,8 @@ CH.m04 = async () => {
   await sleep(900);
   await shot('m04_nav', { clip: '.ie-actions', pad: 14,
     anno: [
-      { box: '.ie-notice', n: 1, pad: 2, at: 't', bdy: -12 },
-      { box: '.ie-where', n: 2, pad: 2, at: 't', bdy: -12 },
+      { box: '.ie-where', n: 1, pad: 2, at: 't', bdy: -12 },
+      { box: '.ie-notice', n: 2, pad: 2, at: 't', bdy: -12 },
       { box: ['.ie-prev', '.ie-next'], n: 3, pad: 2, at: 't' },
     ] });
   await click('.ie-cancel');

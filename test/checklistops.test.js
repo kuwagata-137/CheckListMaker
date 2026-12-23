@@ -374,6 +374,44 @@ test('editImage: 番号（number）を追加・変更・削除できる。数・
   assert.match(O.editPrompt({ outline: O.outline(c1(st)), instruction: '番号を付けて' }), /"type":"number"/);
 });
 
+test('editImage: 使えない項目だけの update は誤りを返し、混ざっている時は反映しなかった項目を結果に書く（v1.3.0）', () => {
+  const shapes = [['n', 'number'], ['a', 'arrow'], ['l', 'line'], ['r', 'rect'], ['e', 'ellipse'], ['c', 'cross'], ['p', 'freeform'], ['t', 'text'], ['o', 'callout']];
+  const run = (op) => {
+    const st = sample();
+    step(st, 'a').imageEdits[0] = { v: 1, base: 'img:Be.png', strokes: '', objects: shapes.map(([id, type]) => ({ id, type, ...(type === 'number' && { n: 3 }) })) };
+    return O.applyOperations(st, [{ op: 'editImage', imageId: 'a#0', ...op }], opts());
+  };
+  const useless = { // どの種類にも、使えない項目がある
+    n: { w: 5, width: 3, text: 'x', textColor: '#000000' }, a: { x: 1, fill: '#000000' }, l: { text: 'x' }, r: { text: 'x', n: 2 }, e: { x1: 1 },
+    c: { fill: '#000000' }, p: { x: 1, y: 1 }, t: { w: 10, tipX: 5 }, o: { h: 10 },
+  };
+  for (const [id, fields] of Object.entries(useless)) {
+    const r = run({ update: [{ id, ...fields }] });
+    assert.equal(r.changes.length, 0, id);
+    assert.match(r.rejected[0], new RegExp(`使える項目がありません（書かれた項目: ${Object.keys(fields).join('・')}）。.+で使える項目は .*color`), id);
+  }
+  assert.match(run({ update: [{ id: 'n' }] }).rejected[0], /番号で使える項目がありません。番号で使える項目は x・y・n・fontSize・color・opacity です/);
+  assert.match(run({ update: [{ id: 'n', type: 'number' }] }).rejected[0], /使える項目がありません/);
+
+  const r = run({ update: [{ id: 'n', n: 5, width: 3, textColor: '#000000' }, { id: 'c', color: '#00FF00', fill: '#000000' }, { id: 'r', type: 'rect', x: 5 }], add: [{ type: 'line', x1: 1, y1: 1, x2: 2, y2: 2, text: 'x' }] });
+  assert.deepEqual(r.rejected, []);
+  assert.deepEqual(r.imageEdits[0].edit.update, [{ id: 'n', n: 5 }, { id: 'c', color: '#00ff00' }, { id: 'r', x: 5 }]);
+  assert.match(r.changes[0].label, /図形 3 つを変更。使えない項目は反映していません: 番号の width・textColor、×印の fill、直線の text/);
+  assert.doesNotMatch(run({ update: [{ id: 'n', n: 5 }] }).changes[0].label, /反映していません/);
+});
+
+test('editImage: 番号が 999 まである画像に、n を省いた番号は足せない（v1.3.0）', () => {
+  const run = (op) => {
+    const st = sample();
+    step(st, 'a').imageEdits[0] = { v: 1, base: 'img:Be.png', strokes: '', objects: [{ id: 'n1', type: 'number', n: 999 }] };
+    return O.applyOperations(st, [{ op: 'editImage', imageId: 'a#0', ...op }], opts());
+  };
+  const add = [{ type: 'number', x: 1, y: 1 }];
+  assert.match(run({ add }).rejected[0], /番号は 999 までです/);
+  assert.match(run({ add: [{ ...add[0], n: 999 }, add[0]], clear: true }).rejected[0], /番号は 999 までです/);
+  for (const ok of [{ add, clear: true }, { add, remove: ['n1'] }, { add, update: [{ id: 'n1', n: 4 }] }, { add: [{ ...add[0], n: 7 }] }]) assert.deepEqual(run(ok).rejected, []);
+});
+
 test('outline: 画像の大きさと図形（imageInfo）、依頼文に画像の編集の決まりと添付した画像', () => {
   const o = O.outline(c1(sample()), { imageInfo: (it, i) => (it.id === 'a' && i === 0 ? { width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] } : null) });
   assert.deepEqual(o.sections[0].steps[0].images[0], { id: 'a#0', width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] });
