@@ -10,13 +10,35 @@ const { buildHtml, DXTM, PANEL } = require('../tools/build-artifact');
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'artifact', 'src');
 
+// 窓（.modal-overlay）が覆っていて利用者には押せない所を、試験が click() で押した時は、誤りにする
+const COVERED = `{
+  const click = HTMLElement.prototype.click;
+  HTMLElement.prototype.click = function () {
+    const over = [...document.querySelectorAll('.modal-overlay')].pop();
+    if (over && !over.contains(this) && this.matches('button, input:not([type=file]), summary, select')) {
+      const r = this.getBoundingClientRect();
+      if (over.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) throw new Error('窓が覆っているため、押せません: ' + (this.textContent || this.id));
+    }
+    return click.call(this);
+  };
+}`;
+function guard(browser) {
+  const newPage = browser.newPage.bind(browser);
+  browser.newPage = async (...a) => {
+    const page = await newPage(...a);
+    await (page.addInitScript || page.evaluateOnNewDocument).call(page, COVERED);
+    return page;
+  };
+  return browser;
+}
+
 async function launch() {
   const tried = [];
   for (const name of ['puppeteer', 'playwright', '/opt/node22/lib/node_modules/playwright']) {
     let lib;
     try { lib = require(name); } catch (_) { tried.push(`${name} がない`); continue; }
     try {
-      return { browser: name === 'puppeteer' ? await lib.launch({ headless: true, args: ['--no-sandbox'] }) : await lib.chromium.launch() };
+      return { browser: guard(name === 'puppeteer' ? await lib.launch({ headless: true, args: ['--no-sandbox'] }) : await lib.chromium.launch()) };
     } catch (e) { tried.push(`${name} の Chromium を起動できない（${String(e.message).split('\n')[0]}）`); }
   }
   return { reason: `Chromium が見つからないため省略: ${tried.join('、')}` };
@@ -63,4 +85,22 @@ function browserPage(test, files) {
   });
 }
 
-module.exports = { browserPage };
+// find(arg) が返す要素を、実際のマウスの位置で押す。ほかの物が覆っている時は、誤りにする。times: 続けて押した回数
+async function realClick(page, find, arg, times = 1) {
+  const node = await page.evaluateHandle(find, arg);
+  const at = await page.evaluate((el) => {
+    if (!el) return { error: '押す所がありません' };
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const top = document.elementFromPoint(x, y);
+    return top && el.contains(top) ? { x, y } : { error: `「${el.textContent || el.id}」を、${top ? `<${top.tagName.toLowerCase()} class="${top.className}">` : '画面の外'} が覆っています` };
+  }, node);
+  if (at.error) throw new Error(at.error);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down({ clickCount: times });
+  await page.mouse.up({ clickCount: times });
+}
+
+module.exports = { browserPage, realClick };

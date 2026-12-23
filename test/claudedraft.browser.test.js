@@ -311,7 +311,7 @@ browserTest('下書きの画像: 複製・移動・描画・削除・統合を�
     const out = { bad: [], units: 0, linked: 0 };
     for (let seed = 1; seed <= count; seed++) {
       let n = seed * 7919;
-      const rand = (k) => { n = (n * 1103515245 + 12345) % 2147483648; return Math.floor(n / 2147483648 * k); };
+      const rand = (k) => { n = (Math.imul(n, 1103515245) + 12345) & 0x7fffffff; return Math.floor(n / 2147483648 * k); };
       const pick = (list) => list[rand(list.length)];
       A.store.commit((s) => { s.checklists = [{ id: 'c1', title: '題', type: 'template', createdAt: 1, updatedAt: 1000, sections: [{ id: 's1', title: '章', items: [0, 1, 2, 3, 4].map((i) => {
         const p = pairs[i];

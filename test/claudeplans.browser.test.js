@@ -50,7 +50,7 @@ browserTest('場所の名前: 開いていない手順書と、すべての手�
   assert.deepEqual(await names(two), [['手順 1 の内容', '手順 1 の内容'], ['「二冊目」の手順 1 の内容', '「二冊目」の手順 1 の内容']]);
   assert.deepEqual(await names(two, { here: null }), [['「一冊目」の手順 1 の内容', '「一冊目」の手順 1 の内容'], ['「二冊目」の手順 1 の内容', '「二冊目」の手順 1 の内容']]);
   assert.deepEqual((await names([plan('1', 1, '両方', set('a', 'A1'), set('x', 'X1')), plan('2', 1, '追加', { op: 'addStep', sectionId: 't1', afterStepId: 'y', text: '新' }), plan('3', 1, '章', { op: 'renameSection', sectionId: 't1', title: '新章' })])).map((x) => x[0]),
-    ['手順 1 の内容と「二冊目」の手順 1 の内容', '「二冊目」の手順 2 の後に追加する手順', '「二冊目」のフェーズ「章」']);
+    ['手順 1 の内容と「二冊目」の手順 1 の内容', '「二冊目」の手順 2 の次に入れる新しい手順', '「二冊目」のフェーズ「章」']);
   await t.page.close();
 });
 
@@ -140,6 +140,20 @@ browserTest('別の案を作る: その場所の手順と欄の外を変える�
 const dialog = (t) => t.run(() => { const d = document.querySelector('.cmp-dialog'); return d && { lead: d.querySelector('p').textContent.replace(/。.*/, ''), picked: Number(d.querySelector('input:checked').value), msg: d.querySelector('.cmp-msg').textContent, inside: d.contains(document.activeElement) }; });
 const TWO = [plan('1', 1, '一', set('a', 'A1')), plan('1', 2, '二', set('a', 'A2')), plan('2', 1, '一', set('c', 'C1')), plan('2', 2, '二', set('c', 'C2')), plan('3', 1, '一', set('d', 'D1'))];
 
+browserTest('待つ間に付けた完了のチェックは、手順を新しい手順書へ移す案でも残す', async (s) => {
+  const t = await open(s);
+  for (const checked of [true, false]) {
+    await t.reset();
+    const r = await t.run(async ([commands, on]) => {
+      const x = await window.I.first(commands, () => { if (on) window.I.edit('c', { done: true }); });
+      const list = window.__test__.store.state.checklists.find((c) => c.sections.some((q) => q.items.some((it) => it.id === 'c')));
+      return [x.ok, x.dropped, list.title, window.I.step('c').done];
+    }, [[plan('p1', 1, '分ける', { op: 'createChecklist', title: '新しい手順書', type: 'template', ref: 'L', sections: [{ title: '章', ref: 'S', steps: [{ text: '甲' }] }] }, { op: 'moveStep', stepId: 'c', sectionId: 'S' })], checked]);
+    assert.deepEqual(r, [true, [], '新しい手順書', checked]);
+  }
+  await t.page.close();
+});
+
 browserTest('窓の外と窓の字を押しても、後ろの手順書を編集できず、キーで選べる', async (s) => {
   const t = await open(s);
   await t.run((c) => I.start(c), TWO);
@@ -162,7 +176,7 @@ browserTest('窓の外と窓の字を押しても、後ろの手順書を編集�
   assert.equal((await dialog(t)).picked, 2);
   await t.page.click('.cmp-card.is-now');
   await t.page.keyboard.press('Escape');
-  assert.match((await dialog(t)).msg, /案を選んで反映するか/);
+  assert.match((await dialog(t)).msg, /やめる時は［すべて反映しない］を押してください/);
   await new Promise((r) => setTimeout(r, 550));
   await t.page.keyboard.press('Enter');
   assert.match((await dialog(t)).lead, /2 \/ 3 か所目/);

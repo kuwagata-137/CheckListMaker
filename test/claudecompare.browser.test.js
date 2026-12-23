@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { browserPage } = require('./browser-harness');
+const { browserPage, realClick } = require('./browser-harness');
 const { LIMIT, fakeDb } = require('./artifact-harness');
 
 const browserTest = browserPage(test, []);
@@ -83,7 +83,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
     page,
     text: () => page.evaluate(() => { const d = document.querySelector('.cmp-dialog'); return d && { lead: d.querySelectorAll('p')[0].textContent, rest: d.querySelectorAll('p')[1].textContent, msg: d.querySelector('.cmp-msg').textContent, go: d.querySelector('[type=submit]').textContent,
       titles: [...d.querySelectorAll('.cmp-title')].map((x) => x.textContent), cells: [...d.querySelectorAll('.cmp-card')].map((c) => [...c.querySelectorAll('.cmp-cell')].map((x) => x.textContent)), focus: document.activeElement.value || document.activeElement.textContent }; }),
-    press: async (label) => { await page.evaluate((t) => [...document.querySelectorAll('.cmp-dialog .btn')].find((b) => !b.hidden && b.textContent === t).click(), label); },
+    press: (label, times) => realClick(page, (t) => [...document.querySelectorAll('.cmp-dialog .btn')].find((b) => !b.hidden && b.textContent === t), label, times),
     result: async () => { await page.waitForFunction(() => window.K.result); return page.evaluate(() => window.K.result); },
     ready: () => page.waitForFunction(() => { const l = [...document.querySelectorAll('.cmp-pics img')]; return document.querySelector('.cmp-dialog') && l.every((i) => i.complete && i.naturalWidth); }),
     async shot(name) { if (process.env.CLM_SHOT) await page.screenshot({ path: path.join(process.env.CLM_SHOT, `${name}.png`) }); },
@@ -123,8 +123,9 @@ browserTest('文章と画像の 2 か所: キーだけで選び、選び直し�
   assert.equal(await page.evaluate(() => window.K.json() === window.K.before), true, '最後の場所を選ぶまで、手順書は変わらない');
   // 前の場所に戻ると、選んだ案が残っている。Tab は窓の中を回る
   const stops = [];
-  for (let i = 0; i < 5; i++) { await page.keyboard.press('Tab'); stops.push((await ui.text()).focus); }
-  assert.deepEqual(stops, ['前の場所に戻る', '反映しない', '別の案を作る', '案 1 を反映する', '前の場所に戻る'].map((x, i) => (i === 4 ? '1' : x)));
+  for (let i = 0; i < 6; i++) { await page.keyboard.press('Tab'); stops.push((await ui.text()).focus); }
+  assert.deepEqual(stops, ['すべて反映しない', '前の場所に戻る', '反映しない', '別の案を作る', '案 1 を反映する', '1']);
+  await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   t = await ui.text();
@@ -215,6 +216,53 @@ browserTest('別の案を作る: 成功で入れ替え、失敗で前の案を�
   await page.evaluate(() => window.K.ctrl.abort());
   assert.deepEqual([await ui.result(), await page.evaluate(() => [!!document.querySelector('.modal-overlay'), window.K.json() === window.K.before])], [{ error: 'cancelled' }, [false, true]]);
   await page.close();
+});
+
+browserTest('窓を開いた直後から続けて押しても、0.5 秒を過ぎたら進む。すべて反映しない は、場所が 2 か所以上の時だけ表示し、Esc の案内にも書く', async ({ url, browser }) => {
+  const ui = await open(url, browser);
+  const { page } = ui;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const quit = () => page.evaluate(() => [...document.querySelectorAll('.cmp-dialog .btn')].map((b) => b.textContent)[0]);
+  await page.evaluate((c) => { window.CLMCompare.LIMITS.hold = 500; return window.K.start(c); }, TEXTS.concat(PICS));
+  await page.waitForSelector('.cmp-dialog');
+  await ui.press('案 1 を選んで次へ', 1);
+  assert.match((await ui.text()).go, /次へ/, '開いた直後は、進まない');
+  await wait(520);
+  await ui.press('案 1 を選んで次へ', 2);
+  assert.equal((await ui.text()).go, '案 1 を反映する');
+  await ui.press('案 1 を反映する', 3);
+  assert.ok(await ui.text(), 'ダブルクリックの 2 回目では、反映しない');
+  await page.keyboard.press('Escape');
+  assert.equal((await ui.text()).msg, '案を選んで進むか、やめる時は［すべて反映しない］を押してください。');
+  await wait(520);
+  assert.equal(await quit(), 'すべて反映しない');
+  await ui.press('すべて反映しない', 4);
+  assert.deepEqual([await ui.result(), await page.evaluate(() => [!!document.querySelector('.modal-overlay'), window.K.json() === window.K.before])], [{ choice: {}, committed: null }, [false, true]]);
+  await page.evaluate((c) => window.K.start(c), TEXTS);
+  await page.waitForSelector('.cmp-dialog');
+  assert.notEqual(await quit(), 'すべて反映しない', '場所が 1 か所の時は、［反映しない］が同じ働きをする');
+  await page.keyboard.press('Escape');
+  assert.equal((await ui.text()).msg, '案を選んで反映するか、［反映しない］を押してください。');
+  await page.close();
+});
+
+browserTest('窓の配置: 幅 700〜1920px で、ボタンの行が崩れない', async ({ url, browser }) => {
+  for (const [width, height] of [[700, 700], [760, 700], [820, 700], [899, 700], [901, 700], [1000, 700], [1366, 768], [1920, 1080]]) {
+    const ui = await open(url, browser, { width, height, theme: 'light' });
+    const { page } = ui;
+    await page.evaluate((c) => window.K.start(c, { more: () => new Promise(() => {}) }), TEXTS.concat(PICS, [plan('p3', 1, '短く', { op: 'updateStep', stepId: 'c', text: '申請する' })]));
+    await ui.press('案 1 を選んで次へ');
+    const rowOf = () => page.evaluate(() => {
+      const d = document.querySelector('.cmp-dialog').getBoundingClientRect();
+      const l = [...document.querySelectorAll('.cmp-dialog .btn')].map((b) => [b.textContent, b.getBoundingClientRect()]);
+      return { names: l.map((x) => x[0]), lines: new Set(l.map((x) => Math.round(x[1].top))).size, inside: l.every(([, r]) => r.left >= d.left && r.right <= d.right), left: Math.round(l[0][1].left - d.left) < 40 };
+    });
+    assert.deepEqual(await rowOf(), { names: ['すべて反映しない', '前の場所に戻る', '反映しない', '別の案を作る', '案 1 を選んで次へ'], lines: 1, inside: true, left: true }, `幅 ${width}`);
+    await ui.shot(`08_ボタンの行_${width}`);
+    await ui.press('別の案を作る');
+    assert.deepEqual([(await rowOf()).lines, (await rowOf()).inside], [1, true], `幅 ${width}（作っている間）`);
+    await page.close();
+  }
 });
 
 browserTest('比べている間に利用者が手順書を直した時: その手順の案は反映せず、ほかの場所は反映する', async ({ url, browser }) => {

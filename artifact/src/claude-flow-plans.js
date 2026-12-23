@@ -76,6 +76,7 @@
       commands: [], plain: false, place: null,
       async take(round, rounds) {
         const before = countPlans();
+        if (this.commands.length) result.planned = true;
         const r = await plans.add(this.commands.splice(0), { round });
         noteImages();
         if (r.failed.length) lost.set(round, r.failed); else lost.delete(round);
@@ -125,6 +126,7 @@
       reply(S, { edits, commands }) {
         if (!edits.length) return { edits, commands };
         const c = S.compare;
+        result.planned = true;
         if (!c.plain) { c.plain = true; if (!commands.some((x) => x.cmd.op === 'plan')) return { edits: [], commands, feedback: TEXT.plain }; }
         c.outside = (c.outside || 0) + 1;
         const cmd = { op: 'plan', place: c.place ? 'p1' : `（plan の外 ${c.outside}）`, plan: 1, title: TITLE, operations: edits.filter(isOp) };

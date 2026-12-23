@@ -2,7 +2,7 @@
 // 案を比べてから反映する指示の、送信から反映までの試験（docs/design-ai-editing.md 7 章・14.10）。偽の Claude と、本物の下書きを Chromium で動かす
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { browserPage } = require('./browser-harness');
+const { browserPage, realClick } = require('./browser-harness');
 const { open, row, DONE, note } = require('./panel-browser');
 
 const browserTest = browserPage(test, []);
@@ -29,8 +29,9 @@ async function start(s) {
   };
   t.window = () => t.page.waitForSelector('.cmp-dialog');
   t.gone = () => t.page.waitForFunction(() => !document.querySelector('.cmp-dialog'));
-  t.pick = (no) => t.run((n) => document.querySelector(`.cmp-dialog input[value="${n}"]`).click(), no);
-  t.go = () => t.run(() => document.querySelector('.cmp-dialog .btn.primary').click());
+  t.pick = (no) => realClick(t.page, (n) => document.querySelector(`.cmp-dialog input[value="${n}"]`), no);
+  t.go = () => realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
+  t.open = () => realClick(t.page, () => document.getElementById('tb-claude'));
   t.push = (label) => t.press(label, '.cmp-dialog');
   t.titles = () => t.run(() => [...document.querySelectorAll('.cmp-dialog .cmp-title')].map((x) => x.textContent));
   t.sent = () => t.run(() => window.sent);
@@ -91,10 +92,19 @@ browserTest('案の比較: 一部だけ選ぶ・すべて反映しない・止�
   assert.match(await t.idle(), /反映しませんでした。/);
   assert.equal((await t.state()).json, kept);
   assert.deepEqual([await t.run(() => document.getElementById('cp-instr').value), (await t.checks())[0][0]], ['直して', true], '指示とチェックを残す');
-  await t.compare('直して', row(...TWO, done()));
+  // 場所が 2 か所以上の時は、窓の［すべて反映しない］で終える。指示欄の［止める］は、窓が覆っていて押せない
+  await t.compare('直して', row(...TWO, plan('p2', 1, '題', { op: 'updateStep', stepId: 'd', text: '申請書を印刷する' }), done()));
   await t.window();
-  await t.press('止める');
+  await assert.rejects(t.press('止める'), /modal-overlay/);
+  await t.go();
+  await t.push('すべて反映しない');
   await t.gone();
+  assert.match(await t.idle(), /反映しませんでした。手順書は、指示を送る前のままです。/);
+  assert.equal((await t.state()).json, kept);
+  assert.deepEqual([await t.run(() => document.getElementById('cp-instr').value), (await t.checks())[0][0]], ['直して', true], '指示とチェックを残す');
+  // 案を作っている間は、［止める］で終える
+  await t.compare('直して', { hang: true });
+  await t.press('止める');
   assert.match(await t.idle(), /止めました。手順書は変更していません。/);
   assert.equal((await t.state()).json, kept);
   await t.page.close();
@@ -110,7 +120,7 @@ browserTest('案の比較: 指示欄を閉じている時は、窓を急に出�
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false);
   await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items[2].note = '利用者のメモ'; }));
-  await t.run(() => document.getElementById('tb-claude').click());
+  await t.open();
   await t.window();
   assert.deepEqual(await t.titles(), ['今の内容', '案 1　題'], '利用者が直した手順の案は、選ばせない');
   await t.go();
@@ -118,6 +128,50 @@ browserTest('案の比較: 指示欄を閉じている時は、窓を急に出�
   assert.match(text, /手順 3/);
   assert.match(text, /手順書が編集されたため、変更 1 件は反映していません/);
   assert.deepEqual((await t.items()).slice(2).map((x) => [x.text, x.note]), [['旧システムを開く', '利用者のメモ'], ['印刷します', '']]);
+  await t.page.close();
+});
+
+browserTest('案の比較: 待つ間に別の手順書を開いた時は、場所の名前に手順書の題を付ける', async (s) => {
+  const t = await start(s);
+  await t.run(() => window.__test__.store.commit((x) => { x.checklists.push({ id: 'c2', title: '出張の手配', type: 'template', createdAt: 1, updatedAt: 5, sections: [{ id: 'z1', title: '章', items: [{ id: 'x', text: '宿を予約する', done: false, caution: '', note: '', time: '', body: '', images: [] }] }] }); }));
+  const lead = () => t.run(() => document.querySelector('.cmp-dialog p').textContent);
+  await t.compare('直して', { code: 'upstream_error' }, row(...TWO, done()));
+  await t.run(() => { window.__clmClaudePanel.setOpen(false); window.__clmApp.goEditor('c2'); });
+  await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
+  await t.open();
+  await t.window();
+  assert.match(await lead(), /^「経費精算」の手順 3 のメモ。/);
+  await t.push('反映しない');
+  await t.idle();
+  await t.run(() => window.__clmApp.goEditor('c1'));
+  await t.compare('直して', row(...TWO, done()));
+  await t.window();
+  assert.match(await lead(), /^手順 3 のメモ。/, '開いている手順書だけの時は、題を付けない');
+  await t.page.close();
+});
+
+browserTest('案の比較: 選べる案がない時は、Claude の要約を表示しない', async (s) => {
+  const t = await start(s);
+  // 待つ間に、案の手順を消した
+  await t.compare('直して', { code: 'upstream_error' }, row(...TWO, done('短い案と、例を付ける案を作りました。')));
+  await t.run(() => window.__clmClaudePanel.setOpen(false));
+  await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
+  await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items.splice(2, 1); }));
+  await t.open();
+  await t.idle();
+  assert.match(await t.last(), /手順書は変更していません。/);
+  assert.doesNotMatch(await t.last(), /案を作りました|例を付ける案/);
+  // 使える案が 3 回返らなかった
+  const bad = () => row(plan('p1', 1, '題', note('nai', 'x')), done('手順 9 を直す案を作りました。'));
+  await t.compare('直して', bad(), bad(), bad());
+  await t.idle();
+  assert.equal((await t.sent()).length, 3);
+  assert.match(await t.last(), /編集案の一部を作れませんでした/);
+  assert.doesNotMatch(await t.last(), /案を作りました/);
+  // 案が 1 つも返らなかった時は、変えなかった理由が書いてあるため、表示する
+  await t.compare('誤字を直して', row(done('誤字はありませんでした。')));
+  await t.idle();
+  assert.match(await t.last(), /誤字はありませんでした。/);
   await t.page.close();
 });
 

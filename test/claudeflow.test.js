@@ -79,7 +79,7 @@ const DONE = { done: true, summary: '直しました。' };
 const note = (stepId, text = 'メモ') => ({ op: 'updateStep', stepId, note: text });
 
 // answers: 返事の並び（文字・Error・関数）。最後まで使い切った後に呼ばれたら失敗にする
-async function run({ items = [step('a'), step('b')], answers = [], ui = {}, images = null, job = {}, limits, clock, signal, draft, common } = {}) {
+async function run({ items = [step('a'), step('b')], answers = [], ui = {}, images = null, job = {}, limits, clock, signal, draft, common, now } = {}) {
   const store = storeOf(items);
   const log = { prompts: [], blobs: [], applied: [], commits: [], rebase: 0, disposed: 0, ui: [], progress: [] };
   const caps = await Flow.capabilities({ imageLimits: images });
@@ -87,7 +87,7 @@ async function run({ items = [step('a'), step('b')], answers = [], ui = {}, imag
   const pick = { list: [] };
   const result = await Flow.run({
     jobs: [Object.assign({ scope: { target: 'current', checklistIds: ['c1'], checklistId: 'c1', selectedStepIds: [], label: 'この手順書' }, instruction: 'メモを書いてください。', attachments: [], attachmentBlobs: [], attachedNames: [], dedupe: false }, job)],
-    bridge: { openDraft: openDraftOf(store, log, draft) }, lists: ['c1'], caps, limits, clock, signal,
+    bridge: { openDraft: openDraftOf(store, log, draft) }, lists: ['c1'], caps, limits, clock, signal, now: now && (() => now(store)),
     ask: async (prompt, blobs, opts) => {
       log.prompts.push(prompt);
       log.blobs.push((blobs || []).length);
@@ -129,6 +129,16 @@ test('進行: 画像を求めた時は、次の送信で見せる。1 回に渡�
   assert.match(log.prompts[1], /# 前の返事の結果\n[^]*残りの 2 枚は、次の依頼で添付します/);
   assert.match(log.prompts[1], /求められた画像を、この順に添付しています: p1#0, p2#0, p3#0, p4#0/);
   assert.ok(log.progress.some((p) => /^画像を確認しています（手順 1・2・3・4）/.test(p.label || '')));
+});
+
+test('進行: 確認している画像の手順は、下書きではなく今の手順書の番号で書き、並びが変わった時は書き直せる', async () => {
+  let current = null;
+  const { log } = await run({ items: pics(4), images: IMAGES, now: (store) => current || store.state.checklists, ui: { approve: 'all' },
+    answers: [lines({ op: 'deleteStep', stepId: 'p1' }, { op: 'look', images: [{ id: 'p2#0' }, { id: 'p4#0' }] }), lines(DONE)] });
+  const p = log.progress.find((x) => x.write);
+  assert.equal(p.label, '画像を確認しています（手順 2・4）', '手順 1 を下書きで削除しても、手順一覧の番号のまま');
+  current = [{ id: 'c1', sections: [{ items: [{ id: 'p4' }, { id: 'p1' }] }] }];
+  assert.equal(p.write(), '画像を確認しています（手順 1）', '並びが変わった時は今の番号にし、削除された手順は書かない');
 });
 
 test('進行: 画像を求める回数には上限がある。範囲の誤りは、理由を付けて直させる', async () => {
@@ -218,7 +228,14 @@ test('進行: 削除と 20 件以上の変更は、反映の前に確認する�
   assert.equal(all.log.ui[0][1].measure.deletes.length, 1);
   assert.equal(itemsOf(all.store).length, 1);
   const cut = await run({ answers: [del], ui: { approve: 'withoutDeletion' } });
-  assert.deepEqual(cut.result.excluded, { deletes: 1, changes: 0 });
+  assert.deepEqual(cut.result.excluded, { lists: 0, steps: 1, sections: 0, changes: 0 });
+  // 手順書は「冊」で数え、「同じ内容が重なって…」は、手順の削除をやめた時だけ書く
+  const text = (excluded) => ResultText.notes(Object.assign({}, cut.result, { excluded: Object.assign({ lists: 0, steps: 0, sections: 0, changes: 0 }, excluded) }), () => null).join();
+  const same = '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。';
+  assert.equal(text({ lists: 1 }), '削除 1 冊は反映していません。');
+  assert.equal(text({ sections: 1 }), '削除 1 件は反映していません。');
+  assert.equal(text({ steps: 2, sections: 1, changes: 1 }), `削除 3 件は反映していません。削除に関わる変更 1 件も反映していません。${same}`);
+  assert.equal(text({ lists: 1, steps: 2 }), `削除 1 冊と 2 件は反映していません。${same}`);
   assert.equal(cut.log.commits[0].length, 1);
   const no = await run({ answers: [del], ui: { approve: 'discard' } });
   assert.equal(no.result.ended, 'discarded');

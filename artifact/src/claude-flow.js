@@ -152,15 +152,19 @@
     const clock = o.clock || realClock;
     const signal = o.signal || null;
     // 下書きを開くのは、すべてここを通す。o.draft は、openDraft に加える引数（選んだ範囲など）
-    const openDraft = (more) => o.bridge.openDraft(Object.assign({ lists: o.lists === undefined ? null : o.lists }, o.draft, more));
+    const reasons = new Map(); // 受け付けなかった理由の文 → 文の材料（指示欄が、手順書の題と番号を書き直すため）
+    const openDraft = (more) => {
+      const opened = o.bridge.openDraft(Object.assign({ lists: o.lists === undefined ? null : o.lists }, o.draft, more));
+      return Object.assign({}, opened, { apply: async (...args) => { const r = await opened.apply(...args); for (const [text, x] of r.reasons || []) reasons.set(text, x); return r; } });
+    };
     const draft = openDraft();
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      dedupe: null, chosen: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
+      dedupe: null, chosen: null, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], reasons };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
     const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(), askAgain: false,
-      region: null, viewing: '', regions: 1, retracted: [], applyOptions: {} };
+      region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
     F.applyTo = (other, operations, opts) => other.apply(operations, Object.assign({}, opts, F.applyOptions));
@@ -200,7 +204,7 @@
     F.aside = (stop) => {
       const until = clock.now() + limits.aside;
       const G = Object.create(F);
-      Object.assign(G, { canAsk: false, askAgain: false, looks: [], retracted: [], region: null, viewing: '', decision: null, progress() {}, wait: (promise) => untilAbort(promise, stop),
+      Object.assign(G, { canAsk: false, askAgain: false, looks: [], retracted: [], region: null, viewing: null, decision: null, progress() {}, wait: (promise) => untilAbort(promise, stop),
         pause: async (info) => { throw info.error && typeof info.error === 'object' ? info.error : Object.assign(new Error(info.reason), { text: info.reason }); } });
       G.ask = createAsk(G, { signal: stop, timeLeft: () => until - clock.now() });
       return G;
@@ -224,7 +228,7 @@
       const now = queue.slice(0, room);
       queue = queue.slice(room);
       const where = await F.stepsText(now.map((x) => x.id));
-      F.viewing = where ? `画像を確認しています（${where}）` : '画像を確認しています'; // 次の送信の間、表示する
+      F.viewing = () => (where() ? `画像を確認しています（${where()}）` : '画像を確認しています'); // 次の送信の間、表示する
       const got = await F.imagesOf(F.draft).prepare(now, room, limits.edge);
       const items = got.items || got.ids.map((id) => ({ id, area: null }));
       const notes = [];
@@ -392,7 +396,7 @@
       ask: (prompt, blobs, opts) => F.ask(prompt, blobs, opts), bridge, ready: null, commands: createCommands(F), signal,
       prepareImages: images.prepare, loadPixels: images.pixels, encodeSheet: images.encodeSheet, sheetMax: F.caps.images.ok ? F.caps.images.maxCount : 0,
       imageRoom: F.caps.images.ok ? Math.max(0, F.caps.images.maxCount - attached) : 0,
-      onProgress: (p) => { const label = F.viewing; F.viewing = ''; F.progress(Object.assign({ phase: 'edit' }, p, p.changed ? { changed: F.changed() } : null, label ? { phase: 'look', label } : null)); },
+      onProgress: (p) => { const write = F.viewing; F.viewing = null; F.progress(Object.assign({ phase: 'edit' }, p, p.changed ? { changed: F.changed() } : null, write ? { phase: 'look', label: write(), write } : null)); },
     }));
   }
   // 編集（調べる → 編集する）
@@ -438,24 +442,35 @@
   // 反映しなかった変更の文。反映した後の手順書がある時は、変更の一覧と同じ数え方の番号にする
   function unappliedText(F, u) {
     if (typeof u === 'string') return u;
-    const { request } = F.result;
-    if (!request || !request.numbers || !u.changes) return `${(u.labels || []).join('、')}: ${u.reason}`;
-    F.o.common.ops.relabel(u.changes, request.numbers);
-    return `${[...new Set(u.changes.map((c) => c.label))].join('、')}: ${u.reason}`;
+    const { request, reasons } = F.result;
+    const numbers = (request && request.numbers) || u.numbers;
+    if (!numbers || !u.changes) return `${(u.labels || []).join('、')}: ${u.reason}`;
+    const x = { labels: u.changes.map((c) => c.parts || c.label), tail: `: ${u.reason}`, numbers };
+    const text = F.o.common.ops.reasonText(x, {});
+    reasons.set(text, x);
+    return text;
   }
-  // 画像がある手順（処理の状況に表示する）。対象が「すべての手順書」の時は、手順書の題も書く
+  // 画像がある手順（処理の状況に表示する）。文を作る処理を返す。まだ反映していないため、番号は、下書きではなく今の手順書（o.now）で数える。
+  // 下書きで追加した手順は「新しい手順」、待つ間に利用者が削除した手順は書かない。対象が「すべての手順書」の時は、手順書の題も書く
   async function stepsText(F, job, imageIds) {
     const sc = job.scope || {};
+    const { ops } = F.o.common;
     const want = new Set(imageIds.map((id) => String(id).replace(/#\d+$/, '')));
     const full = await F.draft.getMany(sc.target === 'all' ? undefined : sc.checklistIds || [], { stepIds: [] });
-    let left = 5; // 長くならないよう、5 件まで書く
-    const texts = ((full && full.checklists) || []).map((c) => {
-      const nos = (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)).map((st) => st.no).sort((x, y) => x - y);
-      const shown = nos.slice(0, left);
-      left -= nos.length;
-      return shown.length ? `${sc.target === 'all' ? `「${F.o.common.ops.short(c.title) || '無題'}」の` : ''}手順 ${shown.join('・')}` : '';
-    });
-    return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
+    const lists = ((full && full.checklists) || []).map((c) => ({ title: c.title, steps: (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)) }));
+    return () => {
+      const numbers = F.o.now ? ops.stepNumbers(F.o.now()) : null;
+      let left = 5; // 長くならないよう、5 件まで書く
+      const texts = lists.map((c) => {
+        const nos = c.steps.map((st) => (!numbers ? st.no : numbers.get(st.id))).filter(Boolean).sort((x, y) => x - y);
+        const added = numbers && c.steps.some((st) => !numbers.has(st.id) && !F.known.has(st.id));
+        const shown = nos.slice(0, Math.max(0, left));
+        const names = [shown.length ? `手順 ${shown.join('・')}` : '', added && left > nos.length ? '新しい手順' : ''].filter(Boolean).join('・');
+        left -= nos.length + (added ? 1 : 0);
+        return names ? `${sc.target === 'all' ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
+      });
+      return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
+    };
   }
 
   // 結果の確認（結果を見て直す。基準 6-3）。pick: 確かめる画像を限る時の条件

@@ -193,7 +193,10 @@
     return map;
   }
   // 手順書の題（「○○」の）。開いている手順書（here）だけの時は書かない。書き方は、結果の変更の一覧と同じ
-  const titleIn = (lists, cid, here) => { const c = cid !== here && lists.find((x) => x.id === cid); return c ? `「${lib().ops.short(c.title) || '無題'}」の` : ''; };
+  // titles は、すべての手順書の題（切ると同じになる題は切らない）
+  const titleIn = (lists, cid, here, titles = []) => { const c = cid !== here && lists.find((x) => x.id === cid); return c ? `「${lib().ops.shortTitle(c.title, titles.concat(lists.map((x) => x.title))) || '無題'}」の` : ''; };
+  // 反映の前に見せる書き方にする（「手順の位置を変更します。」など）。見出しは、ここで作る
+  const EARLY = { before: [], after: [], nameOf: () => '' };
   const NONE = '（なし）';
   const KEEP = { note: '今のまま' };
   const bodyCell = (html) => (flat(lib().ops.htmlToText(html)) || /<table/i.test(html || '') ? { html: String(html) } : { note: NONE });
@@ -235,16 +238,16 @@
     }
     return false;
   }
-  // 手順の 1 件分
+  // 手順の 1 件分。手順の番号は、今の手順書の番号（place は、窓を開く前に今の手順書に合わせてある）。追加する手順には、番号を付けない
   function stepRows(e, layers, k, info) {
-    const { numbers, after, covered, place, plan, where } = info;
+    const { numbers, after, covered, place, plan, where, fresh } = info;
     const n = numbers.get(e.id);
     const list = where((n || after.get(e.id)).cid);
     if (!e.after) return [{ id: 'gone', list, step: n, field: '削除', label: `${list}${n.word} ${n.no}`, now: textCell(e.before.value.text), then: { note: 'この手順を削除' } }];
-    const at = e.before ? { list, step: n } : { list, added: after.get(e.id) };
-    const head = list + (e.before ? `${n.word} ${n.no}` : `追加する${at.added.word} ${k}`);
+    const at = e.before ? { list, step: n } : { list, added: { word: n ? n.word : after.get(e.id).word, prev: info.prevOf(e.id) } };
+    const head = list + (e.before ? `${n.word} ${n.no}` : `新しい${at.added.word}${fresh > 1 ? `（${k} つ目）` : ''}`);
     const key = `step:${e.id}`;
-    const fields = lib().rows.describe({ layers, units: [{ id: key, keys: [key] }] }, key).filter((d) => !d.images && !covered.has(`${key}:${FIELD_KEY[d.field]}`)).map((d) => {
+    const fields = lib().rows.describe({ layers, units: [{ id: key, keys: [key], numbers: EARLY }] }, key).filter((d) => !d.images && !covered.has(`${key}:${FIELD_KEY[d.field]}`)).map((d) => {
       const field = NAME[FIELD_KEY[d.field]] || d.field;
       if (field === NAME.body) return { id: field, field, now: bodyCell(e.before && e.before.value.body), then: bodyCell(e.after.value.body) };
       return d.note ? { id: field, field, now: KEEP, then: { note: d.note } } : { id: field, field, now: textCell(d.before), then: textCell(d.after) };
@@ -255,17 +258,24 @@
   function otherRows(key, e, layers, where) {
     const title = (e.before || e.after).value.title;
     const list = e.type === 'list' ? '' : where((e.before || e.after).cid);
-    const top = e.type === 'section' ? `${list}フェーズ「${clip(title, 20)}」` : e.type === 'meta' ? `${list || '手順書の'}題と表紙` : e.before ? `手順書「${clip(title, 20)}」` : '新しい手順書';
-    return lib().rows.describe({ layers, units: [{ id: key, keys: [key] }] }, key).map((d) => ({ id: d.field, field: d.field, top, label: d.field,
+    const top = e.type === 'section' ? `${list}${e.before ? '' : '新しい'}フェーズ「${clip(title, 20)}」` : e.type === 'meta' ? `${list || '手順書の'}題と表紙` : e.before ? `手順書「${clip(title, 20)}」` : '新しい手順書';
+    return lib().rows.describe({ layers, units: [{ id: key, keys: [key], numbers: EARLY }] }, key).map((d) => ({ id: d.field, field: d.field, top, label: d.field,
       now: d.note ? KEEP : textCell(d.before), then: d.note ? { note: d.note } : e.after ? textCell(d.after) : { note: '削除' } }));
   }
-  function rowsOf(plan, place, { ranges, here }) {
+  function rowsOf(plan, place, { ranges, here, titles }) {
     const p = plan.draft.preview();
-    const where = (cid) => titleIn(p.before, cid, here) || titleIn(p.after, cid, here);
+    const where = (cid) => titleIn(p.before, cid, here, titles) || titleIn(p.after, cid, here, titles);
     const { layers } = p.request;
     const numbers = numbersOf(p.before);
     const out = rangeRows(plan, ranges, numbers, where);
-    const info = { numbers, after: numbersOf(p.after), covered: new Set(out.map((r) => r.covers)), place, plan, where };
+    const info = { numbers, after: numbersOf(p.after), covered: new Set(out.map((r) => r.covers)), place, plan, where,
+      fresh: [...layers[0].touch.values()].filter((e) => e.type === 'step' && !e.before).length,
+      // 追加する手順の、すぐ前にある今の手順の番号。ない時は 0
+      prevOf(id) {
+        const list = p.after.map((c) => c.sections.flatMap((s) => s.items).map((it) => it.id)).find((ids) => ids.includes(id));
+        for (let i = list.indexOf(id) - 1; i >= 0; i--) if (numbers.has(list[i])) return numbers.get(list[i]).no;
+        return 0;
+      } };
     const orderOf = (e) => (e.type === 'step' ? (numbers.get(e.id) || info.after.get(e.id)).no : -1);
     let added = 0;
     for (const [key, e] of [...layers[0].touch].sort((x, y) => orderOf(x[1]) - orderOf(y[1]))) {
@@ -289,7 +299,7 @@
       if (nos.length === 1) out.push(`${list}${steps[0].step.word} ${nos[0]} の${uniq(steps.map((r) => r.field)).slice(0, 3).join('・')}`);
       else if (nos.length) out.push(`${list}${steps[0].step.word} ${nos.slice(0, 4).join('・')}${nos.length > 4 ? ` など ${nos.length} 件` : ''}`);
       const add = (mine.find((r) => r.added) || {}).added;
-      if (add) out.push(add.no > 1 ? `${list}${add.word} ${add.no - 1} の後に追加する${add.word}` : `${list}先頭に追加する${add.word}`);
+      if (add) out.push(add.prev ? `${list}${add.word} ${add.prev} の次に入れる新しい${add.word}` : `${list}先頭に入れる新しい${add.word}`);
     }
     return (out.join('と') || '手順書') + (lists.length > 2 ? ` など ${lists.length} 冊` : '');
   }
@@ -343,7 +353,7 @@
   const draftsOf = (place) => [place.base, ...place.plans.map((p) => p.draft)];
 
   function create({ open, now = open, lists = null, apply = (draft, operations) => draft.apply(operations, {}), ranges = [], here = null, list = typeof here === 'function' ? null : here }) {
-    const env = { ranges, get here() { return typeof here === 'function' ? here() : here; } }; // 待つ間に別の手順書を開くことがあるため、表示する時に調べる
+    const env = { ranges, get here() { return typeof here === 'function' ? here() : here; }, get titles() { return lists ? lists().map((c) => c.title) : []; } }; // 待つ間に別の手順書を開くことがあるため、表示する時に調べる
     let places = []; // { id, keys, base, plans: [{ no, title, operations, accepted, notes, lost, draft, drawn }], past, spots }
     let seq = 0;
     let closed = false;
@@ -489,7 +499,11 @@
         for (const place of places) {
           place.base.rebase(fromFor(place.plans.flatMap((p) => p.operations)).from);
           const left = place.plans.filter((plan) => {
+            const old = plan.draft.preview().before;
             const { dropped } = plan.draft.rebase(fromFor(plan.operations).from);
+            const now = plan.draft.preview().before;
+            // 反映の前に見せるため、今の手順一覧の番号で書く
+            lib().changes.foresee({ units: dropped, numbers: { before: [lib().ops.stepNumbers(old)], after: [] } }, now, (cid) => titleIn(now, cid, env.here, env.titles));
             plan.lost.push(...dropped);
             plan.notes = plan.notes.concat(dropped.map((u) => `${(u.labels || []).join('、')}: ${u.reason}`));
             return !dropped.length || plan.draft.preview().request.units.some((u) => u.keys.length);

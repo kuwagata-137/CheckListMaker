@@ -13,8 +13,16 @@ const twoBooks = () => [
   ]),
   book('c2', '二つ目', [{ id: 't1', title: 'A', items: [step('p', 'P', { images: ['q1'] }), step('q', 'Q', { done: true })] }]),
 ];
-// 決まった種の乱数（失敗した時に、同じ操作で確かめられるように）
-function rng(seed) { let s = seed; return (n) => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return (s >> 8) % n; }; }
+// 決まった種の乱数（失敗した時に、同じ操作で確かめられるように）。種が違えば違う並びになり、使う範囲では繰り返さない（mulberry32）
+function rng(seed) {
+  let s = seed >>> 0;
+  return (n) => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+}
 const stepsIn = (lists) => lists.flatMap((c) => c.sections.flatMap((s) => s.items));
 const imagesIn = (lists) => new Set(stepsIn(lists).flatMap((it) => it.images || []));
 // 並び順と最終更新日を除いた内容（手順書・フェーズ・手順の ID → 中身）。forward の後は、項目の並び順だけが違うことがあるため
