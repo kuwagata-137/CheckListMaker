@@ -61,7 +61,7 @@ test('手順詳細 — 選んだ 1 件だけを表示し、行を押しても描
 test('手順詳細 — すべてのボタンに名称がある', async (t) => {
   const b = await boot(t);
   const names = [...b.doc.querySelectorAll('#app .item[data-item="i2"] .detail-ops button')].map((x) => x.textContent);
-  assert.deepEqual(names, ['↑ 上へ移動', '↓ 下へ移動', '上の手順と統合', '削除']);
+  assert.deepEqual(names, ['↑ 上へ移動', '↓ 下へ移動', 'フェーズへ移動 ▾', '複製', '上の手順と統合', '削除']);
   for (const btn of b.doc.querySelectorAll('#topbar button.icon')) assert.ok(btn.querySelector('.tb-lb').textContent.trim(), btn.dataset.action);
   for (const btn of b.doc.querySelectorAll('#app .item[data-item="i2"] .rb-btn')) assert.ok(btn.querySelector('.rb-lb').textContent.trim());
 });
@@ -246,7 +246,7 @@ test('検索 — ホーム画面で絞り込み、該当した手順を選択し
 test('検索 — 編集画面では開いている手順書だけを検索し、Enter で最初の該当手順を表示する', async (t) => {
   const b = await boot(t);
   b.search('電池');
-  assert.match(b.$('#search-pop').textContent, /該当する手順はありません/);
+  assert.match(b.$('#search-pop').textContent, /該当する箇所はありません/);
   b.search('利用日');
   assert.equal(b.doc.querySelectorAll('#search-pop .hit').length, 1);
   b.key(b.$('#tb-search'), 'Enter');
@@ -314,7 +314,7 @@ test('検索 — Ctrl+Enter では検索結果を開かず、題名だけが該�
   assert.equal(b.ids().flat().length, 5, '手順の追加だけを行う');
   assert.ok(!b.open().includes('i3'));
   b.search('精算');
-  assert.match(b.$('#search-pop').textContent, /題名が該当しました/);
+  assert.match(b.$('#search-pop').textContent, /題名が該当しました。ほかに該当する箇所はありません。/);
 
   const h = await boot(t, { id: null });
   h.search('買い物');
@@ -444,4 +444,41 @@ test('手順一覧を閉じている時 — 前後の手順へ移るボタンと
   assert.deepEqual(b.open(), ['i2']);
   assert.equal(pos(), '2 / 4');
   assert.ok(!b.$('.detail-nav [data-step="-1"]').disabled);
+});
+
+// v1.3.0: 検索も、置換と同じ表紙の欄を探す（古い部署名などが表紙に残っていることに気付けるようにするため）
+test('検索 — 表紙の文字の欄も探し、選ぶと表紙を表示する。改訂履歴と、無効にした表紙は探さない', async (t) => {
+  const cover = { enabled: true, preset: 'centered', accent: '#3b6ea5', title: '', subtitle: '<b>総務</b>部の説明', author: '総務部', version: '第1版', docNumber: 'A-1',
+    date: '', logo: '', revisions: [{ version: '1', date: '', author: '人事課', note: '' }] };
+  const b = await boot(t);
+  b.T.store.commit((s) => { s.checklists[0].coverPage = cover; });
+  const c = () => b.T.store.state.checklists[0];
+  const where = (q) => { const r = b.T.searchChecklist(c(), b.T.searchTerms(q)); return r ? plain(r.hits).map((h) => h.where) : null; };
+  assert.deepEqual(where('総務部'), ['表紙 サブタイトル・説明', '表紙 作成者・組織名'], '該当した欄をすべて並べる');
+  assert.deepEqual(where('総務 第1版'), ['表紙 サブタイトル・説明'], '語が別々の欄にある時');
+  assert.equal(where('人事課'), null, '改訂履歴');
+
+  b.$('#thumbs .tsb-card[data-item="i2"]').click();
+  b.search('総務部');
+  const hits = b.doc.querySelectorAll('#search-pop .hit');
+  assert.equal(hits.length, 2);
+  assert.equal(hits[1].querySelector('.hit-where').textContent, '表紙 作成者・組織名');
+  assert.equal(hits[1].querySelector('mark').textContent, '総務部');
+  b.key(b.$('#tb-search'), 'ArrowDown');
+  b.key(b.doc.activeElement, 'ArrowDown');
+  assert.equal(b.doc.activeElement, hits[1], '↓ で表紙の結果へ移れる');
+  hits[1].click();
+  assert.ok(b.$('.cover-card').classList.contains('is-open'));
+  assert.deepEqual(b.open(), []);
+  assert.equal(b.$('#thumbs .is-selected'), null, '前の手順の選択を残さない');
+
+  b.win.location.hash = '#/';
+  await waitFor(() => b.$('.home'));
+  b.search('総務部');
+  assert.equal(b.doc.querySelectorAll('.home .hit').length, 2);
+  b.key(b.$('#tb-search'), 'Enter');
+  await waitFor(() => b.$('.cover-card.is-open'), { label: '表紙' });
+
+  b.T.store.commit((s) => { s.checklists[0].coverPage.enabled = false; });
+  assert.equal(where('総務部'), null);
 });
