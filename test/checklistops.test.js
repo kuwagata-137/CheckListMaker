@@ -351,6 +351,29 @@ test('editImage: 誤りは受け付けない（画像・図形の ID、種類、
   assert.equal(r.imageEdits.length, 1);
 });
 
+test('editImage: 番号（number）を追加・変更・削除できる。数・位置・色を確かめる（v1.3.0）', () => {
+  const st = sample();
+  step(st, 'a').imageEdits[0] = { v: 1, base: 'img:Be.png', strokes: '', objects: [{ id: 'n1', type: 'number', n: 1 }, { id: 'n2', type: 'number', n: 2 }] };
+  const r = O.applyOperations(st, [{ op: 'editImage', imageId: 'a#0',
+    add: [{ type: 'number', x: 10, y: 20 }, { type: 'number', x: 10, y: 40, n: 21, fontSize: 28, color: '#0070C0' }, { type: 'number', x: 1, y: 1, fill: '#00AA00', textColor: '#FFFFFF' }],
+    update: [{ id: 'n1', n: 5 }], remove: ['n2'] }], opts());
+  assert.deepEqual(r.rejected, []);
+  const e = r.imageEdits[0].edit;
+  assert.deepEqual(e.add, [
+    { type: 'number', x: 10, y: 20 },
+    { type: 'number', x: 10, y: 40, n: 21, fontSize: 28, color: '#0070c0' },
+    { type: 'number', x: 1, y: 1, color: '#00aa00' },
+  ], '塗りの色に書いた色も丸の色とみなす。数字の色は画面が決める');
+  assert.deepEqual(e.update, [{ id: 'n1', n: 5 }]);
+  assert.deepEqual(e.remove, ['n2']);
+  assert.match(r.changes[0].label, /番号 3 つを追加/);
+  for (const [bad, why] of [[{ n: 0 }, /1〜999/], [{ n: 1000 }, /1〜999/], [{ n: 1.5 }, /1〜999/], [{ n: '3' }, /1〜999/], [{ color: 'none' }, /none/], [{ rotation: 10 }, /回転できません/], [{ x: undefined }, /x がありません/]]) {
+    const x = O.applyOperations(sample(), [{ op: 'editImage', imageId: 'a#0', add: [{ type: 'number', x: 1, y: 1, ...bad }] }], opts());
+    assert.match(x.rejected[0], why);
+  }
+  assert.match(O.editPrompt({ outline: O.outline(c1(st)), instruction: '番号を付けて' }), /"type":"number"/);
+});
+
 test('outline: 画像の大きさと図形（imageInfo）、依頼文に画像の編集の決まりと添付した画像', () => {
   const o = O.outline(c1(sample()), { imageInfo: (it, i) => (it.id === 'a' && i === 0 ? { width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] } : null) });
   assert.deepEqual(o.sections[0].steps[0].images[0], { id: 'a#0', width: 800, height: 600, shapes: [{ id: 'o1', type: 'rect' }] });
