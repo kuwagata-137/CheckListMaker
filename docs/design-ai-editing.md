@@ -438,3 +438,408 @@ claude.ai の CSP で動かない場合
 ### 利用者にしか決められないこと
 
 - なし。ただし、試験ページは利用者の claude.ai でしか実行できない。PR 8 を始める前に、1 回の実行を依頼する。
+
+## 14. PR 6 の接続の約束
+
+A は `index.html`・`claude-changes.js`・`claude-approval.js`・`checklist-ops.js` の `applyOperations` を、B はそのほかを作る。この章とほかの章が違う時は、この章に合わせる（4.2 の `commit(unitIds)` は、14.2 の引数に変える）。【実測】は手元の Node で確かめた箇所を示す。
+
+### 14.0 並行する前に 1 人が行うこと
+
+次だけの commit を作り、A と B はそこから分かれる。
+
+- `tools/build-artifact.js` の `PANEL` に、新しいファイルを次の位置で加える。中身は、名前を公開するだけの空の部品とする。
+  - `claude-changes.js` の後ろ: `claude-approval.js`・`claude-protocol.js`・`claude-verify.js`・`claude-flow.js`
+  - `claude-knowledge.js` の前: `claude-records.js`
+  - `claude-panel-view.js` の後ろ: `claude-cards.js`・`claude-requests.js`
+- `test/fake-draft.js`（14.9）を加える。
+- `checklist-ops.js` は、A が `applyOperations` と `normalizeImageEdit` だけ、B が `RULES`・`editPrompt` だけを変える。
+
+### 14.1 下書き `aiBridge.openDraft(opts)`
+
+```js
+// 同期。opts.lists: 変更できる手順書の ID の配列。null は全部、[] は新しい手順書だけ
+const draft = aiBridge.openDraft({ lists: ['c1'] });
+```
+
+`target` が `all` の時は `null`、`new` の時は `[]`、ほかは `scope.checklistIds` を渡す。下書きの中で作った手順書は、下書きが自分で許可に加える。
+
+| 関数 | 同期 | 引数 → 戻り値 | 投げる誤り |
+|---|---|---|---|
+| `getMany(ids, {stepIds})` | 非同期 | 今の `aiBridge` と同じ（下書きの内容） | 今と同じ |
+| `duplicates(ids)`・`pixels(imageId)` | 非同期 | 今と同じ | 今と同じ |
+| `image(imageId, maxEdge, {area, grid})` | 非同期 | 14.7 | 画像がない・読めない |
+| `snapshot()` | 同期 | `null`（下書きは Claude しか変えないため） | なし |
+| `apply(operations, opts)` | 非同期 | 下の `Applied` | `code: 'draft_full'` |
+| `imageIdOf(ref)` | 同期 | `draft:` の参照 → 今の画像の ID。なければ `null` | なし |
+| `preview()` | 同期 | 下の `Preview` | なし |
+| `rebase()` | 同期 | `{ dropped: Unapplied[] }` | なし |
+| `commit(opts)` | 非同期 | 14.2 | 中止だけ |
+| `dispose()` | 同期 | なし。何回呼んでもよい | なし |
+
+```ts
+// apply の opts: { checklistId, attachments, only }。base・ready・record・expect は渡されても使わない
+type Applied = {
+  changes: Change[]; rejected: string[]; created: string[]; deleted: string[]; summary: string;
+  undoId: null; updatedAt: {};      // record は返さない
+  drawn: { ref: string;             // 描いた画像（縮小した方）の参照。位置がずれても imageIdOf で探せる
+           stepId: string;
+           area: Area | null }[];   // 追加・変更した図形とモザイクを囲む範囲（上下左右に 5 を足し、0〜100 に収める）
+};
+type Area = { x: number; y: number; w: number; h: number };        // 画像の幅・高さを 100 とした割合
+type Preview = { request; before: Checklist[]; after: Checklist[]; changes: Change[] };
+type Unapplied = { id: string; labels: string[]; reason: string };
+```
+
+- `apply` は、`await` で 1 つずつ呼ぶ。途中で誤りが出た時、下書きは呼ぶ前のまま残る。1 枚の画像の失敗は、今と同じく `rejected` に入れて続ける。`draft_full` だけは投げる。
+- `preview().request` は、基準の手順書と今の下書きから作った 1 層の記録である。何回 `apply` しても 1 層にまとめる。次の `apply` か `rebase` まで、同じ物を返す。
+- `rebase()` は、今の手順書を新しい基準にし、下書きの変更を `CLMChanges.forward` で入れ直す。今の手順書が基準と同じなら何もしない。入れられなかった変更は、下書きと `changes` から外して返す。
+- `editImage` の `redo: true` は、その画像の、下書きを開いた時の `src`・`full`・`edit` から描き直す。下書きは、`draft:` の参照ごとに元の 3 つを覚える。
+
+【実測】2〜5 回に分けて適用した変更を 1 層にまとめた 5,902 通りで、反映の結果が下書きと一致し、［元に戻す］で元の内容に戻った。`rebase` を 3 回挟み、その間に利用者が手順を直した 5,000 通りで、反映の直前に利用者が直した内容の消失・ID の重なり・例外は 0 件だった。画像の描画は含まない。
+
+### 14.2 `draft.commit` と、`settle` が使う形
+
+```ts
+draft.commit({ request, unitIds, ready, signal })
+// request は preview() の戻り値の request。unitIds は、反映する unit の ID（1 件以上）
+// ready は waitReady。画像を保存する前と、store.commit の直前に待つ
+type Committed =
+  | { ok: true; record: Record | null;  // 反映の直前と直後 { before, after, changes }。1 件も反映できなかった時は null
+      request; changes: Change[]; created: string[]; deleted: string[]; unapplied: Unapplied[] }
+  | { ok: false; code: 'save_failed' | 'image_failed' | 'busy'; message: string };
+```
+
+- `request` は、`record` から作り直した物である。`draft:` の参照を含まない。
+- `ok: false` の時は、手順書を変えず、保存した画像を消す。下書きは残り、もう一度 `commit` できる。`busy` は、3 回やり直しても手順書が変わり続けた時とする。
+- `store.commit` の前に `signal` が中止になった時は、保存した画像を消し、`CLMJob.cancelError()` と同じ誤り（`name: 'AbortError'`、`code: 'cancelled'`）を投げる。`store.commit` の後は中止しない。
+- `created` は、反映の前になく、後にある手順書の ID とする。
+
+`settle(entry, r)` は、14.3 の `FlowResult` を受け取る。
+
+| 今の使い方 | 変更後 |
+|---|---|
+| `CLMChanges.build(r.records)` | `r.request` をそのまま `entry.request` に入れる |
+| `r.changes`・`r.created`・`r.summaries`・`r.rejected`・`r.noDuplicates` | 同じ名前で使う。`changes` と `created` は、反映した分だけになる |
+| `stopText(r)` | `r.ended` で文を選ぶ |
+| 戻り値（false の時は、入力した指示を欄に戻す） | `failed`・`cancelled`・`discarded` は false。ほかは今と同じ判定 |
+
+`unapplied` は、`CLMFlow` が「変更の名前: 理由」の文にして `rejected` に加える。
+
+### 14.3 `CLMFlow.run(o)`
+
+```ts
+CLMFlow.run({
+  jobs: JobInput[],            // 今の CLMJob.run の引数のうち、指示ごとに違う物。PR 6 では 1 件だけ
+  bridge,                      // app().aiBridge。openDraft を呼ぶのは CLMFlow だけ
+  lists,                       // openDraft に渡す
+  ask,                         // askText。第 3 引数の signal を使う（下）
+  images,                      // CLMImages（prepare・pixels・encodeSheet）
+  caps,                        // 14.8
+  ui, ready, signal, onProgress,
+  common,                      // ops・attachmentSection・maxPromptBytes・today など、CLMJob にそのまま渡す物
+  clock: { now(), delay(ms, signal) },   // 試験では偽の時計を渡す。省略時は実際の時計
+  limits,                      // 省略時は CLMFlow.LIMITS
+}) → Promise<FlowResult>       // 中止・失敗でも投げず、ended で返す
+
+type FlowResult = {
+  ended: 'applied' | 'nothing' | 'discarded' | 'cancelled' | 'failed';
+  changes; rejected; created; deleted; request;       // 反映していない時、request は null、ほかは []
+  summaries; reviseReport; lastLines; asked; rounds;  // 今の CLMJob の結果と同じ
+  noDuplicates; dedupeOnly;
+  error;                       // 失敗・中止の誤り。［できた所までを反映する］を選んだ時も、理由を入れる
+  partial: boolean;            // できた所までを反映したか
+  verify: { fixes: number; images: number; unsure: string[] };   // 直した回数、確かめた枚数、位置が合わなかった画像の ID
+  cannot: { request; reason; alternative }[];
+  question: { question; answer } | null;              // answer が null の時は「おまかせ」
+  excluded: { deletes: number; changes: number } | null;         // ［削除以外を反映する］で外した件数
+  waitedMs: number;            // 利用者を待った時間。処理時間から引く
+};
+```
+
+- 学習（`learnFrom`）は、`ended` が `applied` か `nothing` の時だけ行う。`cannot` は、`cancelled` 以外の時に記録する。
+- `askText(prompt, blobs, { modelTier, signal })` は、渡された `signal` を使う。`CLMFlow` が、［止める］と時間切れを合わせた `signal` を作って渡す。時間切れで中止した呼び出しは、中止ではなく「上限」として扱う。
+
+段階の並び
+
+```js
+const STAGES = [edit, verify, choose, approve, commit]; // どれも async (F) => void
+```
+
+`F` は 1 件の処理の状態で、段階と命令はこれだけを通して情報を渡す。
+
+```ts
+F = { o, draft, caps, result,
+      ask(prompt, blobs, opts),    // 回数・時間・誤りの処理を含む
+      wait(promise),               // 利用者を待つ。中止で投げる。待ち時間を waitedMs に足す
+      pause(info),                 // 上限と失敗の選択（下）
+      toVerify: Map<ref, { stepId, area, kind }>,
+      changed(): number }          // CLMApproval.measure(preview) の changed ＋ 削除の数
+```
+
+失敗と上限は `F.pause` の 1 か所で扱う。
+
+```js
+// info: { kind: 'limit'|'error', reason: 表示文, error, canContinue = true }
+async function pause(info) {
+  if (info.kind === 'error' && !F.changed()) throw info.error; // 編集が 0 件: そのまま失敗
+  const a = await F.wait(ui.limit({ …info, changed: F.changed() })); // 同時に呼ばれた時は、同じ Promise を共用する
+  if (a === 'continue') return;                 // 呼んだ側が同じ送信をもう一度行う。上限なら同じ量を足す
+  F.decision = a;                               // 'apply' か 'discard'
+  throw Object.assign(new Error('flow_end'), { code: 'flow_end' });
+}
+```
+
+- `F.ask` は、送る前に回数と時間を確かめ、送信の誤りを受け取り、`pause` の後に同じ依頼文を送り直す。`CLMJob` の区切りの途中で待つため、再開の位置を別に記録しない。`upstream_error` は、`pause` の前に 1 回だけ、3 秒後に送り直す。
+- 重複の整理は、同時に 3 回まで送る。`F.decision` が決まった後の `F.ask` は、送らずに `flow_end` を投げる。
+- `CLMJob` が、送信以外の誤り（大きすぎる手順、`draft_full` など）で終わった時は、`canContinue: false` で `pause` を呼ぶ。
+- `F.decision` が `apply` なら、`verify` と `choose` を飛ばして `approve` へ進む。`discard` なら終わる。
+- `commit` が `ok: false` の時は、`canContinue: false` で `pause` を呼ぶ。`apply` を選んだ時は、承認をやり直さず、同じ unit で `commit` する。
+- `approve` は `draft.rebase()` の後に数える。反映できる unit が 0 件なら `nothing` で終わる。
+- どの終わり方でも、最後に `draft.dispose()` を呼ぶ。
+
+### 14.4 `commands` と、`CLMJob.run` の変更
+
+`CLMJob.run(o)` に加える引数は `commands` だけとする。`bridge` には下書き、`ask` には `F.ask`、`ready` には `null` を渡す。`commands` がない時は、今と同じ動作にする。
+
+```ts
+commands = {
+  begin({ round, rounds }),            // 区切りの始め。区切りごとの回数を 0 に戻す
+  rules({ round, first }) → string,    // 使える命令の説明。質問の答えもここに入れ、すべての区切りで渡す
+  handle(parsed, ctx) → Promise<Next>,
+};
+ctx = { round, rounds, first,          // first は、最初の区切りの最初の返事か
+        room,                          // この区切りで添付できる画像の枚数
+        truncated,
+        apply(operations) → Promise<Applied | null> };  // 今の applyBatch と、結果への追加。null は res.error に理由が入った時
+type Next =
+  | { next: 'done' }                   // この区切りは終わり
+  | { next: 'end' }                    // 残りの区切りも送らない（"whole": true）
+  | { next: 'again', feedback?: string, images?: { blobs, ids, notes: string[] } }
+  | { next: 'stop', error? };          // error がなければ res.error のまま終わる
+```
+
+`CLMJob.run` の中で変える所
+
+1. 2 つ目以降の区切りの始めで、`o.bridge.rebase` があれば呼ぶ。`dropped` は `CLMFlow` が受け取れるよう、`F.draft` の `rebase` を包んで集める。
+2. `parseLines` の後の、適用から `done` の判定までを `handle` に置き換える。
+3. `again` の時は、`feedback` を「# 前の返事の結果」、`images` を編集のための画像の前に入れる。枚数を超える時は、編集のための画像を減らす。
+4. `rules` の文は、`base()` の最後（`knowledge` の前）に加える。大きさの計算にも含まれる。
+5. `summaries` と `lastLines` は、`done` と `end` の時だけ加える。
+
+`handle` の処理の順序
+
+1. `first` で、`ask` があり、まだ質問していない: `F.wait(ui.ask(…))` → `draft.rebase()` → `again`。同じ返事のほかの命令は使わない。
+2. 編集の操作を集めて `ctx.apply` を 1 回呼ぶ。`drawn` を `F.toVerify` に入れる。
+3. `cannot` を結果に加える。
+4. `look` があれば画像を用意し、`again`。`done` があっても同じとする。
+5. 操作が 1 件も通らず、`cannot` もない: 理由を `feedback` に入れて 1 回だけ `again`。
+6. `done` があれば `done` か `end`。
+7. 途中で切れた返事: この返事で変更が増えていれば `again`（回数に数えない）。増えていなければ 1 回だけ送り直し、それでも同じなら、今の `TEXT.cutoff` で `F.pause({ kind: 'error' })` を呼ぶ。`continue` なら `again`。
+
+`parseLines` は変えない。新しい命令も `op` を持つため、`parsed.operations` に書かれた順で入る。`CLMProtocol.split(parsed.operations)` が、編集と命令に分ける。
+
+### 14.5 `o.ui` と、進行の表示
+
+```ts
+ui.ask({ question, options: [{ label, detail }] })
+  → { kind: 'option', index } | { kind: 'text', text } | { kind: 'auto' }
+ui.approve({ measure, request, canExclude })          // measure は 14.6
+  → 'all' | 'withoutDeletion' | 'discard'
+ui.limit({ kind, reason, changed, canContinue, request, job: { n, total } })
+  → 'apply' | 'continue' | 'discard'
+ui.choose({ places }) → { [placeId]: 案の番号 | null } // PR 7。PR 6 では呼ばない
+```
+
+- 中止: `ui` の関数は、中止を返さなくてよい。`F.wait` が `signal` と競わせ、中止の時に投げる。画面の側は、`signal` の `abort` でカードを消す。
+- `changed` が 0 の「上限」では、［できた所までを反映する］を表示しない。`canContinue` が false の時は、［続ける］を表示しない。
+- カードは指示欄の中に置く。`.modal-overlay` を使わないため、待っている間も手順書を編集できる。指示欄を閉じている時は、今の終了の通知と同じ形で「確認が必要です。」と［表示］を表示する。
+
+進行の表示は、今の `onProgress` に `phase` を加えるだけにする。
+
+```ts
+onProgress({ phase: 'edit'|'look'|'verify'|'choose'|'approve'|'commit',
+             round, rounds, again, changed,   // 今と同じ
+             label })                         // あれば、今と同じくこの文だけを表示する
+```
+
+- `CLMJob` の呼び出しは、`phase` がないまま `CLMFlow` が受け取り、`edit` を付けて渡す。`edit` 以外では、`CLMFlow` が `label` を作る。
+- `progressText` の「件を変更」は「件を編集」に変える。まだ反映していないためである。
+- 質問・承認・上限を待つ間は、処理の状況の文を隠し、［止める］は残す。
+
+### 14.6 `CLMApproval` と `CLMChanges`
+
+```ts
+CLMApproval.measure(preview) → {     // 同期。preview は draft.preview() の戻り値
+  needs: boolean,                    // 削除が 1 件以上、または changed が 20 以上
+  deletes: { unitId, stepId, no, text, listTitle,
+             merged: boolean, into: { no, text } | null }[],  // into は統合先。新しく作った手順へ統合した時は null
+  deletedLists: { unitId, id, title }[],
+  changed: number,                   // 削除を除いた変更の件数
+  fields: { label: string; n: number }[],   // 「本文」42 など
+  deletingUnitIds: string[] }
+CLMApproval.withoutDeletion(request, measure) → { unitIds: string[]; excluded: { deletes, changes } }
+CLMApproval.allUnits(request) → string[]     // keys が 1 つ以上ある unit
+```
+
+- `no` は、基準の手順書の先頭から数えた番号とする（今の `stepNo` と同じ）。
+- 統合で消えた手順は、`changes` の `mergeSteps` の `fromStepId` で見分ける。統合が続いた時は、最後の統合先を `into` にする。
+
+```js
+// 統合で消えた手順を、削除に数えるか（それ以外の方法で消えた手順は、文字がなくても数える）
+const hasText = (it) => ['text', 'caution', 'note'].some((k) => String(it[k] || '').trim())
+  || !!ops.htmlToText(it.body || '').trim();
+```
+
+- 数えない統合は `changed` に 1 件を加え、`fields` に「文字のない手順の統合」として入れる。［削除以外を反映する］でも反映する。
+- 注意は `caution`、分類は手順書の `category` とする（PR 5 の作業中の変更で確かめた名前）。
+- `withoutDeletion` は、`deletingUnitIds` を除いた unit を返す。`unitIds` が空の時は `canExclude` を false にする。`excluded.changes` は、外した unit に含まれる、削除以外の変更の件数とする。
+
+【実測】`measure` を、文字のない手順・ある手順の統合、続けての統合、文字のない手順の削除、チェックの一括解除、手順書の削除・作成、統合先の削除の 9 例で確かめた。`deleteStep` などで消えた手順を含む 4,273 通りで［削除以外］を試し、手順と画像の欠落は 0 件だった（この試験では、文字のない手順の統合も外した）。
+
+```ts
+CLMChanges.forward(checklists, request, ids, { now }) → { checklists, done: string[], failed: { id, reason }[] }
+```
+
+戻り値は `undo` と同じ形とする。引数の `checklists` は変えない。
+
+```js
+function forward(checklists, request, ids, { now = Date.now() } = {}) {
+  const layers = request.layers.slice().reverse().map((l) => Object.assign({}, l, {
+    touch: new Map([...l.touch].map(([k, e]) => [k, Object.assign({}, e, { before: e.after, after: e.before })])) }));
+  const flip = Object.assign({}, request, { layers, first: new Map(), order: request.orderAfter, orderAfter: request.order, displaced: displacedIn(layers) });
+  const r = undo(checklists, flip, ids, { now });
+  return Object.assign(r, { failed: r.failed.map((f) => ({ id: f.id, reason: FORWARD_TEXT[f.reason] || f.reason })) });
+}
+// FORWARD_TEXT: edited →「Claude に送った後に編集されたため、反映しませんでした。」
+//               noPlace →「入れる先のフェーズか手順書が削除されているため、反映しませんでした。」
+```
+
+`build` の unit に `changes`（その unit に入った `Change` の配列）を加える。`rebase` と `commit` が、反映した unit の `changes` だけを次の記録に渡すために使う。`keys` が空の unit（下書きの中で追加して削除した手順など）は、反映後の一覧に入れない。
+
+### 14.7 画像の切り出しと `draft:` の参照
+
+```ts
+image(imageId, maxEdge = 1024, { area = null, grid = false } = {})
+  → { mimeType, data, width, height, area }   // width・height は、今と同じく切り出す前の大きさ。area は実際に切り出した範囲
+```
+
+- `area` は 0〜100 に収め、幅と高さを 2 以上にする。図形を描き込んだ後の原寸の画像から切り出し、長辺が `maxEdge` になるまで拡大する（4 倍まで）。
+- `grid` は、画像全体の割合の目盛りを付ける。間隔は 1・2・5・10・20 のうち、線が 10 本以下になる最小の値とする。線は青、数字は白地に青とする。
+- `area` も `grid` もない時の動作は、MCP連携が使うため変えない。canvas を使えない画面で `area` か `grid` を求めた時は、誤りを投げる。
+- `CLMImages.prepare(list, room, maxEdge)` は、`list` に ID の文字列か `{ id, area, grid }` を受け取る。戻り値に `items: [{ id, area }]` を加え、`blobs`・`ids` は残す。
+- 結果の確認では、画像ごとに全体（目盛りなし）と `drawn.area`（目盛りあり）の 2 枚を送る。枚数が足りない時は `drawn.area` だけを送る。
+
+`draft:` の参照
+
+- 形は `draft:<番号>`。番号は、画面を開いている間、すべての下書きで重ならない。`Map`（参照 → data URL）は `index.html` に 1 つだけ置く。
+- `resolveImageSync`・`resolveImageAsync` は、`isImgRef` より先にこの Map を見る。`isImgRef` は `draft:` に true を返さない（保存先へ読みに行かせないため）。`imageCache` にも入れない。
+- `apply`・`rebase`・`dispose` の後に、開いているどの下書きの内容にもない参照を消す。
+- 合計が 300MB を超える時は、`code: 'draft_full'`、文は「編集した画像が多く、これ以上続けられません。」の誤りを投げる。
+- B は参照の中身を解釈しない。画面に表示する時は `resolveImageAsync(ref)` を使う。
+
+### 14.8 使える働きの判定
+
+```ts
+CLMFlow.capabilities({ imageLimits, runtime }) → Promise<Caps>   // 指示を送るたびに呼ぶ。自己診断は、画面を閉じるまで 1 回だけ
+type Cap = { ok: boolean; reason: 'none' | 'blocked' | 'unsupported' | null };
+type Caps = {
+  images: Cap & { maxCount, mediaTypes, maxInputBytes },   // sample.limits().images をそのまま入れる
+  run: Cap; figure: Cap; compose: Cap;                     // PR 6 では { ok: false, reason: 'none' }
+};
+```
+
+- `reason` の `none` は、その版にない働きを示す。`none` の働きは、命令の説明にも、`wanted` の候補にも、画面にも出さない。
+- `images_unavailable` が返った時は、`caps.images` を画面を閉じるまで `blocked` にする。`F.ask` は、画像を外し、「画像を添付できませんでした。画像の中身が必要な変更はしないでください。」を加えて、1 回だけ送り直す。
+- `image_rejected` の時は、その送信だけ画像を外して同じように送り直す。`caps` は変えない。
+- `wanted` に書かれた働きが使えない時だけ、3.1 の文を表示する。
+
+### 14.9 偽の下書きと、偽の進行
+
+B が使う偽の下書き（`test/fake-draft.js`）。下のコードは、手元の Node で動くことを確かめた。
+
+```js
+// openDraft の代わり。store は { state: { checklists } }。commitResult を渡すと、反映の失敗を試せる
+function fakeDraft(store, { commitResult = null } = {}) {
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  return function openDraft() {
+    const before = clone(store.state.checklists);
+    let state = clone(store.state);
+    const changes = [];
+    const calls = [];
+    return {
+      calls, rebase: () => ({ dropped: [] }), dispose() { calls.push('dispose'); },
+      snapshot: () => null, imageIdOf: () => null, pixels: async () => null,
+      duplicates: async () => ({ images: [], texts: [], hashedImages: 0, totalImages: 0 }),
+      getMany: async (ids) => CLMOps.outlineState(state, { checklistIds: ids }),
+      image: async (id, edge, opt) => { calls.push(['image', id, opt || null]); return { mimeType: 'image/jpeg', data: '/9j/', width: 100, height: 50, area: (opt && opt.area) || null }; },
+      async apply(operations, opts) {
+        const r = CLMOps.applyOperations(state, operations, { checklistId: opts.checklistId, only: opts.only || null });
+        state = r.state;
+        changes.push(...r.changes);
+        return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: '', undoId: null, updatedAt: {}, drawn: [] };
+      },
+      preview() {
+        const after = clone(state.checklists);
+        return { before, after, changes, request: CLMChanges.build([{ before, after, changes }]) };
+      },
+      async commit({ request, unitIds }) { // unitIds は記録するだけで、いつも全部を反映する
+        calls.push(['commit', unitIds]);
+        if (commitResult) return commitResult;
+        store.state.checklists = clone(state.checklists);
+        return { ok: true, record: { before, after: clone(state.checklists), changes }, request, changes, created: [], deleted: [], unapplied: [] };
+      },
+    };
+  };
+}
+```
+
+- 指示欄の試験では、`bootArtifact` の後に `window.__clmApp.aiBridge.openDraft` へ入れる。
+- `CLMApproval` ができるまでは、`{ needs, deletes, deletedLists, changed, fields, deletingUnitIds }` を決めた値で返す物を使う。
+
+A が使う偽の進行（`test/fake-flow.js`）。Claude を呼ばず、決めた操作を下書きに適用する。
+
+```js
+// batches: 操作の配列の配列（Claude の返事 1 回分ずつ）。during(n): n 回目の適用の後に行う、利用者の編集
+async function fakeFlow(bridge, batches, { checklistId, lists = [checklistId], during, pick = (p) => CLMApproval.allUnits(p.request) }) {
+  const draft = bridge.openDraft({ lists });
+  try {
+    for (const [n, batch] of batches.entries()) {
+      await draft.apply(batch, { checklistId });
+      if (during) during(n);
+    }
+    draft.rebase();
+    const preview = draft.preview();
+    return await draft.commit({ request: preview.request, unitIds: pick(preview), ready: async () => {} });
+  } finally { draft.dispose(); }
+}
+```
+
+つないだ後は、両方の偽物を外した試験を加える。確かめるのは、［元に戻す］1 回、`store.undoStack` の増加が 1、中止の後に手順書の JSON と保存した画像の数が変わらないこと、失敗の後の［続ける］［できた所までを反映する］［反映しない］とする。
+
+### 14.10 PR 7〜9 で足す物の差し込み口
+
+命令は、表に登録する。`handle` は、登録した順に `run` を呼ぶだけにする。
+
+```ts
+CLMProtocol.register({
+  op: 'look', cap: 'images',        // caps[cap].ok が false の時は、説明文に入れず、使われたら理由を返す
+  rule: (caps) => string,           // 命令の説明
+  check: (cmd, F) => string,        // 誤りの文。正しければ ''
+  run: async (cmd, F, ctx) => ({ feedback?, images?, again?: boolean }) });
+```
+
+`ask` だけは、ほかの命令を捨てるため、`handle` が先に処理する。PR 6 で登録するのは `look` と `cannot` とする。
+
+| PR | 足す物 | 差し込む所 |
+|---|---|---|
+| 7 | 範囲の置き換え | 命令 `replaceRange` を登録する。`jobs[].ranges` に範囲を入れ、`draft.apply` の `opts.ranges` で範囲の外の変更を断る |
+| 7 | 反映の時の範囲の確認 | `commit` の段階の前に、無効な範囲の unit を `unitIds` から除く |
+| 7 | 編集案 | 命令 `plan` を登録する。下書きに `branch()`（同じ基準から分かれた下書き）と `take(request, unitIds)`（別の下書きの変更を `forward` で入れる）を足す。`STAGES` の `choose` は、`F.places` がある時だけ `ui.choose` を呼ぶ。PR 6 では空の関数を置く |
+| 7 | 案の画像の確認 | `F.toVerify` の値に `draft` を加える。省略時は `F.draft` |
+| 8 | プログラム | 命令 `run` を登録する。結果の操作を `ctx.apply` に渡し、見本を `feedback` に入れて `again: true` を返す |
+| 8 | 図・合成 | 命令を登録する。描いた画像を `addImage`（`data`）で `ctx.apply` に渡し、`F.toVerify` に `kind: 'figure'`・`'compose'` で入れる。`CLMVerify.kinds[kind]` に、確認の依頼文を足す |
+| 8 | 自己診断 | `CLMFlow.probes.run`・`probes.figure` に関数を登録する。`capabilities` が呼ぶ |
+| 9 | 続けて行う指示 | `jobs` に複数を渡す。`edit` の段階は、PR 6 から `for (const job of o.jobs)` で書く。`ui.limit` の `job` で「2 番目で失敗しました」を表示する |
+| 9 | 手本 | `commands.rules` に手本の節を足す。写しの検査は、`handle` が `ctx.apply` を呼ぶ前の `CLMProtocol.filters` に登録する |
+
+PR 6 では `filters`・`probes`・`choose` を空で置き、呼び出しだけを入れる。
