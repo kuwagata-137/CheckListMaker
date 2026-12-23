@@ -333,7 +333,7 @@ test('本文の範囲の置き換え: 変えていない行と文字の書式を
     // 空のセル（改行がある物と、ない物）
     [CELLS, 'a\n\n\nc', { text: 'a\n空欄\nb\nc' }, CELLS.replace('<td></td>', '<td>空欄</td>').replace('<br>', 'b')],
     [CELLS, 'a\n\n\nc', { html: 'A<br><b>x</b><br><br>c' }, CELLS.replace('a</td>', 'A</td>').replace('<td></td>', '<td><b>x</b></td>')],
-    [CELLS, 'a\n\n\nc', { text: 'A\nC' }, CELLS.replace('>a<', '>A<').replace('>c<', '>C<')],
+    [CELLS, 'a\n\n\nc', { text: 'a\nC' }, CELLS.replace('>c<', '>C<')], // 空の行を省いても、文の並びと順番が変わらない時
     [SPLIT, 'a\nb\n\n\nc', { text: 'a\nB\n\n値\nc' }, SPLIT.replace('>b<', '>B<').replace('<br>', '値')],
     // 前後に空の段落がある時の削除と、行の先頭に残る空白
     ['<p><br></p><p>文</p><p>&nbsp;</p>', '文', { text: '' }, ''],
@@ -391,12 +391,12 @@ test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ
     [`<p>　${A}</p><p${MID}>乙の文</p>`, '新しい\n電源を切る\n乙の文', `<p>　新しい</p><p>${A}</p><p${MID}>乙の文</p>`, '電源を切る\n乙の文'],
     [`<p>甲の文</p><p${MID}>乙の文<u>　</u></p>`, '甲の文\n乙の文\n新しい', `<p>甲の文</p><p${MID}>乙の文<u>　</u></p><p${MID}>新しい</p>`, '甲の文\n乙の文'],
     [`<p> 甲の文 </p><p${MID}>乙の文 </p>`, '乙の文\n甲の文', `<p${MID}> 乙の文</p><p>甲の文  </p>`, '甲の文 \n乙の文'],
-    // 段落と 1 つのセル: 表の外の行どうしは組にし、セルは位置のとおりに入れる
+    // 段落と 1 つのセル: 位置のとおりに入れ、書式は文と一緒に移す
     [`<p>${A}</p><p>${B}</p>${CELL}`, 'カバーを外す\n電源を切る\n甲', `<p>${B}</p><p>${A}</p>${CELL}`, '電源を切る\nカバーを外す\n甲'],
     [`${CELL}<p>${A}</p><p>${B}</p>`, '乙\nカバーを外す\n電源を切る', `${CELL}<p>${B}</p><p>${A}</p>`, '乙\n電源を切る\nカバーを外す'],
-    [`<p>${A}</p>${CELL}`, '甲\n電源を切る', `<p>甲</p>${CELL.replace('甲', '電源を切る')}`, '電源を切る\n甲'],
-    // 表のセルは、位置のとおりに入れる
-    [`<table class="rb-table"><thead><tr><th>${A}</th><th>${B}</th></tr></thead><tbody></tbody></table>`, 'カバーを外す\n電源を切る', '<table class="rb-table"><thead><tr><th>カバーを外す</th><th>電源を切る</th></tr></thead><tbody></tbody></table>'],
+    [`<p>${A}</p>${CELL}`, '甲\n電源を切る', `<p>甲</p>${CELL.replace('甲', A)}`, '電源を切る\n甲'],
+    // 表のセルは、位置のとおりに入れ、書式は文と一緒に移す
+    [`<table class="rb-table"><thead><tr><th>${A}</th><th>${B}</th></tr></thead><tbody></tbody></table>`, 'カバーを外す\n電源を切る', `<table class="rb-table"><thead><tr><th>${B}</th><th>${A}</th></tr></thead><tbody></tbody></table>`],
   ]) assert.equal(put(html, text, quote), want, `${html} → ${text}`);
 });
 
@@ -494,6 +494,154 @@ test('下書き: 表の複数のセルと、同じ本文のほかの範囲を、
   assert.deepEqual([body, why], [TABLE, ['2 件目（updateStep）: 選んだ範囲の外の変更のため、反映しませんでした']]);
   assert.throws(() => aiBridge.openDraft({ lists: ['c1'], ranges: [] }), /選んだ範囲を渡していない/);
   await assert.rejects(aiBridge.apply([], { ranges: [{}] }), /下書き/);
+});
+
+// 表のセルの内容（文字と、記入欄は □）
+const cellsOf = (win, html) => { const d = win.document.createElement('div'); d.innerHTML = html; return [...d.querySelectorAll('td, th')].map((c) => { const k = c.cloneNode(true); k.querySelectorAll('u').forEach((u) => { if (!u.textContent.trim()) u.textContent = '□'; }); return k.textContent; }); };
+const gridOf = (cols, list) => `<table>${list.reduce((h, v, i) => `${h}${i % cols ? '' : '<tr>'}<td>${v}</td>${i % cols === cols - 1 ? '</tr>' : ''}`, '')}</table>`;
+const FIELD = '<u>　　</u>';
+test('表の複数のセル: 空の行も含めて同じ行数の返事は、必ず位置のとおりに入れ、書式と記入欄は文と一緒に移す', async (t) => {
+  const { tools, win } = await boot(t);
+  const put = (html, quote, to) => { const at = tools.text(html).indexOf(quote); assert.ok(at >= 0, quote); const r = tools.replace(html, at, at + quote.length, to); if (r.html) assert.ok(tools.sameOutside(html, at, at + quote.length, r.html, r.loose), `${html} の外`); return r; };
+  const G = (list, cols = 2) => tools.canon(gridOf(cols, list));
+  const rows = (html) => { const x = tools.text(html); return x.slice(0, x.trimEnd().length); };
+  const go = (list, to, cols) => { const r = put(G(list, cols), rows(G(list, cols)), to); return r.error || cellsOf(win, r.html).join('｜'); };
+  for (const [list, to, want, cols] of [
+    [['氏名', '', '電話', '03'], { text: '電話\n03\n氏名\n' }, '電話｜03｜氏名｜'],
+    [['氏名', '', '電話', '03'], { text: '\n氏名\n03\n電話' }, '｜氏名｜03｜電話'],
+    [['氏名', '', '電話', '03'], { html: '電話<br>03<br><b>氏名</b><br>' }, '電話｜03｜氏名｜'],
+    [['甲', '乙', '丙'], { text: '\n乙\n丙' }, '｜乙｜丙', 1],
+    [['甲', '乙', '丙'], { text: '甲\n乙\n' }, '甲｜乙｜', 1],
+    // 記入欄
+    [['氏名', FIELD, '電話', '03'], { text: '電話\n03\n氏名\n　　' }, '電話｜03｜氏名｜□'],
+    [['氏名', FIELD, '電話', '03'], { text: '電話\n03\n氏名\n' }, '電話｜03｜氏名｜□'],
+    [['氏名', FIELD, '電話', '03'], { text: '\n氏名\n03\n電話' }, '□｜氏名｜03｜電話'],
+    [['氏名', FIELD, '電話', '03'], { text: '名前\n\n電話\n03' }, '名前｜□｜電話｜03'],
+    [['氏名', FIELD, '電話', '03'], { html: '電話<br>03<br>氏名<br><u>　　</u>' }, '電話｜03｜氏名｜□'],
+    [[`氏名${FIELD}`, '電話', '住所'], { text: '電話\n氏名\n住所' }, '電話｜氏名□｜住所', 1],
+    [['電話', `氏名${FIELD}`, '住所'], { html: '氏名<u>　　</u><br>電話<br>住所' }, '氏名□｜電話｜住所', 1],
+    // 行数が違う時
+    [['氏名', '', '電話', '03'], { text: '氏名\n電話\n04' }, '氏名｜｜電話｜04'],
+    [['氏名', '', '電話', '03'], { text: '電話\n03\n氏名\n\n' }, '電話｜03｜氏名｜'],
+    [['氏名', '甲'], { text: '甲\n\n氏名' }, '甲｜氏名'],
+  ]) assert.equal(go(list, to, cols), want, `${list.join('｜')} → ${JSON.stringify(to)}`);
+  // 当てはめ方が決まらない時は断る
+  for (const [list, text] of [[['氏名', '', '電話', '03'], '電話\n03\n氏名'], [['氏名', '', '電話', '03'], 'x\ny\nz'], [['氏名', '', '電話', '03'], '電話\n\n氏名\n03\n'], [['氏名', '', '電話', '03'], '氏名\n03']]) assert.match(go(list, { text }), /元と同じ 4 行で書いてください/, text);
+  // 記入欄を一緒に移せない時・記入欄がなくなる時は断る
+  assert.match(go(['氏名', FIELD, '電話', '03'], { text: '氏名\n山田\n電話\n03' }), /記入欄が消えます/);
+  assert.equal(go(['氏名', FIELD, '電話', '03'], { text: '氏名\n山田\n電話\n03', dropBlank: true }), '氏名｜山田｜電話｜03');
+  assert.match(go(['電話', `氏名${FIELD}`], { html: '氏名<br>電話' }), /記入欄/);
+  assert.match(go(['氏名', FIELD, '電話', ''], { text: '電話\n\n氏名' }), /ほかの行へ移せません/); // 移る先のセルが、選んだ範囲の外
+  const edge = tools.canon(`<p>電話</p>${gridOf(2, [`氏名${FIELD}`, '隣'])}`);
+  for (const dropBlank of [false, true]) assert.match(put(edge, '電話\n氏名', { text: '氏名\n電話', dropBlank }).error, /ほかの行へ移せません/);
+  // 段落の間の空の行には、文を入れない
+  const gap = tools.canon(`<p>前</p><p><br></p>${gridOf(2, ['甲', '乙'])}`);
+  assert.deepEqual(['前だ\n\n甲だ\n乙', '前だ\n甲だ\n乙'].map((text) => tools.text(put(gap, '前\n\n甲\n乙', { text }).html).trim()), ['前だ\n\n甲だ\n乙', '前だ\n\n甲だ\n乙']);
+  assert.match(put(gap, '前\n\n甲\n乙', { text: '前\n新しい\n甲\n乙' }).error, /元と同じ 4 行で書いてください/);
+  // 書式は、文と一緒に移す
+  const B = G(['<b>甲</b>', '乙', '', '<span style="color: red;">丙</span>']);
+  assert.equal(put(B, rows(B), { text: '\n丙\n甲\n乙' }).html, '<table class="rb-table"><thead><tr><th><br></th><th><span style="color: red;">丙</span></th></tr></thead><tbody><tr><td><b>甲</b></td><td>乙</td></tr></tbody></table>');
+});
+
+test('無作為: 表の行・列の入れ替え、空のセルへの記入、セルを空にする返事は、書いたとおりのセルに入り、記入欄は同じ行の文から離れない', async (t) => {
+  const { tools, win } = await boot(t);
+  const seen = { moved: 0, fields: 0, refused: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 1200); seed++) {
+    const n = rng(seed);
+    const [high, cols] = [2 + n(3), 1 + n(3)];
+    const v = Array.from({ length: high * cols }, (_, i) => `c${i}x`);
+    for (let k = n(3); k > 0; k--) v[1 + n(v.length - 1)] = '';
+    if (!v[v.length - 1] || v.filter(Boolean).length < 2) continue;
+    const field = n(2) ? v.indexOf('') : -1; // 記入欄だけのセル
+    const html = tools.canon(gridOf(cols, v.map((x, i) => (i === field ? FIELD : x))));
+    const w = v.slice();
+    const kind = n(4);
+    const swap = (a, b) => { [w[a], w[b]] = [w[b], w[a]]; };
+    if (kind === 0) { const a = n(high); const b = (a + 1 + n(high - 1)) % high; for (let c = 0; c < cols; c++) swap(a * cols + c, b * cols + c); } else if (kind === 1 && cols > 1) for (let r = 0; r < high; r++) swap(r * cols, r * cols + 1);
+    else if (kind === 2) { const k = v.findIndex((x, i) => !x && i !== field); if (k < 0) continue; w[k] = '新'; } else { const k = n(v.length); if (!v[k]) continue; w[k] = n(2) ? '' : `${v[k]}改`; }
+    if (w.join() === v.join() || !w.some(Boolean)) continue;
+    const text = tools.text(html);
+    const start = text.indexOf(v[0]);
+    const end = text.trimEnd().length;
+    const label = `種 ${seed}: ${v.join('｜')}（${cols} 列、記入欄 ${field}） → ${w.join('｜')}`;
+    const r = tools.replace(html, start, end, { text: w.join('\n') });
+    if (r.error) { assert.ok(field >= 0 && /記入欄/.test(r.error), `${label}: ${r.error}`); seen.refused += 1; continue; }
+    const after = cellsOf(win, r.html);
+    assert.deepEqual(after.map((x) => x.replace('□', '')), w, label);
+    seen.moved += 1;
+    if (field < 0) continue;
+    assert.equal(after.filter((x) => x === '□').length, 1, label);
+    const row = (list, i) => list.slice(Math.floor(i / cols) * cols, (Math.floor(i / cols) + 1) * cols).map((x) => x.replace(/改|□/g, '')).filter((x) => x && x !== '新');
+    const [was, now] = [row(v, field), row(after, after.indexOf('□'))];
+    assert.ok(!was.length || !now.length || now.every((x) => was.includes(x)), `${label}: 記入欄が別の行に付いた`);
+    seen.fields += 1;
+  }
+  if (!process.env.CLM_SEEDS) assert.ok(seen.moved > 400 && seen.fields > 100, JSON.stringify(seen));
+});
+
+test('記入欄: 改行で分けた行を消した時は、残る行に付けない。html で行を入れ替えた時も、別の行に付けない', async (t) => {
+  const { tools } = await boot(t);
+  const put = (html, quote, to) => { const at = tools.text(html).indexOf(quote); assert.ok(at >= 0, quote); const r = tools.replace(html, at, at + quote.length, to); if (r.html) assert.ok(tools.sameOutside(html, at, at + quote.length, r.html, r.loose), `${html} の外: ${r.html}`); return r; };
+  const LAST = `<p>氏名 山田<br>電話${FIELD}</p>`;
+  const FIRST = `<p>${FIELD}氏名<br>電話</p>`;
+  for (const after of ['', '<p>後の文</p>', `<p>${FIELD}</p>`]) {
+    for (const key of ['text', 'html']) {
+      assert.match(put(LAST + after, '氏名 山田\n電話', { [key]: '氏名 山田' }).error, /記入欄/, `${key} ${after}`);
+      assert.match(put(FIRST + after, '氏名\n電話', { [key]: '電話' }).error, /記入欄/, `${key} ${after}`);
+      assert.equal(put(LAST + after, '氏名 山田\n電話', { [key]: '氏名 山田', dropBlank: true }).html, `<p>氏名 山田</p>${after}`);
+      assert.equal(put(FIRST + after, '氏名\n電話', { [key]: '電話', dropBlank: true }).html, `<p>電話</p>${after}`);
+    }
+  }
+  // 段落の一部だけを選んだ時は、範囲の外の記入欄を消せない
+  for (const dropBlank of [false, true]) assert.match(put(`<p>前<br>氏名<br>電話${FIELD}</p>`, '氏名\n電話', { text: '氏名', dropBlank }).error, /記入欄/);
+  // 記入欄のない行を消す時・記入欄のある行を残す時は、今までどおり
+  assert.equal(put(LAST, '氏名 山田\n電話', { text: '電話' }).html, `<p>電話${FIELD}</p>`);
+  assert.equal(put(FIRST, '氏名\n電話', { text: '氏名' }).html, `<p>${FIELD}氏名</p>`);
+  // html
+  const MID = `<p>甲</p><p>乙${FIELD}</p><p>丙</p>`;
+  assert.match(put(MID, '甲\n乙　　\n丙', { html: '乙<br>甲<br>丙' }).error, /記入欄/);
+  assert.equal(put(MID, '甲\n乙　　\n丙', { html: `乙${FIELD}<br>甲<br>丙` }).html, `<p>乙${FIELD}</p><p>甲</p><p>丙</p>`);
+  assert.equal(put(MID, '甲\n乙　　\n丙', { html: '甲<br>乙です<br>丙' }).html, `<p>甲</p><p>乙です${FIELD}</p><p>丙</p>`);
+});
+
+test('無作為: 記入欄は、文が残る行から離れず、記入欄のない行に付かない', async (t) => {
+  const { tools, win } = await boot(t);
+  // 行ごとの文。記入欄は □
+  const read = (html) => { const h = win.document.createElement('div'); h.innerHTML = html; h.querySelectorAll('u').forEach((u) => { if (!u.textContent.trim()) u.textContent = '□'; }); return tools.text(h.innerHTML).split('\n').map((x) => x.replace(/\s/g, '')).filter(Boolean); };
+  const seen = { done: 0, refused: 0, kept: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 1500); seed++) {
+    const n = rng(seed);
+    const rows = Array.from({ length: 2 + n(4) }, (_, i) => { const text = `R${i}x`; const k = n(4); return { text, has: k < 2, html: k === 0 ? FIELD + text : k === 1 ? text + FIELD : text }; });
+    let html = ['', '<p>外前</p>', `<p>外前${FIELD}</p>`][n(3)];
+    const table = !n(5);
+    for (let i = 0; i < rows.length; i++) {
+      if (table && i === rows.length - 1) html += `<table><tr><td>${rows[i].html}</td><td>隣</td></tr></table>`;
+      else if (n(3) === 0 && i < rows.length - (table ? 2 : 1)) html += `<p>${rows[i].html}<br>${rows[++i].html}</p>`;
+      else html += n(3) ? `<p>${rows[i].html}</p>` : `<ul><li>${rows[i].html}</li></ul>`;
+    }
+    html = tools.canon(html + ['', '<p>外後</p>', `<p>${FIELD}</p>`][n(3)]);
+    const text = tools.text(html);
+    const start = text.indexOf('R0x');
+    const end = text.indexOf(`R${rows.length - 1}x`) + 3;
+    const out = rows.slice();
+    if (n(2)) for (let i = out.length - 1; i > 0; i--) { const j = n(i + 1); [out[i], out[j]] = [out[j], out[i]]; }
+    if (n(2)) out.splice(n(out.length), 1);
+    if (!n(3)) out.splice(n(out.length + 1), 0, { text: '新しい行' });
+    const dropBlank = !n(4);
+    const r = tools.replace(html, start, end, { text: out.map((x) => x.text).join('\n'), dropBlank });
+    const label = `種 ${seed}: ${html} → ${out.map((x) => x.text).join('／')}${dropBlank ? '（dropBlank）' : ''}`;
+    if (r.error || !tools.sameOutside(html, start, end, r.html, r.loose)) { seen.refused += 1; continue; }
+    seen.done += 1;
+    const now = read(r.html);
+    for (const x of rows) {
+      const line = now.find((y) => y.includes(x.text));
+      assert.equal(!!line, out.includes(x), label);
+      if (line) { assert.equal(line.includes('□'), x.has, `${label}: ${x.text} → ${r.html}`); if (x.has) seen.kept += 1; }
+    }
+    const count = (v) => read(v).join('').split('□').length;
+    assert.ok(dropBlank ? count(r.html) <= count(html) : count(r.html) === count(html), label);
+  }
+  if (!process.env.CLM_SEEDS) assert.ok(seen.done > 400 && seen.kept > 400, JSON.stringify(seen));
 });
 
 test('無作為: 行数が同じ時は、段落・項目・表・改行の並びが変わらず、行ごとに入る。違う時も、送った行が順に入る（7-2）', async (t) => {
