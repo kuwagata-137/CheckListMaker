@@ -4091,6 +4091,7 @@
       html: '選んだ段落に、記入欄（下線などの付いた空白）があります。記入欄を残す時は、html の中の同じ所に、<u>　　　　</u> のように、下線の付いた空白を書いてください。記入欄を消す時は、同じ操作に "dropBlank":true を加えてください',
       text: '選んだ段落に、記入欄（下線などの付いた空白）があり、この文では記入欄が消えます。記入欄を残す時は、記入欄のある行の文を残してください。記入欄も消す時は、同じ操作に "dropBlank":true を加えてください',
       move: '記入欄（下線などの付いた空白）のある行は、この範囲では、ほかの行へ移せません。記入欄のある行の位置を変えずに書いてください',
+      where: '表に、記入欄（下線などの付いた空白）だけのセルがあり、この書き方では、どのセルに記入欄を置くかが分かりません。text で、記入欄を置くセルの行に全角の空白（　　　　）を書き、空のセルの行には何も書かないでください。html で書く時は、記入欄を置くセルの所に、<u>　　　　</u> のように、下線の付いた空白を書いてください',
     };
     // 改行（br）で分けた行。空の行も含む
     function splitAtBreaks(put) {
@@ -4588,7 +4589,8 @@
       // 空の行が 1 つ多い・少ない時
       if (lines.length === rows.length + 1) {
         const all = only(lines.map((v, i) => (key(v) ? null : lines.filter((_, k) => k !== i))).filter(Boolean));
-        put(all.size === 1 ? all : only([...all.values()].filter(stays)));
+        const ends = !key(lines[0]) || !key(lines[lines.length - 1]); // 間の空の行だけが多い時は、範囲の外の空のセルを数えた返事のことがある
+        put(all.size === 1 && ends ? all : only([...all.values()].filter(stays)));
       } else if (lines.length === rows.length - 1) put(only([...rows.keys()].map((i) => [...lines.slice(0, i), blank(), ...lines.slice(i)]).filter(stays)));
       // 空の行を除いた行数が同じ時。元の文の並びと順番が変わらず、直しただけと分かる時だけ使う
       const some = lines.filter((v) => key(v));
@@ -4596,7 +4598,10 @@
       if (some.length === at.length) {
         const own = some.map((v, k) => like(at[k], key(v)));
         const elsewhere = (v, k) => at.some((i) => i !== at[k] && like(i, v));
-        if (!empty.some(Boolean) || (own.some(Boolean) && some.every((v, k) => own[k] || !elsewhere(key(v), k)))) put(only([rows.map((_, i) => (was[i] ? some[at.indexOf(i)] : blank()))]));
+        // 元の範囲に空のセルがなく、返事の空の行も、すべての行の間に同じ数だけある（か、ない）時は、行の区切りを広げただけと分かる
+        const full = lines.map((v, i) => (key(v) ? i : -1)).filter((i) => i >= 0);
+        const even = full.every((x, k) => !k || x - full[k - 1] === full[1] - full[0]);
+        if ((!empty.some(Boolean) && even) || (own.some(Boolean) && some.every((v, k) => own[k] || !elsewhere(key(v), k)))) put(only([rows.map((_, i) => (was[i] ? some[at.indexOf(i)] : blank()))]));
       }
       return found.size === 1 ? [...found.values()][0] : null;
     }
@@ -4613,38 +4618,94 @@
       const strings = typeof lines[0] === 'string';
       const news = lines.map((v, row) => ({ v, row })).filter((x) => !isBlankLine(x.v));
       const place = old.map((x) => news.findIndex((y) => y.row === x.row));
-      const mover = strings ? lineMover(root, old, news.map((x) => x.v), place, true) : null;
+      let mover = strings ? lineMover(root, old, news.map((x) => x.v), place, true) : null;
       // 新しい行ごとの、元の行の番号（ない時は -1）
       const from = (mover ? mover.moves : sourcesOf(root, old, news.map((x) => x.v.textContent), place, true)).map((x) => x.from);
       const goes = old.map((_, i) => from.indexOf(i));
-      // 範囲のすぐ外にある記入欄は、範囲の外のため移せない。その行の文が離れる時は断る
-      const fields = fieldsBeside(root, map.text, old, start, end);
-      if ([0, old.length - 1].some((i, k) => fields[k] && (goes[i] >= 0 ? goes[i] !== place[i] : place[i] >= 0 && from[place[i]] >= 0))) return { error: FILL_IN.move };
-      // 記入欄だけのセルは、同じ表の行の文と一緒に移す。移る先が決まらない時は断る
-      const cellAt = rows.map((_, i) => empty[i] || (lineAt[i] && cellOf(lineAt[i].full[0].node, root)));
-      const written = !strings && lines.some((v, i) => bare[i] && hasFillIn(v)); // html に、記入欄だけのセルを書いた時
-      const rowOf = (i) => cellAt[i].parentNode;
-      const moves = [];
-      for (const [i, cell] of empty.entries()) {
-        if (!cell || !hasFillIn(cell)) continue;
-        const content = [...cell.childNodes].map((n) => n.cloneNode(true));
-        const mates = old.map((_, k) => k).filter((k) => { const c = cellAt[old[k].row]; return c && c.parentNode === cell.parentNode; });
-        const moved = mates.filter((k) => goes[k] >= 0);
-        let to = i;
-        if (written) to = -1;
-        else if (moved.length) {
-          const spots = moved.map((k) => news[goes[k]].row);
-          if (spots.some((x) => !cellAt[x] || rowOf(x) !== rowOf(spots[0]))) return { error: FILL_IN.move };
-          const inRow = [...rows.keys()].filter((x) => cellAt[x] && rowOf(x) === rowOf(spots[0]));
-          if (moved.every((k, x) => cellAt[old[k].row].cellIndex === cellAt[spots[x]].cellIndex)) to = inRow.find((x) => cellAt[x].cellIndex === cell.cellIndex);
-          else { const open = inRow.filter((x) => bare[x]); to = open.length === 1 ? open[0] : undefined; }
-          if (to === undefined) return { error: FILL_IN.move };
-        } else if (mates.some((k) => place[k] >= 0 && from[place[k]] >= 0)) return { error: FILL_IN.move };
-        moves.push({ cell, content, i, to: to >= 0 && bare[to] ? to : -1 }); // 移る先に文を書いた時は、記入欄がなくなる
+      const leaves = (i) => (goes[i] >= 0 ? goes[i] !== place[i] : place[i] >= 0 && from[place[i]] >= 0); // 文が、元の場所から離れるか
+      // 範囲のすぐ外にある記入欄は、その行の文が離れる時、文と一緒に扱う。段落・セルの一部だけを選んだ時は断る
+      const { nodes } = rangeMap(root);
+      const wholeCell = (node) => { const b = blockAround(node, root); return /^T[DH]$/.test(b.tagName) && nodes.every((x) => !b.contains(x.node) || (!x.node.data.slice(0, Math.max(0, start - x.start)).trim() && !x.node.data.slice(Math.max(0, end - x.start)).trim())); };
+      const last = old.length - 1;
+      const carry = fieldsBeside(root, map.text, old, start, end).map((parts, k) => (parts && leaves(k ? last : 0) ? parts : null));
+      for (const k of [0, 1]) {
+        if (!carry[k]) continue;
+        const line = old[k ? last : 0];
+        const node = line.full[k ? line.full.length - 1 : 0].node;
+        if (!wholeCell(node) && !wholeBlockAt(root, rangeMap(root), node, start, end)) return { error: FILL_IN.move };
+        line[k ? 'after' : 'before'] = carry[k];
       }
-      if (new Set(moves.filter((x) => x.to >= 0).map((x) => x.to)).size < moves.filter((x) => x.to >= 0).length) return { error: FILL_IN.move };
+      if (mover && carry.some(Boolean)) mover = lineMover(root, old, news.map((x) => x.v), place, true);
+      // 記入欄だけのセルの行き先を決める。返事に空白が書かれていれば、その位置。書かれていない時は、同じ表の行の文と一緒に移す。
+      // 行・列の並びが変わり、空のセルと区別できない時は断る。並びが変わっていない時は、今の位置のままにする。
+      // 範囲のある表の行の、範囲の外の記入欄だけのセルも調べる（表の最後の記入欄は、選んだ範囲に入らないため）。範囲の外のセルは、同じ記入欄が入る時だけ、そのまま使う
+      const cellAt = rows.map((_, i) => empty[i] || (lineAt[i] && cellOf(lineAt[i].full[0].node, root)));
+      const rowAt = new Map(cellAt.map((c, i) => [c, i]).filter((x) => x[0]));
+      const written = !strings && lines.some((v, i) => bare[i] && hasFillIn(v)); // html に、記入欄だけのセルを書いた時
+      const isBare = (c) => !c.textContent.trim();
+      const isOpen = (c) => (rowAt.has(c) ? bare[rowAt.get(c)] : isBare(c));
+      const same = (cells) => cells.every((c) => c.innerHTML === cells[0].innerHTML);
+      const cellsOf = (tr) => [...tr.cells];
+      const trs = [...new Set([...rowAt.keys()].map((c) => c.parentNode))];
+      const all = trs.flatMap(cellsOf);
+      const fields = all.filter((c) => isBare(c) && hasFillIn(c));
+      const steps = old.map((x, k) => (goes[k] >= 0 ? [cellAt[x.row], cellAt[news[goes[k]].row]] : [])).filter((x) => x[0] && x[1]); // 文ごとの、元のセルと新しいセル
+      const shifted = (cell) => steps.some(([a, b]) => a.cellIndex !== b.cellIndex && a.closest('table') === cell.closest('table') && [a, b].some((c) => c.cellIndex === cell.cellIndex)); // その列の文が、ほかの列と入れ替わったか
+      const target = new Map(); // 記入欄だけのセル → 行き先のセル（決まらない時は null）
+      const pair = (from, to) => from.forEach((c, i) => target.set(c, to[i]));
+      // 記入欄のセルと、返事で空白を書いたセルを組にする。長さの違う記入欄は、同じ長さの空白と組にする
+      const matchMarks = (from, marks) => {
+        if (!marks.length || from.length !== marks.length) return false;
+        if (same(from)) { pair(from, marks); return true; }
+        const kinds = [...new Set(from.map((c) => c.textContent))].map((t) => [from.filter((c) => c.textContent === t), marks.filter((c) => lines[rowAt.get(c)] === t)]);
+        if (kinds.some(([x, y]) => x.length !== y.length || !same(x))) return false;
+        kinds.forEach(([x, y]) => pair(x, y));
+        return true;
+      };
+      const marked = strings ? all.filter((c) => rowAt.has(c) && bare[rowAt.get(c)] && lines[rowAt.get(c)]) : [];
+      const spaces = all.filter(isBare);
+      const inner = (cells) => cells.filter((c) => rowAt.has(c));
+      const opens = inner(all).filter(isOpen);
+      if (fields.length && fields.every((c) => rowAt.has(c)) && same(spaces) && opens.length === spaces.length) pair(fields, opens); // 空のセルがなく、記入欄がどれも同じ時は、どこに置いても同じ
+      else {
+        const goOf = (tr) => { // 表の行の文が移る先の行。決まらない時は null
+          const to = [...new Set(steps.filter(([a]) => a.parentNode === tr).map(([, b]) => b.parentNode))];
+          return to.length ? (to.length === 1 ? to[0] : null) : steps.some(([, b]) => b.parentNode === tr) ? null : tr;
+        };
+        const own = trs.map((tr) => ({ tr, go: goOf(tr), from: fields.filter((c) => c.parentNode === tr) })).filter((x) => x.from.length);
+        const left = own.filter(({ go, from }) => !go || !matchMarks(from, marked.filter((c) => c.parentNode === go)));
+        const used = new Set(target.values());
+        if (left.length && !matchMarks(inner(left.flatMap((x) => x.from)), marked.filter((c) => !used.has(c)))) left.forEach(({ tr, go, from }) => {
+          const free = go ? cellsOf(go).filter(isOpen) : [];
+          const bares = cellsOf(tr).filter(isBare);
+          if (free.length === bares.length && same(bares)) { pair(from, free); return; }
+          const moved = steps.filter(([a]) => a.parentNode === tr);
+          const near = inner(free);
+          from.forEach((cell) => {
+            let to = null;
+            if (!go || shifted(cell)) to = null;
+            else if (go === tr && (isOpen(cell) || !moved.length)) to = cell;
+            else if (moved.every(([a, b]) => a.cellIndex === b.cellIndex)) to = go.cells[cell.cellIndex] || null;
+            else to = near.length === 1 ? near[0] : !near.length && free.length === 1 ? free[0] : null;
+            target.set(cell, to);
+          });
+        });
+        fields.forEach((c) => { if (!target.has(c)) target.set(c, rowAt.has(c) ? null : c); });
+      }
+      const moves = [];
+      for (const cell of fields) {
+        const to = target.get(cell);
+        if (!to && !(written && rowAt.has(cell))) return { error: rowAt.has(cell) ? FILL_IN.where : FILL_IN.move };
+        if (to && !rowAt.has(to) && !isOpen(to)) return { error: FILL_IN.move };
+        moves.push({ cell, content: [...cell.childNodes].map((n) => n.cloneNode(true)), html: cell.innerHTML, to: to && isOpen(to) ? to : null }); // 移る先に文を書いた時は、記入欄がなくなる
+      }
+      const goals = moves.map((x) => x.to).filter(Boolean);
+      if (new Set(goals).size < goals.length) return { error: FILL_IN.move };
+      const outer = new Set([...moves.map((x) => x.cell), ...goals].filter((c) => !rowAt.has(c)));
+      for (const c of outer) { const x = moves.find((y) => y.to === c); if (!x || x.html !== c.innerHTML) return { error: FILL_IN.move }; }
       const boxIn = (cell) => { const br = cell.querySelector('br'); return br ? blockAround(br, root) : cell.querySelector('p, div, li') || cell; };
       const whole = mover ? [] : htmlParts(root, old, news.map((x) => x.v), place, true);
+      if (!mover) [0, 1].forEach((k) => { if (carry[k]) whole[k ? last : 0] = wideOf(old[k ? last : 0]); });
       news.forEach(({ v, row }, j) => {
         const line = lineAt[row];
         if (line && mover) mover.set(line, j);
@@ -4654,13 +4715,13 @@
       // 文がなくなったセル
       old.forEach((line) => {
         if (!bare[line.row]) return;
-        line.full.forEach(({ node, a, b }) => { const box = node.parentElement; node.data = node.data.slice(0, a) + node.data.slice(b); if (!node.data) node.remove(); dropEmptyBoxes(root, [box]); });
+        (leaves(old.indexOf(line)) ? wideOf(line) : line.full).reverse().forEach(({ node, a, b }) => { const box = node.parentElement; node.data = node.data.slice(0, a) + node.data.slice(b); if (!node.data) node.remove(); dropEmptyBoxes(root, [box]); });
       });
-      const going = moves.filter((x) => x.to !== x.i);
-      going.forEach((x) => { if (bare[x.i]) x.cell.replaceChildren(document.createElement('br')); });
-      going.forEach((x) => { if (x.to >= 0) cellAt[x.to].replaceChildren(...x.content); });
-      if (written) lines.forEach((v, i) => { if (bare[i] && hasFillIn(v) && cellAt[i]) cellAt[i].replaceChildren(...[...v.childNodes].map((n) => n.cloneNode(true))); });
-      return true;
+      const going = moves.filter((x) => rowAt.has(x.cell) && (written || x.to !== x.cell));
+      going.forEach((x) => { if (bare[rowAt.get(x.cell)]) x.cell.replaceChildren(document.createElement('br')); });
+      if (!written) moves.forEach((x) => { if (x.to && x.to !== x.cell && rowAt.has(x.to)) x.to.replaceChildren(...x.content); });
+      else lines.forEach((v, i) => { if (bare[i] && hasFillIn(v) && cellAt[i]) cellAt[i].replaceChildren(...[...v.childNodes].map((n) => n.cloneNode(true))); });
+      return carry.some(Boolean) ? { front: !!carry[0], back: !!carry[1], cell: true } : true;
     }
     // 画面に何も出ない本文か（空の行だけ）。下線や背景色の付いた空白は、画面に出る
     const isBlankBody = (root) => !root.textContent.trim() && !root.querySelector('table') && ![...root.querySelectorAll('u, s, strike, span[style]')].some((n) => n.textContent);
@@ -4669,7 +4730,7 @@
       for (const side of ['firstChild', 'lastChild']) while (put[side] && !put[side].textContent.trim() && !(put[side].nodeType === 1 && (put[side].matches('table') || put[side].querySelector('table'))) && (put[side].nodeType === 1 ? !put[side].textContent : isTagGap(put[side]) || put.childNodes.length === 1)) put[side].remove();
     }
     // 本文の start〜end を、to = { text } か { html } に置き換える。dropBlank: 記入欄を消してよい（ない時は、記入欄が減る書き換えを断る）。戻り値 { html, loose } か { error }
-    //   loose: 端の段落を、範囲のすぐ外の字下げ・記入欄・空の行ごと消したか { front, back }（sameOutsideRange に渡す）。ない時は null
+    //   loose: 端の段落を、範囲のすぐ外の字下げ・記入欄・空の行ごと消したか { front, back }（sameOutsideRange に渡す。cell: 端のセルの記入欄を、文と一緒に移した時）。ない時は null
     function replaceBodyRange(html, start, end, to) {
       const root = richRoot(html);
       const map = rangeMap(root);
@@ -4710,6 +4771,7 @@
         const did = !cells || empty ? replaceLines(root, map.text, old, old.length === 1 ? lines : lines.filter((v) => !isBlankLine(v)), start, end) : replaceCells(root, map, old, isHtml ? splitAtBreaks(whole) : typed.split('\n'), start, end);
         if (did && did.error) return did;
         if (!cells || empty) loose = did;
+        else if (did && did !== true) loose = did;
         else if (!did) {
           return { error: `範囲が表の複数のセルにまたがっています。範囲の text の 1 行を 1 行に書き換え（空のセルは空の行）、元と同じ ${map.text.slice(start, end).split('\n').length} 行で書いてください${blocks ? '。要約する時や、行数を変える時は、text の代わりに html を使い、段落・箇条書き・表のタグを付けて、範囲の全体を書いてください' : ''}` };
         }
@@ -4791,7 +4853,7 @@
         const seen = (k) => k.at >= 0 && !!k.key.trim();
         const picked = new Set(inside.flatMap((i) => x.list[i].up.filter(isBlock)));
         const other = (k, b) => k.up.some((n) => /^(P|DIV|LI)$/.test(n.tagName) && b.contains(n) && !picked.has(n)) || /^(P|DIV|LI)\b/.test(k.key); // 選んでいない子の項目
-        const own = (i) => { const b = x.list[i].up.filter(isBlock).pop(); return b && /^(P|DIV|LI)$/.test(b.tagName) && x.list.every((k) => !k.up.includes(b) || (k.at >= start && k.at < end) || (!seen(k) && !other(k, b))) ? b : null; };
+        const own = (i) => { const b = x.list[i].up.filter(isBlock).pop(); return b && (loose.cell ? /^(P|DIV|LI|T[DH])$/ : /^(P|DIV|LI)$/).test(b.tagName) && x.list.every((k) => !k.up.includes(b) || (k.at >= start && k.at < end) || (!seen(k) && !other(k, b))) ? b : null; };
         const [a, b] = [loose.front && own(inside[0]), loose.back && own(inside[inside.length - 1])];
         while (a && inside[0] > 0 && x.list[inside[0] - 1].up.includes(a)) inside.unshift(inside[0] - 1);
         for (let i = inside[inside.length - 1] + 1; b && i < x.list.length && x.list[i].up.includes(b); i++) inside.push(i);
