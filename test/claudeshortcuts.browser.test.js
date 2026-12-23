@@ -1,7 +1,7 @@
 'use strict';
 // 登録した指示の窓・指示欄の行・順番の実行を、Chromium の Claude 版の画面で動かす試験（docs/design-ai-editing.md 10.2、基準 9-3・9-4・9-5）
 //   CLM_SHOT=フォルダ を付けて実行すると、1366×768 と 1920×1080 の明暗の画面を、そのフォルダに保存する
-//   「登録した指示」の行は、指示欄にまだつないでいないため、試験の中で画面案の位置（重複の整理のチェックの下）に差し込む
+//   部品だけの試験。指示欄の「登録した指示」の行を、試験の中で作った行に入れ替えて動かす。つないだ画面は claudereuse.browser.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -51,6 +51,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
       const context = () => ({ checklistId: (A.currentChecklist() || {}).id || null, stepId: A.shownStepId(), busy: false });
       window.scRan = [];
       const bar = api.bar({ context, onRun: (s) => window.scRan.push(s.name) });
+      document.querySelectorAll('#cp-panel .cs-row').forEach((x) => x.remove()); // 指示欄の行は claudereuse.browser.test.js で確かめる。ここでは、部品の行に入れ替える
       document.getElementById('cp-instr-row').after(bar.node);
       document.addEventListener('clm:view', bar.sync);
       await api.load();
@@ -124,7 +125,7 @@ browserTest('順番の実行: 文章の指示と枠の指示を 1 回で反映�
     const after = pick();
     const n = S.undoStack.length - undos;
     S.undo();
-    return { ended: result.ended, error: result.error && String(result.error.message || result.error), summaries: result.summaries, verified: result.verify.images, before, after, back: pick(), n, middle, check: prompts[2] };
+    return { ended: result.ended, error: result.error && String(result.error.message || result.error), summaries: result.summaries, verified: result.verify.ok, before, after, back: pick(), n, middle, check: prompts[2] };
   });
   assert.equal(r.error, null);
   assert.equal(r.ended, 'applied');

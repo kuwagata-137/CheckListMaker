@@ -1,7 +1,7 @@
 'use strict';
 // 「手本の手順書」の窓と「手本」の選択欄を、Chromium の Claude 版の画面で動かす試験（docs/design-ai-editing.md 10 章・10.1、基準 9-1・9-2・9-5）
 //   CLM_SHOT=フォルダ を付けて実行すると、1366×768 と 1920×1080 の明暗の画面を、そのフォルダに保存する
-//   選択欄は、指示欄にまだつないでいないため、試験の中で「対象」の下に差し込む（つなぐ時の形と同じ）
+//   部品だけの試験。指示欄の「手本」の選択欄を、試験の中で作った物に入れ替えて動かす。つないだ画面は claudereuse.browser.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -53,6 +53,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light',
     if (document.getElementById('cp-panel')?.hidden !== false) document.getElementById('tb-claude').click();
     const api = window.CLMExamples.create({ get: (n) => window.storageAPI.knowledgeGet(n), save: (n, r) => window.storageAPI.knowledgeSave(n, r), checklists: () => S.state.checklists });
     const picker = api.picker({ currentId: () => (A.currentChecklist() || {}).id });
+    document.querySelectorAll('#cp-example').forEach((x) => x.closest('.cp-target-row').remove()); // 指示欄の選択欄は claudereuse.browser.test.js で確かめる。ここでは、部品の選択欄に入れ替える
     document.querySelector('#cp-panel .cp-target-row').after(picker.node);
     document.addEventListener('clm:view', picker.sync);
     await api.load();
