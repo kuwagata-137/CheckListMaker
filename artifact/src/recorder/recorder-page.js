@@ -34,7 +34,7 @@ const UIA_TIMEOUT_MS = 2000; // uia.js と同じ
 // docs/spec-preclick-capture.md の「入力の画像の時機」）。届かない時は、確定の前の 1 枚を使う。
 const INPUT_WAIT_TIMEOUT_MS = 1500;
 const CALL_TIMEOUT_MS = 20000; // 撮影・保存の返事を待つ上限
-const START_TIMEOUT_MS = 60000; // C# のコンパイルを含めて、録画ガジェットが表示されるまでの上限
+const START_TIMEOUT_MS = 60000; // C# のコンパイル（保存した物がない時）を含めて、録画ガジェットが表示されるまでの上限
 
 const SESSION_VERSION = 2;
 const SIDECAR_VERSION = 5;
@@ -107,32 +107,80 @@ function encodeUtf16B64(text) {
   return btoa(bin);
 }
 
-// PowerShell の起動部（-EncodedCommand で渡す）。Recorder.cs をコンパイルして動かす。
-// スクリプトファイルを実行しないため、実行ポリシーの影響を受けない（仕様 11.2）。
-function launcherScript(csPath) {
+// PowerShell の起動部（-EncodedCommand で渡す）。Recorder.cs のコンパイルの結果（.dll）を dir に保存し、次からはそれを読み込んで動かす。
+// スクリプトファイルを実行しないため、実行ポリシーの影響を受けない（仕様 11.2。保存の決まりは 11.6）。
+//   保存する名前: recorder-<Recorder.cs のハッシュ>-<.NET の版>-<.dll のハッシュ>.dll。1 つでも違えば使わない
+//   保存・読み込みができない時は、これまでどおり Add-Type でコンパイルする。recorder-….skip を置き、7 日の間は保存を試さない（失敗のたびに遅くしないため）
+//   コンパイルする時は、先に {"ev":"compile"} の行を送る。ページは、これを受けて Recorder.cs を書き出す
+//   New-Object などの Utility のコマンドは、使うと部品の読み込みが増えるため、これまでどおりの道と、失敗した時だけに使う
+//   古い物は、録画ガジェットを閉じた後に Recorder.cs の CleanSaved が片付ける
+// spawn の渡し方によっては命令の長さに上限（8191 字）があるため、短く書く
+function launcherScript(dir, sep, csHash) {
   const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
   return [
     "$ErrorActionPreference = 'Stop'",
     'try {',
-    `  $src = [IO.File]::ReadAllText(${q(csPath)}, [Text.Encoding]::UTF8)`,
-    "  $names = @('System', 'System.Windows.Forms', 'System.Drawing', 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Web.Extensions')",
-    '  $refs = @()',
-    '  foreach ($n in $names) { $a = [Reflection.Assembly]::LoadWithPartialName($n); if ($a) { $refs += $a.Location } }',
-    '  Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies $refs',
-    '  [ClmRecorder.Program]::Run()',
+    `$d = ${q(dir + sep)}; $key = ${q(csHash)}`,
+    '$t0 = [Diagnostics.Process]::GetCurrentProcess().StartTime',
+    "$log = ''; $file = ''; $from = 'saved'; $t = $null",
+    "function Mark($n) { $script:log += ',\"' + $n + '\":' + [int]([DateTime]::Now - $t0).TotalMilliseconds }",
+    "function Hash($b) { [BitConverter]::ToString([Security.Cryptography.SHA256CryptoServiceProvider]::new().ComputeHash($b)).Replace('-', '').Substring(0, 16) }",
+    'function Say($s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }',
+    '$io = [IO.File]',
+    "function Load($f) { try { [Reflection.Assembly]::LoadFrom($f).GetType('ClmRecorder.Program', $true) } catch { } }",
+    "Mark 'script'",
+    '[void][IO.Directory]::CreateDirectory($d)',
+    "$name = \"recorder-$key-\" + [Diagnostics.FileVersionInfo]::GetVersionInfo([Object].Assembly.Location).FileVersion.Split(' ')[0]",
+    // ない時は 1601 年が返る
+    '$new = $save = ([DateTime]::Now - $io::GetLastWriteTime("$d$name.skip")).TotalDays -gt 7',
+    'if ($save) { foreach ($f in [IO.Directory]::GetFiles($d, "$name-*.dll")) { try {',
+    'if (!$t -and $f -eq "$d$name-$(Hash ($io::ReadAllBytes($f))).dll") { $t = Load $f; if ($t) { $file = $f } elseif ($io::Exists($f)) { $save = $false } }',
+    '} catch { } } }',
+    'if (!$t) {',
+    "$from = 'compiled'; Say '{\"ev\":\"compile\"}'",
+    'for ($i = 0; ; $i++) {',
+    'try { $b = $io::ReadAllBytes("${d}Recorder.cs"); if ((Hash $b) -eq $key) { break } } catch { }',
+    "if ($i -ge 500) { throw 'Recorder.cs を読み込めませんでした' }",
+    '[Threading.Thread]::Sleep(20)',
+    '}',
+    '$src = [Text.Encoding]::UTF8.GetString($b)',
+    "Mark 'source'",
+    "$names = @('System', 'System.Windows.Forms', 'System.Drawing', 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Web.Extensions')",
+    'if ($save) { try {',
+    '$p = [CodeDom.Compiler.CompilerParameters]::new()',
+    "$p.OutputAssembly = $f = \"${d}build-$PID.dll\"; $p.CompilerOptions = '/optimize+'",
+    // 参照する部品は .NET のフォルダか、その中の WPF フォルダにある。読み込まずに、場所だけを渡す
+    '$w = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()',
+    'foreach ($n in $names + \'System.Core\') { $r = "$w$n.dll"; if (!$io::Exists($r)) { $r = "${w}WPF\\$n.dll" }; [void]$p.ReferencedAssemblies.Add($r) }',
+    '$c = [Microsoft.CSharp.CSharpCodeProvider]::new().CompileAssemblyFromSource($p, $src)',
+    "Mark 'compile'",
+    'if (!$c.NativeCompilerReturnValue) {',
+    'try { $n = "$d$name-$(Hash ($io::ReadAllBytes($f))).dll"; $io::Move($f, $n); $f = $n } catch { }',
+    '$t = Load $f; $file = $f',
+    '}',
+    '} catch { } }',
+    'if (!$t) {',
+    "$from = 'addtype'; $file = ''",
+    'if ($new) { try { $io::WriteAllText("$d$name.skip", \'\') } catch { } }',
+    '$refs = @()',
+    "foreach ($n in $names) { $a = [Reflection.Assembly]::LoadWithPartialName($n); if ($a) { $refs += $a.Location } }",
+    'Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies $refs',
+    '$t = [ClmRecorder.Program]',
+    '}',
+    '}',
+    "Mark 'code'",
+    '$t::Run("{`"from`":`"$from`"$log}", $d, $name, $file)',
     '} catch {',
-    '  $m = ($_ | Out-String)',
-    "  [Console]::Out.WriteLine('{\"ev\":\"fatal\",\"b64\":\"' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($m)) + '\"}')",
-    '  [Console]::Out.Flush()',
-    '  exit 1',
+    '$m = ($_ | Out-String)',
+    "Say ('{\"ev\":\"fatal\",\"b64\":\"' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($m)) + '\"}')",
+    'exit 1',
     '}',
   ].join('\n');
 }
 
 // 本物の C# のプログラムを起動する（Windows のみ）。返す: { send(obj), kill() }。
-// 標準出力は 1 行 1 件の JSON として onMessage に渡す。
-function spawnPowerShell({ desktop, csSource, workDir, sep, onMessage, onExit, onStderr }) {
-  const csPath = workDir + sep + 'Recorder.cs';
+// 標準出力は 1 行 1 件の JSON として onMessage に渡す。csHash は csSource の SHA-256 の先頭 16 字（大文字の 16 進）
+function spawnPowerShell({ desktop, csSource, csHash, workDir, sep, onMessage, onExit, onStderr }) {
   let proc = null;
   let buf = '';
   let ended = false;
@@ -142,28 +190,41 @@ function spawnPowerShell({ desktop, csSource, workDir, sep, onMessage, onExit, o
     ended = true;
     onExit(code, err);
   };
-  (async () => {
+  // 起動部がコンパイルする時だけ、C# のソースを書き出す（保存した物を使う時は、書き出しを待たない）
+  async function writeSource() {
     try {
       await desktop.fs.mkdir(workDir, { recursive: true });
-      await desktop.fs.writeFile(csPath, csSource, 'utf8');
+      await desktop.fs.writeFile(workDir + sep + 'Recorder.cs', csSource, 'utf8');
     } catch (e) {
+      end(null, e);
+      proc.kill().catch(() => {});
+    }
+  }
+  function onLine(line) {
+    let msg = null;
+    try { msg = JSON.parse(line); } catch (_) { /* JSON 以外の行（PowerShell の表示など）は捨てる */ }
+    if (!msg || ended) return;
+    if (msg.ev === 'compile') writeSource();
+    onMessage(msg);
+  }
+  (async () => {
+    try {
+      proc = desktop.childProcess.spawn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden',
+        '-EncodedCommand', encodeUtf16B64(launcherScript(workDir, sep, csHash)),
+      ]);
+    } catch (e) {
+      await null; // 呼び出し元が、返した物を受け取ってから知らせる
       end(null, e);
       return;
     }
-    proc = desktop.childProcess.spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden',
-      '-EncodedCommand', encodeUtf16B64(launcherScript(csPath)),
-    ]);
     proc.stdout.on('data', (chunk) => {
       buf += String(chunk);
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim();
         buf = buf.slice(i + 1);
-        if (!line) continue;
-        let msg = null;
-        try { msg = JSON.parse(line); } catch (_) { /* JSON 以外の行（PowerShell の表示など）は捨てる */ }
-        if (msg) onMessage(msg);
+        if (line) onLine(line);
       }
     });
     proc.stderr.on('data', (chunk) => { if (onStderr) onStderr(String(chunk)); });
@@ -186,12 +247,13 @@ function spawnPowerShell({ desktop, csSource, workDir, sep, onMessage, onExit, o
 // opts:
 //   desktop     … claude.use("desktop") の結果（fs・childProcess・shell・window・os）
 //   sep         … パスの区切り（Windows は '\\'）
-//   userDataDir … デスクトップ版のユーザーデータ（%APPDATA%\CheckListMaker）。Recorder.cs を書き出す
+//   userDataDir … デスクトップ版のユーザーデータ（%APPDATA%\CheckListMaker）。Recorder.cs と、コンパイルの結果を置く
 //   homeDir     … ピクチャのフォルダを調べられない時に使う
-//   csSource    … Recorder.cs の中身
+//   csSource    … Recorder.cs の中身。csHash … その SHA-256 の先頭 16 字（組み立ての時に計算する。tools/build-artifact.js）
 //   notify(text)… 画面の上に通知を表示する（起動に失敗した時など）
 //   onPreparing(on, shown) … 録画ガジェットの準備を始めた時に true、表示した時・失敗した時に false で呼ぶ。
 //                 shown は、前に起動した時に PowerShell の窓が表示されたか
+//   onCompiling() … 保存した物がなく、コンパイルから始める時に呼ぶ（数秒かかる）
 //   onShownWindow() … 今の起動で、PowerShell の窓が表示された時に呼ぶ（録画ガジェットを表示した後）
 //   onAppData(dir) … 本物の %APPDATA% の場所が分かった時に呼ぶ
 //   spawnHost   … 試験用。spawnPowerShell と同じ形の関数
@@ -418,6 +480,9 @@ function createRecorder(opts) {
       case 'ready':
         onReady(msg);
         break;
+      case 'compile':
+        if (preparing && opts.onCompiling) opts.onCompiling();
+        break;
       case 'fatal':
         failStart(decodeB64Utf8(msg.b64));
         break;
@@ -484,7 +549,7 @@ function createRecorder(opts) {
     aliveTimer = setInterval(() => { if (host === h) h.send({ cmd: 'alive' }); else clearInterval(aliveTimer); }, 30000);
     if (aliveTimer.unref) aliveTimer.unref();
   }
-  // 準備の間（1〜3 秒ほど）に、利用者がこの画面の外（会話欄や、ほかのアプリ）へ移っていないか。移っていたら、窓を隠さない・手前に出さない
+  // 準備の間に、利用者がこの画面の外（会話欄や、ほかのアプリ）へ移っていないか。移っていたら、窓を隠さない・手前に出さない
   const inFront = () => typeof document === 'undefined' || document.hasFocus();
 
   function failStart(detail) {
@@ -760,6 +825,7 @@ function createRecorder(opts) {
     host = spawnHost({
       desktop,
       csSource: opts.csSource,
+      csHash: opts.csHash,
       workDir: join(opts.userDataDir, 'claude-recorder'),
       sep,
       onMessage,

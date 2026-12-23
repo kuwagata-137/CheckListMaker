@@ -820,7 +820,8 @@
   let recorderPlan = null;
   let preparingBar = null; // 録画ガジェットの準備の間の通知
   let windowBar = null; // 準備の間に別の窓が出たことの通知
-  const PREPARING = '録画ガジェットを準備しています。表示されるまで、数秒かかります。';
+  const PREPARING = '録画ガジェットを準備しています。';
+  const PREPARING_LONG = `${PREPARING}表示されるまで、数秒かかります。`; // 保存した物がなく、コンパイルから始める時（11.6）
   const PREPARING_WINDOW = '録画ガジェットを準備しているため、表示されるまで、文字を打たないでください（別の窓が一瞬手前に出ることがあります）。';
   const WINDOW_NOTE = '録画ガジェットの準備中に、別の窓が手前に出ました。その間に打った文字は、入っていないことがあります。';
   const WINDOW_NOTE_SECONDS = 10; // 画面が見えている間だけ数える（録画ガジェットを開くと、この画面を最小化するため）
@@ -902,6 +903,7 @@
           windowBar = null;
           preparingBar = on ? noticeBar(shown ? PREPARING_WINDOW : PREPARING, { closable: false, urgent: true, cls: 'artifact-recorder-preparing' }) : null;
         },
+        onCompiling: () => { if (preparingBar && preparingBar.msg.textContent === PREPARING) preparingBar.say(PREPARING_LONG); },
         onShownWindow: () => {
           const { bar } = windowBar = noticeBar(WINDOW_NOTE, { urgent: true, cls: 'artifact-recorder-window' });
           let left = WINDOW_NOTE_SECONDS;
