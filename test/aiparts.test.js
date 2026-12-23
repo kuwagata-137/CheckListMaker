@@ -14,7 +14,7 @@ const { fakeFlow } = require('./fake-flow');
 
 const PARTS = {
   'claude-records.js': 'CLMRecords', 'claude-approval.js': 'CLMApproval', 'claude-protocol.js': 'CLMProtocol', 'claude-verify.js': 'CLMVerify',
-  'claude-flow.js': 'CLMFlow', 'claude-result-text.js': 'CLMResultText', 'claude-cards.js': 'CLMCards', 'claude-requests.js': 'CLMRequests',
+  'claude-flow.js': 'CLMFlow', 'claude-result-text.js': 'CLMResultText', 'claude-cards.js': 'CLMCards', 'claude-requests.js': 'CLMRequests', 'claude-examples.js': 'CLMExamples', 'claude-shortcuts.js': 'CLMShortcuts',
 };
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const step = (id, text) => ({ id, text, done: false, note: '', time: '', images: [], body: '' });
