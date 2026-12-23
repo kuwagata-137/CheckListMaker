@@ -59,15 +59,17 @@ test('player — 実行モードの純関数', async (t) => {
   await t.test('playerSummary — 完了/スキップ/合計実測/合計標準（time は分）', () => {
     const { c } = buildChecklist(M, [{ time: '1' }, { time: '2' }, { time: '' }]);
     const steps = T.playerSteps(c);
-    const sum = T.playerSummary(steps, [
-      { status: 'done', seconds: 30 },
-      { status: 'skip', seconds: 15 },
-      { status: 'pending', seconds: 0 },
-    ]);
+    const results = [{ skipped: false, seconds: 30 }, { skipped: true, seconds: 15 }, { skipped: false, seconds: 0 }];
+    steps[0].item.done = true;
+    const sum = T.playerSummary(steps, results);
     assert.deepEqual(
       JSON.parse(JSON.stringify(sum)),
-      { total: 3, done: 1, skipped: 1, seconds: 45, stdSeconds: 180 }
+      { total: 3, done: 1, skipped: 1, pending: 1, seconds: 45, stdSeconds: 180 }
     );
+    steps[0].item.done = false; // 完了は、手順書の今の状態で数える
+    steps[1].item.done = true;
+    const now = T.playerSummary(steps, results);
+    assert.deepEqual([now.done, now.skipped, now.pending], [1, 0, 2]);
     const empty = T.playerSummary([], []);
     assert.equal(empty.total, 0);
     assert.equal(empty.stdSeconds, 0);
@@ -219,7 +221,7 @@ test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
     key('ArrowRight');
     assert.equal(count(), '2 / 3枚');
     assert.equal(zoom().querySelector('.iz-img').getAttribute('src'), PX_PNG);
-    assert.ok(zoom().classList.contains('is-large'), '大きさは、画像を切り替えても変えない');
+    assert.ok(zoom().querySelector('.iz-stage').classList.contains('is-large'), '大きさは、画像を切り替えても変えない');
     $z('next').click();
     assert.equal(count(), '3 / 3枚');
     assert.equal($z('next').disabled, true);
@@ -258,6 +260,135 @@ test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
     key('Escape');
   });
 
+  await t.test('［さらに大きく表示］の時に画像を押すと、閉じずに全体の表示へ戻る。ドラッグして離した時は何もしない', () => {
+    const p = open('template', [PX_JPEG]);
+    p.overlay.querySelector('.pl-img').click();
+    const stage = zoom().querySelector('.iz-stage');
+    const img = zoom().querySelector('.iz-img');
+    const hint = () => zoom().querySelector('.iz-hint').textContent;
+    assert.match(hint(), /元の画面に戻ります/);
+    $z('size').click();
+    assert.match(hint(), /画像を押すと、全体を表示します/);
+    const at = (type, x) => img.dispatchEvent(Object.assign(new app.window.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: -5 }), { pointerType: 'mouse' }));
+    stage.setPointerCapture = () => {};
+    at('pointerdown', -90);
+    at('pointermove', -40);
+    at('pointerup', -40);
+    img.click();
+    assert.equal($z('size').textContent, '全体を表示', 'ドラッグして離した時は、何もしない');
+    at('pointerdown', -90);
+    at('pointerup', -90);
+    img.click();
+    assert.equal($z('size').textContent, 'さらに大きく表示');
+    assert.ok(zoom(), '拡大の画面は閉じない');
+    img.click();
+    assert.equal(zoom(), null);
+    key('Escape');
+  });
+
+  await t.test('拡大の画面のキー: フォーカスがボタンにあっても画像を動かす。Enter・Space は押し続けても 1 回だけ', () => {
+    const p = open('template', [PX_JPEG, PX_PNG]);
+    p.overlay.querySelector('.pl-img').click();
+    const stage = zoom().querySelector('.iz-stage');
+    for (const [k, v] of [['clientHeight', 100], ['scrollHeight', 1000]]) Object.defineProperty(stage, k, { value: v });
+    $z('size').focus();
+    const moved = (k, over) => { const [x, y] = [stage.scrollLeft, stage.scrollTop]; key(k, over, $z('size')); return [stage.scrollLeft - x, stage.scrollTop - y]; };
+    assert.deepEqual(moved('ArrowDown'), [0, 40]);
+    assert.deepEqual(moved('ArrowDown', { repeat: true }), [0, 40], '動かすキーは、押し続けで続けて動く');
+    assert.deepEqual(moved('ArrowUp'), [0, -40]);
+    assert.deepEqual(moved('PageDown'), [0, 90]);
+    assert.deepEqual(moved('PageUp'), [0, -90]);
+    assert.deepEqual(moved('ArrowRight', { shiftKey: true }), [40, 0]);
+    assert.deepEqual(moved('ArrowLeft', { shiftKey: true }), [-40, 0]);
+    assert.equal(zoom().querySelector('.iz-count').textContent, '1 / 2枚', 'Shift を押した ←・→ では、画像を切り替えない');
+    for (const k of ['Enter', ' ']) {
+      const press = (repeat) => { const e = new app.window.KeyboardEvent('keydown', { key: k, repeat, bubbles: true, cancelable: true }); $z('size').dispatchEvent(e); return e.defaultPrevented; };
+      assert.deepEqual([press(false), press(true)], [false, true]);
+    }
+    key('Escape');
+    key('Escape');
+  });
+
+  await t.test('後ろの編集画面へ、キーを渡さない（完了の画面・拡大の画面）', () => {
+    const back = doc.createElement('button');
+    let clicks = 0;
+    let keys = 0;
+    back.addEventListener('click', () => { clicks += 1; });
+    back.addEventListener('keydown', () => { keys += 1; });
+    doc.body.appendChild(back);
+    back.focus();
+    const p = open('template', [PX_JPEG]);
+    assert.equal(doc.activeElement, p.overlay, '後ろのボタンに、フォーカスを残さない');
+    const press = (k) => { const e = new app.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); back.dispatchEvent(e); if (!e.defaultPrevented && (k === ' ' || k === 'Enter')) back.click(); };
+    key('ArrowRight');
+    key('ArrowRight');
+    assert.match(p.overlay.textContent, /実行完了/);
+    for (const k of [' ', 'Enter', 'Delete', 'ArrowDown']) press(k);
+    assert.ok(p.overlay.isConnected && /実行完了/.test(p.overlay.textContent));
+    p.overlay.querySelector('[data-pl="prev"]').click();
+    key('ArrowLeft');
+    p.overlay.querySelector('.pl-img').click();
+    for (const k of [' ', 'Enter', 'ArrowDown']) press(k);
+    assert.deepEqual([clicks, keys], [0, 0]);
+    // 手前に確認の窓がある時は、その操作を優先する
+    const modal = doc.createElement('div');
+    modal.className = 'modal-overlay';
+    doc.body.appendChild(modal);
+    press('Enter');
+    assert.deepEqual([clicks, keys], [1, 1]);
+    modal.remove();
+    key('Escape');
+    key('Escape');
+    assert.equal(doc.activeElement, back, 'Esc で終えた時は、元のボタンへ戻す');
+    back.remove();
+  });
+
+  await t.test('作業中の画面は 1 つだけにする', () => {
+    const a = open('template', [PX_JPEG]);
+    const b = open('template', [PX_JPEG]);
+    assert.deepEqual([a.overlay.isConnected, b.overlay.isConnected], [false, true]);
+    key('Escape');
+    assert.equal(doc.querySelector('.player-overlay'), null);
+  });
+
+  await t.test('作業中に手順書が外から変わっても、番号ではなく ID で、同じ手順と画像を扱う', () => {
+    const c = M.createChecklist('template', '外からの変更');
+    M.addSection(c, '2');
+    for (const [i, x] of ['A', 'B', 'C'].entries()) { const it = M.createItem(x); it.images = i ? [] : [PX_JPEG, PX_PNG]; c.sections[0].items.push(it); }
+    store.commit((s) => M.addChecklist(s, c));
+    const overlay = T.openPlayer(c.id);
+    const now = () => M.findChecklist(store.state, c.id);
+    const item = (x) => now().sections.flatMap((s) => s.items).find((it) => it.text.startsWith(x));
+    const text = () => overlay.querySelector('.pl-text').textContent;
+    key('ArrowRight'); // B を表示
+    // C を先頭へ、B を 2 つ目のフェーズへ移し、内容を変え、D を足す
+    store.commit(() => { const [a, b, cc] = now().sections[0].items; b.text = 'B を直した'; now().sections[0].items = [cc, M.createItem('D'), a]; now().sections[1].items.push(b); });
+    key(' ');
+    assert.deepEqual(['A', 'B', 'C', 'D'].map((x) => item(x).done), [false, true, false, false], '表示していた手順だけを完了にする');
+    assert.equal(text(), 'C', '次は、始めた時の並びの次の手順');
+    key('ArrowLeft');
+    assert.equal(text(), 'B を直した', '内容は、今の物を表示する');
+    // 元に戻した後（手順書のデータが丸ごと替わる）でも、もう一度完了にできる
+    store.undo();
+    assert.equal(item('B').done, false);
+    key(' ');
+    assert.equal(item('B').done, true);
+    // 画像の並べ替え: 拡大で見ていた画像を、閉じた後も表示する
+    key('ArrowLeft');
+    key('ArrowLeft');
+    overlay.querySelector('.pl-img').click();
+    key('ArrowRight');
+    store.commit(() => item('A').images.reverse());
+    assert.equal(zoom().querySelector('.iz-img').getAttribute('src'), PX_PNG);
+    key('Escape');
+    assert.equal(overlay.querySelector('.pl-img').getAttribute('src'), PX_PNG);
+    // 手順を消した時は、消した手順を完了にしても、ほかの手順は変わらない
+    store.commit(() => { now().sections[0].items = now().sections[0].items.filter((x) => x.text !== 'A'); });
+    key(' ');
+    assert.deepEqual(['C', 'D'].map((x) => item(x).done), [false, false]);
+    key('Escape');
+  });
+
   await t.test('Tab で移ったボタンでは、Enter・Space でそのボタンを押す。マウスで押した後は、完了にする', () => {
     const p = open('template', [PX_JPEG]);
     const op = () => doc.activeElement.dataset.pl;
@@ -269,7 +400,7 @@ test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
     };
     const tabTo = (name) => { for (let i = 0; i < 9 && op() !== name; i++) key('Tab'); };
     key('Tab');
-    assert.equal(op(), 'exit', '最初の Tab で、作業中の画面のボタンへ移る');
+    assert.equal(op(), 'list', '最初の Tab で、作業中の画面のボタンへ移る');
     key('Tab', { shiftKey: true });
     assert.equal(op(), 'skip', 'Tab は、作業中の画面の中を回る');
     press('Enter');

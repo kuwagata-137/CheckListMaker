@@ -116,7 +116,7 @@ AI は画像を持たない。`"images": []` で出させ、画像はユーザ�
 
 ### 決定6: `type` は `"template"` 固定を厳守事項にする
 
-`"todo"` にすると `isTemplate` 判定により **`note` / `time` / `body` / 表紙が
+`"todo"` にすると `isTemplate` 判定により **`caution` / `note` / `time` / `body` / 表紙が
 Word・Excel のどの出力にも載らない**。手順書用途では致命的なので、
 AI が踏みやすい地雷として SKILL.md の先頭付近に置いた。
 

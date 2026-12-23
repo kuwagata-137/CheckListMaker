@@ -49,25 +49,27 @@
     /* paused（録画停止中・v1.0.10）は点滅しない灰色の四角。経過時間は止めたまま */
     .card[data-mode='paused'] .rec-dot { background: #9ca3af; border-radius: 2px; animation: none; }
     .card[data-mode='paused'] .time { color: #cbd5e1; }
-    .head { font-size: 0.8rem; color: #cbd5e1; }
+    .head { display: flex; align-items: center; margin: -5px 0; font-size: 0.8rem; color: #cbd5e1; white-space: nowrap; }
+    .head .rec-dot { flex: none; }
     .close {
       -webkit-app-region: no-drag;
-      float: right;
-      border: none;
-      background: transparent;
-      color: #9ca3af;
+      flex: none;
+      margin-left: auto;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #e5e7eb;
       font: inherit;
-      font-size: 0.72rem;
+      font-size: 0.8rem;
       white-space: nowrap;
       cursor: pointer;
-      padding: 2px;
-      line-height: 1;
+      padding: 5px 8px;
+      line-height: 1.2;
     }
-    .close:hover { color: #f3f4f6; }
+    .close:hover { background: rgba(255, 255, 255, 0.16); }
     .name {
-      max-width: 150px;
-      display: inline-block;
-      vertical-align: middle;
+      min-width: 0;
+      margin: 0 6px 0 4px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;

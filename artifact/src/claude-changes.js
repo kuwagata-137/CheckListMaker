@@ -319,7 +319,7 @@
     for (const c of checklists) {
       const old = findList(before, c.id);
       const first = request.first.get(c.id);
-      if (first && same(omit(first, ['updatedAt']), omit(c, ['updatedAt']))) c.updatedAt = first.updatedAt;
+      if (first && same(metaOf(first), metaOf(c)) && same(first.sections, c.sections)) c.updatedAt = first.updatedAt;
       else if (old && !same(old, c)) c.updatedAt = now;
     }
   }

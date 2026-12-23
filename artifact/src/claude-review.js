@@ -115,7 +115,7 @@
   // 名寄せ辞書の誤表記を、Claude に聞かずに見つける（docs/spec-ai-knowledge.md 6 章）。o.findWrong(文章) → [{ from, to }]
   function dictionaryFindings(o, full) {
     if (!o.findWrong) return [];
-    return full.checklists.flatMap((c) => c.sections.flatMap((s) => s.steps)).flatMap((step) => o.findWrong([step.text, step.note, o.plainText(step.body)].join('\n'))
+    return full.checklists.flatMap((c) => c.sections.flatMap((s) => s.steps)).flatMap((step) => o.findWrong([step.text, step.caution, step.note, o.plainText(step.body)].join('\n'))
       .map((x) => ({ kind: 'wording', stepId: step.id, problem: `「${x.from}」は、名寄せ辞書に登録した誤表記です。`, word: x.from, fix: `「${x.to}」に直す。` })));
   }
 

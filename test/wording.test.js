@@ -36,11 +36,11 @@ test('CSV と Excel の列の見出しは、画面の欄名と同じ（ToDo 型�
   const a = T.M.createChecklist('template', 'A');
   const b = T.M.createChecklist('todo', 'B');
   const head = (c) => T.buildCsvText(c).replace(/^\uFEFF/, '').split('\r\n')[0];
-  assert.equal(head(a), 'フェーズ,No,手順の内容,チェック,所要時間(分),メモ,本文');
-  assert.equal(head(b), 'セクション,No,項目の内容,チェック,所要時間(分),メモ,本文');
+  assert.equal(head(a), 'フェーズ,No,手順の内容,チェック,所要時間(分),メモ,本文,注意');
+  assert.equal(head(b), 'セクション,No,項目の内容,チェック,所要時間(分),メモ,本文,注意');
   const cols = (c) => [...T.buildXlsxSheetData(c).columns].map((x) => x.header).join();
-  assert.equal(cols(a), 'No,手順の内容,チェック,所要時間(分),メモ,本文');
-  assert.equal(cols(b), 'No,項目の内容,チェック,所要時間(分),メモ,本文');
+  assert.equal(cols(a), 'No,手順の内容,注意,チェック,所要時間(分),メモ,本文');
+  assert.equal(cols(b), 'No,項目の内容,注意,チェック,所要時間(分),メモ,本文');
 });
 
 test('小窓へ送る内容に、型に合わせた呼び名を入れる', async (t) => {
@@ -164,7 +164,7 @@ test('本文の表の操作ボタンは、セルに重ならない位置に表�
     assert.equal(btn.closest('#rb-tctl').hidden, false, act);
     assert.notEqual(btn.style.display, 'none', act);
     const left = parseFloat(btn.style.left), top = parseFloat(btn.style.top);
-    assert.ok(left + 76 <= 200 || top + 20 <= 200, `${act} はセルに重ならない（${left}, ${top}）`);
+    assert.ok(left + (/row/.test(act) ? 42 : 76) <= 200 || top + 20 <= 200, `${act} はセルに重ならない（${left}, ${top}）`);
     btn.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
   };
   assert.deepEqual(size(), [4, 3]);

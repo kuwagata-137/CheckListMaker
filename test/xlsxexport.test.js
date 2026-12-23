@@ -13,7 +13,8 @@ const PNG_1PX =
 
 const COLUMNS = [
   { header: 'No', width: 6 },
-  { header: '項目', width: 40 },
+  { header: '手順の内容', width: 40 },
+  { header: '注意', width: 30 },
   { header: 'チェック', width: 9 },
   { header: '所要時間(分)', width: 13 },
   { header: 'メモ', width: 25 },
@@ -30,9 +31,9 @@ function sampleData({ cover = null } = {}) {
       { kind: 'meta', text: 'テンプレート ／ 進捗 1 / 2 完了（50%） ／ 所要時間の合計 5分 ／ 出力日 2026-07-14' },
       { kind: 'header' },
       { kind: 'section', text: '1. 準備', meta: '⏱5分' },
-      { kind: 'item', no: 1, text: '手順1', check: '✓', time: '5', note: 'メモ', detail: '詳細1\n詳細2' },
+      { kind: 'item', no: 1, text: '手順1', caution: '取り消せません', check: '✓', time: '5', note: 'メモ', detail: '詳細1\n詳細2' },
       { kind: 'images', images: [{ dataUrl: PNG_1PX, width: 100, height: 80 }, { dataUrl: PNG_1PX, width: 60, height: 120 }] },
-      { kind: 'item', no: 2, text: '手順2', check: '', time: '', note: '', detail: '' },
+      { kind: 'item', no: 2, text: '手順2', caution: '', check: '', time: '', note: '', detail: '' },
       { kind: 'total', done: 1, total: 2, totalMin: 5 },
     ],
   };
@@ -63,8 +64,8 @@ test('xlsxexport — 表紙なし: 1シート構成と本体の中身', async (t
     assert.equal(ws.getCell('A1').font.bold, true);
     assert.match(String(ws.getCell('A2').value), /進捗 1 \/ 2 完了/);
     assert.equal(ws.getCell('A3').value, 'No');
-    assert.equal(ws.getCell('B3').value, '項目');
-    assert.equal(ws.getCell('F3').value, '詳細');
+    assert.equal(ws.getCell('B3').value, '手順の内容');
+    assert.equal(ws.getCell('G3').value, '詳細');
     assert.ok(ws.getCell('C3').fill && ws.getCell('C3').fill.fgColor, '見出し行に塗りがある');
   });
   await t.test('セクション行は結合・塗り・時間つき', () => {
@@ -74,10 +75,12 @@ test('xlsxexport — 表紙なし: 1シート構成と本体の中身', async (t
   await t.test('項目行: 値・チェック・セル内改行の詳細', () => {
     assert.equal(ws.getCell('A5').value, 1);
     assert.equal(ws.getCell('B5').value, '手順1');
-    assert.equal(ws.getCell('C5').value, '✓');
-    assert.equal(ws.getCell('F5').value, '詳細1\n詳細2');
-    assert.equal(ws.getCell('F5').alignment.wrapText, true);
-    assert.equal(ws.getCell('C7').value, null, '未チェックは空セル');
+    assert.equal(ws.getCell('C5').value, '取り消せません');
+    assert.equal(ws.getCell('C5').font.bold, true, '注意は太字と地の色で目立たせる');
+    assert.equal(ws.getCell('D5').value, '✓');
+    assert.equal(ws.getCell('G5').value, '詳細1\n詳細2');
+    assert.equal(ws.getCell('G5').alignment.wrapText, true);
+    assert.equal(ws.getCell('D7').value, null, '未チェックは空セル');
   });
   await t.test('画像行: 行高が最大画像（120px→90pt）に合い、画像が2枚登録される', () => {
     assert.ok(ws.getRow(6).height >= 90, `行高 ${ws.getRow(6).height} >= 90pt`);
@@ -85,13 +88,13 @@ test('xlsxexport — 表紙なし: 1シート構成と本体の中身', async (t
   });
   await t.test('合計行: 完了数と時間合計', () => {
     assert.equal(ws.getCell('A8').value, '合計');
-    assert.equal(ws.getCell('C8').value, '1 / 2');
-    assert.equal(ws.getCell('D8').value, 5);
+    assert.equal(ws.getCell('D8').value, '1 / 2');
+    assert.equal(ws.getCell('E8').value, 5);
     assert.equal(ws.getCell('A8').font.bold, true);
   });
   await t.test('列幅が設定されている', () => {
     assert.equal(ws.getColumn(2).width, 40);
-    assert.equal(ws.getColumn(6).width, 50);
+    assert.equal(ws.getColumn(7).width, 50);
   });
 });
 
@@ -163,6 +166,29 @@ test('xlsxexport — 境界: 未設定項目・寸法0の画像・空リスト',
       ],
     };
     const rb = await roundtrip(data);
-    assert.equal(rb.worksheets[0].getCell('C4').value, '0 / 0');
+    assert.equal(rb.worksheets[0].getCell('D4').value, '0 / 0');
+  });
+});
+
+// 1px = 9525 EMU、1pt = 12700 EMU。列の幅は「文字数×7+5」px、幅のない列は 64px
+test('xlsxexport — 画像は次の行にも、隣の画像にも重ならない', async () => {
+  const sizes = [[[909, 540]], [[203, 540]], [[500, 300], [500, 400], [500, 200]], [[960, 540], [960, 540], [960, 540]], [[203, 540], [909, 540]], [[60, 20]]];
+  const data = sampleData();
+  data.rows = sizes.map((row) => ({ kind: 'images', images: row.map(([width, height]) => ({ dataUrl: PNG_1PX, width, height })) }));
+  const ws = (await roundtrip(data)).worksheets[0];
+  const rows = sizes.map(() => []);
+  for (const { range } of ws.getImages()) {
+    let left = range.tl.nativeColOff / 9525;
+    for (let i = 1; i <= range.tl.nativeCol; i++) left += ws.getColumn(i).width ? ws.getColumn(i).width * 7 + 5 : 64;
+    rows[range.tl.nativeRow].push({ left, right: left + range.ext.width, bottom: range.tl.nativeRowOff / 12700 + range.ext.height * 0.75 });
+  }
+  rows.forEach((imgs, n) => {
+    const height = ws.getRow(n + 1).height;
+    assert.equal(imgs.length, sizes[n].length);
+    assert.ok(height <= 409, `行の高さ ${height}`);
+    imgs.sort((a, b) => a.left - b.left).forEach((im, i) => {
+      assert.ok(im.bottom <= height, `${n + 1} 行目: 画像の下端 ${im.bottom}pt は、行の高さ ${height}pt に収まる`);
+      if (i) assert.ok(im.left >= imgs[i - 1].right, `${n + 1} 行目: ${i + 1} 枚目は、左の画像の右から始まる`);
+    });
   });
 });
