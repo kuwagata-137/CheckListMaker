@@ -460,6 +460,12 @@
     for (const c of changes) if (c.parts) c.label = labelText(c.parts, numbers);
   }
 
+  // 受け付けなかった理由・反映しなかった理由を、渡した番号と題で書き直す。labels は parts か文字の並び。渡した番号にない手順は、理由を書いた時の番号のまま残す
+  function reasonText({ labels, tail, numbers }, { before = [], after = [], say = null }) {
+    const all = { before: [...before, ...numbers.before], after: [...after, ...numbers.after], say };
+    return [...new Set(labels.map((x) => (Array.isArray(x) ? labelText(x, all) : x)))].join('、') + tail;
+  }
+
   // 変更の一覧に書く名前（30 字まで）
   const short = (t) => { const s = str(t).replace(/\s+/g, ' ').trim(); return s.length > 30 ? s.slice(0, 30) + '…' : s; };
   // 手順書の題とフェーズ名。切った結果が、others のほかの名前と同じになる時は、見分けられるよう切らない
@@ -538,7 +544,9 @@
     const target = (op) => findChecklist(op.checklistId != null && op.checklistId !== '' ? op.checklistId : opts.checklistId);
     // ほかの手順書の変更には、手順書の題を付ける（どの手順書の変更か分かるように）
     const titles = (list) => list.map((c) => c && c.title);
-    const nameOf = (title, ...others) => shortTitle(title, [...titles((sourceState && sourceState.checklists) || []), ...titles(state.checklists), ...others]);
+    // fullTitles: 切ると同じになる題を切らない（指示欄の下書きだけ。MCP連携の返事の文は変えない）
+    const clipName = (title, others) => (opts.fullTitles ? shortTitle(title, others) : short(title));
+    const nameOf = (title, ...others) => clipName(title, [...titles((sourceState && sourceState.checklists) || []), ...titles(state.checklists), ...others]);
     const where = (c) => ({ list: c ? c.id : null, title: c ? c.title : '', text: c && c.id !== opts.checklistId ? `「${nameOf(c.title)}」の` : '' });
     const stepLabel = (c, it, at = 'after') => [where(c), { id: it.id, text: short(it.text), at }];
     const unnumbered = []; // 手順の番号を、最後に書く理由 { index, parts }
@@ -550,8 +558,8 @@
     // label は、文字か、手順の番号と手順書の題を後で書く parts
     const note = (change) => {
       if (Array.isArray(change.label)) { Object.defineProperty(change, 'parts', { value: change.label }); change.label = ''; }
-      // was: 変える前の名前。steps: 一括の操作で変えた手順の ID。どちらも claude-changes.js だけが使う（MCP の返事には出さない）
-      for (const k of ['was', 'steps']) if (k in change) Object.defineProperty(change, k, { enumerable: false });
+      // was: 変える前の名前。steps: 一括の操作で変えた手順の ID。image: 移動・コピーした画像と、元の手順。どれも claude-changes.js だけが使う（MCP の返事には出さない）
+      for (const k of ['was', 'steps', 'image']) if (k in change) Object.defineProperty(change, k, { enumerable: false });
       changes.push(change);
     };
     const add = (c, change) => { if (c) touched.add(c.id); note(change); };
@@ -854,7 +862,7 @@
           if (rec.full != null) h.fulls = true;
           if (from) touched.add(from.checklist.id);
           const verb = copy ? 'コピー' : '移動';
-          add(to.checklist, { kind: op.op, stepId: to.item.id, fromStepId: copy ? undefined : f.stepId, label: !copy && f.stepId === to.item.id
+          add(to.checklist, { kind: op.op, stepId: to.item.id, fromStepId: copy ? undefined : f.stepId, image: { src: rec.src, from: f.stepId }, label: !copy && f.stepId === to.item.id
             ? [...stepLabel(to.checklist, to.item), 'の画像の順番を変更']
             : [...(from ? stepLabel(from.checklist, from.item) : ['手順']), 'の画像を', ...stepLabel(to.checklist, to.item), `へ${verb}`] });
           return;
@@ -952,7 +960,7 @@
           if (f.section.title === op.title) return;
           const before = f.section.title;
           f.section.title = op.title;
-          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, was: before, label: [where(f.checklist), 'フェーズ名「', shortTitle(before, [op.title]), '」を「', shortTitle(op.title, [before]), '」に変更'] });
+          add(f.checklist, { kind: 'renameSection', sectionId: f.section.id, was: before, label: [where(f.checklist), 'フェーズ名「', clipName(before, [op.title]), '」を「', clipName(op.title, [before]), '」に変更'] });
           return;
         }
         case 'moveSection': {
@@ -1118,7 +1126,11 @@
 
     const numbers = { before: [stepNumbers(sourceState && sourceState.checklists)], after: [stepNumbers(state.checklists)] };
     relabel(changes, numbers);
-    for (const x of unnumbered) rejected[x.index] = labelText(x.parts, numbers);
+    const reasons = new Map(); // 受け付けなかった理由の文 → 文の材料（指示欄で、手順書の題と番号を書き直すため。reasonText に渡す）
+    for (const x of unnumbered) {
+      rejected[x.index] = labelText(x.parts, numbers);
+      reasons.set(rejected[x.index], { labels: [x.parts], tail: '', numbers });
+    }
 
     // 画像の記録を並行配列へ戻す。画像の編集（editImage）は、最後の位置で imageEdits に集める（絵は画面の側で描く）
     // 画像の追加（addImage）は、最後の位置で imageAdds に集める（画像の保存は画面の側で行う。仮の画像の src は空）
@@ -1137,7 +1149,7 @@
       }
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
-    return { state, changes, rejected, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds };
+    return { state, changes, rejected, reasons, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds };
   }
 
   // ---- Claude に送った後の編集の検出（docs/spec-ai-panel.md 4 章） ----
@@ -1438,7 +1450,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, short, shortTitle, imageEditsLabel,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsLabel,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

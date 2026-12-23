@@ -86,9 +86,11 @@
     const limits = Object.assign({}, LIMITS, o.limits);
     const clock = o.clock || realClock;
     const signal = o.signal || null;
-    const draft = o.bridge.openDraft({ lists: o.lists === undefined ? null : o.lists });
+    const reasons = new Map(); // 受け付けなかった理由の文 → 文の材料（指示欄が、手順書の題と番号を書き直すため）
+    const opened = o.bridge.openDraft({ lists: o.lists === undefined ? null : o.lists });
+    const draft = Object.assign({}, opened, { apply: async (...args) => { const r = await opened.apply(...args); for (const [text, x] of r.reasons || []) reasons.set(text, x); return r; } });
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      dedupe: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
+      dedupe: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], reasons };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
@@ -374,10 +376,13 @@
   // 反映しなかった変更の文。反映した後の手順書がある時は、変更の一覧と同じ数え方の番号にする
   function unappliedText(F, u) {
     if (typeof u === 'string') return u;
-    const { request } = F.result;
-    if (!request || !request.numbers || !u.changes) return `${(u.labels || []).join('、')}: ${u.reason}`;
-    F.o.common.ops.relabel(u.changes, request.numbers);
-    return `${[...new Set(u.changes.map((c) => c.label))].join('、')}: ${u.reason}`;
+    const { request, reasons } = F.result;
+    const numbers = (request && request.numbers) || u.numbers;
+    if (!numbers || !u.changes) return `${(u.labels || []).join('、')}: ${u.reason}`;
+    const x = { labels: u.changes.map((c) => c.parts || c.label), tail: `: ${u.reason}`, numbers };
+    const text = F.o.common.ops.reasonText(x, {});
+    reasons.set(text, x);
+    return text;
   }
   // 画像がある手順（処理の状況に表示する）。文を作る処理を返す。まだ反映していないため、番号は、下書きではなく今の手順書（o.now）で数える。
   // 下書きで追加した手順は「新しい手順」、待つ間に利用者が削除した手順は書かない。対象が「すべての手順書」の時は、手順書の題も書く

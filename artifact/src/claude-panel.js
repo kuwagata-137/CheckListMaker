@@ -305,7 +305,9 @@
   function renumber(entry) {
     if (entry.step) entry.target = stepTarget(entry) || entry.target;
     if (entry.request) window.CLMChanges.renumber(entry.request, lists(), (cid, title) => whereText(entry, cid, title));
-    if (entry.result) entry.notes = notesOf(entry, entry.result);
+    if (!entry.result) return;
+    entry.notes = notesOf(entry, entry.result);
+    entry.rejected = rejectedOf(entry, entry.result);
   }
   // 会話の履歴のボタンの処理（claude-panel-view.js から呼ぶ）
   const act = {
@@ -540,11 +542,17 @@
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
   const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, where: whereText(entry, f.c.id) }; });
+  // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く
+  function rejectedOf(entry, { rejected, reasons, request }) {
+    const { before, after } = (request && request.numbers) || { before: [], after: [] };
+    const now = { before, after: [window.CLMOps.stepNumbers(lists()), ...after], say: (p) => (p.id ? null : whereText(entry, p.list, p.title)) };
+    return rejected.map((text) => (reasons && reasons.has(text) ? window.CLMOps.reasonText(reasons.get(text), now) : text));
+  }
   // 結果を entry に入れる。手順書を変更していない時（失敗・中止・反映しない・すべての操作を受け付けなかった時）は、false を返す（もう一度依頼できるようにする）
   function settle(entry, r) {
     entry.waitedMs = r.waitedMs;
     if (r.noDuplicates && r.ended === 'nothing') { entry.message = window.CLMJob.TEXT.noDuplicates; return true; }
-    entry.rejected = r.rejected;
+    entry.rejected = rejectedOf(entry, r);
     if (r.ended !== 'cancelled') entry.cannot = r.cannot.map((x) => Object.assign({ asked: false }, x));
     entry.result = r;
     entry.notes = notesOf(entry, r);

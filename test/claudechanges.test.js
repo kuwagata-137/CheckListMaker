@@ -149,7 +149,7 @@ test('claude-changes: 変更箇所は、変更前と変更後を項目ごとに�
 });
 
 // 決まった種の乱数（失敗した時に、同じ操作で確かめられるように）
-function rng(seed) { let s = seed; return (n) => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return (s >> 8) % n; }; }
+const { rng } = require('./fake-random');
 const imagesIn = (lists) => new Set(lists.flatMap((c) => c.sections.flatMap((s) => s.items.flatMap((it) => it.images || []))));
 function randomOps(lists, pick) {
   const cs = lists;
@@ -587,6 +587,9 @@ test('claude-changes: 無作為な操作（一括の操作・統合・移動・�
     const memo = `seed ${seed}: ${x.req.units.map((u) => `[${u.labels.join('／')}]`).join(' ')}`;
     assert.deepEqual(uncovered(before, x.after, x.req), [], memo);
     if (x.changes.some((c) => c.steps)) bulk++;
+    // 消した手順書は 1 行だけ。どこにも残らない途中の手順の名前は、統合した時と、複製した手順から画像を取った時のほかは書かない
+    for (const c of before) if (!x.after.some((y) => y.id === c.id)) assert.equal(x.changes.filter((y) => y.checklistId === c.id && !y.steps && !y.fromStepId).length, 1, memo);
+    for (const u of x.req.units) if (u.keys.length && !u.changes.some((c) => c.kind === 'mergeSteps')) assert.doesNotMatch(u.labels.join().replace(/手順「[^」]*」の画像を/g, ''), /手順「/, memo);
     // 1 件ずつ戻すと、一括の件数の手順がすべて戻り、最後は元の内容になる
     const undone = new Set();
     let cur = x.after;
@@ -658,4 +661,127 @@ test('手順書の題とフェーズ名: 30 字で切ると同じになる時は
   const labels = Changes.build([{ before, after: r.lists, changes: Changes.tidy(r.changes, before, r.lists) }]).units.flatMap((u) => u.labels);
   assert.ok(labels.includes(`手順書の題「${long}（東京支店）」を「${long}（大阪支店）」に変更`), labels.join('／'));
   assert.equal(labels.length, 2, labels.join('／'));
+});
+
+// ---- 一覧の行を、実際の結果に合わせる（docs/spec-v1.3.0.md 6 章） ----
+const MAKE = { op: 'createChecklist', title: '新', ref: 'L', sections: [{ title: '章', ref: 'S', steps: [{ text: '甲', ref: 'N' }] }] };
+const rowsOf = (...ops) => tidied(R.twoBooks(), [ops]).req.units.filter((u) => u.keys.length).map((u) => u.labels);
+
+test('claude-changes: 削除した手順書・作った手順書の中だけの変更は、手順書の 1 行だけにする', () => {
+  const gone = [['手順書「経費精算」を削除']];
+  const drop = { op: 'deleteChecklist', checklistId: 'c1' };
+  assert.deepEqual(rowsOf({ op: 'copyImage', imageId: 'a#0', toStepId: 'b' }, { op: 'deleteStep', stepId: 'b' }, drop), gone, '画像をコピーした手順の削除');
+  assert.deepEqual(rowsOf({ op: 'mergeSteps', stepId: 'c', intoStepId: 'b' }, { op: 'deleteStep', stepId: 'b' }, drop), gone, '統合した手順の削除');
+  assert.deepEqual(rowsOf({ op: 'moveStep', stepId: 'd', sectionId: 's1' }, { op: 'moveStep', stepId: 'e', sectionId: 's1' }, { op: 'renameSection', sectionId: 's2', title: '後' }, { op: 'deleteSection', sectionId: 's2' }, drop), gone, 'フェーズごとの削除');
+  assert.deepEqual(rowsOf({ op: 'updateChecklist', checklistId: 'c1', title: '改', category: '総務' }, { op: 'updateCover', checklistId: 'c1', author: '甲' }, { op: 'resetChecks', checklistId: 'c1' }, drop), gone, '題・分類・表紙・チェック');
+  assert.deepEqual(rowsOf(MAKE, { op: 'addSection', checklistId: 'L', title: '後', ref: 'T' }, { op: 'addStep', sectionId: 'T', text: '乙' }, { op: 'updateStep', stepId: 'N', note: 'x' }, { op: 'updateChecklist', checklistId: 'L', title: '改', category: '総務' }),
+    [['手順書「改」を作成（フェーズ 2、手順 2、分類「総務」）']], '作った手順書は、最後の題・件数・分類で書く');
+  assert.deepEqual(rowsOf(MAKE, { op: 'deleteChecklist', checklistId: 'L' }), [], '作って消した手順書');
+  // 残る手順書では、フェーズの削除の前の名前の変更だけを省く
+  assert.deepEqual(rowsOf({ op: 'renameSection', sectionId: 's2', title: '後' }, { op: 'deleteStep', stepId: 'd' }, { op: 'deleteStep', stepId: 'e' }, { op: 'deleteSection', sectionId: 's2' }).flat().filter((x) => /フェーズ/.test(x)).length, 1);
+});
+
+test('claude-changes: 途中で追加して削除した手順を通った画像は、元の手順からの変更として書く', () => {
+  const add = { op: 'addStep', sectionId: 's1', text: '途', ref: 'N' };
+  const drop = { op: 'deleteStep', stepId: 'N' };
+  const move = { op: 'moveImage', imageId: 'a#0', toStepId: 'N' };
+  const one = [['手順 1「領収書を集める」の画像を 1 枚削除']];
+  assert.deepEqual(rowsOf(add, move, drop), one, '画像が消えたのに「移動」と書かない');
+  assert.deepEqual(rowsOf(MAKE, move, drop), [['手順書「新」を作成（フェーズ 1、手順 0）'], ...one]);
+  assert.deepEqual(rowsOf(add, move, { op: 'moveImage', imageId: 'a#0', toStepId: 'e' }, drop), [['手順 1「領収書を集める」の画像を手順 5「申請する」へ移動']]);
+  assert.deepEqual(rowsOf(add, move, { op: 'copyImage', imageId: 'a#0', toStepId: 'e' }, drop).flat(), ['手順 1「領収書を集める」の画像を 1 枚削除', '手順 1「領収書を集める」の画像を手順 5「申請する」へコピー']);
+  assert.deepEqual(rowsOf(add, { op: 'copyImage', imageId: 'a#0', toStepId: 'N' }, drop), [], 'コピーして消した画像は、変更ではない');
+  assert.deepEqual(rowsOf(add, { op: 'mergeSteps', stepId: 'c', intoStepId: 'N' }, drop), [['手順 3「」を削除（画像 1 枚を含む）']], '統合した先を消した時は、削除と書く');
+});
+
+test('claude-changes: 待つ間の利用者の編集は、手順書の作成・削除を伴う移動でも失わない', () => {
+  const carry = (ops, change) => {
+    const before = R.twoBooks();
+    const { after, req } = tidied(before, [ops]);
+    const now = R.clone(before);
+    change(now);
+    return { r: Changes.carry(now, req, idsOf(req), { now: 3000 }), after };
+  };
+  const find = (lists, id) => R.stepsIn(lists).find((x) => x.id === id);
+  const homeOf = (lists, id) => lists.find((c) => R.stepsIn([c]).some((x) => x.id === id)).title;
+  const moves = { 作った手順書へ: [MAKE, { op: 'moveStep', stepId: 'p', sectionId: 'S' }], 削除した手順書から: [{ op: 'moveStep', stepId: 'p', sectionId: 's1' }, { op: 'deleteStep', stepId: 'q' }, { op: 'deleteChecklist', checklistId: 'c2' }],
+    削除した手順書から作った手順書へ: [MAKE, { op: 'moveStep', stepId: 'p', sectionId: 'S' }, { op: 'deleteChecklist', checklistId: 'c2' }] };
+  for (const [name, ops] of Object.entries(moves)) {
+    const { r } = carry(ops, (now) => { find(now, 'p').done = true; });
+    assert.deepEqual(r.failed, [], name);
+    assert.equal(find(r.checklists, 'p').done, true, `${name}移した手順のチェック`);
+    assert.notEqual(homeOf(r.checklists, 'p'), '二つ目', name);
+    // 反映した後に付けたチェックも、［元に戻す］で失わない
+    const before = R.twoBooks();
+    const x = tidied(before, [ops]);
+    const later = R.clone(x.after);
+    find(later, 'p').done = true;
+    const back = Changes.undo(later, x.req, idsOf(x.req).filter((id) => x.req.units.find((u) => u.id === id).keys.length));
+    assert.deepEqual(back.failed, [], name);
+    assert.deepEqual([homeOf(back.checklists, 'p'), find(back.checklists, 'p').done], ['二つ目', true], `${name} 元に戻す`);
+    for (const [k, v] of Object.entries({ text: '新', caution: '新', note: '新', time: '9', body: '<p>新</p>', images: ['q1', 'q9'] })) {
+      const x = carry(ops, (now) => { find(now, 'p')[k] = v; }).r;
+      assert.deepEqual(find(x.checklists, 'p')[k], v, `${name} ${k}`);
+      assert.ok(x.failed.length, `${name} ${k} は、反映しなかった理由を返す`);
+    }
+  }
+  // Claude もチェックを変えた手順は、利用者が触っていなければ Claude の結果にする
+  const both = carry([...moves.作った手順書へ, { op: 'updateStep', stepId: 'p', done: true }], () => {});
+  assert.equal(find(both.r.checklists, 'p').done, true);
+  // 利用者も同じ手順を移した時は、利用者の移した先を残す
+  const moved = carry(moves.作った手順書へ, (now) => { now[0].sections[0].items.push(now[1].sections[0].items.shift()); }).r;
+  assert.equal(homeOf(moved.checklists, 'p'), '経費精算');
+  assert.ok(moved.failed.length);
+});
+
+test('claude-changes: 待つ間の利用者の編集（すべての欄・分類・並び・追加）を加えても、利用者の内容を失わない（無作為。手順書をまたぐ移動を半分に入れる）', () => {
+  const at = (lists) => new Map(lists.flatMap((c) => c.sections.flatMap((s) => s.items.map((it) => [it.id, { it, sid: s.id }]))));
+  let hit = 0;
+  let crossed = 0;
+  for (let seed = 1; seed <= 3000; seed++) {
+    const pick = R.rng(seed * 104729);
+    const before = R.twoBooks();
+    const st = R.stepsIn(before).map((x) => x.id);
+    const two = [st[pick(st.length)], st[pick(st.length)]];
+    const cross = pick(2) === 1;
+    const move = (stepId, sectionId) => ({ op: 'moveStep', stepId, sectionId });
+    const first = [
+      [MAKE, ...two.map((id) => move(id, 'S'))],
+      [move('p', 's1'), move('q', 's2'), { op: 'deleteChecklist', checklistId: 'c2' }],
+      [MAKE, move('p', 'S'), { op: 'deleteChecklist', checklistId: 'c2' }],
+      [MAKE, move(two[0], 'S'), { op: 'updateStep', stepId: two[0], done: pick(2) === 1 }],
+    ][pick(4)];
+    const x = tidied(before, [...(cross ? [first] : []), ...Array.from({ length: 1 + pick(3) }, () => (lists) => (lists.length ? R.randomOps(lists, pick, 4) : []))]);
+    const now = R.clone(before);
+    const did = [];
+    for (let k = 1 + pick(3); k > 0; k--) {
+      const secs = now.flatMap((c) => c.sections);
+      const ids = cross && pick(3) ? first.map((o) => o.stepId).filter((id) => at(now).has(id)) : [...at(now).keys()];
+      const id = ids[pick(ids.length)];
+      const { it, sid } = at(now).get(id);
+      const key = ['done', 'done', 'text', 'caution', 'note', 'time', 'body', 'images', 'move', 'add', 'category'][pick(11)];
+      if (cross && first.some((o) => o.stepId === id)) hit++;
+      if (key === 'done') it.done = !it.done;
+      else if (key === 'images') it.images = [...it.images, `user${seed}-${k}`];
+      else if (key === 'move') { const from = secs.find((s) => s.id === sid); from.items.splice(from.items.indexOf(it), 1); const to = secs[pick(secs.length)]; to.items.splice(pick(to.items.length + 1), 0, it); }
+      else if (key === 'add') { did.push(['add', `user${seed}-${k}`]); secs[pick(secs.length)].items.push(R.step(`user${seed}-${k}`, '利用者の手順')); continue; }
+      else if (key === 'category') { const c = now[pick(now.length)]; c.category = `利用者${seed}`; did.push([key, c.id]); continue; }
+      else it[key] = key === 'time' ? String(100 + pick(99)) : `利用者${seed}`;
+      did.push([key, id]);
+    }
+    if (cross) crossed++;
+    const r = Changes.carry(now, x.req, idsOf(x.req), { now: 3000 });
+    const [was, is, old] = [at(now), at(r.checklists), at(before)];
+    const memo = `seed ${seed}: ${JSON.stringify(did)} ${x.req.units.flatMap((u) => u.labels).join('、')}`;
+    assert.equal(is.size, R.stepsIn(r.checklists).length, `ID の重なり ${memo}`);
+    for (const [key, id] of did) {
+      if (key === 'category') { assert.equal((r.checklists.find((c) => c.id === id) || {}).category, now.find((c) => c.id === id).category, memo); continue; }
+      const [n, o] = [was.get(id), old.get(id)];
+      if (key === 'done') { if (is.has(id) && !(o && o.it.done === n.it.done)) assert.equal(is.get(id).it.done, n.it.done, `チェック ${memo}`); continue; }
+      if (key === 'move') { if (is.has(id) && !(o && o.sid === n.sid)) assert.equal(is.get(id).sid, n.sid, `移した先 ${memo}`); continue; }
+      assert.ok(is.has(id), `手順 ${id} が残る ${memo}`);
+      if (key !== 'add') assert.deepEqual(is.get(id).it[key], n.it[key], `${key} ${memo}`);
+    }
+  }
+  assert.ok(crossed > 1300 && hit > 1500, `手順書をまたぐ移動 ${crossed}・その手順の編集 ${hit}`); // 確かめたい場面が、実際に出ている
 });
