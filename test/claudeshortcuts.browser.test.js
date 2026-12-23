@@ -163,7 +163,7 @@ for (const [width, height] of [[1366, 768], [1920, 1080]]) for (const theme of [
     assert.match(bar.last[0], /^ほか \d+ 件を表示$/);
     assert.equal(bar.last[1], '登録・編集…');
     await shot(s.page, `登録_ボタン14個_${tag}`);
-    await s.page.evaluate(() => document.querySelector('.cs-toggle').click());
+    await s.page.evaluate(() => { const b = document.querySelector('.cs-toggle'); b.focus(); b.click(); });
     assert.equal((await s.bar()).length, 16);
     assert.equal(await s.page.evaluate(() => { const p = document.querySelector('.cs-buttons').getBoundingClientRect(); return [...document.querySelectorAll('.cs-buttons button')].some((b) => b.getBoundingClientRect().right > p.right + 1); }), false, '長い名前のボタンも、欄からはみ出さない');
     assert.equal((await s.bar())[0], 'ボタンをたたむ');
@@ -171,7 +171,11 @@ for (const [width, height] of [[1366, 768], [1920, 1080]]) for (const theme of [
     await shot(s.page, `登録_ボタン14個を開く_${tag}`);
     await s.page.evaluate(() => { document.querySelector('.cs-toggle').click(); });
     assert.equal((await s.bar()).pop(), '登録・編集…');
-    assert.equal(await s.page.evaluate(() => document.activeElement.className), 'btn cs-toggle');
+    const focused = () => s.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(document.activeElement.className), 50))));
+    assert.equal(await focused(), 'btn cs-toggle');
+    await setSize(s.page, width - 60, height);
+    assert.equal(await focused(), 'btn cs-toggle', '窓の大きさを変えても、フォーカスが外れない');
+    await setSize(s.page, width, height);
     await s.dialog();
     assert.deepEqual(await layout(s.page), FITS);
     await shot(s.page, `登録_一覧_${tag}`);

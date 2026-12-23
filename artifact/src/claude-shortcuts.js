@@ -237,10 +237,10 @@
 
   const CSS = `
   .cs-row { grid-template-columns: minmax(0, 1fr); }
-  .cs-buttons { min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .cs-buttons { min-width: 0; padding: 4px; margin: -4px; display: flex; flex-wrap: wrap; gap: 6px; }
   .cs-buttons .btn { padding: 4px 10px; font-size: 0.84rem; background: var(--surface); max-width: 100%; }
   .cs-buttons .cs-run { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cs-buttons.is-wide { max-height: 16vh; overflow-y: auto; padding: 4px; margin: -4px; }
+  .cs-buttons.is-wide { max-height: 16vh; overflow-y: auto; }
   .cs-buttons .btn[hidden] { display: none; }
   .modal.cs-dialog { max-width: 680px; }
   .cs-dialog > p { margin: 0 0 10px; }
@@ -280,7 +280,7 @@
     const box = el('div', { class: 'cs-buttons', role: 'group', 'aria-labelledby': 'cs-label' });
     const note = el('p', { class: 'cp-note', id: 'cs-note', hidden: true });
     const node = el('div', { class: 'cp-row cs-row' }, el('span', { class: 'cp-label', id: 'cs-label', text: '登録した指示' }), box, note);
-    const more = button('', () => { wide = !wide; fit(); more.focus(); }, { class: 'btn cs-toggle' });
+    const more = button('', () => { wide = !wide; fit(); }, { class: 'btn cs-toggle' });
     const edit = button('登録・編集…', () => api.open({ onClose: sync }), { class: 'btn cs-edit' });
     let wide = false; // すべてのボタンを表示している
     let drawn = null;
@@ -301,6 +301,11 @@
     }
     // 2 行（低い画面では 1 行）に入らないボタンをたたみ、件数を付けた［ほか ○ 件を表示］で開く
     function fit() {
+      const focused = document.activeElement; // 数える間に隠すと、選択（フォーカス）が外れるため、戻す
+      place();
+      if (box.contains(focused) && document.activeElement !== focused) (focused.hidden ? more : focused).focus();
+    }
+    function place() {
       const all = [...box.querySelectorAll('.cs-run')];
       all.forEach((b) => { b.hidden = false; });
       more.hidden = true;
