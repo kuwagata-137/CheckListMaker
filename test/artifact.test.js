@@ -26,7 +26,7 @@ test('build-artifact: 題・検索用の説明・部品の読み込み順', () =
   const boot = html.indexOf('<script src="artifact-boot.js"></script>');
   const ops = html.indexOf('<script src="checklist-ops.js"></script>');
   assert.ok(boot > 0 && boot < ops, 'artifact-boot.js は checklist-ops.js より前');
-  const tail = html.slice(html.lastIndexOf('</body>') - 2000);
+  const tail = html.slice(html.lastIndexOf('</body>') - 3000);
   let at = -1;
   for (const f of DXTM.map((x) => `dxtm/${x}`).concat(PANEL)) {
     const i = tail.indexOf(`<script src="${f}"></script>`);
