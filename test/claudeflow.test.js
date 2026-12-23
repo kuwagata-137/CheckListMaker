@@ -392,6 +392,14 @@ test('進行: 操作が 1 件も通らない時は、理由を付けて 1 回だ
   const twice = await run({ answers: [bad, bad] });
   assert.equal(twice.result.ended, 'nothing');
   assert.equal(twice.result.rejected.length, 1);
+  // 書き直さなかった操作の理由は、結果に残す
+  const gone = await run({ answers: [bad, lines(DONE)] });
+  assert.equal(gone.result.rejected.length, 1);
+  assert.match(gone.result.rejected[0], /zzz/);
+  const other = await run({ answers: [lines({ op: 'deleteStep', stepId: 'zzz' }, DONE), lines(note('a'), DONE)] });
+  assert.equal(other.result.ended, 'applied');
+  assert.equal(other.result.rejected.length, 1);
+  assert.match(other.result.rejected[0], /zzz/);
   const unread = await run({ answers: ['すみません。', 'できません。'] });
   assert.equal(unread.result.ended, 'failed');
   assert.match(unread.log.prompts[1], /読み取れる操作も最後の行もありませんでした/);
