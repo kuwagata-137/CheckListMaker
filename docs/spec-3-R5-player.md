@@ -91,7 +91,8 @@
 - 拡大中のキー操作は、拡大の画面だけに働く。完了・手順の移動・作業の終了は働かない。実測の時間は進む。
   Enter・Space は、押し続けても 1 回だけ働く。画像を動かすキーと ← → は、押し続けると続けて働く。
 - 作業中の画面で Esc・Enter・Space を押し続けても、1 回だけ働く（拡大を閉じた Esc で、続けて作業を終了しないため）。
-- 作り: `openImageZoom({ images, index, word, onClose })`。`.player-overlay` の中ではなく body の直下に置くため、
+- 手順に注意がある時は、上の帯の下に 2 行まで表示する。入りきらない時は「続きは、拡大を閉じると読めます」と表示する（`spec-category-caution.md` 4 章）。
+- 作り: `openImageZoom({ images, index, word, caution, onClose })`。`.player-overlay` の中ではなく body の直下に置くため、
   作業中の画面の構成を変えても影響を受けない。キー操作は window の capture で受けて止める。
   大きさの切り替え・ドラッグ・スクロールのキー（`largeImage`・`scrollByKey`）は、小窓（`guide.html`）と同じ内容にする。
   単体の HTML は `index.html` のスクリプトだけを埋め込むため、別のファイルに分けず、同じ内容を両方に書き、試験で一致を確かめる。

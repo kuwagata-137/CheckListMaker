@@ -266,7 +266,7 @@
   .cards { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .empty { color: var(--muted); margin: 0; padding: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   /* 1366×768 の画面で 10 冊以上を表示できる高さにする（v1.3.0） */
-  .card { border-top: 1px solid var(--border); padding: 1px 10px 1px 4px; }
+  .card { border-top: 1px solid var(--border); padding: 1px 10px 1px 4px; scroll-margin: calc(var(--topbar-h, 100px) + 8px) 0 8px; }
   /* 手順書が 0 冊の時の案内（v1.3.0。docs/spec-split-view.md 3） */
   .first-guide { padding: 28px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
   .first-guide h2 { margin: 0 0 6px; font-size: 1.25rem; }
@@ -1051,6 +1051,14 @@
   }
   .iz-count { min-width: 5em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .iz-hint { flex: 1 0 22em; /* 窓の幅が狭い時は、次の行に表示する */ text-align: right; color: var(--muted); font-size: 0.85rem; }
+  .iz-caution {
+    flex: none; display: flex; align-items: flex-start; flex-wrap: wrap; gap: 2px 12px; padding: 6px 14px; line-height: 1.5; font-weight: 600;
+    background: var(--caution-bg); color: var(--caution-text); border-bottom: 1.5px solid var(--caution-line); border-left: 6px solid var(--caution-line);
+  }
+  .iz-caution b { flex: none; color: var(--caution-mark); }
+  .iz-caution-text { flex: 1 1 18em; min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .iz-caution-more { flex: none; margin-left: auto; align-self: flex-end; font-weight: 400; font-size: 0.85rem; }
+  .iz-caution-more[hidden] { display: none; }
   .iz-stage { flex: 1; min-height: 0; position: relative; overflow: auto; overscroll-behavior: contain; display: grid; cursor: zoom-out; }
   .iz-stage:focus { outline: none; }
   .iz-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
@@ -1082,6 +1090,9 @@
   /* 分類の入力（v1.3.0） */
   .modal .cat-target { color: var(--text); font-weight: 600; overflow-wrap: anywhere; margin-bottom: 12px; }
   .cat-uses { margin: 0 0 14px; }
+  .cat-all { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 14px; }
+  .cat-all input { flex: none; margin: 0.3em 0 0; }
+  .cat-all span { min-width: 0; overflow-wrap: anywhere; }
   .cat-uses-head { display: block; color: var(--muted); font-size: 0.82rem; margin-bottom: 5px; }
   .cat-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; }
   .cat-list .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -2206,9 +2217,9 @@
     const categoryOf = (checklist) => cleanCategory(checklist && checklist.category); // 空は「分類なし」
     // 全角・半角、大文字・小文字、空白の違いだけの名前を、似た分類として見つけるための形
     const categoryKey = (name) => cleanCategory(name).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-    // 使用中の分類の名前（重複なし。名前の順）。exceptId の手順書は数えない
-    function categoriesInUse(checklists, exceptId = null) {
-      return [...new Set((checklists || []).filter((c) => c.id !== exceptId).map(categoryOf).filter(Boolean))]
+    // 使用中の分類の名前（重複なし。名前の順）
+    function categoriesInUse(checklists) {
+      return [...new Set((checklists || []).map(categoryOf).filter(Boolean))]
         .sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
     }
     // name と表記だけが違う、使用中の分類。同じ名前がある時と、似た分類がない時は ''
@@ -2582,6 +2593,14 @@
     //  - text: 「、」連結（片方空はもう片方） / body(リッチ): 段落として連結
     //  - caution・note: 改行連結（注意は、まったく同じ行だけを省く） / time: 合算 / done: 両方完了のときだけ完了
     //  - 画像: 並行配列(images/imageEdits/imagesFull)を index を揃えてから連結
+    // 注意をつなぐ。行ごとに比べ、まったく同じ行だけを省く（文字の一部の一致で省くと、「削除しない」のような短い注意が
+    // 知らせなく消えるため）。checklist-ops.js の joinCaution と同じ決まり
+    function joinCaution(into, from) {
+      if (!into.trim() || !from.trim()) return into.trim() ? into : from;
+      const have = new Set(into.split('\n').map((x) => x.trim()));
+      const more = from.split('\n').filter((x) => !x.trim() || !have.has(x.trim())).join('\n').replace(/^(\s*\n)+|\s+$/g, '');
+      return more ? `${into}\n${more}` : into;
+    }
     function mergeItemInto(prev, cur) {
       prev.text = prev.text && cur.text ? `${prev.text}、${cur.text}` : (prev.text || cur.text || '');
       const pb = prev.body || '', cb = cur.body || '';
@@ -2592,14 +2611,6 @@
       prev.time = mergeTimeValue(prev.time, cur.time);
       prev.done = !!prev.done && !!cur.done;
       // 並行配列を両者とも images 長に正規化してから連結（index 対応を保つ）
-    // 注意をつなぐ。行ごとに比べ、まったく同じ行だけを省く（文字の一部の一致で省くと、「削除しない」のような短い注意が
-    // 知らせなく消えるため）。checklist-ops.js の joinCaution と同じ決まり
-    function joinCaution(into, from) {
-      if (!into.trim() || !from.trim()) return into.trim() ? into : from;
-      const have = new Set(into.split('\n').map((x) => x.trim()));
-      const more = from.split('\n').filter((x) => !x.trim() || !have.has(x.trim())).join('\n').replace(/^(\s*\n)+|\s+$/g, '');
-      return more ? `${into}\n${more}` : into;
-    }
       const pI = itemImages(prev), pE = itemImageEdits(prev), pF = itemImagesFull(prev);
       const cI = itemImages(cur), cE = itemImageEdits(cur), cF = itemImagesFull(cur);
       prev.images = pI.concat(cI);
@@ -3659,7 +3670,8 @@
       return searchBodyCache.get(html);
     }
     // 1 冊を検索する。語が全部含まれる題名・表紙・フェーズ名・手順だけを該当とする。該当しない時は null
-    // 戻り値 { title: 題名が該当したか, hits: [{ cover（表紙の時だけ true）, section, item（フェーズ名の時は null）, no, where, parts }] }
+    // 題名と分類は、別々の語が片方ずつにある時も該当とする（「総務 会議室」で探せるように）
+    // 戻り値 { title: 題名が該当したか, category: 分類が該当したか, hits: [{ cover（表紙の時だけ true）, section, item（フェーズ名の時は null）, no, where, parts }] }
     function searchChecklist(checklist, terms) {
       if (!terms.length) return null;
       const has = (text) => { const f = searchFold(text).folded; return terms.every((t) => f.includes(t)); };
@@ -3681,8 +3693,11 @@
           hits.push({ section: s.id, item: it.id, no, where: `${template ? '手順' : '項目'} ${no}${name ? ` ${name}` : ''}`, parts: searchSnippet(text, terms) });
         }
       }
-      const title = has(checklist.title);
-      return title || hits.length ? { title, hits } : null;
+      const name = categoryOf(checklist);
+      const both = has(`${checklist.title}\n${name}`);
+      const inOne = (text) => both && terms.some((t) => searchFold(text).folded.includes(t));
+      const [title, category] = [inOne(checklist.title), inOne(name)];
+      return both || hits.length ? { title, category, hits } : null;
     }
     // ---- 置換（v1.3.0。docs/spec-replace.md）----
     // -- 純関数（テスト対象。window.__test__ に公開） --
@@ -4237,10 +4252,10 @@
               </div>
               ${isTemplate ? `<label><span class="detail-label">注意<span class="detail-hint">作業中の画面・印刷・Word で強調して表示します</span></span>
                 <textarea class="step-caution-input" data-action="edit-caution" rows="1" ${at}
-                          placeholder="注意（任意）">${textareaBody(item.caution || '')}</textarea></label>
+                          placeholder="例: 申請した後は、金額を直せません">${textareaBody((item.caution || '').trim() ? item.caution : '')}</textarea></label>
               <span class="detail-label">本文</span>
               ${renderRichBody(section.id, item)}
-              <label><span class="detail-label">メモ</span>
+              <label><span class="detail-label">メモ<span class="detail-hint">補足や、知っておくと便利なこと</span></span>
                 <textarea class="step-note-input" data-action="edit-note" rows="1" ${at}
                           placeholder="メモ（任意）">${textareaBody(item.note || '')}</textarea></label>` : ''}
             </div>
@@ -7867,7 +7882,8 @@
 
     // 画像の拡大（v1.3.0 案 11。docs/spec-3-R5-player.md）。画面いっぱいに表示し、閉じた時に、表示していた画像の
     // 番号を onClose へ渡す。表示元の画面の構成に左右されないよう、body の直下に置き、キー操作はすべてここで止める。
-    function openImageZoom({ images, index = 0, word = '手順', onClose = () => {} }) {
+    // caution を渡すと、上の帯の下に 2 行まで表示する（画像を大きく見せるため。入りきらない時は、その旨を書く）
+    function openImageZoom({ images, index = 0, word = '手順', caution = '', onClose = () => {} }) {
       const many = images.length > 1;
       const box = document.createElement('div');
       box.className = 'img-zoom';
@@ -7883,6 +7899,7 @@
           <button class="btn" data-iz="size" type="button">さらに大きく表示</button>
           <button class="btn" data-iz="close" type="button">✕ 閉じる</button>
         </div>
+        ${caution ? `<div class="iz-caution"><b>${CAUTION_MARK}</b><span class="iz-caution-text">${escapeHtml(caution)}</span><span class="iz-caution-more" hidden>続きは、拡大を閉じると読めます</span></div>` : ''}
         <div class="iz-stage" tabindex="-1"><img class="iz-img" draggable="false" /></div>`;
       const $ = (sel) => box.querySelector(sel);
       const stage = $('.iz-stage');
@@ -7902,6 +7919,16 @@
         $('[data-iz="next"]').disabled = index === images.length - 1;
         if (!box.contains(document.activeElement) || document.activeElement.disabled) stage.focus();
       }
+      function fitCaution() {
+        if (!caution) return;
+        const [text, more] = [$('.iz-caution-text'), $('.iz-caution-more')];
+        more.hidden = true;
+        more.hidden = text.scrollHeight <= text.clientHeight + 1;
+      }
+      function layout() {
+        fitCaution(); // 帯の高さで画像の大きさが決まるため、先に行う
+        view.layout();
+      }
       function go(step) {
         if (!images[index + step]) return;
         index += step;
@@ -7909,7 +7936,7 @@
       }
       function close() {
         window.removeEventListener('keydown', onKey, true);
-        window.removeEventListener('resize', view.layout);
+        window.removeEventListener('resize', layout);
         box.remove();
         onClose(index);
       }
@@ -7946,8 +7973,9 @@
       });
       // window の capture で受ける。作業中の画面のキー操作は、拡大の画面を開いている間は働かない（openPlayer の onKey）
       window.addEventListener('keydown', onKey, true);
-      window.addEventListener('resize', view.layout);
+      window.addEventListener('resize', layout);
       document.body.appendChild(box);
+      fitCaution();
       show();
       view.setLarge(false);
       stage.focus();
@@ -8165,7 +8193,7 @@
         const images = stepImages().slice();
         if (!images.length) { renderPlayer(); return; }
         zoom = openImageZoom({
-          images, index: imgIndex, word,
+          images, index: imgIndex, word, caution: cautionOf(checklist, steps[idx].item),
           onClose: (i) => {
             zoom = null;
             refreshSteps();
@@ -8495,7 +8523,11 @@
         applyDetail(checklist);
         if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
       } else {
+        const list = app.querySelector('.home-filter-list'); // 分類の欄の中のスクロールの位置を保つ
+        const top = list ? list.scrollTop : 0;
         app.innerHTML = renderHome(store.state);
+        const next = top && app.querySelector('.home-filter-list');
+        if (next) next.scrollTop = top;
         updateThumbSidebar(null);
       }
       updateTopbar();
@@ -8581,8 +8613,13 @@
     // 絞り込みを変えて描き直し、押したボタンにフォーカスを戻す（キー操作を続けられるように）
     function refilterHome(btn) {
       const same = [...btn.attributes].filter((a) => a.name.startsWith('data-'));
+      renderHomeTop();
+      [...app.querySelectorAll('.home-type')].find((b) => same.every((a) => b.getAttribute(a.name) === a.value) && ('category' in b.dataset) === ('category' in btn.dataset))?.focus({ preventScroll: true });
+    }
+    // 絞り込み・検索・並び順で一覧の中身が入れ替わる時は、一覧の先頭を表示する（下へスクロールしていると、結果の先頭が画面の上に隠れるため）
+    function renderHomeTop() {
       render();
-      [...app.querySelectorAll('.home-type')].find((b) => same.every((a) => b.getAttribute(a.name) === a.value) && ('category' in b.dataset) === ('category' in btn.dataset))?.focus();
+      window.scrollTo(0, 0);
     }
     // 分類の入力欄。使用中の名前を押すと、欄に入る。分類の窓と「新しいチェックリスト」の窓で使う
     function categoryFieldHtml(value, inUse) {
@@ -8595,10 +8632,11 @@
     }
     function bindCategoryField(overlay) {
       const input = overlay.querySelector('.cat-name');
+      const ok = overlay.querySelector('[data-ok]'); // 分類の窓だけにある。続けて Enter で変更できるようにする
       const list = [...overlay.querySelectorAll('[data-cat]')];
       const mark = () => list.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cat === cleanCategory(input.value))));
       input.addEventListener('input', mark);
-      list.forEach((b) => b.addEventListener('click', () => { input.value = b.dataset.cat; mark(); }));
+      list.forEach((b) => b.addEventListener('click', () => { input.value = b.dataset.cat; mark(); if (ok) ok.focus(); }));
       mark();
       return input;
     }
@@ -8617,24 +8655,39 @@
       const cur = M.findChecklist(store.state, id);
       if (!cur) return;
       const inUse = categoriesInUse(store.state.checklists);
+      const from = categoryOf(cur);
+      const others = (s) => (from ? s.checklists.filter((c) => c.id !== id && categoryOf(c) === from) : []); // 同じ分類の、ほかの手順書
+      const count = others(store.state).length;
       const overlay = buildModal(`
         <h3>分類の変更</h3>
         <p class="cat-target">${escapeHtml(cur.title)}</p>
-        ${categoryFieldHtml(categoryOf(cur), inUse)}
+        ${categoryFieldHtml(from, inUse)}
+        ${count ? `<label class="cat-all"><input type="checkbox" /><span>同じ分類「${escapeHtml(from)}」の、ほかの ${count} 冊も変更する</span></label>` : ''}
         <div class="modal-actions">
           <button type="button" class="btn" data-close>キャンセル</button>
           <button type="button" class="btn primary" data-ok>変更</button>
         </div>`);
       const input = bindCategoryField(overlay);
-      const back = () => app.querySelector(`.card[data-id="${CSS.escape(id)}"] [data-action="category"]`)?.focus({ preventScroll: true });
+      // 変更した行の［分類］へフォーカスを戻す。絞り込みで行が消えた時は次の行、なければ前の行、それもなければ一覧の先頭の操作できる物
+      const order = [...app.querySelectorAll('.card')].map((x) => x.dataset.id);
+      const back = () => {
+        const at = Math.max(order.indexOf(id), 0);
+        const row = [...order.slice(at), ...order.slice(0, at).reverse()].map((x) => app.querySelector(`.card[data-id="${CSS.escape(x)}"]`)).find(Boolean);
+        (row ? row.querySelector('[data-action="category"]') : app.querySelector('.cards button') || app.querySelector('.home-type'))?.focus({ preventScroll: true });
+        if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
+      };
       const run = async () => {
-        const name = await settleCategory(input.value, categoriesInUse(store.state.checklists, id));
+        const all = !!overlay.querySelector('.cat-all input')?.checked;
+        const targets = (s) => [M.findChecklist(s, id), ...(all ? others(s) : [])].filter(Boolean);
+        const changing = new Set(targets(store.state)); // 変更する手順書の今の分類は、似た名前の確認の相手にしない
+        const name = await settleCategory(input.value, categoriesInUse(store.state.checklists.filter((c) => !changing.has(c))));
         if (name === null || !overlay.isConnected) return input.focus();
         closeModal(overlay);
-        const c = M.findChecklist(store.state, id);
-        if (c && categoryOf(c) !== name) {
-          store.commit((s) => M.setCategory(M.findChecklist(s, id), name));
-          notifyDeleted(`${quoteName(c.title, '無題')}の分類を「${name || NO_CATEGORY}」に変更しました`);
+        const list = targets(store.state).filter((c) => categoryOf(c) !== name);
+        if (list.length) {
+          const title = list.length > 1 ? `${list.length} 冊` : quoteName(list[0].title, '無題');
+          store.commit((s) => targets(s).forEach((c) => M.setCategory(c, name)));
+          notifyDeleted(`${title}の分類を「${name || NO_CATEGORY}」に変更しました`);
         }
         back();
       };
@@ -13801,10 +13854,11 @@
       document.getElementById('search-pop')?.remove();
     }
     function updateSearch() {
+      const before = searchQuery;
       searchQuery = searchInput ? searchInput.value : '';
       const c = currentChecklist();
       document.getElementById('search-pop')?.remove();
-      if (!c) { if (parseHash().name === 'home') render(); return; }
+      if (!c) { if (parseHash().name === 'home' && searchQuery !== before) renderHomeTop(); return; }
       const terms = searchTerms(searchQuery);
       if (!terms.length) return;
       const found = searchChecklist(c, terms);
@@ -13812,7 +13866,7 @@
       pop.id = 'search-pop';
       pop.innerHTML = found && found.hits.length
         ? found.hits.map((h) => hitHtml(c.id, h)).join('')
-        : `<p class="hit-none">${found && found.title ? '題名が該当しました。ほかに' : ''}該当する箇所はありません。</p>`;
+        : `<p class="hit-none">${found ? `${[found.title && '題名', found.category && '分類'].filter(Boolean).join('と')}が該当しました。ほかに` : ''}該当する箇所はありません。</p>`;
       document.body.appendChild(pop);
       const r = searchInput.getBoundingClientRect();
       pop.style.top = `${r.bottom + 6}px`;
@@ -13824,10 +13878,10 @@
       const hitsNow = () => [...document.querySelectorAll('#search-pop .hit, .home .hit')];
       searchInput.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
-        if (e.key === 'Escape') { closeSearch(); if (!currentChecklist()) render(); searchInput.blur(); }
+        if (e.key === 'Escape') { const had = searchQuery; closeSearch(); if (had && !currentChecklist()) renderHomeTop(); searchInput.blur(); }
         else if (e.key === 'ArrowDown') { const h = hitsNow()[0]; if (h) { e.preventDefault(); h.focus(); } }
         else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          const h = hitsNow()[0] || (searchQuery.trim() && document.querySelector('.home .card-open')); // 題名だけが該当した時は、その手順書を開く
+          const h = hitsNow()[0] || (searchQuery.trim() && document.querySelector('.home .card-open')); // 題名か分類だけが該当した時は、その手順書を開く
           if (h) { e.preventDefault(); h.click(); }
         }
       });
@@ -14275,6 +14329,8 @@
       if (el.matches && el.matches('[data-home-sort]')) {
         const v = el.value;
         store.commit((s) => { s.settings = s.settings || {}; s.settings.homeSort = v; }, { history: false });
+        window.scrollTo(0, 0);
+        app.querySelector('[data-home-sort]')?.focus({ preventScroll: true });
         return;
       }
       const c = currentChecklist();
@@ -14300,8 +14356,9 @@
           M.editItem(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.value)
         );
       } else if (el.matches('[data-action="edit-note"], [data-action="edit-caution"]')) {
+        if (!el.value.trim()) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
         commitInPlace((s) =>
-          M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value.trim() ? el.value : '')
+          M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value)
         );
       } else if (el.matches('[data-action="edit-time"]')) {
         commitInPlace((s) =>
@@ -14356,7 +14413,6 @@
         reader.onerror = () => reject(new Error('ファイルの読み込みに失敗しました'));
         reader.readAsText(file);
       });
-        if (!el.value.trim()) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
     }
 
     fileInput.addEventListener('change', async () => {
