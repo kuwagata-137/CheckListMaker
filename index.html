@@ -28,6 +28,11 @@
     --band-text: #ffffff;
     --band-muted: #c8d2e3;
     --band-line: #52648a;
+    /* 注意の欄（v1.3.0。docs/spec-category-caution.md） */
+    --caution-bg: #fff7e6;
+    --caution-line: #d97706;
+    --caution-text: #5b3405;
+    --caution-mark: #a14a05;
     --radius: 10px;
     --shadow: 0 2px 4px rgba(16, 24, 40, 0.06), 0 10px 24px rgba(16, 24, 40, 0.12);
     --shadow-hover: 0 6px 14px rgba(16, 24, 40, 0.10), 0 18px 38px rgba(16, 24, 40, 0.17);
@@ -49,6 +54,10 @@
       --accent: #f0a04b;
       --band-bg: #0a1220;
       --danger: #ff8a80;
+      --caution-bg: #33230c;
+      --caution-line: #f0a04b;
+      --caution-text: #ffe3b8;
+      --caution-mark: #ffc06a;
       --shadow: 0 2px 5px rgba(0, 0, 0, 0.5), 0 14px 30px rgba(0, 0, 0, 0.55);
       --shadow-hover: 0 8px 18px rgba(0, 0, 0, 0.5), 0 22px 44px rgba(0, 0, 0, 0.62);
       --shadow-item: 0 3px 10px rgba(0, 0, 0, 0.55);
@@ -230,12 +239,24 @@
 
   /* 左に種類、右に行形式の一覧（v1.2.0。docs/spec-split-view.md 3 章） */
   body.is-home #app { max-width: 1160px; }
+  body.is-home #app { padding-top: 12px; }
+  .is-home .home-head { margin-bottom: 12px; }
   .home-body { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 18px; align-items: start; }
-  .home-types { display: flex; flex-direction: column; gap: 4px; position: sticky; top: calc(var(--topbar-h, 100px) + 16px); }
+  /* 分類が多い時は、分類の並びだけをスクロールする。種類は常に見える（v1.3.0） */
+  .home-types {
+    display: flex; flex-direction: column; gap: 12px; position: sticky; top: calc(var(--topbar-h, 100px) + 12px);
+    max-height: calc(100vh - var(--topbar-h, 100px) - 24px);
+  }
+  .home-filter { display: flex; flex-direction: column; flex: none; }
+  .home-filter.is-category { flex: 0 1 auto; min-height: 120px; }
+  .home-filter-list { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  .home-filter h2 { margin: 0 12px 2px; font-size: 0.78rem; color: var(--muted); }
   .home-type {
     display: flex; justify-content: space-between; gap: 8px; font: inherit; text-align: left; cursor: pointer;
-    padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text);
+    padding: 6px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text); flex: none;
   }
+  .home-type .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-type:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
   .home-type:hover { background: color-mix(in srgb, var(--primary) 8%, transparent); }
   .home-type[aria-pressed="true"] { background: var(--band-bg); color: var(--band-text); }
   @media (prefers-color-scheme: dark) {
@@ -243,19 +264,24 @@
   }
   .home-type .n { font-variant-numeric: tabular-nums; opacity: 0.8; }
   .cards { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-  .empty { color: var(--muted); margin: 0; padding: 18px; }
-  .card { border-top: 1px solid var(--border); padding: 4px 10px 8px 4px; }
+  .empty { color: var(--muted); margin: 0; padding: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  /* 1366×768 の画面で 10 冊以上を表示できる高さにする（v1.3.0） */
+  .card { border-top: 1px solid var(--border); padding: 1px 10px 1px 4px; }
   .card:first-child { border-top: 0; }
   .card:hover { background: color-mix(in srgb, var(--primary) 5%, transparent); }
   .card-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
   .card-open {
     flex: 1 1 320px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 2px 16px; align-items: center;
-    text-align: left; background: none; border: none; cursor: pointer; color: inherit; font: inherit; padding: 8px 10px; border-radius: 8px;
+    text-align: left; background: none; border: none; cursor: pointer; color: inherit; font: inherit; line-height: 1.4; padding: 3px 10px; border-radius: 8px;
   }
   .card-open:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
   .card-open h2 { margin: 0; font-size: 1.02rem; overflow-wrap: anywhere; }
-  .card-open .card-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .card-open .badge { flex: none; }
+  .card-open .card-name { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 8px; min-width: 0; }
+  .card-open .card-name h2 { min-width: 0; }
+  .card-kinds { display: inline-flex; gap: 6px; min-width: 0; max-width: 100%; }
+  .badge.category { flex: 0 1 auto; max-width: 11em; overflow: hidden; text-overflow: ellipsis; padding: 1px 9px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); }
+  .badge.category.is-none { border-style: dashed; color: var(--muted); }
+  .card-open .badge:not(.category) { flex: none; }
   .card-open .card-prog small { color: var(--muted); }
   /* 作成日と最終更新日（v1.1.1） */
   .card-dates { grid-column: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: 0.8rem; }
@@ -266,9 +292,18 @@
   .btn[aria-busy="true"]:disabled { opacity: 1; cursor: progress; } /* 押した処理が続いている間（setBusy）。進み具合を読めるように薄くしない */
   .btn.danger { color: var(--danger); }
   .card-hits { padding: 0 0 4px 4px; }
+  /* 幅が狭い時は、進み具合の列を狭くして、題名と日付の幅を確保する（v1.3.0） */
+  @media (max-width: 1100px) {
+    .card-open { grid-template-columns: minmax(0, 1fr) 112px; column-gap: 10px; }
+    .card-tools { padding-left: 0; }
+  }
   @media (max-width: 760px) {
     .home-body { grid-template-columns: minmax(0, 1fr); }
-    .home-types { flex-direction: row; position: static; }
+    .home-types { position: static; max-height: none; }
+    .home-filter { flex-direction: row; flex-wrap: wrap; align-items: center; }
+    .home-filter.is-category { min-height: 0; }
+    .home-filter-list { flex-direction: row; flex-wrap: wrap; max-height: 130px; }
+    .home-type .nm { max-width: 10em; }
   }
 
   .badge {
@@ -456,7 +491,7 @@
   }
   .step-time-input:focus { border-color: var(--primary); outline: none; }
   .step-time .unit { font-size: 0.85rem; }
-  .step-note-input {
+  .step-caution-input, .step-note-input {
     display: block;
     width: 100%;
     field-sizing: content;
@@ -470,8 +505,13 @@
     font-size: 0.92rem;
     padding: 6px 10px;
   }
-  .step-note-input::placeholder { color: var(--muted); opacity: 0.7; }
-  .step-note-input:focus { border-color: var(--primary); outline: none; }
+  /* 注意（v1.3.0）。入力がある時だけ、作業中の画面と同じ色で目立たせる */
+  .step-caution-input:not(:placeholder-shown) {
+    border-color: var(--caution-line); border-left-width: 6px; background: var(--caution-bg); color: var(--caution-text); font-weight: 600;
+  }
+  .step-note-input::placeholder, .step-caution-input::placeholder { color: var(--muted); opacity: 0.7; font-weight: 400; }
+  .step-caution-input:not(:placeholder-shown):focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--caution-line) 40%, transparent); outline: none; }
+  .step-note-input:focus, .step-caution-input:placeholder-shown:focus { border-color: var(--primary); outline: none; }
 
   /* ---- 添付画像（スクリーンショット注釈）のサムネイル ---- */
   .item-images {
@@ -967,6 +1007,13 @@
   }
   .modal h3 { margin: 0 0 8px; }
   .modal p { color: var(--muted); margin: 0 0 14px; }
+  /* 分類の入力（v1.3.0） */
+  .modal .cat-target { color: var(--text); font-weight: 600; overflow-wrap: anywhere; margin-bottom: 12px; }
+  .cat-uses { margin: 0 0 14px; }
+  .cat-uses-head { display: block; color: var(--muted); font-size: 0.82rem; margin-bottom: 5px; }
+  .cat-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; }
+  .cat-list .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .cat-list .btn[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, transparent); font-weight: 600; }
   .mode-choices { display: grid; gap: 10px; margin-bottom: 14px; }
   .mode-card {
     text-align: left;
@@ -1434,6 +1481,12 @@
   /* 手順の文字・メモ・ToDo の項目の改行は、その位置で行を変える（v1.0.11。目次は1行のまま） */
   .print-step-text { flex: 1; min-width: 0; font-weight: 700; font-size: 11.5pt; word-break: break-word; white-space: pre-line; }
   .print-step-time { flex: 0 0 auto; color: #808080; font-size: 10pt; white-space: nowrap; }
+  /* 注意（v1.3.0）。白黒の印刷でも分かるように、色のほかに「⚠ 注意」の文字と枠を付ける */
+  .print-caution {
+    margin: 8px 0 0 2.4em; padding: 5px 10px; border: 1.5px solid #b45309; border-left-width: 6px; border-radius: 3px;
+    background: #fff7e6; color: #4a2a04; font-size: 10.5pt; font-weight: 700; word-break: break-word; white-space: pre-line;
+  }
+  .print-caution b { display: block; color: #8a3f04; font-size: 9.5pt; }
   .print-body { margin: 8px 0 0 2.4em; }
   .print-body p { margin: 0 0 5px; }
   .print-body ul, .print-body ol { margin: 3px 0 5px 1.3em; padding: 0; }
@@ -2004,7 +2057,7 @@
     const MODES = { TEMPLATE: 'template', TODO: 'todo' };
 
     function createItem(text = '') {
-      return { id: uid(), text, done: false, note: '', time: '', images: [], body: '' };
+      return { id: uid(), text, done: false, caution: '', note: '', time: '', images: [], body: '' };
     }
     function createSection(title = '') {
       return { id: uid(), title, items: [] };
@@ -2070,6 +2123,32 @@
       return { checklists: [], settings: { theme: 'auto' } };
     }
 
+    // ---- 分類と注意（v1.3.0。docs/spec-category-caution.md）----
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    const NO_CATEGORY = '分類なし';
+    // 前後の空白を取り、続く空白と改行を 1 つの空白にする。「分類なし」と入力した時は、空欄と同じにする
+    const cleanCategory = (name) => { const v = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : ''; return v === NO_CATEGORY ? '' : v; };
+    const categoryOf = (checklist) => cleanCategory(checklist && checklist.category); // 空は「分類なし」
+    // 全角・半角、大文字・小文字、空白の違いだけの名前を、似た分類として見つけるための形
+    const categoryKey = (name) => cleanCategory(name).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+    // 使用中の分類の名前（重複なし。名前の順）。exceptId の手順書は数えない
+    function categoriesInUse(checklists, exceptId = null) {
+      return [...new Set((checklists || []).filter((c) => c.id !== exceptId).map(categoryOf).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+    }
+    // name と表記だけが違う、使用中の分類。同じ名前がある時と、似た分類がない時は ''
+    function similarCategory(name, inUse) {
+      const own = cleanCategory(name);
+      return !own || inUse.includes(own) ? '' : inUse.find((x) => categoryKey(x) === categoryKey(own)) || '';
+    }
+    // 分類だけの変更では、最終更新日を変えない（内容が古い手順書を、一覧の日付で見分けられるように）
+    function setCategory(checklist, name) {
+      checklist.category = cleanCategory(name);
+      return checklist;
+    }
+    // 画面と出力に表示する注意。手順書型だけ。空白だけの時は ''
+    const cautionOf = (checklist, item) => (checklist.type === MODES.TEMPLATE && String(item.caution || '').trim() ? String(item.caution).replace(/^\s*\n|\s+$/g, '') : '');
+    const CAUTION_MARK = '\u26A0\uFE0E 注意'; // \uFE0E は、⚠ を絵文字ではなく文字の色で表示する指定
     const findChecklist = (state, id) =>
       state.checklists.find((c) => c.id === id) || null;
     const findSection = (checklist, sectionId) =>
@@ -2112,12 +2191,14 @@
       const fixId = (o) => { if (typeof o.id !== 'string' || !SAFE_ID_RE.test(o.id)) o.id = uid(); };
       fixId(c);
       if (c.type !== MODES.TEMPLATE && c.type !== MODES.TODO) c.type = MODES.TODO;
+      if (c.category !== undefined) c.category = cleanCategory(c.category);
       c.sections = (Array.isArray(c.sections) ? c.sections : []).filter((s) => s && typeof s === 'object');
       for (const s of c.sections) {
         fixId(s);
         s.items = (Array.isArray(s.items) ? s.items : []).filter((it) => it && typeof it === 'object');
         for (const it of s.items) {
           fixId(it);
+          if (it.caution !== undefined && typeof it.caution !== 'string') delete it.caution;
           if (!Array.isArray(it.images)) {
             if (it.images !== undefined || it.imagesFull || it.imageEdits) it.images = [];
             else continue;
@@ -2149,7 +2230,8 @@
     }
     // 取り込んだ state を既存へマージする。同一 id は置換、無ければ末尾へ追加。
     // settings は既存を保持する（取り込み側のテーマ設定で上書きしない）。
-    // HTML 取り込みと同じ意味論。仕様は docs/spec-json-merge-import.md 参照。
+    // HTML の取り込みでも使う。仕様は docs/spec-json-merge-import.md 参照。
+    // 分類の項目がないファイル（v1.2.0 以前・スキルで作ったデータ）で更新する時は、今の分類を残す。
     function mergeChecklistsInto(state, incoming) {
       const list = incoming && Array.isArray(incoming.checklists) ? incoming.checklists : [];
       let added = 0;
@@ -2158,6 +2240,7 @@
         if (!cl || typeof cl !== 'object') continue;
         const idx = state.checklists.findIndex((c) => c.id === cl.id);
         if (idx >= 0) {
+          if (cl.category === undefined && state.checklists[idx].category) cl.category = state.checklists[idx].category;
           state.checklists[idx] = cl;
           updated += 1;
         } else {
@@ -2418,12 +2501,14 @@
     }
     // 2つの手順を統合する純関数。cur を prev に吸収させ prev を返す（ユーザー確定仕様）。
     //  - text: 「、」連結（片方空はもう片方） / body(リッチ): 段落として連結
-    //  - note: 改行連結 / time: 合算 / done: 両方完了のときだけ完了
+    //  - caution・note: 改行連結（注意は、同じ文があれば重ねない） / time: 合算 / done: 両方完了のときだけ完了
     //  - 画像: 並行配列(images/imageEdits/imagesFull)を index を揃えてから連結
     function mergeItemInto(prev, cur) {
       prev.text = prev.text && cur.text ? `${prev.text}、${cur.text}` : (prev.text || cur.text || '');
       const pb = prev.body || '', cb = cur.body || '';
       prev.body = pb && cb ? pb + cb : (pb || cb || '');
+      const pc = prev.caution || '', cc = cur.caution || '';
+      prev.caution = pc.trim() && cc.trim() ? (pc.includes(cc.trim()) ? pc : `${pc}\n${cc}`) : (pc.trim() ? pc : cc);
       const pn = prev.note || '', cn = cur.note || '';
       prev.note = pn && cn ? `${pn}\n${cn}` : (pn || cn || '');
       prev.time = mergeTimeValue(prev.time, cur.time);
@@ -2453,7 +2538,7 @@
       MODES, createItem, createSection, createRevision, createCoverPage, createChecklist, createInitialState,
       findChecklist, progress, sumMinutes, addChecklist, mergeChecklistsInto,
       removeChecklist, duplicateChecklist,
-      renameChecklist, addSection, renameSection, removeSection, addItem, addBlankItem,
+      renameChecklist, setCategory, addSection, renameSection, removeSection, addItem, addBlankItem,
       setItemField, editItem, toggleItem, removeItem, removeItems, resetChecklist, clearCompleted,
       moveItem, moveItems, duplicateItems, nearPlace, moveSection, mergeItemUp, mergeItemInto, mergeTimeValue,
       addItemImage, replaceItemImage, removeItemImage, copyItemImage,
@@ -3029,6 +3114,9 @@
             const time = it.time ? `@@DXTAB@@⏱${escapeHtml(String(it.time))}分` : '';
             // 手順名・メモ・ToDo 項目の改行は <br>（Word の改行）にする（v1.0.11）
             parts.push(`<h4>@@DXNUM@@${stepNo}@@DXNE@@${htmlWithBreaks(it.text)}${time}</h4>`);
+            // 注意は 1 つの段落にし、後処理（docx-postprocess.js）で枠と地の色を付ける
+            const caution = cautionOf(checklist, it);
+            if (caution) parts.push(`<p>@@DXCAUTION@@<br>${htmlWithBreaks(caution)}</p>`);
             const bodyClean = sanitizeBodyHtml(it.body || '');
             if (bodyClean) parts.push(bodyClean);
             if (it.note) parts.push(`<p>（メモ）${htmlWithBreaks(it.note)}</p>`);
@@ -3147,16 +3235,18 @@
     const exportWords = (checklist) => ({
       section: thumbUnit(checklist),
       text: `${stepWordOf(checklist)}の内容`,
+      caution: '注意',
       time: '所要時間(分)',
       body: '本文',
     });
     // CSV の完成文字列（BOM 付き UTF-8・CRLF）。データ行のみで、タイトル・
     // メタ・合計行は入れない（フィルタ・ピボット・他システム取込を想定）。
-    // ToDo は画面に無い列（時間・メモ・詳細）を空欄にする。
+    // ToDo は画面に無い列（時間・メモ・本文・注意）を空欄にする。
+    // 注意の列は末尾に置く（今までの列の位置を変えず、ほかのシステムの取り込みの設定をそのまま使えるように。v1.3.0）
     function buildCsvText(checklist) {
       const isTemplate = checklist.type === MODES.TEMPLATE;
       const w = exportWords(checklist);
-      const rows = [[w.section, 'No', w.text, 'チェック', w.time, 'メモ', w.body]];
+      const rows = [[w.section, 'No', w.text, 'チェック', w.time, 'メモ', w.body, w.caution]];
       let no = 0;
       checklist.sections.forEach((s) => {
         s.items.forEach((it) => {
@@ -3169,6 +3259,7 @@
             isTemplate ? it.time || '' : '',
             isTemplate ? it.note || '' : '',
             isTemplate ? htmlToPlainText(it.body || '') : '',
+            cautionOf(checklist, it),
           ]);
         });
       });
@@ -3202,6 +3293,7 @@
         modeLabel(checklist.type),
         `進捗 ${p.done} / ${p.total} 完了（${p.percent}%）`,
       ];
+      if (categoryOf(checklist)) metaParts.splice(1, 0, `分類 ${categoryOf(checklist)}`);
       if (totalMin) metaParts.push(`所要時間の合計 ${totalMin}分`);
       metaParts.push(`出力日 ${new Date().toLocaleDateString('ja-JP')}`);
       if (cover && cover.docNumber) metaParts.push(`文書番号 ${cover.docNumber}`);
@@ -3226,6 +3318,7 @@
             kind: 'item',
             no,
             text: it.text || '',
+            caution: cautionOf(checklist, it),
             check: it.done ? '✓' : '',
             time: isTemplate ? it.time || '' : '',
             note: isTemplate ? it.note || '' : '',
@@ -3266,6 +3359,7 @@
         columns: [
           { header: 'No', width: 6 },
           { header: exportWords(checklist).text, width: 40 },
+          { header: exportWords(checklist).caution, width: 30 },
           { header: 'チェック', width: 9 },
           { header: exportWords(checklist).time, width: 13 },
           { header: 'メモ', width: 25 },
@@ -3495,7 +3589,7 @@
         if (has(s.title)) hits.push({ section: s.id, item: null, no: 0, where: template ? 'フェーズ' : 'セクション', parts: searchSnippet(s.title, terms) });
         for (const it of s.items || []) {
           no += 1;
-          const fields = [['', it.text], ['本文', searchBodyText(it.body)], ['メモ', it.note]].map(([name, v]) => [name, String(v || '')]);
+          const fields = [['', it.text], ['注意', cautionOf(checklist, it)], ['本文', searchBodyText(it.body)], ['メモ', it.note]].map(([name, v]) => [name, String(v || '')]);
           if (!has(fields.map((f) => f[1]).join('\n'))) continue;
           const [name, text] = fields.find((f) => searchFold(f[1]).folded.includes(terms[0])) || fields[0];
           hits.push({ section: s.id, item: it.id, no, where: `${template ? '手順' : '項目'} ${no}${name ? ` ${name}` : ''}`, parts: searchSnippet(text, terms) });
@@ -3583,7 +3677,7 @@
       return Object.entries(COVER_TEXT_LABELS).filter(([key]) => checklist.coverPage[key]).map(([key, label]) =>
         ({ key, where: `表紙 ${label.replace(/（.*）$/, '')}`, text: richTextMap(richRoot(checklist.coverPage[key])).text }));
     }
-    // 置換の対象の欄を、手順書の順に並べる。ToDo 型は、画面に表示しない本文とメモを含めない
+    // 置換の対象の欄を、手順書の順に並べる。ToDo 型は、画面に表示しない注意・本文・メモを含めない
     function replaceTargets(checklist) {
       const template = checklist.type === MODES.TEMPLATE;
       const out = [{ field: 'title', where: '題名', text: String(checklist.title || '') }];
@@ -3596,6 +3690,7 @@
           const at = (field, label, text) => out.push({ field, section: s.id, item: it.id, where: `${stepWordOf(checklist)} ${no} ${label}`, text });
           at('text', '内容', String(it.text || ''));
           if (!template) continue;
+          if (it.caution) at('caution', '注意', String(it.caution));
           if (it.body) at('body', '本文', richTextMap(richRoot(it.body)).text);
           if (it.note) at('note', 'メモ', String(it.note));
         }
@@ -3693,7 +3788,7 @@
         $('[data-rp="all"]').hidden = $('[data-rp="none"]').hidden = !hits.length;
         $('[data-rp="all"]').disabled = !off.size;
         $('[data-rp="none"]').disabled = !n;
-        const note = !find ? `検索する文字列を入力すると、題名・${hasCover(c0) ? '表紙・' : ''}${thumbUnit(c0)}名・${word}の内容${c0.type === MODES.TEMPLATE ? '・本文・メモ' : ''}から、該当箇所を一覧で表示します。`
+        const note = !find ? `検索する文字列を入力すると、題名・${hasCover(c0) ? '表紙・' : ''}${thumbUnit(c0)}名・${word}の内容${c0.type === MODES.TEMPLATE ? '・注意・本文・メモ' : ''}から、該当箇所を一覧で表示します。`
           : !hits.length ? '該当する箇所はありません。入力した文字列と同じ文字列だけを探し、全角と半角は区別します。'
           : same ? '検索する文字列と置換後の文字列が同じです。'
           : del ? '選択した箇所の文字列を削除します。'
@@ -3754,6 +3849,12 @@
     }
     const HOME_HIT_MAX = 5; // ホーム画面で 1 冊につき表示する該当箇所の数
     let homeType = ''; // ホーム画面で表示する種類（''＝すべて）。保存しない
+    let homeCategory = null; // ホーム画面で表示する分類（null＝すべて、''＝分類なし）。保存しない（v1.3.0。docs/spec-category-caution.md 3 章）
+    // 一覧に加えた手順書が、今の絞り込みで隠れる時は、その絞り込みを「すべて」に戻す
+    function revealInHome(checklists) {
+      if (homeType && checklists.some((c) => c.type !== homeType)) homeType = '';
+      if (homeCategory !== null && checklists.some((c) => categoryOf(c) !== homeCategory)) homeCategory = null;
+    }
     let searchQuery = ''; // 検索欄の内容。保存しない
     function renderHome(state) {
       const { checklists } = state;
@@ -3762,14 +3863,24 @@
       const terms = searchTerms(searchQuery);
       const found = new Map(terms.length ? checklists.map((c) => [c.id, searchChecklist(c, terms)]) : []);
       const matched = terms.length ? checklists.filter((c) => found.get(c.id)) : checklists;
-      const shown = matched.filter((c) => !homeType || c.type === homeType);
+      const names = categoriesInUse(checklists);
+      if (homeCategory && !names.includes(homeCategory)) homeCategory = null; // その分類の手順書がなくなった時は「すべて」に戻す
+      const ofType = (c, key = homeType) => !key || c.type === key;
+      const ofCategory = (c, key = homeCategory) => key === null || categoryOf(c) === key;
+      const shown = matched.filter((c) => ofType(c) && ofCategory(c));
       const cards = shown.length
         ? sortHomeChecklists(shown, sortKey).map((c) => renderCard(c, found.get(c.id))).join('')
-        : `<p class="empty">${!checklists.length ? 'まだチェックリストがありません。「新規作成」から始めましょう。'
-            : terms.length ? '該当するチェックリストはありません。' : 'この種類のチェックリストはありません。'}</p>`;
-      const types = [['', 'すべて'], [MODES.TEMPLATE, modeLabel(MODES.TEMPLATE)], [MODES.TODO, modeLabel(MODES.TODO)]].map(([key, label]) => `
-              <button type="button" class="home-type" data-action="home-type" data-type="${key}" aria-pressed="${homeType === key}">
-                <span>${label}</span><span class="n">${matched.filter((c) => !key || c.type === key).length}</span></button>`).join('');
+        : `<div class="empty">${!checklists.length ? 'まだチェックリストがありません。「新規作成」から始めましょう。'
+            : matched.length ? terms.length ? '選択した種類と分類の中に、該当するチェックリストはありません。' : '選択した種類と分類に当てはまるチェックリストはありません。'
+            : '該当するチェックリストはありません。'}${matched.length ? '<button type="button" class="btn small" data-action="home-show-all">種類と分類を「すべて」に戻す</button>' : ''}</div>`;
+      // 件数は、もう一方の絞り込みと検索に当てはまる冊数（＝そのボタンを押した時に、一覧に表示する冊数）
+      const filter = (action, attr, label, on, count) => `
+              <button type="button" class="home-type" data-action="${action}"${attr} aria-pressed="${on}" title="${escapeHtml(label)}">
+                <span class="nm">${escapeHtml(label)}</span><span class="n">${count}</span></button>`;
+      const types = [['', 'すべて'], [MODES.TEMPLATE, modeLabel(MODES.TEMPLATE)], [MODES.TODO, modeLabel(MODES.TODO)]].map(([key, label]) =>
+        filter('home-type', ` data-type="${key}"`, label, homeType === key, matched.filter((c) => ofType(c, key) && ofCategory(c)).length)).join('');
+      const categories = [[null, 'すべて'], ...names.map((x) => [x, x]), ['', NO_CATEGORY]].map(([key, label]) =>
+        filter('home-category', key === null ? '' : ` data-category="${escapeHtml(key)}"`, label, homeCategory === key, matched.filter((c) => ofType(c) && ofCategory(c, key)).length)).join('');
       return `
         <section class="home">
           <div class="home-head">
@@ -3785,7 +3896,10 @@
             </div>
           </div>
           <div class="home-body">
-            <nav class="home-types" aria-label="種類">${types}</nav>
+            <nav class="home-types" aria-label="絞り込み">
+              <div class="home-filter" role="group" aria-labelledby="hf-type"><h2 id="hf-type">種類</h2>${types}</div>
+              <div class="home-filter is-category" role="group" aria-labelledby="hf-category"><h2 id="hf-category">分類</h2><div class="home-filter-list">${categories}</div></div>
+            </nav>
             <div class="cards">${cards}</div>
           </div>
         </section>`;
@@ -3797,6 +3911,7 @@
     }
     function renderCard(c, found = null) {
       const p = progress(c);
+      const category = categoryOf(c);
       const resume = p.done > 0 && p.done < p.total;
       const rest = found ? found.hits.length - HOME_HIT_MAX : 0;
       const hits = found && found.hits.length
@@ -3807,7 +3922,7 @@
         <article class="card" data-id="${c.id}">
           <div class="card-row">
             <button class="card-open" data-action="open" data-id="${c.id}">
-              <span class="card-name"><h2>${escapeHtml(c.title)}</h2><span class="badge ${c.type}">${modeLabel(c.type)}</span></span>
+              <span class="card-name"><h2>${escapeHtml(c.title)}</h2><span class="card-kinds"><span class="badge ${c.type}">${modeLabel(c.type)}</span><span class="badge category${category ? '' : ' is-none'}" title="分類: ${escapeHtml(category || NO_CATEGORY)}">${escapeHtml(category || NO_CATEGORY)}</span></span></span>
               <span class="card-prog">
                 <span class="progress" style="display:block"><span class="progress-bar" style="display:block;width:${p.percent}%"></span></span>
                 <small>${p.done} / ${p.total} 完了（${p.percent}%）</small>
@@ -3818,6 +3933,7 @@
               <button class="btn small" data-action="resume" data-id="${c.id}"${p.total ? '' : ' disabled'}>${resume ? '作業を再開' : '作業を開始'}</button>
               <button class="btn small" data-action="duplicate" data-id="${c.id}">複製</button>
               <button class="btn small" data-action="rename" data-id="${c.id}">名前変更</button>
+              <button class="btn small" data-action="category" data-id="${c.id}">分類</button>
               <button class="btn small danger" data-action="delete" data-id="${c.id}">削除</button>
             </div>
           </div>${hits}
@@ -4015,7 +4131,10 @@
                 <span class="unit">分</span>
               </span></label>` : ''}
           </div>
-          ${isTemplate ? `<span class="detail-label">本文</span>
+          ${isTemplate ? `<label><span class="detail-label">注意<span class="detail-hint">作業中の画面・印刷・Word で強調して表示します</span></span>
+            <textarea class="step-caution-input" data-action="edit-caution" rows="1" ${at}
+                      placeholder="注意（任意）">${textareaBody(item.caution || '')}</textarea></label>
+          <span class="detail-label">本文</span>
           ${renderRichBody(section.id, item)}
           <label><span class="detail-label">メモ</span>
             <textarea class="step-note-input" data-action="edit-note" rows="1" ${at}
@@ -6316,11 +6435,13 @@
           : '';
         const bodyClean = sanitizeBodyHtml(it.body || '');
         const bodyHtml = bodyClean ? `<div class="print-body">${bodyClean}</div>` : '';
+        const cautionText = cautionOf({ type: MODES.TEMPLATE }, it);
+        const caution = cautionText ? `<div class="print-caution"><b>${CAUTION_MARK}</b>${escapeHtml(cautionText)}</div>` : '';
         const note = it.note
           ? `<div class="print-note"><span class="print-note-lbl">（メモ）</span>${escapeHtml(it.note)}</div>`
           : '';
         return `<div class="print-step"><div class="print-step-head"><span class="print-badge">${no}</span>` +
-          `<span class="print-step-text">${escapeHtml(it.text)}</span>${time}</div>${bodyHtml}${note}${imgsHtml}</div>`;
+          `<span class="print-step-text">${escapeHtml(it.text)}</span>${time}</div>${caution}${bodyHtml}${note}${imgsHtml}</div>`;
       }
       // ToDo 型: チェック欄（□/☑）を残す
       const box = it.done ? '☑' : '☐';
@@ -7326,6 +7447,7 @@
               c = M.createChecklist(M.MODES.TEMPLATE, loaded.newListTitle);
               c.sections = []; // createChecklist が作る空セクションは使わない
               M.addChecklist(s, c);
+              revealInHome([c]);
               destId = c.id;
             }
             // 既存フェーズへの挿入。確定の直前にフェーズが消えていたら末尾追加へ倒す。
@@ -8021,12 +8143,84 @@
       }
     }
 
+    // ---- 分類（v1.3.0。docs/spec-category-caution.md 3 章）----
+    // 絞り込みを変えて描き直し、押したボタンにフォーカスを戻す（キー操作を続けられるように）
+    function refilterHome(btn) {
+      const same = [...btn.attributes].filter((a) => a.name.startsWith('data-'));
+      render();
+      [...app.querySelectorAll('.home-type')].find((b) => same.every((a) => b.getAttribute(a.name) === a.value) && ('category' in b.dataset) === ('category' in btn.dataset))?.focus();
+    }
+    // 分類の入力欄。使用中の名前を押すと、欄に入る。分類の窓と「新しいチェックリスト」の窓で使う
+    function categoryFieldHtml(value, inUse) {
+      return `
+        <label class="field">分類
+          <input class="cat-name" autocomplete="off" placeholder="例: 総務（空欄は「${NO_CATEGORY}」）" value="${escapeHtml(value)}" />
+        </label>
+        ${inUse.length ? `<div class="cat-uses" role="group" aria-label="使用中の分類"><span class="cat-uses-head">使用中の分類（押すと、上の欄に入ります）</span>
+          <div class="cat-list">${inUse.map((x) => `<button type="button" class="btn small" data-cat="${escapeHtml(x)}" title="${escapeHtml(x)}">${escapeHtml(x)}</button>`).join('')}</div></div>` : ''}`;
+    }
+    function bindCategoryField(overlay) {
+      const input = overlay.querySelector('.cat-name');
+      const list = [...overlay.querySelectorAll('[data-cat]')];
+      const mark = () => list.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cat === cleanCategory(input.value))));
+      input.addEventListener('input', mark);
+      list.forEach((b) => b.addEventListener('click', () => { input.value = b.dataset.cat; mark(); }));
+      mark();
+      return input;
+    }
+    // 使用中の分類と、全角・半角や大文字・小文字だけが違う名前の時に、どちらを使うかを聞く。やめた時は null
+    function settleCategory(value, inUse) {
+      const name = cleanCategory(value);
+      const similar = similarCategory(name, inUse);
+      if (!similar) return Promise.resolve(name);
+      return appDialog({ title: '似た名前の分類があります', message: `使用中の分類「${similar}」と、入力した「${name}」は、文字の種類（全角・半角、大文字・小文字）か空白だけが違います。`, buttons: [
+        { value: similar, label: `「${similar}」を使う`, cls: 'primary' },
+        { value: name, label: `「${name}」を別の分類として追加する` },
+        { value: null, label: 'キャンセル', dismiss: true },
+      ] });
+    }
+    function openCategoryDialog(id) {
+      const cur = M.findChecklist(store.state, id);
+      if (!cur) return;
+      const inUse = categoriesInUse(store.state.checklists);
+      const overlay = buildModal(`
+        <h3>分類の変更</h3>
+        <p class="cat-target">${escapeHtml(cur.title)}</p>
+        ${categoryFieldHtml(categoryOf(cur), inUse)}
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close>キャンセル</button>
+          <button type="button" class="btn primary" data-ok>変更</button>
+        </div>`);
+      const input = bindCategoryField(overlay);
+      const back = () => app.querySelector(`.card[data-id="${CSS.escape(id)}"] [data-action="category"]`)?.focus({ preventScroll: true });
+      const run = async () => {
+        const name = await settleCategory(input.value, categoriesInUse(store.state.checklists, id));
+        if (name === null || !overlay.isConnected) return input.focus();
+        closeModal(overlay);
+        const c = M.findChecklist(store.state, id);
+        if (c && categoryOf(c) !== name) {
+          store.commit((s) => M.setCategory(M.findChecklist(s, id), name));
+          notifyDeleted(`${quoteName(c.title, '無題')}の分類を「${name || NO_CATEGORY}」に変更しました`);
+        }
+        back();
+      };
+      overlay.querySelector('[data-ok]').addEventListener('click', run);
+      overlay.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); closeModal(overlay); back(); }
+        else if (e.key === 'Enter' && e.target === input && !e.isComposing) { e.preventDefault(); run(); }
+      });
+      input.focus();
+      input.select();
+    }
+
     function openNewDialog() {
+      const inUse = categoriesInUse(store.state.checklists);
       const overlay = buildModal(`
         <h3>新しいチェックリスト</h3>
         <label class="field">タイトル
           <input class="new-title" placeholder="（後で変更できます）" />
         </label>
+        ${categoryFieldHtml(homeCategory || '', inUse)}
         <p>使い方に合わせて種類を押すと、作成します。</p>
         <div class="mode-choices">
           <button class="mode-card" data-mode="template">
@@ -8043,6 +8237,7 @@
         </div>
       `);
       const titleInput = overlay.querySelector('.new-title');
+      const categoryInput = bindCategoryField(overlay);
       titleInput.focus();
       titleInput.addEventListener('keydown', (e) => { // Enter で種類の選択へ進む
         if (e.key !== 'Enter' || e.isComposing) return;
@@ -8050,10 +8245,13 @@
         overlay.querySelector('.mode-card').focus();
       });
       overlay.querySelectorAll('.mode-card').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
           const mode = btn.dataset.mode;
           const title = overlay.querySelector('.new-title').value.trim();
-          const checklist = M.createChecklist(mode, title);
+          const category = await settleCategory(categoryInput.value, inUse);
+          if (category === null || !overlay.isConnected) return;
+          const checklist = M.setCategory(M.createChecklist(mode, title), category);
+          revealInHome([checklist]);
           store.commit((s) => M.addChecklist(s, checklist));
           closeModal(overlay);
           goEditor(checklist.id);
@@ -8101,6 +8299,7 @@
         const copy = JSON.parse(JSON.stringify(checklist));
         copy.id = M.createChecklist().id;
         copy.createdAt = copy.updatedAt = Date.now();
+        revealInHome([copy]);
         store.commit((s) => M.addChecklist(s, copy));
         goEditor(copy.id);
         return true;
@@ -13285,7 +13484,7 @@
       };
       // 入力した内容は、欄を離れた時に保存する。それまでは「入力中」と表示する
       app.addEventListener('input', (e) => {
-        if (el && e.target.matches('.item-text, .step-note-input, .step-time-input, .section-title, .rb-body')) el.textContent = '入力中';
+        if (el && e.target.matches('.item-text, .step-caution-input, .step-note-input, .step-time-input, .section-title, .rb-body')) el.textContent = '入力中';
       });
       app.addEventListener('focusout', () => { if (el) el.textContent = savedText; }); // 変更がなければ保存も通知もないので、元の表示に戻す
     }
@@ -13446,7 +13645,10 @@
         case 'home': return goHome();
         case 'new': return openNewDialog();
         case 'open': return goEditor(id);
-        case 'home-type': homeType = btn.dataset.type || ''; return render();
+        case 'home-type': homeType = btn.dataset.type || ''; return refilterHome(btn);
+        case 'home-category': homeCategory = 'category' in btn.dataset ? btn.dataset.category : null; return refilterHome(btn);
+        case 'home-show-all': homeType = ''; homeCategory = null; return refilterHome(app.querySelector('.home-type'));
+        case 'category': return openCategoryDialog(id);
         case 'resume': return openPlayer(id); // 未完了の最初の手順から始まる（playerStartIndex）
         case 'open-hit': { // 検索結果：該当した手順（フェーズ名の時はフェーズ、表紙の時は表紙）を選んで編集画面を開く
           const want = itemId ? { item: itemId } : btn.dataset.cover ? { cover: true } : { section: sectionId };
@@ -13662,9 +13864,9 @@
         commitInPlace((s) =>
           M.editItem(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.value)
         );
-      } else if (el.matches('[data-action="edit-note"]')) {
+      } else if (el.matches('[data-action="edit-note"], [data-action="edit-caution"]')) {
         commitInPlace((s) =>
-          M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, 'note', el.value)
+          M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value)
         );
       } else if (el.matches('[data-action="edit-time"]')) {
         commitInPlace((s) =>
@@ -13676,7 +13878,7 @@
     // ---- 項目・手順・メモの文字欄の高さを文に合わせる（v1.0.11。仕様 docs/spec-item-text-wrap.md）----
     // ふだんは CSS の field-sizing: content が受け持つ。効かないブラウザ（HTML 保存したファイルを
     // Firefox などで開いた場合）だけ、scrollHeight に合わせて高さを付け直す。
-    const GROW_FIELDS = 'textarea.item-text, textarea.step-note-input';
+    const GROW_FIELDS = 'textarea.item-text, textarea.step-caution-input, textarea.step-note-input';
     const fieldSizingSupported = !!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'));
     function fitGrowField(el) {
       el.style.height = 'auto';
@@ -13733,11 +13935,7 @@
           const checklist = parseChecklistFromHtml(text);
           await absorbChecklistImages(checklist); // dataURL → 個別ファイル参照（Electronのみ）
           const existing = M.findChecklist(store.state, checklist.id);
-          store.commit((s) => {
-            const idx = s.checklists.findIndex((c) => c.id === checklist.id);
-            if (idx >= 0) s.checklists[idx] = checklist;
-            else s.checklists.push(checklist);
-          });
+          store.commit((s) => { M.mergeChecklistsInto(s, { checklists: [checklist] }); revealInHome([checklist]); });
           appAlert(
             existing
               ? `「${checklist.title}」を更新しました。`
@@ -13759,11 +13957,13 @@
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
         for (const cl of data.checklists) await absorbChecklistImages(cl);
         if (mode === 'replace') {
+          homeType = '';
+          homeCategory = null;
           store.replaceState(data);
           showToast(`${data.checklists.length}件で置き換えました。`);
         } else {
           let res = { added: 0, updated: 0 };
-          store.commit((s) => { res = M.mergeChecklistsInto(s, data); });
+          store.commit((s) => { res = M.mergeChecklistsInto(s, data); revealInHome(data.checklists); });
           showToast(`${res.added}件を追加、${res.updated}件を更新しました。`);
         }
         goHome();
@@ -14227,7 +14427,7 @@
       let rec = null;
       const updatedAt = {};
       if (r.changes.length) {
-        store.commit((s) => { s.checklists = r.state.checklists; });
+        store.commit((s) => { s.checklists = r.state.checklists; revealInHome(s.checklists.filter((c) => (r.created || []).includes(c.id))); });
         undoId = ++aiUndoSeq;
         const after = JSON.stringify(store.state.checklists);
         aiUndo.set(undoId, { before, after });
@@ -14245,7 +14445,7 @@
       // 手順書の一覧
       list() {
         return store.state.checklists.map((c) => ({
-          id: c.id, title: c.title, type: c.type,
+          id: c.id, title: c.title, type: c.type, category: categoryOf(c),
           sections: (c.sections || []).length,
           steps: (c.sections || []).reduce((a, s) => a + (s.items || []).length, 0),
           images: (c.sections || []).reduce((a, s) => a + (s.items || []).reduce((b, it) => b + (Array.isArray(it.images) ? it.images.length : 0), 0), 0),
@@ -14397,7 +14597,7 @@
         for (const cl of list) await absorbChecklistImages(cl);
         blurActiveField();
         let res = { added: 0, updated: 0 };
-        store.commit((s) => { res = M.mergeChecklistsInto(s, { checklists: list }); });
+        store.commit((s) => { res = M.mergeChecklistsInto(s, { checklists: list }); revealInHome(list); });
         return Object.assign(res, { checklists: list.map((c) => ({ id: c.id, title: c.title })) });
       },
       // 画面で手順書を開く
@@ -14575,6 +14775,7 @@
         // サムネイルの複数選択（v1.0.8）
         nextThumbSelection,
         // フェーズの折りたたみ・置換（v1.3.0）
+        cleanCategory, categoryOf, categoriesInUse, similarCategory, cautionOf, openCategoryDialog,
         tidyFolded, replaceRanges, replaceInBody, replaceTargets, findReplacements, applyReplacements, countWidthVariants, openReplaceDialog,
         // 実行モード（3-R5）とガイド小窓（3-R6）
         playerSteps, playerStartIndex, formatPlayerTime, playerSummary, openPlayer,

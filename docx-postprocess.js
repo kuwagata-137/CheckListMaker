@@ -6,6 +6,7 @@
 //   (b) document.xml: レンダラーのマーカー段落を「表題」「目次(TOCフィールド)」の OOXML に置換。
 //                     所要時間の右詰め用マーカー @@DXTAB@@ を右タブ(w:tab)に変換。
 //                     見出し段落に直接付く行間指定も除去。
+//                     注意（@@DXCAUTION@@ で始まる段落）に枠と地の色を付け、見出し「⚠ 注意」を入れる。
 //   (c) footer1.xml : 「ページ / 本文ページ数」(PAGE / SECTIONPAGES) の細罫線付き中央フッターに差し替え。
 //                     表紙・目次はセクション1（フッター無し＝番号なし）、本文はセクション2で1から採番。
 //   (d) settings.xml: 開いたときに目次等のフィールド更新を促す updateFields を挿入。
@@ -128,6 +129,28 @@ const titleParagraphXml = (accent, titleXml) =>
     <w:t xml:space="preserve">${titleXml}</w:t>
   </w:r>
 </w:p>`;
+
+// 手順の「注意」（v1.3.0。docs/spec-category-caution.md）。レンダラーは「@@DXCAUTION@@ ＋改行＋文章」の段落で渡す。
+// 白黒の印刷でも分かるように、色のほかに枠と「⚠ 注意」の文字を付ける。前の手順名と同じページに置く。
+// ⚠ は游ゴシックにないため、文字の形があるフォントを指定する
+const CAUTION_PPR =
+  `<w:pPr><w:keepLines /><w:pBdr>` +
+  `<w:top w:val="single" w:sz="8" w:space="4" w:color="B45309" /><w:left w:val="single" w:sz="48" w:space="8" w:color="B45309" />` +
+  `<w:bottom w:val="single" w:sz="8" w:space="4" w:color="B45309" /><w:right w:val="single" w:sz="8" w:space="4" w:color="B45309" /></w:pBdr>` +
+  `<w:shd w:val="clear" w:color="auto" w:fill="FFF7E6" /><w:spacing w:before="140" w:after="140" w:line="264" w:lineRule="auto" />` +
+  `<w:ind w:left="340" w:right="170" /></w:pPr>`;
+const cautionRpr = (color, size, font) => {
+  const f = font ? ` w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"` : '';
+  return `<w:rPr><w:rFonts${f} w:eastAsia="${font || EA}" /><w:b /><w:color w:val="${color}" /><w:sz w:val="${size}" /><w:szCs w:val="${size}" /></w:rPr>`;
+};
+const CAUTION_MARK = `<w:r>${cautionRpr('8A3F04', 19, 'Segoe UI Symbol')}<w:t>\u26A0</w:t></w:r>` +
+  `<w:r>${cautionRpr('8A3F04', 19)}<w:t xml:space="preserve"> 注意</w:t></w:r>`;
+function styleCautions(doc) {
+  return doc.replace(
+    /<w:p>\s*<w:pPr>(?:(?!<\/w:p>)[\s\S])*?<\/w:pPr>\s*<w:r>\s*<w:rPr\s*\/>\s*<w:t[^>]*>@@DXCAUTION@@<\/w:t>\s*<\/w:r>([\s\S]*?)<\/w:p>/g,
+    (_, runs) => `<w:p>${CAUTION_PPR}${CAUTION_MARK}${runs.replace(/<w:rPr\s*\/>/g, () => cautionRpr('4A2A04', 21))}</w:p>`
+  );
+}
 
 // 「目次」ラベル（アクセント色＋細ライン）＋TOC複合フィールド。w:dirty と settings.xml の
 // updateFields の二段構えで、Word で開いたときにフィールド更新（ページ番号付き目次）を促す。
@@ -262,6 +285,7 @@ async function postProcessDocx(buffer, meta) {
       doc = doc.split(m.markerSecBrk).join(''); // フェイルソフト（マーカーだけ除去）
     }
   }
+  doc = styleCautions(doc);
   // 手順番号のバッジ化: @@DXNUM@@N@@DXNE@@ をアクセント色のバッジ run に変換（@@DXTAB@@ より先）。
   doc = doc.replace(/@@DXNUM@@(\d+)@@DXNE@@/g, numBadgeReplacement(accent));
   // 所要時間の右詰め: @@DXTAB@@ を右タブに変換。見出し run を閉じ、灰色の別 run で
