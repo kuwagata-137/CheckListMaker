@@ -760,8 +760,21 @@ CH.m04 = async () => {
       { box: ['.ie-undo', '.ie-redo'], n: 6, pad: 2, at: 'b' },
       { box: '.ie-canvas-wrap', n: 7, pad: -3, at: 'tl', bdx: 20, bdy: 20 },
       { box: ['.ie-save', '.ie-cancel'], n: 8, pad: 2, at: 'r' },
+      { box: ['.ie-prev', '.ie-next'], n: 9, pad: 2, at: 't' },
     ] });
   await shot('m04_ie_tools', { clip: '.ie-tools', pad: 6 });
+  // 番号を 3 つ置いて撮る。撮ったら元に戻す（保存する画像は前と同じにする）
+  await click('.ie-tool[data-tool="number"]');
+  await sleep(200);
+  for (const [fx, fy] of [[0.075, 0.315], [0.075, 0.465], [0.94, 0.634]]) {
+    const b = await box('.ie-canvas-wrap canvas');
+    await page.mouse.click(b.x + b.w * fx, b.y + b.h * fy);
+    await sleep(150);
+  }
+  await click('.ie-tool[data-tool="select"]'); // 図形の選択も外れる
+  await sleep(200);
+  await shot('m04_number', { clip: '.ie-canvas-wrap canvas', pad: 0 });
+  for (let i = 0; i < 3; i++) { await click('.ie-undo'); await sleep(150); }
 
   // ---- v1.0.14: 吹き出しの大きさ（4.3）・「色の設定」画面（4.4）・トリミング（4.5）----
   // 画像の上の点（画像の幅と高さに対する割合）を、今の画面の座標にする。ツールを切り替えるとツールバーの段が
@@ -872,7 +885,16 @@ CH.m04 = async () => {
   await page.keyboard.press('Escape');
   await click({ sel: '.ie-help-doc [data-close]' }).catch(() => {});
   await sleep(300);
-  await click('.ie-save');
+  // 前の画像へ移り、自動で保存した知らせを撮る
+  await click('.ie-prev');
+  await sleep(900);
+  await shot('m04_nav', { clip: '.ie-actions', pad: 14,
+    anno: [
+      { box: '.ie-notice', n: 1, pad: 2, at: 't', bdy: -12 },
+      { box: '.ie-where', n: 2, pad: 2, at: 't', bdy: -12 },
+      { box: ['.ie-prev', '.ie-next'], n: 3, pad: 2, at: 't' },
+    ] });
+  await click('.ie-cancel');
   await sleep(600);
   await scrollEl(step('m-i4'), 140);
   await shot('m04_after', { clip: `${step('m-i4')} .item-images`, pad: 6, maxH: 420 });
