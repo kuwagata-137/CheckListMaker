@@ -165,8 +165,9 @@ test('手順別AI編集と指摘の修正（使える操作が決まっている
 // ---- 図（8-3・8-5） --------------------------------------------------------------
 test('図: 画像として追加し、元の SVG を残す。画像で確かめ、違う時は図の元を直させる', async (t) => {
   fake(t, Figure, 'make', okFigure);
-  const r = await run({ images: SEE, answers: [lines({ op: 'figure', stepId: 's1', title: '流れ', svg: svg() }, DONE),
-    (p) => { assert.match(p, /画像を確かめる担当者/); assert.match(p, /"figure":\{"title":"流れ","svg":"<svg/); assert.doesNotMatch(p, /"op":"editImage"/); return lines({ op: 'figure', imageId: 's1#0', svg: svg('B') }); },
+  const r0 = {};
+  const r = await run({ images: SEE, answers: [(p) => { r0.p = p; return lines({ op: 'figure', stepId: 's1', title: '流れ', svg: svg() }, DONE); },
+    (p) => { assert.match(r0.p, /図は「命令」の figure、画像の合成は「命令」の compose で作る/); assert.match(p, /画像を確かめる担当者/); assert.match(p, /"figure":\{"title":"流れ","svg":"<svg/); assert.doesNotMatch(p, /"op":"editImage"/); return lines({ op: 'figure', imageId: 's1#0', svg: svg('B') }); },
     lines({ image: 's1#0', ok: true })] });
   assert.equal(r.items[0].images.length, 1);
   assert.deepEqual(r.items[0].imageEdits[0].figure, { v: 1, title: '流れ', svg: svg('B') });

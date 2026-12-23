@@ -67,3 +67,11 @@ test('実行できない画面（Worker がない）では、プログラムを�
   assert.equal(w.document.querySelectorAll('iframe[sandbox]').length, 0);
   app.close();
 });
+
+test('プログラムの結果: 操作の説明（editPrompt）にある項目は、すべて受け付ける。アプリの中だけの操作は受け付けない', () => {
+  const S = require('../artifact/src/claude-sandbox.js');
+  const good = [{ op: 'updateStep', stepId: 'a', caution: '注意' }, { op: 'addStep', sectionId: 's', text: 'x', caution: '' }, { op: 'updateChecklist', checklistId: 'c', category: '経理' },
+    { op: 'createChecklist', title: 'x', category: '経理' }, { op: 'editImage', imageId: 'a#0', redo: true, mosaic: [] }];
+  for (const x of good) assert.equal(S.checkOperations([x]).ok, true, JSON.stringify(x));
+  for (const op of ['remakeImage', 'addImage', 'figure', 'compose', 'run', 'plan']) assert.equal(S.checkOperations([{ op, imageId: 'a#0' }]).ok, false, op);
+});

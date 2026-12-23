@@ -194,6 +194,19 @@ browserTest('図の元: 画像編集画面で図形を描いて保存すると�
   assert.equal((await step(t, 'c')).images.length, 1);
 });
 
+browserTest('図の元: Claude が図にモザイクを付けた時も外れる。隠した文字を、図の元にも残さない', async (s) => {
+  const t = await withFigure(s);
+  const before = await t.state();
+  await t.send('承認を隠して', row({ op: 'editImage', imageId: 'c#0', mosaic: [{ x: 60, y: 25, w: 38, h: 50 }] }, DONE), row({ op: 'editImage', imageId: 'c#0', redo: true, mosaic: [{ x: 62, y: 28, w: 35, h: 44 }] }), ok('c#0'));
+  await t.idle();
+  const c = await step(t, 'c');
+  assert.equal(c.imageEdits[0] && c.imageEdits[0].figure, undefined);
+  assert.doesNotMatch((await t.state()).json, /<svg/);
+  await realClick(t.page, () => [...document.querySelectorAll('.cp-entry')].pop().querySelectorAll('.cp-changes button')[2]);
+  assert.match((await step(t, 'c')).imageEdits[0].figure.svg, /承認/, '1 件だけ元に戻すと、図の元も戻る');
+  assert.equal(JSON.stringify((await step(t, 'c')).images), JSON.stringify(JSON.parse(before.json)[0].sections[0].items[2].images));
+});
+
 browserTest('合成: 元の画像を残して追加し、確認で直し、画像編集の枠も付けられ、元に戻せる', async (s) => {
   const t = await begin(s);
   const before = await t.state();
