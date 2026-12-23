@@ -168,6 +168,7 @@
     // 残った手順と、追加した手順
     const movedSteps = idsOf('moveStep', 'stepId');
     const resets = idsOf('resetChecks', 'checklistId');
+    const resetBy = new Map(changes.filter((c) => c.kind === 'resetChecks').flatMap((c) => (c.steps || []).map((id) => [id, c.checklistId]))); // 一括でチェックを外した手順 → その手順書。待つ間に利用者が別の手順書へ移した手順も、一括の 1 件に含める
     const bulk = new Map(); // チェックだけの一括変更: 手順書の ID → unit の ID
     for (const [id, y] of b.steps) {
       const x = a.steps.get(id);
@@ -181,7 +182,8 @@
       if (!same(x.it.images || [], y.it.images || []) && !told.has(`${id}:${FIELD.image}`)) labels.push(FIELD.image);
       if (movedIn(a, b, id, x, y, movedSteps)) labels.push(FIELD.move);
       if (!!x.it.done !== !!y.it.done) {
-        if (!labels.length && x.it.done && resets.has(x.c.id)) { bulk.set(x.c.id, unitId); continue; }
+        const by = resetBy.get(id) || (resets.has(x.c.id) ? x.c.id : null);
+        if (!labels.length && x.it.done && by) { bulk.set(by, unitId); continue; }
         labels.push(FIELD.check);
       }
       if (labels.length) count(unitId, labels, `step:${id}`);

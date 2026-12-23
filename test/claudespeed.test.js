@@ -188,3 +188,24 @@ test('1 行の文: 同じ手順の 2 か所を別々に変えた時（案の比�
   assert.equal(text(body, image, change('の本文を変更')), '手順 1「申請する」の本文を変更、画像を編集（四角 1 つを追加）');
   assert.equal(text(body, change('の画像を編集（矢印 1 つを追加', { text: ' wide', screen: '。使えない項目は反映していません: 矢印の幅' }, '）')), '手順 1「申請する」の本文を変更、画像を編集（矢印 1 つを追加。使えない項目は反映していません: 矢印の幅）');
 });
+
+test('1 行の文: チェックの一括解除を待つ間に、利用者が手順を別の手順書へ移しても、文のない行を作らず、一括の 1 行と数える', () => {
+  const before = R.twoBooks();
+  before[1].sections[0].items.forEach((it) => { it.done = true; });
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const r = R.applyOps(before, [{ op: 'resetChecks', checklistId: before[1].id }]);
+  const request = Changes.build([{ before, after: r.lists, changes: Changes.tidy(r.changes, before, r.lists) }]);
+  for (const every of [false, true]) {
+    const now = clone(before);
+    now[0].sections[0].items.push(...now[1].sections[0].items.splice(0, every ? undefined : 1));
+    const c = Changes.carry(clone(now), request, request.units.map((u) => u.id), { now: 3 });
+    const q = Changes.build([{ before: now, after: c.checklists, changes: c.changes }]);
+    const m = Approval.measure({ request: q, changes: c.changes, before: now, after: c.checklists });
+    const rows = [...Approval.rowsOf(q, m).values()].flat().map((x) => Approval.rowText(x));
+    assert.equal(rows.length, 1);
+    assert.match(rows[0], /のすべての手順のチェックを外す（\d+ 件）$/);
+    assert.equal(Approval.total(m), 1);
+    const back = Changes.undo(clone(c.checklists), q, q.units.map((u) => u.id), { now: 3 });
+    assert.deepEqual(back.checklists.map((x) => x.sections), now.map((x) => x.sections));
+  }
+});
