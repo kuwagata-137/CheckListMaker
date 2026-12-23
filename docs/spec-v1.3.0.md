@@ -34,6 +34,7 @@
 |---|---|---|
 | 1 | [#64](https://github.com/kuwagata-137/CheckListMaker/pull/64) | 2026-12-23 にマージ（検査役・監査役・GitHub の自動チェックに合格） |
 | 2 | [#65](https://github.com/kuwagata-137/CheckListMaker/pull/65) | 2026-12-23 にマージ（同上） |
+| 3 | [#66](https://github.com/kuwagata-137/CheckListMaker/pull/66) | 2026-12-23 にマージ（同上） |
 
 - 版は、PR 1 で 1.3.0 に上げ、以後は変えない。
 - PR は 1 つずつ順番にマージする。開発は並行してよい。
