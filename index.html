@@ -839,6 +839,7 @@
   }
 
   /* ---- 実行モード（3-R5・仕様は docs/spec-3-R5-player.md） ---- */
+  .player-overlay:focus { outline: none; }
   .player-overlay {
     position: fixed;
     inset: 0;
@@ -856,12 +857,32 @@
     padding: 10px 18px;
     flex: none;
   }
+  .pl-top .btn { flex: none; white-space: nowrap; }
   .pl-top .pl-list { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl-top .pl-sec { color: var(--muted); font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pl-counter { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .pl-counter b { color: var(--text); font-size: 1.05em; }
   .pl-progress { height: 5px; background: var(--surface-2); flex: none; }
   .pl-progress i { display: block; height: 100%; background: var(--primary); border-radius: 0 3px 3px 0; transition: width 0.2s; }
+  /* 左に手順一覧、右に表示中の手順（v1.3.0 の 4-3）。.pl-view の幅で、画像と文章の並べ方を決める */
+  .pl-mid { flex: 1; min-height: 0; display: flex; }
+  .pl-view { flex: 1; min-width: 0; display: flex; flex-direction: column; container: player / inline-size; }
+  .pl-steps {
+    flex: none; width: clamp(220px, 20vw, 300px); overflow-y: auto; overscroll-behavior: contain; padding: 14px 8px;
+    background: var(--surface); border-right: 1px solid var(--border);
+  }
+  .pl-steps h2 { margin: 0 6px 10px; font-size: 0.95rem; }
+  .pl-steps h3 { margin: 16px 6px 4px; font-size: 0.85rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+  .pl-step {
+    display: grid; grid-template-columns: minmax(1.6em, max-content) minmax(0, 1fr); gap: 6px; width: 100%; padding: 7px 6px;
+    border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 0.88rem; line-height: 1.45; text-align: left; cursor: pointer;
+  }
+  .pl-step:hover { background: var(--surface-2); }
+  .pl-step .no { font-variant-numeric: tabular-nums; }
+  .pl-step.done .no { color: color-mix(in srgb, #16a34a 75%, var(--text)); font-weight: 700; }
+  .pl-step .tx { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+  .pl-step .tx.is-empty { color: var(--muted); }
+  .pl-step.is-current { background: color-mix(in srgb, var(--primary) 15%, transparent); font-weight: 700; }
   /* 画像を画面いっぱいに使う。高さを親から流し込むため、overlay→main→shot→img の
      どこでも縦が詰まらないよう min-height:0 を通し、余りは img に吸わせる。 */
   .pl-main {
@@ -908,6 +929,7 @@
   }
   .pl-thumbs img.active { border-color: var(--primary); }
   .pl-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; }
+  .pl-pane > * { flex: none; } /* 欄を縮めず、文章の部分をまとめてスクロールする */
   /* 項目の文字・メモの改行は、その位置で行を変える（v1.0.11） */
   .pl-text { font-size: 1.3rem; font-weight: 600; line-height: 1.5; margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
   .pl-text.empty { color: var(--muted); font-weight: 400; }
@@ -929,6 +951,8 @@
     background: var(--surface); border-top: 1px solid var(--border);
     padding: 12px 18px; flex: none; flex-wrap: wrap;
   }
+  .pl-hints .in-steps, .player-overlay:has(.pl-step:focus-visible) .pl-hints > :not(.in-steps) { display: none; }
+  .player-overlay:has(.pl-step:focus-visible) .pl-hints .in-steps { display: inline; }
   .pl-hints { margin-left: auto; display: flex; gap: 14px; color: var(--muted); font-size: 0.8rem; flex-wrap: wrap; }
   .pl-hints kbd {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 0.75rem;
@@ -966,8 +990,8 @@
   }
   .pl-chip.done { color: var(--primary); border-color: var(--primary); }
   /* 狭幅は1カラムの縦積み。伸ばす側が無くなるので、画像の高さ上限とスクロールを戻す。 */
-  @media (max-width: 720px) {
-    .pl-main { grid-template-columns: 1fr; overflow: auto; align-items: start; }
+  @container player (max-width: 720px) {
+    .pl-main { grid-template-columns: 1fr; grid-auto-rows: max-content; overflow: auto; align-items: start; } /* 行の高さを中身に合わせ、画像と文章を重ねない */
     .pl-shot .pl-img { flex: none; max-height: 62vh; }
     .pl-pane { overflow-y: visible; }
   }
@@ -979,12 +1003,13 @@
     background: var(--surface); border-bottom: 1px solid var(--border);
   }
   .iz-count { min-width: 5em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .iz-hint { flex: 1; min-width: 0; text-align: right; color: var(--muted); font-size: 0.85rem; }
+  .iz-hint { flex: 1 0 22em; /* 窓の幅が狭い時は、次の行に表示する */ text-align: right; color: var(--muted); font-size: 0.85rem; }
   .iz-stage { flex: 1; min-height: 0; position: relative; overflow: auto; overscroll-behavior: contain; display: grid; cursor: zoom-out; }
   .iz-stage:focus { outline: none; }
   .iz-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
-  .img-zoom.is-large .iz-img { position: static; height: auto; max-width: none; margin: auto; }
-  .img-zoom.is-large .iz-stage.is-drag { cursor: grabbing; }
+  .iz-stage.is-large { cursor: grab; }
+  .iz-stage.is-large .iz-img { position: static; height: auto; max-width: none; margin: auto; }
+  .iz-stage.is-drag { cursor: grabbing; }
 
   /* ---- モーダル ---- */
   .modal-overlay {
@@ -1606,6 +1631,7 @@
   .cover-stage > .cover { position: absolute; top: 0; left: 0; transform-origin: top left; }
   .cover { position: relative; width: 794px; height: 1123px; background: #fff; overflow: hidden;
     color: #1f2329; font-family: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', Meiryo, sans-serif;
+    font-size: 14px; /* 段落・箇条書きの文字。画面・見本・印刷・Word で同じにする（v1.3.0） */
     line-height: 1.5; --cover-accent: #3b6ea5; }
   .cover .logo { display: inline-flex; align-items: center; justify-content: center; width: 120px; height: 120px; border-radius: 8px; background: color-mix(in srgb, var(--cover-accent) 12%, #fff); border: 1px dashed color-mix(in srgb, var(--cover-accent) 45%, #fff); overflow: hidden; }
   .cover .logo img { width: 100%; height: 100%; object-fit: contain; }
@@ -6318,6 +6344,15 @@
       });
     }
 
+    // 表紙の HTML を、XML(XHTML) の形に直す。foreignObject の中は XML として解析されるため、文字列のまま入れると、
+    // <br> と &nbsp; で失敗する。サブタイトルの段落や箇条書きの入れ子も、画面や印刷と違う形で読まれ、文字の大きさが
+    // 変わる。HTML として一度読み込んでから書き出し、画面や印刷と同じ構造にする。
+    function coverXhtml(cover, fallbackTitle = '') {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = renderCoverHtml(cover, fallbackTitle);
+      return new XMLSerializer().serializeToString(tpl.content);
+    }
+
     // 表紙(.cover 794x1123)を SVG foreignObject 経由で PNG(dataURL) にラスタライズする。
     // Word 出力の 1 ページ目に、アプリの表紙作成機能のデザインをそのまま画像として
     // 埋め込むために使う（依存追加・IPC 不要。Chromium/Electron のレンダリング前提）。
@@ -6326,10 +6361,7 @@
       return new Promise((resolve, reject) => {
         try {
           const W = 794, H = 1123, SCALE = 2; // 2倍(1588x2246)で描く。本文幅160mmで約250dpi相当
-          // foreignObject 内は XML(XHTML)として解析されるため、空要素は自己終了形にする
-          //（表紙テキストのリッチ編集で <br> 等が入りうる。未終了だと XML 解析が壊れる）。
-          const coverHtml = renderCoverHtml(cover, fallbackTitle)
-            .replace(/<(br|hr|img|col|wbr)\b([^>]*?)\s*\/?>/gi, '<$1$2/>');
+          const coverHtml = coverXhtml(cover, fallbackTitle);
           // アプリの <style> 全文を同梱して .cover 系 CSS（プリセット・差し色）を効かせる。
           // ただし foreignObject を包む SVG は XML として解析されるため、CSS コメントは除去する
           // （このスタイルシートのコメントに含まれる "<input>" 等の '<' が XML を壊すため）。
@@ -7547,6 +7579,9 @@
       const st = steps && steps[idx];
       if (!checklist || !st) return null;
       return {
+        // 小窓は、この 2 つの ID で、同じ手順かどうかを見分ける（番号は、別の手順書や並べ替えの後でも同じになる）
+        checklistId: checklist.id,
+        stepId: st.item.id,
         title: checklist.title || '',
         word: stepWordOf(checklist),
         sectionTitle: st.sectionTitle || '',
@@ -7571,12 +7606,78 @@
     window.addEventListener('pointerdown', () => { tabFocus = false; }, true);
     // Tab の移動先を box の中だけにする（後ろの画面のボタンへ移らない）
     function trapTab(box, e) {
-      const list = [...box.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')];
+      const list = [...box.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')]
+        .filter((el) => el.tabIndex >= 0); // 手順一覧は、1 件だけを Tab の移動先にする
       if (!list.length) return;
       const at = list.indexOf(document.activeElement);
       e.preventDefault();
       list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
     }
+
+    // ---- 画像の拡大の共通の処理（ここから。index.html と guide.html で同じ内容にする。test/guide.test.js で確かめる） ----
+    // 押したキーで el をスクロールする。フォーカスの場所に関係なく動かすため、ブラウザの動きに任せない。
+    // スクロールのキーなら true を返す（端まで動いた時も）
+    function scrollByKey(el, e) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return false;
+      const page = el.clientHeight * 0.9;
+      const down = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page, Home: -el.scrollHeight, End: el.scrollHeight }[e.key];
+      const right = e.shiftKey ? { ArrowLeft: -40, ArrowRight: 40 }[e.key] : undefined;
+      if (down === undefined && right === undefined) return false;
+      e.preventDefault();
+      el.scrollTop += down || 0;
+      el.scrollLeft += right || 0;
+      return true;
+    }
+    // 画像の全体の表示と、「さらに大きく表示」（全体の表示の 2 倍。元の大きさより小さくはしない）を切り替える。
+    // はみ出す所は、ドラッグとスクロールで見る。onTap: 全体の表示の時に画像を押した / onChange(large): 表示を切り替えた
+    function largeImage(stage, img, onTap, onChange) {
+      let large = false;
+      let drag = null;
+      function layout() {
+        const w = img.naturalWidth, h = img.naturalHeight;
+        const fit = w && h ? Math.min(stage.clientWidth / w, stage.clientHeight / h) : 0;
+        img.style.width = large && fit ? `${Math.round(w * Math.max(1, fit * 2))}px` : '';
+      }
+      function center() {
+        stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
+        stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
+      }
+      function setLarge(on) {
+        large = on;
+        stage.classList.toggle('is-large', large);
+        layout();
+        center();
+        onChange(large);
+      }
+      stage.addEventListener('pointerdown', (e) => {
+        const r = stage.getBoundingClientRect();
+        const onBar = large && (e.clientX >= r.left + stage.clientWidth || e.clientY >= r.top + stage.clientHeight); // スクロールバー
+        drag = { x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop, on: large && !onBar && e.button === 0 && e.pointerType === 'mouse', moved: onBar };
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!drag || !drag.on) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+        if (!drag.moved) {
+          drag.moved = true;
+          stage.setPointerCapture(e.pointerId);
+          stage.classList.add('is-drag');
+        }
+        stage.scrollLeft = drag.left - dx;
+        stage.scrollTop = drag.top - dy;
+      });
+      for (const type of ['pointerup', 'pointercancel']) {
+        stage.addEventListener(type, () => { if (drag) drag.on = false; stage.classList.remove('is-drag'); });
+      }
+      stage.addEventListener('click', () => {
+        if (drag && drag.moved) return; // 動かした後に離した時は、何もしない
+        if (large) setLarge(false);
+        else onTap();
+      });
+      img.addEventListener('load', () => { layout(); center(); }); // 画像は後から読み込まれることがある
+      return { layout, setLarge, isLarge: () => large };
+    }
+    // ---- 画像の拡大の共通の処理（ここまで） ----
 
     // 画像の拡大（v1.3.0 案 11。docs/spec-3-R5-player.md）。画面いっぱいに表示し、閉じた時に、表示していた画像の
     // 番号を onClose へ渡す。表示元の画面の構成に左右されないよう、body の直下に置き、キー操作はすべてここで止める。
@@ -7600,19 +7701,10 @@
       const $ = (sel) => box.querySelector(sel);
       const stage = $('.iz-stage');
       const img = $('.iz-img');
-      let large = false; // true: 全体表示の 2 倍（元の大きさより小さくはしない）。はみ出す所はスクロールとドラッグで見る
-      function layout() {
-        box.classList.toggle('is-large', large);
+      const view = largeImage(stage, img, () => close(), (large) => {
         $('[data-iz="size"]').textContent = large ? '全体を表示' : 'さらに大きく表示';
-        $('.iz-hint').textContent = large ? 'ドラッグで表示する場所を動かせます' : '画像を押すと戻ります';
-        const w = img.naturalWidth, h = img.naturalHeight;
-        const fit = w && h ? Math.min(stage.clientWidth / w, stage.clientHeight / h) : 0;
-        img.style.width = large && fit ? `${Math.round(w * Math.max(1, fit * 2))}px` : '';
-      }
-      function center() {
-        stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
-        stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
-      }
+        $('.iz-hint').textContent = large ? 'ドラッグか ↑・↓ キーで動かせます。画像を押すと、全体を表示します' : '画像を押すと、元の画面に戻ります';
+      });
       function show() {
         const src = images[index];
         if (isImgRef(src)) img.dataset.imgRef = src; else delete img.dataset.imgRef;
@@ -7631,18 +7723,23 @@
       }
       function close() {
         window.removeEventListener('keydown', onKey, true);
-        window.removeEventListener('resize', layout);
+        window.removeEventListener('resize', view.layout);
         box.remove();
         onClose(index);
       }
       function onKey(e) {
+        if (document.querySelector('.modal-overlay')) return; // 手前に確認の窓がある時は、その操作を優先する
         e.stopPropagation(); // 作業中の画面へ渡さない（完了・手順の移動・終了を働かせない）
         const btn = e.target.closest && box.contains(e.target) && e.target.closest('button');
-        if (e.key === 'Escape') {
+        if (e.repeat && ['Escape', 'Enter', ' '].includes(e.key)) {
+          e.preventDefault(); // 押し続けても 1 回だけ
+        } else if (e.key === 'Escape') {
           e.preventDefault();
           close();
         } else if (e.ctrlKey || e.metaKey || e.altKey) {
           // ブラウザの操作に任せる
+        } else if (scrollByKey(stage, e)) {
+          // 画像を動かした
         } else if (many && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
           e.preventDefault();
           go(e.key === 'ArrowLeft' ? -1 : 1);
@@ -7652,74 +7749,98 @@
           trapTab(box, e);
         }
       }
-      let drag = null;
-      stage.addEventListener('pointerdown', (e) => {
-        const r = stage.getBoundingClientRect();
-        const onBar = e.clientX >= r.left + stage.clientWidth || e.clientY >= r.top + stage.clientHeight; // スクロールバー
-        drag = { x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop, on: large && !onBar && e.button === 0 && e.pointerType === 'mouse', moved: onBar };
-      });
-      stage.addEventListener('pointermove', (e) => {
-        if (!drag || !drag.on) return;
-        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-        if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-        if (!drag.moved) {
-          drag.moved = true;
-          stage.setPointerCapture(e.pointerId);
-          stage.classList.add('is-drag');
-        }
-        stage.scrollLeft = drag.left - dx;
-        stage.scrollTop = drag.top - dy;
-      });
-      for (const type of ['pointerup', 'pointercancel']) {
-        stage.addEventListener(type, () => { if (drag) drag.on = false; stage.classList.remove('is-drag'); });
-      }
-      stage.addEventListener('click', () => { if (!drag || !drag.moved) close(); }); // 動かした後に離した時は閉じない
       box.addEventListener('click', (e) => {
         const b = e.target.closest('[data-iz]');
         const op = b && b.dataset.iz;
         if (op === 'close') close();
         else if (op === 'prev') go(-1);
         else if (op === 'next') go(1);
-        else if (op === 'size') { large = !large; layout(); center(); }
-        if (op && e.detail && box.isConnected) stage.focus(); // マウスで押した後は、矢印キーで画像を動かせるようにする
+        else if (op === 'size') view.setLarge(!view.isLarge());
+        if (op && e.detail && box.isConnected) stage.focus(); // マウスで押した後の Space・Enter で、同じボタンをもう一度押さない
       });
-      img.addEventListener('load', () => { layout(); center(); }); // 画像は後から読み込まれることがある
-      // window の capture で受け、作業中の画面の keydown（document の capture）より先に止める
+      // window の capture で受ける。作業中の画面のキー操作は、拡大の画面を開いている間は働かない（openPlayer の onKey）
       window.addEventListener('keydown', onKey, true);
-      window.addEventListener('resize', layout);
+      window.addEventListener('resize', view.layout);
       document.body.appendChild(box);
       show();
-      layout();
+      view.setLarge(false);
       stage.focus();
       return { close };
     }
 
     // プレイヤー本体。checklistId（＋任意で sectionId）を受けて全画面オーバーレイを開く。
     // opts.gadget: true なら開いてすぐガイド小窓モード（3-R6）に入る。
+    let activePlayer = null; // 開いている作業中の画面。1 つだけにする
     function openPlayer(checklistId, sectionId = null, opts = {}) {
-      const checklist = M.findChecklist(store.state, checklistId);
+      let checklist = M.findChecklist(store.state, checklistId);
       const steps = playerSteps(checklist, sectionId);
       if (!steps.length) {
         showToast(`実行できる${stepWordOf(checklist)}がありません。`);
         return;
       }
+      // 小窓で作業している間に、別の作業を始めた時は、前の作業を終える（小窓は、続けて使う時は閉じない）
+      if (activePlayer) activePlayer.close({ keepGuide: !!opts.gadget });
+      activePlayer = { close };
       const word = stepWordOf(checklist);
+      const opener = document.activeElement;
       const overlay = document.createElement('div');
       overlay.className = 'player-overlay';
+      overlay.tabIndex = -1; // 後ろの編集画面のボタンに、フォーカスを残さない
       document.body.appendChild(overlay);
 
       let results; // ステップ別の実行結果（実測秒は保存しない・このオーバーレイ限り）
       let idx; // 表示中のステップ
       let imgIndex; // 表示中ステップの画像インデックス
+      let seen = []; // 最後に表示した時の、この手順の画像（作業中に画像が増減・並べ替えされても、同じ画像を表示する）
       let view; // 'step' | 'summary'
+      // 手順一覧（v1.3.0 の 4-3・4-4）。並び・番号・フェーズは、作業を始めた時のままにする
+      const listName = `${word}一覧`;
+      const phases = new Map(checklist.sections.map((sec, i) => [sec.id, { no: i + 1, title: sec.title || '' }]));
+      const showPhases = checklist.sections.length > 1 || !!checklist.sections[0].title;
+      const NARROW = 1000; // 幅がこれより狭い時は、初めは一覧を隠す。表示しても、設定には保存しない
+      let narrowOpen = false;
+      let listShown = false; // 最後に描いた時に、一覧を表示していたか
+      let listAt = -1; // 最後に一覧を送った時の手順
+      const listOn = () => (window.innerWidth < NARROW ? narrowOpen : !(store.state.settings || {}).playerListHidden);
+      function toggleList() {
+        if (window.innerWidth < NARROW) narrowOpen = !narrowOpen;
+        else saveDisplaySetting('playerListHidden', listOn());
+        renderPlayer();
+      }
+      function onResize() {
+        if (overlay.isConnected && !guideOn && view === 'step' && listOn() !== listShown) renderPlayer();
+      }
+      window.addEventListener('resize', onResize);
       function initRun() {
         // 開始時点でチェック済みのステップは「完了(0:00)」として扱う（決定1・3）
         results = steps.map((st) => ({ status: st.item.done ? 'done' : 'pending', seconds: 0 }));
-        idx = playerStartIndex(steps);
+        goStep(playerStartIndex(steps));
+      }
+      function goStep(i) {
+        idx = i;
         imgIndex = 0;
+        seen = [];
         view = 'step';
       }
       initRun();
+      // 作業中に、手順書が変わることがある（小窓で作業しながらの編集・元に戻す・Claude の変更）。手順の並びと数は、
+      // 作業を始めた時のままにする。内容と画像は、番号ではなく手順の ID で探した、今の物を使う
+      function refreshSteps() {
+        const now = M.findChecklist(store.state, checklist.id);
+        if (!now) return;
+        checklist = now;
+        const live = new Map(playerSteps(now).map((st) => [st.item.id, st.item]));
+        now.sections.forEach((sec) => { if (phases.has(sec.id)) phases.get(sec.id).title = sec.title || ''; });
+        steps.forEach((st) => {
+          st.item = live.get(st.item.id) || st.item;
+          st.sectionTitle = phases.get(st.sectionId).title;
+        });
+        imgIndex = placeOf(seen[imgIndex], imgIndex);
+      }
+      function placeOf(src, i) {
+        const imgs = stepImages();
+        return src === undefined || imgs[i] === src ? Math.min(i, Math.max(0, imgs.length - 1)) : Math.max(0, imgs.indexOf(src));
+      }
 
       // 実測時間: 表示中のステップに1秒刻みで加算（サマリ中は止まる）。保存はしない（決定2）。
       const timer = setInterval(() => {
@@ -7738,6 +7859,7 @@
       async function guidePayloadWithImage() {
         const p = guideStepPayload(checklist, steps, idx, results, imgIndex);
         const imgs = stepImages();
+        seen = imgs.slice();
         if (p && imgs.length) {
           try { p.image = await resolveImageAsync(imgs[imgIndex]); } catch (_) { /* 画像なしで続行 */ }
         }
@@ -7760,9 +7882,11 @@
           if (!guideOn) return;
           guideOn = false;
           overlay.style.display = '';
+          listAt = -1; // 隠している間に、一覧のスクロールの位置が失われるため、表示中の手順まで送り直す
           renderPlayer();
         });
-        await window.guideAPI.open(await guidePayloadWithImage());
+        const p = await guidePayloadWithImage();
+        if (guideOn) await window.guideAPI.open(p);
       }
       function exitGuide({ focusMain = false } = {}) {
         if (!guideOn) return Promise.resolve();
@@ -7771,30 +7895,33 @@
         return Promise.resolve(window.guideAPI.close({ focusMain }));
       }
 
-      function close() {
+      function close({ keepGuide = false } = {}) {
         clearInterval(timer);
-        document.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('resize', onResize);
         if (zoom) zoom.close();
         if (guideOn) {
           guideOn = false;
-          window.guideAPI.close({});
+          if (!keepGuide && window.guideAPI) window.guideAPI.close({});
         }
         overlay.remove();
+        activePlayer = null;
       }
       // 完了して次へ: 本体のチェック状態へ同期（決定1）。Undo できる通常 commit。
       function complete() {
+        refreshSteps();
         const st = steps[idx];
         results[idx].status = 'done';
         if (!st.item.done) {
           store.commit((s) => {
             const cc = M.findChecklist(s, checklist.id);
-            const sec = cc && cc.sections.find((x) => x.id === st.sectionId);
-            const it = sec && sec.items.find((x) => x.id === st.item.id);
+            const it = cc && cc.sections.flatMap((x) => x.items).find((x) => x.id === st.item.id);
             if (it) {
               it.done = true;
               cc.updatedAt = Date.now();
             }
           });
+          st.item.done = true; // 作業中に消された手順も、一覧では完了にする
         }
         advance();
       }
@@ -7807,27 +7934,22 @@
         if (idx + 1 >= steps.length) {
           view = 'summary';
         } else {
-          idx += 1;
-          imgIndex = 0;
+          goStep(idx + 1);
         }
         renderPlayer();
       }
       function prev() {
-        if (view === 'summary') {
-          view = 'step';
-          idx = steps.length - 1;
-        } else if (idx > 0) {
-          idx -= 1;
-        } else {
-          return;
-        }
-        imgIndex = 0;
+        if (view === 'summary') goStep(steps.length - 1);
+        else if (idx > 0) goStep(idx - 1);
+        else return;
         renderPlayer();
       }
       const stepImages = () => (Array.isArray(steps[idx].item.images) ? steps[idx].item.images : []);
       function moveImage(step) {
+        refreshSteps();
         if (!stepImages()[imgIndex + step]) return;
         imgIndex += step;
+        seen = [];
         renderPlayer();
       }
       // 画像だけを差し替える（本文のスクロールの位置を変えない）
@@ -7837,19 +7959,26 @@
       }
       let zoom = null; // 画像の拡大（openImageZoom）
       function zoomImage(byKey) {
-        if (zoom || !stepImages().length) return;
+        if (zoom) return;
+        refreshSteps();
+        const images = stepImages().slice();
+        if (!images.length) { renderPlayer(); return; }
         zoom = openImageZoom({
-          images: stepImages(), index: imgIndex, word,
+          images, index: imgIndex, word,
           onClose: (i) => {
             zoom = null;
-            if (i !== imgIndex) { imgIndex = i; renderShot(); }
-            if (byKey) overlay.querySelector('button[data-pl="zoom"]')?.focus(); // キーで開いた時は、元のボタンへ戻す
+            refreshSteps();
+            const at = placeOf(images[i], i);
+            if (at !== imgIndex) { imgIndex = at; renderShot(); }
+            ((byKey && overlay.querySelector('button[data-pl="zoom"]')) || overlay).focus({ preventScroll: true }); // キーで開いた時は、元のボタンへ戻す
           },
         });
       }
       function onKey(e) {
-        if (!overlay.isConnected) return;
+        if (!overlay.isConnected || zoom) return; // 拡大の画面のキー操作は openImageZoom で受ける
         if (guideOn) return; // 小窓モード中のキーボードは小窓側が受ける（決定5）
+        if (document.querySelector('.modal-overlay')) return; // 手前に確認の窓がある時は、その操作を優先する
+        e.stopPropagation(); // 後ろの編集画面へ渡さない
         if (e.repeat && ['Escape', 'Enter', ' '].includes(e.key)) { // 押し続けても 1 回だけ（拡大を閉じた Esc で終了しない）
           e.preventDefault();
           return;
@@ -7861,12 +7990,28 @@
         if (e.key === 'Escape') {
           e.preventDefault();
           close();
+          if (opener) opener.focus({ preventScroll: true });
           return;
         }
-        if (view !== 'step') return;
-        if (e.key === ' ' || e.key === 'Enter') {
+        const at = tabFocus && el && el.closest('.pl-steps'); // Tab で一覧へ移った時は、↑・↓ などで一覧の中を移る
+        if (at && !e.ctrlKey && !e.metaKey && !e.altKey && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
           e.preventDefault();
-          complete();
+          const i = Number(el.dataset.i) + ({ ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -steps.length, End: steps.length }[e.key]);
+          at.querySelector('[tabindex="0"]').tabIndex = -1;
+          const to = at.querySelector(`[data-i="${Math.max(0, Math.min(steps.length - 1, i))}"]`);
+          to.tabIndex = 0;
+          to.focus();
+          return;
+        }
+        // 長い本文を読む。窓の幅が狭い時は画像と文章をまとめて、完了の画面では結果の表をスクロールする
+        const long = [...overlay.querySelectorAll('.pl-pane, .pl-main, .pl-summary')]
+          .find((x) => x.scrollHeight > x.clientHeight + 1 && getComputedStyle(x).overflowY === 'auto');
+        if (long && scrollByKey(long, e)) return;
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault(); // 完了の画面でも止める（後ろのボタンを押さない）
+          if (view === 'step') complete();
+        } else if (view !== 'step') {
+          // 完了の画面では、手順を移らない
         } else if (e.key === 'ArrowLeft') {
           e.preventDefault();
           prev();
@@ -7875,13 +8020,13 @@
           skip();
         }
       }
-      // capture: リッチ本文等のドキュメントリスナーより先に受ける（プレイヤー表示中は編集UIが無い）
-      document.addEventListener('keydown', onKey, true);
+      // window の capture で受ける（後ろの編集画面のキー操作より先）
+      window.addEventListener('keydown', onKey, true);
 
       function shotHtml() {
         const imgs = stepImages();
         if (!imgs.length) return '';
-        if (imgIndex >= imgs.length) imgIndex = 0;
+        seen = imgs.slice();
         const src = imgs[imgIndex];
         const thumbs =
           imgs.length > 1
@@ -7899,7 +8044,22 @@
           <div class="pl-shotbar">${thumbs}<button class="btn small" data-pl="zoom" type="button">画像を拡大</button></div>
         </figure>`;
       }
+      const listButtonHtml = () => `<button class="btn" data-pl="list" type="button" aria-expanded="${listShown}">${listName}を${listShown ? '隠す' : '表示'}</button>`;
+      function listHtml() {
+        let phase = null;
+        return steps.map((st, i) => {
+          const p = phases.get(st.sectionId);
+          const head = showPhases && p !== phase ? `<h3>${escapeHtml(p.title.trim() || `${thumbUnit(checklist)} ${p.no}`)}</h3>` : '';
+          phase = p;
+          const { text, done } = st.item;
+          const now = i === idx;
+          return `${head}<button class="pl-step${now ? ' is-current' : ''}${done ? ' done' : ''}" data-pl="goto" data-i="${i}" type="button"${now ? ' aria-current="step"' : ''}
+            tabindex="${now ? 0 : -1}" title="${word} ${i + 1}${done ? '（完了）' : ''}${text ? `: ${escapeHtml(text)}` : ''}">
+            <span class="no"${done ? ` role="img" aria-label="${i + 1} 完了"` : ''}>${done ? '✓' : i + 1}</span><span class="tx${text ? '' : ' is-empty'}">${text ? escapeHtml(text) : `（無題の${word}）`}</span></button>`;
+        }).join('');
+      }
       function stepHtml() {
+        listShown = listOn();
         const st = steps[idx];
         const item = st.item;
         const shot = shotHtml();
@@ -7910,10 +8070,13 @@
             <span class="pl-list">${escapeHtml(checklist.title)}</span>
             ${st.sectionTitle ? `<span class="pl-sec">▸ ${escapeHtml(st.sectionTitle)}</span>` : ''}
             <span class="pl-counter">${word} <b>${idx + 1}</b> / ${steps.length}</span>
+            ${listButtonHtml()}
             <button class="btn" data-pl="exit" type="button">✕ 終了</button>
           </div>
           <div class="pl-progress"><i style="width:${Math.round((idx / steps.length) * 100)}%"></i></div>
-          <div class="pl-main${shot ? '' : ' no-image'}">
+          <div class="pl-mid">
+          ${listShown ? `<nav class="pl-steps" aria-label="${listName}"><h2>${listName}</h2>${listHtml()}</nav>` : ''}
+          <div class="pl-view"><div class="pl-main${shot ? '' : ' no-image'}">
             ${shot}
             <div class="pl-pane">
               <p class="pl-text${item.text ? '' : ' empty'}">${item.text ? escapeHtml(item.text) : `（無題の${word}）`}</p>
@@ -7924,6 +8087,7 @@
                 <span><span class="k">所要時間</span><span class="v">${stdMin ? formatPlayerTime(stdMin * 60) : '—'}</span></span>
               </div>
             </div>
+          </div></div>
           </div>
           <div class="pl-bottom">
             <button class="btn" data-pl="prev" type="button" ${idx === 0 ? 'disabled' : ''}>← 戻る</button>
@@ -7934,6 +8098,9 @@
               <span><kbd>Space</kbd> 完了して次へ</span>
               <span><kbd>←</kbd><kbd>→</kbd> 移動</span>
               <span><kbd>Esc</kbd> 終了</span>
+              <span class="in-steps"><kbd>↑</kbd><kbd>↓</kbd> ${word}を選ぶ</span>
+              <span class="in-steps"><kbd>Enter</kbd> 選んだ${word}へ移る</span>
+              <span class="in-steps"><kbd>Tab</kbd> 次のボタン</span>
             </div>
           </div>`;
       }
@@ -7987,12 +8154,30 @@
             </div>
           </div>`;
       }
+      function paint(html, op = '') {
+        const top = overlay.querySelector('.pl-steps')?.scrollTop;
+        overlay.innerHTML = html;
+        const b = op && (overlay.querySelector(op) || overlay.querySelector('button[data-pl="complete"]'));
+        const list = overlay.querySelector('.pl-steps');
+        if (list) {
+          // 一覧の位置は、表示し直しても変えない。手順を移った時と、一覧を表示した時だけ、表示中の手順が見える所まで送る
+          if (top !== undefined) list.scrollTop = top;
+          if (top === undefined || listAt !== idx) {
+            const box = list.getBoundingClientRect(), r = list.querySelector('.is-current').getBoundingClientRect(), room = 70; // 前後の手順も見えるようにする
+            if (r.top < box.top + room) list.scrollTop -= box.top + room - r.top;
+            else if (r.bottom > box.bottom - room) list.scrollTop += r.bottom - box.bottom + room;
+          }
+          listAt = idx;
+        }
+        (b || overlay).focus({ preventScroll: true });
+      }
       function renderPlayer() {
+        refreshSteps();
         if (guideOn) {
           if (view === 'summary') {
             // 完走: 小窓を閉じ、本体を前面に出してサマリを全画面で表示（決定2）
             exitGuide({ focusMain: true }).then(() => {
-              overlay.innerHTML = summaryHtml();
+              paint(summaryHtml());
             });
             return;
           }
@@ -8004,14 +8189,16 @@
         }
         // Tab で移ったボタンを押して表示が変わった時は、同じボタンにフォーカスを戻す（続けて押せるようにする）。
         // そのボタンを押せなくなった時は［完了して次へ］へ移す
-        const op = tabFocus && overlay.contains(document.activeElement) ? document.activeElement.dataset.pl : '';
-        overlay.innerHTML = view === 'summary' ? summaryHtml() : stepHtml();
-        if (op) (overlay.querySelector(`button[data-pl="${op}"]:not(:disabled)`) || overlay.querySelector('button[data-pl="complete"]'))?.focus();
+        const at = tabFocus && overlay.contains(document.activeElement) ? document.activeElement.dataset : {};
+        const op = at.pl ? `button[data-pl="${at.pl}"]${at.i ? '[tabindex="0"]' : ''}:not(:disabled)` : '';
+        paint(view === 'summary' ? summaryHtml() : stepHtml(), op);
       }
       overlay.addEventListener('click', (e) => {
         const thumb = e.target.closest('[data-pl-img]');
         if (thumb) {
-          imgIndex = Number(thumb.dataset.plImg) || 0;
+          const src = seen[Number(thumb.dataset.plImg)];
+          refreshSteps();
+          imgIndex = placeOf(src, Number(thumb.dataset.plImg));
           renderShot();
           return;
         }
@@ -8023,6 +8210,11 @@
         else if (op === 'skip') skip();
         else if (op === 'prev') prev();
         else if (op === 'guide') enterGuide();
+        else if (op === 'list') toggleList();
+        else if (op === 'goto') { // 移るだけで、完了にもスキップにもしない（［← 戻る］と同じ）
+          const i = Number(btn.dataset.i);
+          if (i !== idx) { goStep(i); renderPlayer(); }
+        }
         else if (op === 'zoom') zoomImage(e.detail === 0);
         else if (op === 'again') {
           initRun();
@@ -14785,7 +14977,7 @@
         // Word 出力の本文 HTML（改行の <br> 化の確認用。v1.0.11）
         renderDocxView,
         // 表紙（カバーページ）の純関数
-        renderCoverHtml, sanitizeBodyHtml, formatCoverDate, toIsoDate,
+        renderCoverHtml, coverXhtml, rasterizeCoverToPng, sanitizeBodyHtml, formatCoverDate, toIsoDate,
       });
     }
   })();
