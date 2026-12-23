@@ -7,6 +7,7 @@
 // 保存の途中と答えた時は、もう少し待つ。
 // 保存できない時は、閉じずに確認の窓を出し、［もう一度保存する］［JSON で出力する］［保存せずに閉じる］から選んでもらう（v1.3.0）。
 // 保存を止めている時（ほかのアプリが先に保存した時）は、もう一度書いても同じため、［もう一度保存する］の代わりに［画面に戻って選ぶ］を出す。
+// 確認の窓を出している間に、自動の保存し直しで保存できた時は、窓を閉じて進む。画面が応答しない時の［保存せずに閉じる］は、画面を待たずに窓を消す。
 // OS の終了の時は、確認の窓を出さず、終了を止めない。
 // 仕様は docs/spec-file-storage-migration.md「閉じる前と再読み込みの前の保存」。
 'use strict';
@@ -19,6 +20,10 @@ const SAVING_TIMEOUT_MS = 20000;
 
 // 閉じる操作の直後の、2 回目の✕（続けて押しただけの時）では、確認の窓を出さない
 const PRESS_AGAIN_MS = 1000;
+// 確認の窓を出している間に、保存できたかを調べる間隔
+const LOOK_MS = 1000;
+// ［保存せずに閉じる］の後、画面がこの間 1 度も答えない時だけ、応答しない画面とみなす
+const HUNG_MS = 3000;
 const UNSAVED_SCRIPT = "typeof window.clmUnsaved === 'function' ? window.clmUnsaved() : null";
 const EXPORT_SCRIPT = "typeof window.clmExportAll === 'function' ? window.clmExportAll() : false";
 const WORDS = { close: '閉じる', reload: '再読み込みする' };
@@ -42,11 +47,11 @@ function flushRenderer(win, timeoutMs = FLUSH_TIMEOUT_MS, savingMs = SAVING_TIME
   });
 }
 
-// 保存を終えてから進む。戻り値は、進んでよい時（閉じる・再読み込みする）に true、画面に残る時に false。
+// 保存を終えてから進む。戻り値は、進んでよい時（閉じる・再読み込みする）に true、画面に残る時に false。画面が応答しないまま進む時は 'hung'。
 //   ask(options)  確認の窓を出す（dialog.showMessageBox）。戻り値は { response }
 //   pressed()     待つ間に、もう一度✕が押された時に終わる約束
 //   ending        OS の終了の合図（AbortSignal）。確認の窓を閉じて、すぐに進む
-async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new Promise(() => {}), ending = null, timeoutMs, savingMs }) {
+async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new Promise(() => {}), ending = null, timeoutMs, savingMs, lookMs = LOOK_MS, hungMs = HUNG_MS }) {
   const go = WORDS[kind];
   const over = () => win.isDestroyed() || !!(ending && ending.aborted) || !!(win.webContents.isCrashed && win.webContents.isCrashed());
   const ended = new Promise((resolve) => { if (ending) ending.addEventListener('abort', () => resolve('end'), { once: true }); });
@@ -71,6 +76,7 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
       if (done === true || over()) return true;
       stop = new AbortController();
       const end = () => stop.abort();
+      const looking = watchSaved(win, () => done === false, flush, lookMs); // 失敗した保存は、画面が自動でやり直している
       if (ending) ending.addEventListener('abort', end, { once: true });
       const { response } = await ask({
         type: 'warning',
@@ -83,10 +89,12 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
         noLink: true,
         signal: stop.signal,
       });
+      looking.stop();
       if (ending) ending.removeEventListener('abort', end);
       stop = null;
       note = '';
-      if (done === true || over() || response === 2) return true;
+      if (done === true || over()) return true;
+      if (response === 2) return await within(askPage(win, 'true').catch(() => true), hungMs) === null && !over() ? 'hung' : true;
       if (response === 0) {
         if (conflict) return false;
         if (done !== null) flush();
@@ -99,11 +107,25 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
   }
 }
 
+// 保存に失敗した後（failed が true の間）、画面のやり直しで保存できたかを調べる。できた時は、確定からもう一度行う（again）
+function watchSaved(win, failed, again, ms) {
+  let on = true;
+  let timer = null;
+  const look = async () => {
+    const left = failed() && !win.isDestroyed() ? await within(askPage(win, UNSAVED_SCRIPT).then((v) => [v], () => null), ms) : null;
+    if (!on) return;
+    if (left && !left[0] && failed()) again();
+    timer = setTimeout(look, ms);
+  };
+  timer = setTimeout(look, ms);
+  return { stop() { on = false; clearTimeout(timer); } };
+}
+
 // 窓を閉じる操作（✕・メニューの「終了」・Alt+F4）を一度止め、保存が終わってから閉じ直す。
 // onStay は、閉じるのをやめて画面に戻った時に呼ぶ。end() は、OS の終了の時に呼ぶ
 const closing = new WeakSet();   // 閉じる前の保存を待っている窓
 const reloading = new WeakMap(); // 再読み込みの前の保存を待っている窓 → やめる合図。確認の窓を 2 つ重ねないため、閉じる方を優先する
-function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUSH_TIMEOUT_MS, savingMs = SAVING_TIMEOUT_MS, againMs = PRESS_AGAIN_MS } = {}) {
+function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUSH_TIMEOUT_MS, savingMs = SAVING_TIMEOUT_MS, againMs = PRESS_AGAIN_MS, lookMs, hungMs } = {}) {
   let ready = false;   // 保存が終わり、閉じてよい
   let from = 0;        // 閉じる操作を受けた時刻（保存を待つ間だけ）
   let press = null;    // もう一度押された事を知らせる
@@ -120,12 +142,14 @@ function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUS
     closing.add(win);
     if (reloading.has(win)) reloading.get(win).abort();
     const pressed = () => { press = {}; const p = new Promise((resolve) => { press.go = () => resolve('pressed'); }); return p; };
-    saveOrAsk(win, { ask, pressed, ending: ending.signal, timeoutMs, savingMs }).catch((err) => { console.error('閉じる前の保存に失敗しました:', err); return true; }).then((go) => {
+    saveOrAsk(win, { ask, pressed, ending: ending.signal, timeoutMs, savingMs, lookMs, hungMs }).catch((err) => { console.error('閉じる前の保存に失敗しました:', err); return true; }).then((go) => {
       from = 0;
       press = null;
       closing.delete(win);
       if (win.isDestroyed()) return;
-      if (go) { ready = true; win.close(); } else if (onStay) onStay();
+      if (!go) { if (onStay) onStay(); return; }
+      ready = true;
+      if (go === 'hung') win.destroy(); else win.close(); // 応答しない画面は、close では、画面の返事を待って閉じない
     });
   });
   return {
@@ -138,12 +162,14 @@ function guardCloseUntilSaved(win, { ask = null, onStay = null, timeoutMs = FLUS
 }
 
 // メニューの「再読み込み」「強制的に再読み込み」。保存が終わってから読み直す。
-async function reloadAfterSave(win, ignoreCache, { ask = null } = {}) {
+async function reloadAfterSave(win, ignoreCache, { ask = null, timeoutMs, hungMs } = {}) {
   if (!win || win.isDestroyed() || reloading.has(win) || closing.has(win)) return;
   const stop = new AbortController();
   reloading.set(win, stop);
   try {
-    if (!(await saveOrAsk(win, { kind: 'reload', ask, ending: stop.signal })) || stop.signal.aborted || win.isDestroyed()) return;
+    const go = await saveOrAsk(win, { kind: 'reload', ask, ending: stop.signal, timeoutMs, hungMs });
+    if (!go || stop.signal.aborted || win.isDestroyed()) return;
+    if (go === 'hung') win.webContents.forcefullyCrashRenderer(); // 応答しない画面は、読み直しの指示も受け取らない
     if (ignoreCache) win.webContents.reloadIgnoringCache();
     else win.webContents.reload();
   } finally { reloading.delete(win); }

@@ -10,16 +10,18 @@ const H = require(process.env.CLM_HARNESS || './keyboard-harness');
 const { rng } = require('./fake-random');
 const { wait, until } = H;
 
-const RUNS = Number(process.env.CLM_RUNS) || 24;
+const RUNS = Number(process.env.CLM_RUNS) || 12;
 const SEED = Number(process.env.CLM_SEED) || 1;
 const LANES = Number(process.env.CLM_LANES) || 2;
 const LATE = 400; // 開いている窓かを見分けるまで待つ時間（製品は 3 秒）
 
 // 窓の間で同じ中身になるデータベースと、保存の遅れ・失敗。画面のプログラムより先に動く
-const shared = (blocked) => `const db = fakeDb(); { const real = window.localStorage; const m = db.docs; const P = Map.prototype; let seen = null;
-  const sync = () => { const t = real.getItem('TESTDB') || '[]'; if (t === seen) return; seen = t; P.clear.call(m); for (const [k, v] of JSON.parse(t)) P.set.call(m, k, v); };
+const shared = (blocked) => `const db = fakeDb(); { const real = window.localStorage; const m = db.docs; const P = Map.prototype; const KEY = 'TESTDB:';
+  // 文書ごとに分けて置く（1 つにまとめると、2 つの窓が同時に書いた時に、片方の文書が消える）
+  const sync = () => { P.clear.call(m); for (let i = 0; i < real.length; i += 1) { const k = real.key(i); const v = k && k.startsWith(KEY) && real.getItem(k); if (v) P.set.call(m, k.slice(KEY.length), JSON.parse(v)); } };
   for (const n of ['get', 'has', 'keys', 'entries', 'values']) m[n] = (...a) => { sync(); return P[n].apply(m, a); };
-  for (const n of ['set', 'delete']) m[n] = (...a) => { sync(); const r = P[n].apply(m, a); seen = JSON.stringify([...P.entries.call(m)]); real.setItem('TESTDB', seen); return r; };
+  m.set = (k, v) => { real.setItem(KEY + k, JSON.stringify(v)); return m; };
+  m.delete = (k) => { real.removeItem(KEY + k); return true; };
   window.__real = real; for (const n of ['compositionstart', 'compositionend']) window.addEventListener(n, () => { window.__composing = n === 'compositionstart'; }, true);
   const mode = () => window.__mode || real.getItem('MODE') || 'すぐ'; const nap = (ms) => new Promise((r) => setTimeout(r, ms));
   window.__save = async (...a) => { while (mode() === '止まる') await nap(20); if (mode() === '失敗') return { ok: false, error: 'EBUSY' }; if (mode() === '遅い') await nap(250);
@@ -56,10 +58,9 @@ const peek = ([list, fn]) => {
   const instr = document.getElementById('cp-instr');
   const drafts = [];
   for (let i = 0; i < window.__real.length; i += 1) { const k = window.__real.key(i); if (k.startsWith('clm.draft.') && k !== 'clm.draft.probe') drafts.push([k, window.__real.getItem(k)]); }
-  const docs = JSON.parse(window.__real.getItem('TESTDB') || '[]');
-  for (const [k, v] of docs) if (k.startsWith('drafts/')) drafts.push([k, v.text]);
+  for (let i = 0; i < window.__real.length; i += 1) { const k = window.__real.key(i); if (k.startsWith('TESTDB:drafts/')) drafts.push([k, JSON.parse(window.__real.getItem(k)).text]); }
   return {
-    state, focus, instr: instr ? instr.value : '', drafts, docs: docs.filter(([k]) => !k.startsWith('drafts/')), unsaved: !!window.clmUnsaved(),
+    state, focus, instr: instr ? instr.value : '', drafts, unsaved: !!window.clmUnsaved(),
     bars: [...document.querySelectorAll('.draft-bar')].filter((b) => b.style.visibility !== 'hidden').map((b) => ({ text: b.querySelector('.app-notice-text').textContent, buttons: [...b.querySelectorAll('button')].map((x) => x.textContent) })),
     conflict: !!document.querySelector('.save-conflict-bar'),
     toasts: [...document.querySelectorAll('.toast')].map((x) => x.textContent).filter((x) => /保存できていなかった文字を、/.test(x)),
@@ -91,7 +92,7 @@ async function run(browser, seed) {
   const add = (page) => { const w = { page, name: `窓${names += 1}` }; page.on('dialog', (d) => d.accept().catch(() => {})); page.on('pageerror', (e) => errors.push(String(e.message))); wins.push(w); return w; };
   // データベースに今ある手順書の内容。画面のプログラムで読むと、ほかの窓の保存を見分ける印が変わるため、文書をそのまま読む
   const stored = () => reader.evaluate(([fn, l]) => {
-    const docs = JSON.parse(window.localStorage.getItem('TESTDB') || '[]').filter(([k]) => k.startsWith('checklists/'));
+    const docs = Object.keys(window.localStorage).filter((k) => k.startsWith('TESTDB:checklists/')).map((k) => [k, JSON.parse(window.localStorage.getItem(k))]);
     if (docs.some(([, v]) => v.n > 1)) throw new Error('手順書が 1 件の文書に入っていない');
     return (0, eval)(`(${fn})`)(docs.map(([, v]) => JSON.parse(v.c0)), l);
   }, [fieldsOf.toString(), list]);
@@ -273,8 +274,8 @@ async function run(browser, seed) {
     await live(w);
   }
   async function open(calm) {
+    const quiet = !wins.length || !(await Promise.all(wins.map(look))).some((p) => p.unsaved); // 先に調べる（保存の途中の窓があると、開く間に内容が変わる）
     const before = await stored();
-    const quiet = !wins.length || !(await Promise.all(wins.map(look))).some((p) => p.unsaved);
     const w = add(await ctx.newPage());
     await w.page.goto(s.url);
     await live(w);

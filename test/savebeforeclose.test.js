@@ -102,6 +102,7 @@ function fakeWindow(flush) {
     win.emit('close', { preventDefault: () => { prevented = true; } });
     if (!prevented) destroyed = true;
   };
+  win.destroy = () => { destroyed = true; };
   return win;
 }
 
@@ -295,4 +296,40 @@ test('窓が無い時・閉じた後は何もしない', async () => {
   win.close = () => {};
   win.isDestroyed = () => true;
   assert.equal(await flushRenderer(win), false);
+});
+
+test('画面が応答しない時の［保存せずに閉じる］は、画面を待たずに窓を消す。応答する時は、これまでどおり閉じる', async () => {
+  for (const dead of [true, false]) {
+    const s = stuck({ dead, saved: false }, [2]);
+    let destroyed = 0;
+    const { destroy } = s.win;
+    s.win.destroy = () => { destroyed += 1; destroy(); };
+    guardCloseUntilSaved(s.win, { ask: s.ask, timeoutMs: 30, hungMs: 60 });
+    s.win.close();
+    await waitFor(() => s.win.isDestroyed(), { label: '閉じる', timeout: 8000 });
+    assert.equal(destroyed, dead ? 1 : 0);
+  }
+});
+
+test('再読み込みでも、画面が応答しない時の［保存せずに再読み込みする］は、画面を終えてから読み直す', async () => {
+  for (const dead of [true, false]) {
+    const s = stuck({ dead, saved: false }, [2]);
+    const done = [];
+    Object.assign(s.win.webContents, { forcefullyCrashRenderer: () => done.push('終える'), reload: () => done.push('読み直す') });
+    await reloadAfterSave(s.win, false, { ask: s.ask, timeoutMs: 30, hungMs: 60 });
+    assert.deepEqual(done, dead ? ['終える', '読み直す'] : ['読み直す']);
+  }
+});
+
+test('確認の窓を出している間に、自動の保存し直しで保存できたら、窓を閉じて終わる。保存できない間は、出したままにする', async () => {
+  const state = { saved: false, why: '理由: 試験' };
+  const s = stuck(state, [undefined]);
+  guardCloseUntilSaved(s.win, { ask: s.ask, lookMs: 20 });
+  s.win.close();
+  await waitFor(() => s.asked.length === 1, { label: '確認の窓' });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual([s.win.isDestroyed(), s.asked.length, s.flushes()], [false, 1, 1]);
+  state.saved = true;
+  await waitFor(() => s.win.isDestroyed(), { label: '保存できたので閉じる' });
+  assert.deepEqual([s.asked.length, s.flushes()], [1, 2]);
 });

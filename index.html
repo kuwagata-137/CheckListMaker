@@ -12504,7 +12504,8 @@
           if (v === undefined) { if (e && e.seq === null && !e.ask) { lose(k, e); changed = true; } continue; }
           f.marks.push({ seq: adapter.asked, text: v });
           if (f.marks.length > 9) f.marks.splice(1, 1);
-          if (e && e.seq === null) changed = true; // 打っている途中の字は、そのまま残す
+          if (e && e.seq === null && same(e, v, e.text)) { e.seq = adapter.asked; changed = true; } // 打った字が手順書に入った。この後すぐに、ほかの変更が続いても、打っている途中とみなさない
+          else if (e && e.seq === null) changed = true; // 打っている途中の字は、そのまま残す
           else if (e || store.stepping) { entries.set(k, Object.assign(e || partOf(f.at), { text: v, seq: adapter.asked })); changed = true; } // 確定した後の控えは、手順書と同じにする（元に戻す・やり直すの後も）
         }
         if (changed) write();

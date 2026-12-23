@@ -53,10 +53,11 @@ for (const field of ['メモ', '手順の内容', '注意', '所要時間', '本
   draftTest(`控え: 欄を離れずに読み込み直しても、${field}の字が戻る。元に戻すは 1 回分。保存が終わると控えは消える`, {}, async (s) => {
     const before = await s.lists();
     await s.hold();
-    await s.type(field, '123');
+    const value = () => s.app.evaluate((q) => { const e = document.querySelector(q); return e.value === undefined ? e.textContent : e.value; }, s.at(field)); // 欄の値だけを見る（手順書全体には、ID と時刻の数字がある）
+    await s.type(field, 'ぬゎ');
     await s.reload();
-    assert.match(await s.lists(), /123/);
-    assert.match(await s.app.evaluate((q) => { const e = document.querySelector(q); return e.value === undefined ? e.textContent : e.value; }, s.at(field)), /123$/);
+    if (field === 'フェーズ名') await s.app.click('#thumbs .tsb-phase-head');
+    assert.match(await value(), /ぬゎ$/);
     const [note, ...more] = await s.notes();
     assert.match(note, new RegExp(`^前に開いていた画面で保存できていなかった文字を、「月次締め.*${field === '手順の内容' ? '手順 1「.*」の内容' : field}.*に戻しました（Ctrl\\+Z で取り消せます）。.*表示`));
     assert.deepEqual(more, []);
@@ -68,7 +69,8 @@ for (const field of ['メモ', '手順の内容', '注意', '所要時間', '本
     assert.equal(plain(await s.lists()), plain(before));
     await s.settled();
     await s.reload();
-    assert.deepEqual([/123/.test(await s.lists()), await s.notes()], [false, []], '2 回は戻さない');
+    if (field === 'フェーズ名') await s.app.click('#thumbs .tsb-phase-head');
+    assert.deepEqual([/ぬゎ/.test(await value()), await s.notes()], [false, []], '2 回は戻さない');
   });
 }
 draftTest('控え: 離れた欄の保存が終わる前と、打っている途中の、両方の字が戻る。まとめて 1 回で元に戻る', {}, async (s) => {
@@ -242,6 +244,27 @@ draftTest('控え: 元に戻した字は、保存の前に画面が消えても�
       await s.app.evaluate(() => { const A = window.__clmApp; const c = A.currentChecklist(); A.store.commit((x) => { A.M.findChecklist(x, c.id).sections[0].items[0].note = 'メモの一行目'; }); });
       await s.settled();
     }
+  }
+});
+draftTest('控え: 入力先が欄に残ったまま、確定と同じ欄の書き換えが続いても、控えを残さない。次に開いても、古い字は戻らない', {}, async (s) => {
+  for (const mode of ['ok', 'fail']) {
+    await s.type('メモ', '古い字');
+    await s.app.evaluate((m) => {
+      const A = window.__clmApp;
+      const { save } = window.storageAPI;
+      if (m === 'fail') { window.storageAPI.save = async () => ({ ok: false, error: '試験' }); setTimeout(() => { window.storageAPI.save = save; A.store.adapter.flush(); }, 300); }
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange')); // 欄から入力先を外さずに、手順書へ保存する
+      delete document.visibilityState;
+      const next = JSON.parse(JSON.stringify(A.store.state));
+      A.M.findChecklist(next, A.currentChecklist().id).sections[0].items[0].note = '新しい内容';
+      A.store.replaceState(next);
+    }, mode);
+    await wait(500);
+    await s.settled();
+    assert.equal(await s.drafts(), 0, mode);
+    await s.reload();
+    assert.deepEqual([await s.app.evaluate((q) => document.querySelector(q).value, s.at('メモ')), await s.notes()], ['新しい内容', []], mode);
   }
 });
 draftTest('控え: 打っている途中の手順がなくなった時は、打った字をすぐに知らせる。元に戻すと、この文字に替えられる', {}, async (s) => {
