@@ -81,7 +81,7 @@ browserTest('指示欄と本物の下書き: 途中で失敗した時の、続�
   await t.press('できた所までを反映する', '.cc-limit');
   const half = await t.idle();
   assert.match(half, /できた所までを反映しました。/);
-  assert.match(half, /手順 1 の画像は、枠の位置が合っていることを確かめられませんでした。/);
+  assert.match(half, /手順 1 の画像は、付けた枠の位置が合っていることを確かめられませんでした。/);
   assert.equal((await t.state()).depth, before.depth + 1);
   await t.undo();
   await start();
@@ -136,5 +136,49 @@ browserTest('指示欄と本物の下書き: 確認のカードと結果の件�
   assert.match(await t.idle(), /Claude が 4 件を変更しました。/);
   assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cp-changes .cp-label-line')].map((x) => x.textContent).sort()),
     ['手順 1「申請する」の画像を編集（四角 1 つを追加）', '手順 2「確認する」のメモを変更', '手順 3「旧システムを開く」を削除', '手順 4「控えを残す」を追加']);
+  await t.page.close();
+});
+
+browserTest('結果の文: 確認の返事と終わり方のどの組み合わせでも、反映していない枠と、確かめていない位置に触れない', async (s) => {
+  let t = await open(s);
+  const keepFirst = () => t.run(() => { window.first = JSON.stringify(window.__test__.store.state.checklists); });
+  await keepFirst();
+  const good = row({ image: 'a#0', ok: true }, { done: true });
+  const looks = { ok: [good], ng: [row({ image: 'a#0', ok: false }, { done: true })], unread: ['わかりません'], rejected: [{ code: 'image_rejected' }], unavailable: [{ code: 'images_unavailable' }], failed: [{ code: 'rate_limited' }] };
+  const edited = () => t.run(() => { window.__test__.store.commit((st) => { st.checklists[0].sections[0].items[0].text = '利用者'; }); });
+  // 終わり方: 手順 d の削除を加えて、必ず確認のカードを表示する。外れる枠は、手順 b を a へ統合し、一緒に外す
+  const ends = {
+    all: { press: 'すべて反映する' }, without: { press: '削除以外を反映する' }, outside: { press: '削除以外を反映する', merge: true }, discard: { press: '反映しない' },
+    stop: { press: '止める' }, part: { press: 'すべて反映する', before: edited },
+  };
+  const seen = [];
+  let blocked = false;
+  for (const [look, answers] of Object.entries(looks)) {
+    for (const [end, how] of Object.entries(ends)) {
+      await t.run(() => { window.__test__.store.commit((st) => { st.checklists = JSON.parse(window.first); }); });
+      if (blocked) { await t.page.close(); t = await open(s); await keepFirst(); } // 画像を渡せないことは、画面を閉じるまで覚えるため
+      blocked = look === 'unavailable';
+      const n = await t.run(() => document.querySelectorAll('.cp-entry').length);
+      const ops = [frame(GOOD), { op: 'deleteStep', stepId: 'd' }, note('c', 'メモ')].concat(how.merge ? { op: 'mergeSteps', stepId: 'b', intoStepId: 'a' } : []);
+      await t.send('画像のボタンに枠を付けて', row(...ops, { done: true, summary: 'Claude の要約' }), ...answers);
+      if (look === 'failed') { await t.card('.cc-limit'); await t.press('できた所までを反映する', '.cc-limit'); }
+      await t.card('.cc-approval');
+      if (how.before) await how.before();
+      await t.press(how.press, how.press === '止める' ? '.cp-panel' : '.cc-approval');
+      await t.page.waitForFunction((k) => document.querySelectorAll('.cp-entry').length === k + 1 && document.querySelector('.cp-status').hidden, n);
+      const text = await t.idle();
+      const framed = await t.run(() => { const it = window.__test__.store.state.checklists[0].sections[0].items[0]; return !!((it.imageEdits || [])[0]); });
+      const memo = `${look}・${end}: ${text}`;
+      assert.equal(framed, ['all', 'without'].includes(end), memo);
+      assert.equal(/を画像で確かめ(ました|、)/.test(text), framed && look === 'ok', memo);
+      assert.equal(/確かめられませんでした/.test(text), framed && look !== 'ok', memo);
+      assert.doesNotMatch(text, /画像の編集は行いませんでした/, memo);
+      assert.equal(/反映していません/.test(text), ['without', 'outside', 'part'].includes(end), memo);
+      assert.equal(/Claude の要約/.test(text), !['discard', 'stop'].includes(end), memo);
+      if (end !== 'all' && look !== 'failed') assert.equal(/編集案の要約/.test(text), !['discard', 'stop'].includes(end), memo);
+      seen.push(memo);
+    }
+  }
+  assert.equal(seen.length, 36);
   await t.page.close();
 });

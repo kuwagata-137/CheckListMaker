@@ -85,6 +85,18 @@ test('件数: チェックの一括の解除は 1 件、付いた手順の一括
   assert.deepEqual([empty.needs, empty.deletes.length, empty.deletingUnitIds.length], [true, 0, 1]);
 });
 
+test('件数: 手順の文字と画像をすべて消す操作は、手順の削除と同じに数え、確認する。画像だけを消す操作は数えない', () => {
+  const lists = () => [R.book('c1', '見本', [{ id: 's1', title: '', items: [R.step('a', '押す', { note: 'メモ', images: ['p1'] }), R.step('b', '見る', { images: ['p2'] })] }])];
+  const clear = { op: 'updateStep', stepId: 'a', text: '', note: '' };
+  const all = [clear, { op: 'removeImage', imageId: 'a#0' }];
+  const p = previewOf(lists(), all.concat({ op: 'updateStep', stepId: 'b', note: 'x' }));
+  const m = Approval.measure(p);
+  assert.deepEqual([m.needs, m.deletes.map((d) => [d.no, d.text, d.emptied, d.lost]), m.changed], [true, [[1, '押す', true, { images: 1, texts: ['メモ'] }]], 1]);
+  assert.deepEqual(Approval.withoutDeletion(p.request, m).excluded, { deletes: 1, changes: 0 });
+  assert.equal(measure(lists(), [clear]).needs, false, '画像が残る');
+  assert.equal(measure(lists(), [{ op: 'removeImage', imageId: 'b#0' }]).needs, false, '文字が残る');
+});
+
 test('件数: 20 件以上の変更は、削除がなくても確認する', () => {
   const many = (n) => measure([R.book('c1', '長い', [{ id: 's1', title: '', items: Array.from({ length: 30 }, (_, i) => R.step(`x${i}`, `手順${i}`)) }])],
     Array.from({ length: n }, (_, i) => ({ op: 'updateStep', stepId: `x${i}`, body: `<p>${i}</p>` })));
@@ -118,7 +130,7 @@ test('削除以外: 無作為な変更で、手順・手順書・画像が欠け
     const gone = R.stepsIn(before).map((it) => it.id).filter((id) => !kept.has(id));
     const counted = m.deletes.map((d) => d.stepId);
     const empty = (m.fields.find((f) => f.label === '文字のない手順の統合') || { n: 0 }).n;
-    assert.equal(counted.length + empty, gone.length, memo);
+    assert.equal(counted.length - m.deletes.filter((d) => d.emptied).length + empty, gone.length, memo);
     assert.equal(Object.values(m.byUnit).reduce((a, b) => a + b, 0), m.changed, `どの変更も、どれかの unit に入る ${memo}`);
     if (!m.deletingUnitIds.length) continue;
     n++;

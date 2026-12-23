@@ -70,6 +70,7 @@
   const lostText = (d) => (d.merged ? (d.lost.texts.length ? `。${d.lost.texts.join('・')}は残りません` : '')
     : [d.lost.images ? `画像 ${d.lost.images} 枚` : '', d.lost.texts.length ? `${d.lost.texts.join('・')}あり` : ''].filter(Boolean).join('・'));
   function stepText(d) {
+    if (d.emptied) return `手順 ${d.no}　${d.text || '（未入力）'}（${[lostText(d), '文字と画像がすべて消え、空の手順が残ります'].filter(Boolean).join('。')}）`;
     const note = `${d.merged ? (d.into ? `手順 ${d.into.no} へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
     return `手順 ${d.no}　${d.text || '（未入力）'}${note ? `（${note}）` : ''}`;
   }

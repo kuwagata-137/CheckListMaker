@@ -600,3 +600,40 @@ test('手順の番号: 断った理由の番号も、変更の後の番号で書
   assert.deepEqual(r.rejected, ['1 件目（updateStep）: 手順 3「d」は、Claude に送った後に編集されたため、変更しませんでした']);
   assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(r.changes[0]))), ['kind', 'stepId', 'label']);
 });
+
+test('変更できる範囲（only）: 手順別AI編集の対象の外の項目は、操作に書かれても変えない（アプリの側で守る）', () => {
+  const Tools = require('../artifact/src/claude-step-edit.js');
+  const only = (id, more) => Object.assign({ steps: ['a'] }, Tools.toolOf(id).only, more);
+  const shape = { id: 'o1', type: 'rect', x: 1, y: 1, w: 2, h: 2 };
+  const state = () => ({ checklists: [{ id: 'c1', title: '見本', type: 'template', sections: [{ id: 's1', title: '', items: [
+    { id: 'a', text: '押す', note: '元', caution: '', time: '', body: '', done: false, images: ['p1'], imagesFull: [null], imageEdits: [{ v: 1, base: 'p0', strokes: '', objects: [shape] }] }] }] }] });
+  const run = (id, op, more, opts) => O.applyOperations(state(), [op], Object.assign({ checklistId: 'c1', only: only(id, more) }, opts));
+  const item = (r) => r.state.checklists[0].sections[0].items[0];
+  // 本文作成: 本文だけ。同じ値を書いた欄は、理由に書かない
+  const body = run('describe', { op: 'updateStep', stepId: 'a', body: '<p>本文</p>', text: '押す', note: '変えた', caution: '足した', done: true });
+  assert.deepEqual([item(body).body, item(body).text, item(body).note, item(body).caution, item(body).done], ['<p>本文</p>', '押す', '元', '', false]);
+  assert.match(body.rejected[0], /この依頼で変えるのは本文だけのため、.*は変更しませんでした$/);
+  assert.match(body.rejected[0], /注意/);
+  assert.doesNotMatch(body.rejected[0], /手順の内容/);
+  const none = run('describe', { op: 'updateStep', stepId: 'a', note: '変えた' });
+  assert.deepEqual([none.changes.length, none.rejected.length, item(none).note], [0, 1, '元']);
+  // 文章校正: 所要時間とチェックは変えない
+  const proof = run('proof', { op: 'updateStep', stepId: 'a', note: '直した', time: '5', done: true });
+  assert.deepEqual([item(proof).note, item(proof).time, item(proof).done], ['直した', '', false]);
+  // 枠・矢印: モザイク・トリミング・すべて消す編集と、もともとある図形の変更はしない
+  const rect = { type: 'rect', x: 10, y: 10, w: 5, h: 5 };
+  const area = { x: 10, y: 10, w: 20, h: 20 };
+  const mark = run('mark', { op: 'editImage', imageId: 'a#0', add: [rect], mosaic: [area], crop: area, clear: true, remove: ['o1'], update: [{ id: 'o1', x: 5 }] });
+  assert.deepEqual([mark.imageEdits[0].edit.add.length, mark.imageEdits[0].edit.mosaic, mark.imageEdits[0].edit.crop, mark.imageEdits[0].edit.clear, mark.imageEdits[0].edit.remove, mark.imageEdits[0].edit.update], [1, [], null, false, [], []]);
+  assert.equal(mark.rejected.length, 2);
+  assert.equal(run('mark', { op: 'editImage', imageId: 'a#0', update: [{ id: 'o1', x: 5 }] }).imageEdits.length, 0);
+  // この依頼で付けた図形の位置と、修正指示（own: false）では、直せる
+  const fixed = { originOf: () => ({ src: 'p0', full: null, edit: null }) };
+  assert.equal(run('mark', { op: 'editImage', imageId: 'a#0', update: [{ id: 'o1', x: 5 }] }, null, fixed).imageEdits.length, 1);
+  assert.equal(run('mark', { op: 'editImage', imageId: 'a#0', update: [{ id: 'o1', x: 5 }] }, { own: false }).imageEdits.length, 1);
+  // モザイク: モザイクだけ
+  const mosaic = run('mosaic', { op: 'editImage', imageId: 'a#0', mosaic: [area], add: [rect] });
+  assert.deepEqual([mosaic.imageEdits[0].edit.mosaic.length, mosaic.imageEdits[0].edit.add], [1, []]);
+  // 限らない依頼は、今までどおり
+  assert.equal(O.applyOperations(state(), [{ op: 'updateStep', stepId: 'a', note: 'x', body: '<p>y</p>' }], { checklistId: 'c1' }).rejected.length, 0);
+});

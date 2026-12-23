@@ -39,6 +39,7 @@
     partial: 'できた所までを反映しました。残りは、続けて指示してください。',
     toolsBusy: 'Claude が処理中のため、終わるまで使えません。',
     requestsFailed: '対応できなかった要望を、記録できませんでした。',
+    reportDraft: '下の対応は、編集案の内容です。このうち、反映していない変更があります。',
     openingRequests: '記録を読み込んでいます…',
     requestsUnread: '対応できなかった要望の記録を読み込めませんでした。もう一度押してください。',
     undone: 'Claude の変更の前に戻しました。',
@@ -472,21 +473,8 @@
     if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
-  // 画像の確認の結果（基準 6-3）
-  function verifyText(v) {
-    if (!v.images) return '';
-    return v.fixes ? `付けた${v.noun}を画像で確かめ、位置を ${v.fixes} 回直しました。` : `付けた${v.noun}を画像で確かめました。`;
-  }
-  function notesOf(r) {
-    const notes = r.notices.slice();
-    const nos = [...new Set(r.verify.unsure.map((id) => (findStep(id.replace(/#\d+$/, '')) || {}).no).filter(Boolean))].sort((a, b) => a - b);
-    if (nos.length) notes.push(`手順 ${nos.join('・')} の画像は、${r.verify.noun}の位置が合っていることを確かめられませんでした。位置を確かめてください。`);
-    if (r.excluded) {
-      notes.push(`削除 ${r.excluded.deletes} 件は反映していません。`
-        + (r.excluded.changes ? `削除に関わる変更 ${r.excluded.changes} 件も反映していません。削除しなかった手順と、同じ内容が重なっていないかを確かめてください。` : '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。'));
-    }
-    return notes;
-  }
+  // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
+  const notesOf = (r) => window.CLMResultText.notes(r, (id) => (findStep(id) || {}).no);
   // 結果を entry に入れる。手順書を変更していない時（失敗・中止・反映しない・すべての操作を受け付けなかった時）は、false を返す（もう一度依頼できるようにする）
   function settle(entry, r) {
     entry.waitedMs = r.waitedMs;
@@ -502,13 +490,11 @@
     }
     if (r.ended === 'discarded') { entry.message = TEXT.discarded; return false; }
     const n = r.count; // 確認のカードと同じ数え方の件数
-    entry.notice = !r.dedupeOnly ? window.CLMOps.summaryText(n) : n ? `重複の整理で ${n} 件を変更しました。` : '重複の整理で変更したものはありませんでした。';
-    // 一部だけを反映した時は、Claude の要約が結果と合わないため、編集案の要約だと分かるように書く
-    const summary = r.summaries.filter(Boolean).join('\n') + (r.ended === 'applied' ? verifyText(r.verify) : '');
-    entry.summary = summary && r.excluded ? `編集案の要約（削除は反映していません）: ${summary}` : summary;
-    if (r.skipped) entry.skipped = `Claude に送った後に手順書が編集されたため、変更 ${r.skipped} 件は反映していません。手順と理由は、下の「受け付けなかった操作」に表示しています。`;
-    if (r.partial) entry.alert = [r.error ? errorOf(r.error) : '', TEXT.partial].join('');
-    if (r.ended === 'nothing') { if (!n && r.cannot.length && !r.rejected.length) entry.notice = '手順書は変更していません。'; return !r.rejected.length; }
+    entry.notice = window.CLMResultText.notice(r);
+    entry.summary = window.CLMResultText.summary(r);
+    entry.skipped = window.CLMResultText.skipped(r);
+    if (r.partial) entry.alert = [r.error ? errorOf(r.error) : '', n ? TEXT.partial : ''].join('');
+    if (r.ended === 'nothing') return !r.rejected.length;
     entry.request = r.request;
     entry.created = r.created.slice();
     entry.listIds = [...new Set(entry.listIds.concat(r.created))];
@@ -585,6 +571,8 @@
       return ok;
     }, { text, files });
   }
+  // 続けて送る依頼の範囲。前の依頼で付けた図形は、直せるようにする
+  const afterOnly = (only) => (only ? Object.assign({}, only, { own: false }) : only);
   // 前回と同じ対象。前回の依頼で作った手順書も含める
   function scopeAfter(last) {
     const prev = last.scope;
@@ -614,14 +602,14 @@
     ].join('\n');
     const entry = addEntry({ title: text, target: last.target, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, attachments: files, listIds: last.listIds });
     return submit(entry, async () => {
-      const r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: last.only, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`)));
+      const r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: afterOnly(last.only), revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`)));
       const ok = settle(entry, r);
       const bad = entry.alert || (entry.isError || r.ended === 'discarded' ? entry.message : '');
       if (r.ended !== 'cancelled') {
         entry.report = D().claudeRevise.reportOf({ instruction: text, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: bad || undefined, rejected: [] });
-        if (bad) { entry.message = ''; entry.alert = ''; }
+        if (bad) { entry.message = ''; entry.alert = ''; } else if ((r.excluded || r.skipped) && !entry.report.notice) entry.report.notice = TEXT.reportDraft;
       }
-      entry.only = last.only;
+      entry.only = afterOnly(last.only);
       return ok;
     }, { text, files: more });
   }
@@ -652,7 +640,7 @@
     markChanged(null);
     return process(entry, TEXT.busy, async () => {
       let ok = false;
-      try { ok = settle(entry, await runJob(entry, Object.assign({ scope, instruction, attachments: entry.attachments, only: from.only }, imagesFor(scope, item.alternative)))); } finally {
+      try { ok = settle(entry, await runJob(entry, Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only) }, imagesFor(scope, item.alternative)))); } finally {
         if (!ok) { item.asked = false; redraw(from); }
       }
     });
@@ -667,7 +655,7 @@
     const why = tool.needs === 'image' && !limits ? TEXT.noImages : window.CLMStepEdit.unusable(tool, item);
     if (why) { app().showToast(why, { type: 'error' }); return; }
     sendLimited({ title: tool.label, target: `手順 ${no}「${item.text || '（未入力）'}」`, checklistId: c.id, stepIds: [item.id], instruction: tool.instruction,
-      only: { steps: [item.id], ops: tool.ops }, imageStepIds: tool.images ? [item.id] : [] });
+      only: Object.assign({ steps: [item.id] }, tool.only), imageStepIds: tool.images ? [item.id] : [] });
   }
   function sendFix(review, findings) {
     const list = findings.filter((f) => act.hasStep(f.stepId));

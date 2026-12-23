@@ -930,6 +930,7 @@
       out.undoId = r.undoId || null;
       out.removedImages = r.changes.filter((c) => c.kind === 'removeImage').length;
       out.mergedSteps = r.changes.filter((c) => c.kind === 'mergeSteps').length;
+      r.changes.forEach((c) => Object.defineProperty(c, 'by', { value: 'dedupe' })); // 反映した分だけを数えて結果に書くため（claude-flow.js）
     }
     return out;
   }
@@ -989,7 +990,7 @@
         res.deleted.push(...d.deleted);
         res.records.push(...(d.records || []));
         if (d.undoId) res.undoIds.push(d.undoId);
-        res.summaries.push(TEXT.dedupeDone(d));
+        if (o.commands) res.dedupe = d; else res.summaries.push(TEXT.dedupeDone(d)); // 下書きで進める時は、最後に反映した分を数えて書く
         res.rounds += 1;
         if (dedupeOnly) res.dedupeOnly = true;
         if (d.error) { res.error = d.error; return res; } // 失敗した時・止めた時は、指示を送らない（12.7.4）

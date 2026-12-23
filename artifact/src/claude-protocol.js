@@ -147,7 +147,11 @@
   const UNAVAILABLE = {
     look: 'この画面では画像を Claude に送れないため、画像の編集は行いませんでした。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
   };
-  const unavailable = (name, cap) => (cap && !cap.ok && cap.reason !== 'none' ? UNAVAILABLE[name] || '' : '');
+  // 途中で使えなくなり、それまでの編集は反映した時の文
+  const UNAVAILABLE_PART = {
+    look: '途中から画像を Claude に送れなくなったため、画像の編集の一部は行っていない場合があります。',
+  };
+  const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part ? UNAVAILABLE_PART : UNAVAILABLE)[name] || '' : '');
 
   // ---- データを囲む（6-10） ------------------------------------------------------------
   function fence(mark, name, text) {

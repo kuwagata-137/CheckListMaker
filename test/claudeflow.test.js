@@ -39,8 +39,9 @@ function openDraftOf(store, log, { commit = null } = {}) {
         const drawn = (r.imageEdits || []).map((e) => {
           made += 1;
           const it = all().find((x) => x.id === e.stepId);
+          const from = it.images[e.index];
           it.images[e.index] = `${PX}${made}`;
-          return { ref: it.images[e.index], stepId: it.id, area: { x: 10, y: 10, w: 20, h: 20 } };
+          return { ref: it.images[e.index], from, stepId: it.id, area: { x: 10, y: 10, w: 20, h: 20 }, edit: e.edit };
         });
         log.applied.push(operations);
         return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: '', undoId: null, updatedAt: {}, drawn };
@@ -52,7 +53,7 @@ function openDraftOf(store, log, { commit = null } = {}) {
         log.commits.push(unitIds);
         if (commit) return commit;
         store.state.checklists = clone(state.checklists);
-        return { ok: true, record: { before, after: clone(state.checklists), changes }, request, changes, created: [], deleted: [], unapplied: [] };
+        return { ok: true, record: { before, after: clone(state.checklists), changes }, request, changes, created: [], deleted: [], unapplied: [], images: all().flatMap((it) => it.images) };
       },
     };
   };
@@ -158,6 +159,16 @@ test('進行: 質問の答えを次の送信に入れる。質問は 1 回だけ
   const bad = await run({ answers: [lines({ op: 'ask', question: 'よいですか。', options: ['はい'] }), lines(note('a'), DONE)] });
   assert.equal(bad.log.ui.length, 0);
   assert.match(bad.log.prompts[1], /options（選択肢）を 2〜4 個/);
+  // 形に誤りのある質問を書き直した時は、1 回だけ受け付ける
+  const fixed = await run({ answers: [lines({ op: 'ask', question: 'よいですか。', options: ['はい'] }), lines(ask), lines(note('a'), DONE)], ui: { ask: { kind: 'option', index: 1 } } });
+  assert.equal(fixed.log.ui.length, 1);
+  assert.match(fixed.log.prompts[1], /"op":"ask"/);
+  assert.match(fixed.log.prompts[2], /回答: 枠を付ける/);
+  const worse = { op: 'ask', question: 'よいですか。', options: ['はい'] };
+  const again = await run({ answers: [lines(worse), lines(worse), lines(note('a'), DONE)] });
+  assert.equal(again.log.ui.length, 0);
+  assert.match(again.log.prompts[2], /もう質問はできません/);
+  assert.doesNotMatch(again.log.prompts[2], /"op":"ask"/);
   // 手順別AI編集では、質問の説明を入れない
   const tool = await run({ job: { only: { stepIds: ['a'], ops: ['updateStep'] } }, answers: [lines(note('a'), DONE)] });
   assert.doesNotMatch(tool.log.prompts[0], /"op":"ask"/);
@@ -168,16 +179,32 @@ test('進行: 枠を付けた画像を見せて確かめ、違う時は 2 回ま
   const ok = (id) => lines({ image: id, ok: true }, { done: true });
   const good = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), fix('p1#0'), ok('p1#0')] });
   assert.equal(good.result.ended, 'applied');
-  assert.deepEqual([good.result.verify.fixes, good.result.verify.images, good.result.verify.unsure, good.result.verify.noun], [1, 1, [], '枠']);
+  assert.deepEqual(good.result.verify, { ok: 1, unsure: [], fixes: 1, noun: '付けた枠' });
   assert.deepEqual(good.log.blobs, [0, 2, 2], '全体と拡大の 2 枚を見せる');
   assert.match(good.log.prompts[1], /画像 p1#0 の一部を拡大した物（横 10〜30、縦 10〜30/);
   assert.equal(good.log.commits.length, 1);
   const never = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), fix('p1#0'), fix('p1#0'), lines({ image: 'p1#0', ok: false }, { done: true })] });
   assert.equal(never.result.ended, 'applied');
-  assert.deepEqual([never.result.verify.fixes, never.result.verify.unsure], [2, ['p1#0']]);
+  assert.deepEqual(never.result.verify, { ok: 0, unsure: ['p1'], fixes: 0, noun: '付けた枠' });
   // 確認の返事に、画像の編集のほかの操作があっても使わない
   const evil = await run({ items: pics(2), images: IMAGES, answers: [lines(frame('p1#0'), DONE), lines({ op: 'deleteStep', stepId: 'p2' }, { image: 'p1#0', ok: true }, { done: true })] });
   assert.equal(itemsOf(evil.store).length, 2);
+});
+
+test('進行: 画像を見ていない確認の返事は使わず、位置を確かめられなかった画像として返す', async () => {
+  const at = async (...answers) => (await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), ...answers] })).result;
+  const unsure = { ok: 0, unsure: ['p1'], fixes: 0, noun: '付けた枠' };
+  for (const code of ['image_rejected', 'images_unavailable']) {
+    const r = await at(err(code)); // 画像を外して送り直さない
+    assert.deepEqual([r.ended, r.verify, r.notices], ['applied', unsure, []], code);
+  }
+  assert.deepEqual((await at('わかりません')).verify, unsure);
+  assert.deepEqual((await at(lines({ image: 'p1#0', ok: false }, { done: true }))).verify, unsure);
+  // 図形を消しただけの画像と、反映しなかった画像は、数えない
+  const no = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), { op: 'deleteStep', stepId: 'p1' }, DONE)], ui: { approve: 'all' } });
+  assert.deepEqual(no.result.verify, { ok: 0, unsure: [], fixes: 0, noun: '付けた図形' });
+  const off = await run({ items: pics(2), images: IMAGES, answers: [lines(frame('p1#0'), { op: 'deleteStep', stepId: 'p2' }, DONE), lines({ image: 'p1#0', ok: true }, { done: true })], ui: { approve: 'discard' } });
+  assert.deepEqual([off.result.ended, off.result.verify.ok, off.result.verify.unsure], ['discarded', 0, []]);
 });
 
 test('進行: 削除と 20 件以上の変更は、反映の前に確認する。削除以外を反映すると、削除の件数を返す', async () => {

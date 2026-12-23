@@ -2,6 +2,7 @@
 //
 // 仕様: docs/design-ai-editing.md 5 章・14.6。
 //   - Claude の書いた操作の数ではなく、下書きの前後の手順書を比べて数える。
+//   - 文字と画像がすべてなくなる手順は、手順が残っていても、削除に数える（中身が失われることは、削除と同じため）。
 //   - 統合で消える手順は、文字がある時だけ削除に数える（統合では画像と注意だけが移り、ほかの文字は残らないため）。
 //
 // 関数一覧
@@ -29,6 +30,7 @@
   // 統合で消えた手順を、削除に数えるか（それ以外の方法で消えた手順は、文字がなくても数える）
   const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => text(it[k]).trim()) || !!ops().htmlToText(it.body || '').trim();
 
+  const hasContent = (it) => hasText(it) || (it.images || []).length > 0;
   // 削除する手順の中身。統合の時は、画像と注意は統合先へ移るため、含めない
   const contentOf = (it, merged) => ({ images: merged ? 0 : (it.images || []).length, texts: STEP_FIELDS.filter(([k]) => k !== 'text' && !(merged && k === 'caution'))
     .filter(([k]) => (k === 'body' ? ops().htmlToText(it.body || '') : text(it[k])).trim()).map(([, label]) => label) });
@@ -120,6 +122,10 @@
       const x = a.steps.get(id);
       const unitId = unitOf('step', id, y.c.id, x && x.c.id);
       if (!x) { if (a.lists.has(y.c.id)) count(unitId, [FIELD.add]); continue; }
+      if (hasContent(x.it) && !hasContent(y.it)) {
+        m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listTitle: text(x.c.title), merged: false, into: null, lost: contentOf(x.it, false), emptied: true });
+        continue;
+      }
       const labels = STEP_FIELDS.filter(([k]) => text(x.it[k]) !== text(y.it[k])).map(([, label]) => label);
       if (!same(x.it.images || [], y.it.images || [])) labels.push(FIELD.image);
       if (movedIn(a, b, id, x, y, movedSteps)) labels.push(FIELD.move);

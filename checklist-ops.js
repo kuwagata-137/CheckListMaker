@@ -649,7 +649,8 @@
     }
 
     // 適用しない操作の理由（ない時は空）。opts.guard は、Claude に送った後に編集された所（editedSince の戻り値）。
-    // opts.only は、変更できる手順と操作を限る時の { steps: [手順の ID]（省略時は限らない）, ops: [操作名] }（docs/spec-ai-panel.md 4・5 章）
+    // opts.only は、変更できる手順と操作を限る時の { steps: [手順の ID]（省略時は限らない）, ops: [操作名], fields: [変えてよい手順の欄], edits: [使ってよい画像の編集],
+    // own: この指示より前からある図形を変えない }（fields・edits・own は省略できる。docs/spec-ai-panel.md 4・5 章）
     function blockedReason(op) {
       const ids = (STEP_REFS[op.op] || []).map((k) => real(op[k]));
       const im = IMAGE_REF_OPS.includes(op.op) ? findImage(str(op.imageId)) : null;
@@ -684,12 +685,52 @@
     // Claude に送った後に、利用者がチェックを付けた手順（一括の解除・削除の対象にしない）
     const checkedLater = (it) => !!opts.guard && opts.guard.checked.has(it.id);
 
+    // opts.only の範囲の外の項目を外した操作。外した時は、理由を書く。残る項目がなければ null
+    const EDIT_LABEL = { add: '図形の追加', update: '図形の変更', remove: '図形の削除', clear: '図形をすべて消す編集', mosaic: 'モザイク', crop: 'トリミング' };
+    function withinOnly(op, i) {
+      const { fields, edits, own } = opts.only || {};
+      const drop = (keys, allowed, labels) => {
+        if (!keys.length) return op;
+        reject(i, op, `この依頼で変えるのは${allowed.map((k) => labels[k]).join('・')}だけのため、${keys.map((k) => labels[k]).join('・')}は変更しませんでした`);
+        return Object.fromEntries(Object.entries(op).filter(([k]) => !keys.includes(k)));
+      };
+      if (op.op === 'updateStep' && fields) {
+        const labels = Object.assign({ done: 'チェック' }, FIELD_LABEL);
+        const item = (findStep(op.stepId) || {}).item;
+        if (!item) return op;
+        const given = Object.keys(labels).filter((k) => op[k] !== undefined && op[k] !== null && !fields.includes(k));
+        const same = given.filter((k) => (k === 'done' ? !!op.done === !!item.done : str(op[k]) === str(item[k])));
+        const rest = drop(given.filter((k) => !same.includes(k)), fields, labels);
+        return Object.keys(rest).some((k) => fields.includes(k)) ? rest : null;
+      }
+      if (op.op === 'editImage' && edits) {
+        const used = (k) => (Array.isArray(op[k]) ? op[k].length > 0 : !!op[k]);
+        let rest = drop(Object.keys(EDIT_LABEL).filter((k) => used(k) && !edits.includes(k)), edits, EDIT_LABEL);
+        const f = own && findImage(str(op.imageId));
+        if (f) {
+          const rec = f.list[f.index];
+          const first = (typeof opts.originOf === 'function' && opts.originOf(rec.src)) || rec;
+          const old = new Set(((first.edit && first.edit.objects) || []).map((o) => o && o.id));
+          const kept = { update: (rest.update || []).filter((u) => !old.has(u && u.id)), remove: (rest.remove || []).filter((id) => !old.has(id)) };
+          if (kept.update.length < (rest.update || []).length || kept.remove.length < (rest.remove || []).length) {
+            reject(i, op, 'この依頼より前からある図形は、変更しませんでした');
+            rest = Object.assign({}, rest, kept);
+          }
+        }
+        return rest.redo === true || edits.some((k) => (Array.isArray(rest[k]) ? rest[k].length : rest[k])) ? rest : null;
+      }
+      return op;
+    }
+
     const list = Array.isArray(operations) ? operations : [];
     if (list.length > LIMITS.ops) rejected.push(`操作が ${LIMITS.ops} 件を超えたため、${LIMITS.ops + 1} 件目以降は適用しませんでした`);
-    list.slice(0, LIMITS.ops).forEach((op, i) => {
+    list.slice(0, LIMITS.ops).forEach((given, i) => {
+      let op = given;
       if (!isObj(op) || typeof op.op !== 'string') { reject(i, op, '操作の形が正しくありません'); return; }
       const why = blockedReason(op);
       if (why) { reject(i, op, why); return; }
+      if (opts.only) op = withinOnly(op, i);
+      if (!op) return;
       switch (op.op) {
         // ---- 手順 ----
         case 'updateStep': {

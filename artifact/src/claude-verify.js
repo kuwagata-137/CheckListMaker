@@ -9,7 +9,8 @@
 //   group(items, room)          1 回に送る組に分ける [{ items, whole（全体の画像も送るか） }]。room は 1 回に送れる枚数
 //   prompt({ items, instruction, mark, last })   依頼文。items は { imageId, kind, info, shots: [{ area }] }（shots は、添付した画像。area は拡大した範囲で、全体の時は null）
 //   parse(text, imageIds)       返事を読む { ok: Set（位置が合っている画像の ID）, operations（直す操作）, unread（判断のない画像の ID） }
-//   noun(operations)            付けた物の呼び方（枠・矢印・番号・モザイク・図形）
+//   noun(operations)            付けた物の呼び方（付けた枠・矢印・番号・モザイク・図形。トリミングだけの時は、切り取った範囲）
+//   placed(edit)                位置を確かめる編集か（図形を消しただけの時は false）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-protocol.js'));
   else root.CLMVerify = factory(root.CLMProtocol);
@@ -109,8 +110,10 @@
       if (Array.isArray(op.mosaic) && op.mosaic.length) found.add('モザイク');
     }
     const list = [...found];
-    return list.length && list.length <= 2 && !list.includes('図形') ? list.join('・') : '図形';
+    if (!list.length && (operations || []).some((op) => op && op.op === 'editImage' && op.crop)) return '切り取った範囲';
+    return `付けた${list.length && list.length <= 2 && !list.includes('図形') ? list.join('・') : '図形'}`;
   }
+  const placed = (edit) => ['add', 'update', 'mosaic'].some((k) => Array.isArray(edit[k]) && edit[k].length > 0) || !!edit.crop;
 
-  return { kinds, describe, group, prompt, parse, noun };
+  return { kinds, describe, group, prompt, parse, noun, placed };
 });

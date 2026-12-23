@@ -278,3 +278,39 @@ test('画像を渡せない画面: 画像を外して送り直し、文章だけ
   assert.equal(t.fake.prompts[2].opts.images, undefined);
   t.app.close();
 });
+
+test('重複の整理: 待つ間に利用者が直して反映しなかった統合と、［削除以外を反映する］で外した統合は、行ったと書かない', async () => {
+  const t = await start({ steps: [{ text: '請求書を集める' }, { text: '請求書を集める' }, { text: '金額を確かめる' }] });
+  const items = () => [...t.items()].map((x) => x.text);
+  const go = (text, ...answers) => { t.$('cp-revise-mode').checked = false; t.$('cp-dedupe').checked = true; t.fake.answers.push(...answers); setValue(t.$('cp-instr'), text); t.send(); };
+  const SAME = row({ g: 1, same: true }, { done: true });
+  const was = JSON.stringify(t.A.store.state.checklists);
+  // 質問を待つ間に、統合される手順を直す
+  go('メモを書いて', SAME, row(ASK), row(note(t.ids[2]), DONE));
+  await t.card('.cc-question');
+  t.A.store.commit((s) => { s.checklists.find((x) => x.id === t.A.currentChecklist().id).sections[0].items[1].text = '利用者が直した'; });
+  await t.press('.cc-question', '回答して編集を始める');
+  const a = await t.idle(1);
+  assert.deepEqual(items(), ['請求書を集める', '利用者が直した', '金額を確かめる']);
+  assert.match(a.querySelector('.cp-summary').textContent, /手順を 0 件統合しました。このほかの 1 件は、反映していません。/);
+  assert.match(a.querySelector('.cp-skipped').textContent, /変更 1 件は反映していません。/);
+  assert.match(a.querySelector('.cp-rejected').textContent, /手順 2「.*」を手順 1「請求書を集める」へ統合.*: Claude に送った後に編集されたため、反映しませんでした。/);
+  assert.match(a.querySelector('.cp-notice').textContent, /1 件を変更/);
+  // 削除以外を反映する
+  t.A.store.commit((s) => { s.checklists = JSON.parse(was); });
+  go('メモを書いて', SAME, row(note(t.ids[2]), DONE));
+  await t.press('.cc-approval', '削除以外を反映する');
+  const b = await t.idle(2);
+  assert.equal(items().length, 3);
+  assert.match(b.querySelector('.cp-summary').textContent, /手順を 0 件統合しました。このほかの 1 件は、反映していません。\n編集案の要約（削除は反映していません）: 直しました。/);
+  // すべて反映する、反映しない
+  t.A.store.commit((s) => { s.checklists = JSON.parse(was); });
+  go('メモを書いて', SAME, row(note(t.ids[2]), DONE));
+  await t.press('.cc-approval', '反映しない');
+  const c = await t.idle(3);
+  assert.doesNotMatch(c.textContent, /重複の整理:|編集案の要約/);
+  go('メモを書いて', SAME, row(note(t.ids[2]), DONE));
+  await t.press('.cc-approval', 'すべて反映する');
+  assert.match((await t.idle(4)).querySelector('.cp-summary').textContent, /手順を 1 件統合しました。\n直しました。/);
+  t.app.close();
+});

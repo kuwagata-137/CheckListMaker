@@ -88,12 +88,12 @@
     const signal = o.signal || null;
     const draft = o.bridge.openDraft({ lists: o.lists === undefined ? null : o.lists });
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { fixes: 0, images: 0, unsure: [], noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
+      dedupe: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
     const images = typeof o.images.on === 'function' ? o.images.on(draft) : o.images; // 画像は、下書きから読む
-    const F = { o, limits, draft, images, caps: o.caps, result, toVerify: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], edited: [], wanted: new Set(),
+    const F = { o, limits, draft, images, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(), askAgain: false,
       region: null, viewing: '', regions: 1, retracted: [] };
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
@@ -143,6 +143,7 @@
     }
     const errorText = (e) => (o.errorText ? o.errorText(e) : typeof e === 'string' ? e : String((e && e.message) || e));
     F.errorText = errorText;
+    // opts.needImages の時は、画像を渡せなければ送り直さず、null を返す（画像を見ていない返事を、確かめた結果として扱わないため）
     // 送る。回数・時間・送信の誤りを扱い、続ける時は、同じ依頼文を送り直す。region: 送信の回数を数える区切り（重複の整理と結果の確認では数えない）
     F.ask = async (prompt, blobs, opts, region = F.region) => {
       let text = prompt;
@@ -165,7 +166,8 @@
             continue;
           }
           if ((code === 'images_unavailable' || code === 'image_rejected') && pics.length) {
-            if (code === 'images_unavailable') { if (F.caps.block) F.caps.block('images'); else Object.assign(F.caps.images, { ok: false, reason: 'blocked' }); F.wanted.add('look'); }
+            if (code === 'images_unavailable') { if (F.caps.block) F.caps.block('images'); else Object.assign(F.caps.images, { ok: false, reason: 'blocked' }); if (region) F.wanted.add('look'); }
+            if (opts && opts.needImages) return null;
             pics = [];
             text = `${prompt}\n\n# 画像の添付\n${TEXT.noImage}上に書いた画像は、添付していません。`;
             continue;
@@ -183,7 +185,7 @@
     const { limits } = F;
     let current = null;
     let queue = []; // まだ渡していない、求められた画像
-    const canAsk = (first) => first && !F.answer && F.canAsk;
+    const canAsk = (first) => (first || F.askAgain) && !F.answer && F.canAsk;
 
     async function takeImages(ctx) {
       const room = F.caps.images.ok ? ctx.room : 0;
@@ -217,7 +219,7 @@
       const answer = !a || a.kind === 'auto' ? null : a.kind === 'option' ? q.options[a.index].label + (q.options[a.index].detail ? `（${q.options[a.index].detail}）` : '') : a.text;
       F.answer = { question: q.question, answer };
       F.result.question = { question: q.question, answer: answer == null ? null : a.kind === 'option' ? q.options[a.index].label : a.text };
-      F.draft.rebase(); // 待っている間に編集された手順を、下書きに入れる
+      noteDropped(F, F.draft.rebase()); // 待っている間に編集された手順を、下書きに入れる
       return { next: 'again' };
     }
 
@@ -225,10 +227,17 @@
       const { edits: all, commands, ask } = Protocol.split(parsed.operations);
       const feedback = [];
       let again = false;
-      if (ask && canAsk(ctx.first)) {
+      const mayAsk = canAsk(ctx.first);
+      const retry = F.askAgain; // 前の返事の質問の形に誤りがあり、書き直させた時
+      F.askAgain = false;
+      if (ask && mayAsk) {
         const q = Protocol.readAsk(ask);
         if (!q.error) return askUser(q);
-        if (!all.length) { feedback.push(Protocol.errorLine(1, 'ask', q.error)); again = true; }
+        if (!all.length) {
+          F.askAgain = !retry; // 書き直した質問は、1 回だけ受け付ける
+          feedback.push(retry ? TEXT.askAgain : Protocol.errorLine(1, 'ask', q.error));
+          again = true;
+        }
       } else if (ask && !all.length) { feedback.push(TEXT.askAgain); again = true; }
 
       // 編集の操作
@@ -242,8 +251,7 @@
       if (edits.length) {
         applied = await ctx.apply(edits);
         if (!applied) return { next: 'stop' };
-        F.edited.push(...edits);
-        for (const d of applied.drawn || []) F.toVerify.set(d.ref, { stepId: d.stepId, area: d.area, kind: 'mark' });
+        for (const d of applied.drawn || []) noteDrawn(F, d);
       }
       const changed = applied ? applied.changes.length : 0;
 
@@ -341,6 +349,7 @@
       if (r.reviseReport) result.reviseReport = (result.reviseReport || []).concat(r.reviseReport);
       result.asked = result.asked || r.asked;
       result.rounds += r.rounds;
+      if (r.dedupe) F.dedupe = r.dedupe;
       result.noDuplicates = !!r.noDuplicates;
       result.dedupeOnly = !!r.dedupeOnly;
       if (!r.error) continue;
@@ -348,6 +357,17 @@
       await F.pause({ kind: 'error', reason: F.errorText(r.error), error: r.error, canContinue: false });
     }
   }
+  // 描いた画像の記録 F.drawn（描いた画像 → { stepId, area, kind, edits, ok（画像で確かめたか）, fixes（位置を直した回数）}）。同じ画像を続けて直した時は、引き継ぐ
+  function noteDrawn(F, d, fixed = false) {
+    const old = F.drawn.get(d.from);
+    const edits = fixed && old ? old.edits : (old && !(d.edit && d.edit.redo) ? old.edits : []).concat(d.edit || []); // 位置を直しただけの時は、付けた物の呼び方を変えない
+    if (old) F.drawn.delete(d.from);
+    if (!edits.some(Verify.placed)) return null; // 図形を消しただけの画像は、位置を確かめない
+    const x = { stepId: d.stepId, area: d.area || (fixed && old && old.area) || null, kind: 'mark', edits, ok: false, fixes: old ? old.fixes + (fixed ? 1 : 0) : 0 };
+    F.drawn.set(d.ref, x);
+    return x;
+  }
+  const nounOf = (list) => Verify.noun(list.flatMap((x) => x.edits).map((e) => Object.assign({ op: 'editImage' }, e)));
   function noteDropped(F, r) {
     F.dropped.push(...((r && r.dropped) || []));
   }
@@ -370,38 +390,36 @@
 
   // 結果の確認（結果を見て直す。基準 6-3）
   async function verify(F) {
-    const { limits, result } = F;
-    if (!F.toVerify.size || !F.caps.images.ok) return;
-    const v = result.verify;
-    v.noun = Verify.noun(F.edited);
-    const pending = new Map(F.toVerify); // まだ「合っている」と確かめていない画像
-    const idOf = (ref, x) => (x.draft || F.draft).imageIdOf(ref);
-    try {
-      for (let show = 1; show <= limits.shows && pending.size; show++) {
-        for (const [ref, x] of pending) if (!idOf(ref, x)) pending.delete(ref); // 後の操作で、別の画像に替わった
-        if (!pending.size) return;
-        const last = v.fixes >= limits.verifyFixes || show === limits.shows;
-        F.progress({ phase: 'verify', label: `付けた${v.noun}を画像で確かめています（${show} 回目）` });
-        const items = [...pending].map(([ref, x]) => Object.assign({ ref, imageId: idOf(ref, x) }, x));
-        const { shown, operations } = await showAll(F, items, pending, last);
-        if (show === 1) v.images = shown;
-        if (!operations.length || last || !F.caps.images.ok) return;
-        F.progress({ phase: 'verify', label: `${v.noun}の位置を直しています` });
-        if (!(await fixAll(F, items, pending, operations))) return;
-        v.fixes += 1;
-      }
-    } finally {
-      v.unsure = [...new Set([...pending].map(([ref, x]) => idOf(ref, x)).filter(Boolean))];
+    const { limits } = F;
+    if (!F.caps.images.ok) return;
+    let fixes = 0;
+    for (let show = 1; show <= limits.shows; show++) {
+      for (const ref of [...F.drawn.keys()]) if (!F.draft.imageIdOf(ref)) F.drawn.delete(ref); // 後の操作で、別の画像に替わったか、削除された
+      const items = [...F.drawn].filter(([, x]) => !x.ok).map(([ref, x]) => ({ ref, imageId: F.draft.imageIdOf(ref), stepId: x.stepId, area: x.area, kind: x.kind }));
+      if (!items.length) return;
+      const noun = nounOf([...F.drawn.values()]);
+      const last = fixes >= limits.verifyFixes || show === limits.shows;
+      F.progress({ phase: 'verify', label: `${noun}を画像で確かめています（${show} 回目）` });
+      const operations = await showAll(F, items, last);
+      if (!operations.length || last || !F.caps.images.ok) return;
+      F.progress({ phase: 'verify', label: `${noun}の位置を直しています` });
+      if (!(await fixAll(F, operations))) return;
+      fixes += 1;
     }
   }
-  // 画像を見せて、合っている画像を pending から除く。戻り値は、見せた枚数と、直す操作
-  async function showAll(F, items, pending, last) {
+  // 確かめた結果。反映した画像だけを数える
+  function verified(F) {
+    const list = [...F.drawn].filter(([ref]) => F.reflected.has(ref)).map(([, x]) => x);
+    const ok = list.filter((x) => x.ok);
+    return { ok: ok.length, unsure: [...new Set(list.filter((x) => !x.ok).map((x) => x.stepId))], fixes: Math.max(0, ...ok.map((x) => x.fixes)), noun: nounOf(list) };
+  }
+  // 画像を見せて、合っている画像に印（ok）を付ける。戻り値は、直す操作
+  async function showAll(F, items, last) {
     const { o, limits } = F;
     const room = F.caps.images.maxCount;
     const outline = await F.draft.getMany(undefined, { stepIds: [...new Set(items.map((x) => x.stepId))] });
     const queue = Verify.group(items, room);
     const operations = [];
-    let count = 0;
     const work = async () => {
       while (queue.length) {
         const part = queue.shift();
@@ -410,27 +428,21 @@
         const sent = got.items || got.ids.map((id) => ({ id, area: null }));
         const shown = part.items.map((x) => ({ ref: x.ref, imageId: x.imageId, kind: x.kind, info: Verify.describe(outline, x.imageId) || {}, shots: sent.filter((s) => s.id === x.imageId) })).filter((x) => x.shots.length);
         if (!shown.length) continue;
-        count += shown.length;
-        const r = await F.ask(Verify.prompt({ items: shown, instruction: F.job.instruction, mark: o.common && o.common.mark, last }), got.blobs, {}, null);
-        if (!F.caps.images.ok) return; // 画像を外して送った返事は使わない
+        const r = await F.ask(Verify.prompt({ items: shown, instruction: F.job.instruction, mark: o.common && o.common.mark, last }), got.blobs, { needImages: true }, null);
+        if (!r) return; // 画像を渡せなかった。確かめていないままにする
         const a = Verify.parse(r && r.text, shown.map((x) => x.imageId));
-        for (const x of shown) if (a.ok.has(x.imageId)) pending.delete(x.ref);
+        for (const x of shown) if (a.ok.has(x.imageId)) F.drawn.get(x.ref).ok = true;
         operations.push(...a.operations);
       }
     };
     await Promise.all(Array.from({ length: Math.min(limits.parallel, queue.length) }, work));
-    return { shown: count, operations };
+    return operations;
   }
-  // 直す操作を下書きに適用し、描き直した画像を pending に入れ替える
-  async function fixAll(F, items, pending, operations) {
+  // 直す操作を下書きに適用し、描き直した画像の記録に替える
+  async function fixAll(F, operations) {
     const { draft, job } = F;
-    const byId = new Map(items.map((x) => [x.imageId, x]));
     const r = await draft.apply(operations, { checklistId: (job.scope || {}).checklistId || null, attachments: [], only: job.only || null });
-    for (const d of r.drawn || []) {
-      const old = byId.get(draft.imageIdOf(d.ref));
-      if (old) pending.delete(old.ref);
-      pending.set(d.ref, { stepId: d.stepId, area: d.area || (old && old.area) || null, kind: (old && old.kind) || 'mark' });
-    }
+    for (const d of r.drawn || []) noteDrawn(F, d, true);
     return r.changes.length > 0;
   }
 
@@ -465,6 +477,8 @@
       const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal });
       if (r.ok) {
         F.dropped.push(...(r.unapplied || []));
+        F.reflected = new Set(r.images || []);
+        for (const [ref, x] of F.drawn) x.stepId = (draft.imageIdOf(ref) || x.stepId).replace(/#\d+$/, ''); // 描いた後に、画像が別の手順へ移った時
         if (!r.record) return;
         Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, count: Approval.total(Approval.measure(Object.assign({ request: r.request }, r.record))), created: r.created, deleted: r.deleted });
         return;
@@ -474,6 +488,17 @@
         if (!isEnd(e) || F.decision !== 'apply') throw e;
       }
     }
+  }
+
+  // 重複の整理のうち、反映した分。待つ間の編集か［削除以外を反映する］で外れた分は、unapplied に数える
+  function dedupeOf(F) {
+    const d = F.dedupe;
+    if (!d) return null;
+    const count = (list, kind) => new Set(list.filter((c) => c.by === 'dedupe' && c.kind === kind)).size;
+    const applied = F.result.changes;
+    const units = F.preview && F.unitIds ? F.preview.request.units.filter((u) => u.keys.length && !F.unitIds.includes(u.id)) : [];
+    const lost = F.dropped.concat(units).flatMap((u) => u.changes || []).filter((c) => !applied.includes(c));
+    return Object.assign({}, d, { removedImages: count(applied, 'removeImage'), mergedSteps: count(applied, 'mergeSteps'), unapplied: count(lost, 'removeImage') + count(lost, 'mergeSteps') });
   }
 
   const STAGES = [edit, verify, choose, approve, commit];
@@ -493,9 +518,11 @@
       if (isEnd(e)) result.ended = 'discarded';
       else if (isCancel(e) || (o.signal && o.signal.aborted)) { result.ended = 'cancelled'; result.error = Job.cancelError(); } else { result.ended = 'failed'; result.error = e; }
     } finally { F.draft.dispose(); }
+    result.verify = verified(F);
+    result.dedupe = dedupeOf(F);
     result.rejected.push(...new Set(F.dropped.map((u) => unappliedText(F, u))));
     result.skipped = new Set(F.dropped.filter((u) => typeof u !== 'string').map((u) => unappliedText(F, u))).size;
-    if (result.ended !== 'cancelled') for (const name of F.wanted) { const t = Protocol.unavailable(name, F.caps[(Protocol.commandOf(name) || {}).cap]); if (t && !result.notices.includes(t)) result.notices.push(t); }
+    if (result.ended !== 'cancelled') for (const name of F.wanted) { const t = Protocol.unavailable(name, F.caps[(Protocol.commandOf(name) || {}).cap], { part: result.changes.some((c) => c.kind === 'editImage') }); if (t && !result.notices.includes(t)) result.notices.push(t); }
     return result;
   }
 

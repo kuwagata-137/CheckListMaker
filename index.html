@@ -15088,7 +15088,7 @@
           if (allowed) allowed.push(...r.created);
           shown = null;
           return { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
-            drawn: drawn.filter((d) => !d.restored).map(({ ref, stepId, area }) => ({ ref, stepId, area })) };
+            drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
         } finally {
           making.clear();
           sweepDraftImages();
@@ -15142,7 +15142,8 @@
             if (!r.done.length || JSON.stringify(r.checklists) === beforeJson) {
               return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied };
             }
-            const refs = [...draftRefsIn(r.checklists)].filter((ref) => !stored.has(ref));
+            const reflected = [...draftRefsIn(r.checklists)]; // 反映する画像。どの画像の編集を反映したかを、進行（claude-flow.js）へ返す
+            const refs = reflected.filter((ref) => !stored.has(ref));
             if (refs.length) {
               restore(); // 保存する間は、入力を続けられるようにする
               restore = () => {};
@@ -15164,7 +15165,7 @@
             const [was, is] = [before, r.checklists].map((x) => new Set(x.map((c) => c.id)));
             const record = { before, after: clone(r.checklists), changes: r.changes, sources: sourcesOf((ref) => (isDraftRef(ref) ? stored.get(ref) : ref)) };
             const done = { ok: true, record, request: Changes.build([record]), changes: r.changes, created: [...is].filter((id) => !was.has(id)),
-              deleted: [...was].filter((id) => !is.has(id)), unapplied: r.unapplied };
+              deleted: [...was].filter((id) => !is.has(id)), unapplied: r.unapplied, images: reflected };
             writeAll(r.checklists, done.created, beforeJson);
             return done;
           } finally {
