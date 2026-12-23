@@ -1,20 +1,23 @@
 // claude-range-view.js — 指示の対象に加えた範囲の画面（CLMRangeView。Claude 版だけ）
 //
 // 仕様: docs/design-ai-editing.md 6 章・15 章の場面 4。範囲の記録と判定は claude-range.js、文字の位置と画像の読み取りは index.html（readSelection など）。
-//   create({ onAdd, onChange })   画面の部品を作り、手順詳細に［指示の対象に加える］［範囲を指示に加える］を出す。呼ぶまでは、何も表示しない
+//   create({ onAdd, onChange, narrow })   画面の部品を作り、手順詳細に［指示の対象に加える］［範囲を指示に加える］を出す。呼ぶまでは、何も表示しない
 //     onAdd(range)                範囲を加えた後（指示欄を開くため）
-//     onChange()                  範囲の数か、有効・無効が変わった後
+//     onChange()                  範囲の数か、有効・無効か、表示名が変わった後
+//     narrow()                    指示欄が手順に重なる、幅の狭い画面か。true の時は onAdd を呼ばず、加えた件数を知らせる（続けて選べるようにするため）
 //   戻り値:
 //     box                         「対象」の下に置く、加えた範囲の一覧の要素。範囲がない時は隠れる
 //     list()・add(range)・remove(id)・clear()
 //     refresh()                   元の内容が変わったかを調べ直して表示する。戻り値は、無効な範囲の数
 //     syncTarget(select)          「対象」の選択欄に「選んだ範囲」を加えるか外す。範囲を加えた時に選び、なくなった時は先頭の対象に戻す。
-//                                 指示欄が選択肢を作り直した後にも呼ぶ
+//                                 1 回呼ぶと、その後は、指示欄が選択肢を作り直した時に自分で合わせ直す
 //     setEnabled(on)              ボタンの表示と非表示（処理中は隠す）
 (function () {
   'use strict';
   const TEXT = {
     addText: '指示の対象に加える',
+    addTip: '選んだ文字を、Claude への指示の対象に加えます（Ctrl+Shift+Enter）',
+    added: (n) => `指示の対象に加えました（${n} か所）。続けて選べます。指示は、［Claudeに指示する］を押して書きます。`,
     addImage: '範囲を指示に加える',
     target: '選んだ範囲',
     remove: '✕ 外す',
@@ -51,7 +54,7 @@
   const lists = () => app().store.state.checklists;
   let seq = 0;
 
-  function create({ onAdd = () => {}, onChange = () => {} } = {}) {
+  function create({ onAdd = () => {}, onChange = () => {}, narrow = () => false } = {}) {
     if (!document.getElementById('cr-style')) document.head.append(el('style', { id: 'cr-style', text: STYLE }));
     let ranges = [];
     let shown = ''; // 表示中の一覧の控え（変わっていない時は作り直さない）
@@ -62,7 +65,7 @@
     // ---- 加えた範囲の一覧 -------------------------------------------------------------
     function refresh() {
       const c = app().currentChecklist();
-      const rows = R().check(ranges, lists(), c && c.id);
+      const rows = R().check(ranges, lists(), c ? c.id : '');
       const key = JSON.stringify(rows.map((x) => [x.range.id, x.label, x.ok]));
       if (key !== shown) {
         shown = key;
@@ -82,13 +85,28 @@
       ranges = R().addTo(ranges, r, lists());
       if (pic) pics.set(r.id, pic);
       refresh();
-      onAdd(r);
+      if (narrow()) app().showToast(TEXT.added(ranges.length)); else onAdd(r);
     }
     function remove(id) { ranges = ranges.filter((x) => x.id !== id); pics.delete(id); refresh(); }
     function clear() { ranges = []; pics.clear(); refresh(); }
     let had = 0; // 前に合わせた時の範囲の数
     let chosen = false; // 「選んだ範囲」を選んでいるか。指示欄が選択肢を作り直した後に、選び直すため
+    let bound = null; // 合わせ直す選択欄
+    const redo = window.MutationObserver ? new MutationObserver(() => {
+      const now = bound.value;
+      syncTarget(bound);
+      if (bound.value !== now) onChange();
+    }) : null;
     function syncTarget(select) {
+      if (bound !== select) {
+        bound = select;
+        select.addEventListener('change', () => { chosen = select.value === 'range'; }); // 利用者が選んだ対象を、作り直した後も保つ
+        if (redo) { redo.disconnect(); redo.observe(select, { childList: true }); }
+      }
+      match(select);
+      if (redo) redo.takeRecords(); // 自分の変更は数えない
+    }
+    function match(select) {
       let o = select.querySelector('option[value="range"]');
       if (o) chosen = o.selected;
       if (ranges.length > had) chosen = true;
@@ -104,16 +122,30 @@
     }
 
     // ---- 文字列を選ぶ -------------------------------------------------------------------
-    const addBtn = el('button', { class: 'btn primary cr-add', type: 'button', text: TEXT.addText, hidden: true });
+    const addBtn = el('button', { class: 'btn primary cr-add', type: 'button', text: TEXT.addText, 'data-tip': TEXT.addTip, 'aria-keyshortcuts': 'Control+Shift+Enter', hidden: true });
     let picked = null;
     let held = false; // マウスを押している間は出さない
     let timer = 0;
     addBtn.addEventListener('mousedown', (e) => e.preventDefault()); // 選択とフォーカスを、欄に残す
-    addBtn.addEventListener('click', () => {
-      const range = picked && app().takeSelection(picked);
+    let composing = false; // 日本語の変換中は出さない（変換中の文字は、選択と同じ扱いになるため）
+    function take(stay) {
+      const range = picked && app().takeSelection(picked, { stay });
       hide();
       if (range) add(range); else app().showToast(TEXT.unread);
-    });
+    }
+    addBtn.addEventListener('click', () => take(false));
+    // キーボードだけで加える。文字を選んでボタンが出ている時だけ使う
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.isComposing || composing) return;
+      update();
+      if (!picked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) take(true);
+    }, true);
+    document.addEventListener('compositionstart', () => { composing = true; if (picked) hide(); }, true);
+    document.addEventListener('compositionend', () => { composing = false; soon(); }, true);
+    for (const type of ['focusin', 'focusout']) document.addEventListener(type, () => { composing = false; }, true); // 変換の途中で欄が作り直された時は、終わりの知らせが来ない
     function hide() { picked = null; addBtn.hidden = true; addBtn.remove(); if (watch) watch.disconnect(); }
     // 選んだ文字のすぐ下に置く。下に場所がない時は上、文字が画面の外にある時は隠す
     function place() {
@@ -129,7 +161,7 @@
     }
     const watch = window.ResizeObserver ? new ResizeObserver(place) : null; // 書式のボタンの開閉で、文字の位置が動くため
     function update() {
-      if (held) return;
+      if (held || composing) return;
       const sel = enabled && !app().overlayOpen() ? app().readSelection() : null;
       if (!sel) { if (picked) hide(); return; }
       picked = sel;
@@ -170,7 +202,20 @@
       const mark = el('i', { hidden: true });
       const stage = el('div', { class: 'cr-stage' }, el('span', null, img, mark));
       const ok = el('button', { class: 'btn primary', type: 'button', text: TEXT.ok, disabled: true });
-      const close = () => { overlay.remove(); back(); };
+      const shut = () => { document.removeEventListener('keydown', keys, true); overlay.remove(); };
+      const close = () => { shut(); back(); };
+      // フォーカスが窓の外にあっても、Esc で閉じ、Tab は窓の中だけを移る
+      function keys(e) {
+        if (!overlay.isConnected) { shut(); return; }
+        if (e.isComposing) return;
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+        if (e.key !== 'Tab') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const list = [...modal.querySelectorAll('button:not(:disabled)')];
+        const at = list.indexOf(document.activeElement);
+        list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
+      }
       const modal = el('div', { class: 'modal cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title', tabindex: '-1' }, el('h2', { id: 'cr-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), stage,
         el('div', { class: 'modal-actions' }, el('button', { class: 'btn', type: 'button', text: TEXT.cancel, onclick: close }), ok));
       const overlay = el('div', { class: 'modal-overlay' }, modal);
@@ -204,8 +249,8 @@
           if (ok.disabled) { rect = null; mark.hidden = true; }
         });
       }
-      ok.addEventListener('click', () => { const r = rect; overlay.remove(); done(r, thumb(img, r)); });
-      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); close(); } });
+      ok.addEventListener('click', () => { const r = rect; shut(); done(r, thumb(img, r)); });
+      document.addEventListener('keydown', keys, true);
       document.body.append(overlay);
       modal.focus({ preventScroll: true });
     }
@@ -232,6 +277,7 @@
       update();
     }
     app().store.subscribe(() => { if (ranges.length) refresh(); });
+    document.addEventListener('clm:view', () => { if (ranges.length) refresh(); }); // 別の手順書を開くと、表示名に手順書の題が付くか外れる
     return { box, list: () => ranges.slice(), add, remove, clear, refresh, syncTarget, setEnabled };
   }
 

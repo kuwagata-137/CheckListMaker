@@ -36,12 +36,12 @@ for (let x = 0; x < 1200; x += 8) { const v = 120 + Math.round(x / 10); g.fillSt
     const item = (id, text, more) => Object.assign({ id, text, done: false, caution: '', note: '', time: '', images: [], body: '' }, more);
     A.store.commit((s) => { s.checklists = [{ id: 'c1', title: '交通費', type: 'template', createdAt: 1, updatedAt: 1000, sections: [{ id: 's1', title: '入力', items: [
       item('a', '金額を入力して「確認へ進む」を押す', { body: UL, caution: '税込みで入力する', note: 'わからない時は、上長に聞く。\n総務課にも聞ける。', images: [p.thumb, q.thumb], imagesFull: [p.full, q.full], imageEdits: [null, null] }),
-      item('b', '表を見る', { body: TABLE })] }] }]; });
+      item('b', '表を見る', { body: TABLE })] }] }, { id: 'c2', title: '別の手順書', type: 'template', createdAt: 1, updatedAt: 900, sections: [{ id: 's2', title: '', items: [item('z', '別の手順', {})] }] }]; });
     const sync = () => rv.syncTarget(document.getElementById('cp-target'));
-    const rv = window.CLMRangeView.create({ onAdd: () => { window.__clmClaudePanel.setOpen(true); sync(); }, onChange: sync });
-    A.store.subscribe(sync);
+    const rv = window.CLMRangeView.create({ onAdd: () => { window.__clmClaudePanel.setOpen(true); sync(); }, onChange: sync, narrow: () => !!window.isNarrow });
+    sync();
     document.querySelector('.cp-target-row').append(rv.box);
-    Object.assign(window, { rv, step: (id) => A.store.state.checklists[0].sections[0].items.find((x) => x.id === id), show: (id) => { window.__clmApp.goEditor('c1'); window.__clmApp.showStep('c1', id); } });
+    Object.assign(window, { rv, step: (id) => A.store.state.checklists.find((c) => c.id === 'c1').sections[0].items.find((x) => x.id === id), show: (id) => { window.__clmApp.goEditor('c1'); window.__clmApp.showStep('c1', id); } });
     window.show('a');
     window.__clmClaudePanel.setOpen(true);
   }, [UL, TABLE]);
@@ -87,7 +87,7 @@ browserTest('範囲を選ぶ: 本文・手順の内容・注意・メモで選�
   assert.deepEqual(await page.evaluate(() => [getSelection().toString(), document.querySelectorAll('.cr-add').length, document.activeElement.matches('[contenteditable]')]), ['', 0, false], '選択を解除し、ボタンを消す（15 章の 5）');
   assert.deepEqual(await chips(page), ['手順 1 の本文「金額は片道ではなく、実際に払った」']);
   assert.equal((await target(page))[0], 'range');
-  await page.evaluate(() => window.__test__.store.commit((st) => { st.checklists[0].title = '交通費の申請'; }));
+  await page.evaluate(() => window.__test__.store.commit((st) => { st.checklists.find((c) => c.id === 'c1').title = '交通費の申請'; }));
   assert.deepEqual(await target(page), ['range', ['この手順書（交通費の申請）', 'すべての手順書', '新しい手順書を作る', '選んだ範囲']], '指示欄が選択肢を作り直しても、選んだまま');
   // 入力欄（textarea）。キーでも選べる
   for (const [cls, keys] of [['.item-text', 2], ['.step-caution-input', 3], ['.step-note-input', 30]]) {
@@ -239,7 +239,9 @@ browserTest('画像の無作為の試験: どの図形・モザイクを頼ま�
         if (shapes.length && n(2)) {
           const { id, type } = shapes[n(shapes.length)];
           const to = { arrow: { x2: px(9), y1: py(9) }, line: { x2: px(9), y1: py(9) }, polygon: { points: [0, 1, 2].map(() => [px(9), py(9)]) }, callout: { x: px(9), tipY: py(9) } }[type] || { x: px(9), y: py(9) };
-          if (n(3)) op.update = [Object.assign({ id, color: '#0000aa' }, n(3) ? to : {})]; else op.remove = [id];
+          const keys = Object.keys(to);
+          if (n(4) === 0) op.update = [{ id, w: 1 + n(rect.w), color: '#0000aa' }, { id, text: 'ここを押すと次へ進む', x: px(9) }, { id, fontSize: 8 + n(24), rotation: n(360) }, ...keys.map((key) => ({ id, [key]: to[key] }))]; // 同じ図形の変更を分けて送る
+          else if (n(3)) op.update = [Object.assign({ id, color: '#0000aa' }, n(3) ? to : {})]; else op.remove = [id];
         }
         if (!n(4)) op.mosaic = [{ x: px(5), y: py(5), w: 2 + n(20), h: 2 + n(20) }];
         if (!n(5)) op.redo = true;
@@ -280,7 +282,140 @@ browserTest('図形の外接の四角に、矢印の先・線の太さ・回し�
   const page = await open(s);
   const b = await page.evaluate(async () => (await window.__clmApp.rangeTools.boxes(window.step('a'), 0, { add: [{ type: 'arrow', x1: 40, y1: 50, x2: 60, y2: 50, width: 6 }, { type: 'callout', x: 40, y: 40, tipX: 40, tipY: 70, text: '確認', rotation: 180 }] })).add.map(([x]) => x));
   assert.ok(b[0].h > 3.5 && b[0].y < 48.3 && b[0].y + b[0].h > 51.7, `矢印の先: ${JSON.stringify(b[0])}`);
+  const [split, turned] = await page.evaluate(async () => {
+    const { aiBridge, rangeTools } = window.__clmApp;
+    await aiBridge.apply([{ op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 42, y: 42, w: 6, h: 6 }, { type: 'text', x: 45, y: 50, text: '元の文' }] }], { checklistId: 'c1' });
+    const it = window.step('a');
+    const [rect, text] = it.imageEdits[0].objects.map((o) => o.id);
+    const range = { id: 'r1', kind: 'image', checklistId: 'c1', stepId: 'a', index: 0, rect: { x: 40, y: 40, w: 20, h: 20 }, src: it.images[0], full: it.imagesFull[0], edit: JSON.stringify(it.imageEdits[0]), images: it.images.slice() };
+    const d = aiBridge.openDraft({ lists: ['c1'], ranges: [range] });
+    const r = await d.apply([{ op: 'editImage', imageId: 'a#0', update: [{ id: rect, w: 16 }, { id: rect, x: 53 }, { id: text, text: 'ながい文字ですねえ' }, { id: text, fontSize: 30 }] }], { checklistId: 'c1' });
+    d.dispose();
+    const area = await rangeTools.boxes(it, 0, { add: [{ type: 'polygon', points: [[50, 40], [60, 50], [50, 60], [40, 50]], rotation: 45, width: 1 }, { type: 'ellipse', x: 40, y: 40, w: 20, h: 20, rotation: 45, width: 1 }] });
+    return [[r.changes.length, r.rejected], area.error || area.add.map(([x]) => [x.w, x.h])];
+  });
+  assert.deepEqual(split, [0, ['1 件目（editImage）: 図形 4 つは、囲んだ範囲の外にあるか、外に出るため、変更しませんでした']], '同じ図形の変更を分けても、最後の状態で確かめる');
+  assert.ok(Array.isArray(turned) && turned[0][0] < 20 && turned[1][0] < 20, `回した多角形と丸は、描く大きさで測る: ${JSON.stringify(turned)}`);
   assert.ok(b[1].y < 20 && b[1].y + b[1].h < 50, `180 度回した尻尾は上へ出る: ${JSON.stringify(b[1])}`);
+  await page.close();
+});
+
+browserTest('元の画像を読めない時は、その画像だけを断り、文章の変更は続ける', async (s) => {
+  const page = await open(s);
+  const out = await page.evaluate(async () => {
+    const { aiBridge, store } = window.__clmApp;
+    store.commit((st) => { st.checklists.find((c) => c.id === 'c1').sections[0].items[0].imageEdits[0] = { v: 1, base: 'img:nashi.jpg', strokes: '', objects: [] }; });
+    const it = window.step('a');
+    const ranges = [{ id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'a', field: 'text', start: 0, end: 2, quote: '金額', value: it.text },
+      { id: 'r2', kind: 'image', checklistId: 'c1', stepId: 'a', index: 0, rect: { x: 40, y: 40, w: 20, h: 20 }, src: it.images[0], full: it.imagesFull[0], edit: JSON.stringify(it.imageEdits[0]), images: it.images.slice() }];
+    const d = aiBridge.openDraft({ lists: ['c1'], ranges });
+    const r = await d.apply([{ op: 'replaceRange', range: 'r1', text: '費用' }, { op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 45, y: 45, w: 5, h: 5 }] }], { checklistId: 'c1' });
+    d.dispose();
+    return [r.changes.map((c) => c.kind), r.rejected];
+  });
+  assert.deepEqual(out, [['updateStep'], ['2 件目（editImage）: 画像「a#0」を編集できませんでした: 画像を読み込めませんでした']]);
+  await page.close();
+});
+
+browserTest('キーボードだけで加える: 選んで Ctrl+Shift+Enter を押すと加わり、カーソルが残る。変換中は表示も追加もしない', async (s) => {
+  const page = await open(s);
+  await page.focus('.item.is-open .rb-body');
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.waitForSelector('.cr-add');
+  await page.keyboard.press('Control+Shift+Enter');
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.className.includes('rb-body'), getSelection().isCollapsed, document.querySelectorAll('.cr-add').length]), [true, true, 0]);
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Control+Shift+Enter');
+  await page.click('.item.is-open .step-note-input');
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Control+Shift+Enter');
+  assert.deepEqual((await ranges(page)).map((r) => [r.field, r.quote, r.same]), [['body', '往復', true], ['body', 'のとき', true], ['note', 'わから', true]]);
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.className.includes('step-note-input'), document.activeElement.selectionStart, document.activeElement.selectionEnd]), [true, 3, 3]);
+  const before = await page.evaluate(() => JSON.stringify([window.step('a').body, window.step('a').note]));
+  await page.keyboard.press('Control+Shift+Enter'); // 選んでいない時は、何も加えない
+  assert.equal((await chips(page)).length, 3);
+  // 変換中
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'にほんご', selectionStart: 0, selectionEnd: 4 });
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('.cr-add').count(), 0, '変換中は表示しない');
+  await page.keyboard.press('Control+Shift+Enter');
+  assert.equal((await chips(page)).length, 3);
+  await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+  assert.ok(before);
+  assert.deepEqual(s.errors, []);
+  await page.close();
+});
+
+browserTest('別の手順書を開くと、表示名に手順書の題が付き、対象は「選んだ範囲」のまま', async (s) => {
+  const page = await open(s);
+  await drag(page, '.rb-body', '片道', '片道');
+  await page.click('.cr-add');
+  await page.evaluate(() => { window.__clmApp.goEditor('c2'); window.__clmApp.showStep('c2', 'z'); });
+  await page.waitForTimeout(100);
+  assert.deepEqual(await chips(page), ['「交通費」の手順 1 の本文「片道」']);
+  assert.equal((await target(page))[0], 'range', '指示欄が選択肢を作り直しても、制限のある対象のまま');
+  await page.evaluate(() => window.show('a'));
+  await page.waitForTimeout(100);
+  assert.deepEqual([await chips(page), (await target(page))[0]], [['手順 1 の本文「片道」'], 'range']);
+  await page.click('#topbar button:has-text("一覧")');
+  await page.waitForTimeout(200);
+  assert.deepEqual(await chips(page), ['「交通費」の手順 1 の本文「片道」'], '一覧の画面でも、どの手順書か分かる');
+  await page.selectOption('#cp-target', 'all');
+  await page.evaluate(() => { window.__clmApp.goEditor('c2'); });
+  await page.waitForTimeout(100);
+  assert.notEqual((await target(page))[0], 'range', '利用者がほかの対象を選んだ時は、変えない');
+  await page.close();
+});
+
+browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、件数を知らせて、続けて選べる', async (s) => {
+  const page = await open(s);
+  await page.setViewportSize({ width: 800, height: 768 });
+  await page.evaluate(() => { window.isNarrow = true; window.__clmClaudePanel.setOpen(false); });
+  for (const [i, word] of ['片道', '往復'].entries()) {
+    await drag(page, '.rb-body', word, word);
+    await page.click('.cr-add');
+    assert.ok((await page.locator('body').innerText()).includes(`指示の対象に加えました（${i + 1} か所）`));
+    assert.equal(await page.locator('#cp-panel').isVisible(), false);
+  }
+  await page.click('.item.is-open [data-range-image]');
+  await page.waitForFunction(() => { const i = document.querySelector('.cr-stage img'); return i && i.complete && i.naturalWidth; });
+  const b = await page.locator('.cr-dialog').boundingBox();
+  assert.ok(b.x >= 0 && b.x + b.width <= 800, `窓が画面に収まる: ${JSON.stringify(b)}`);
+  // 窓の中だけを Tab で移り、フォーカスが外れても Esc で閉じる
+  const focused = async () => page.evaluate(() => document.activeElement.textContent.slice(0, 12));
+  await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'キャンセル');
+  await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'キャンセル', '押せないボタンには移らず、窓の外にも出ない');
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await focused(), 'キャンセル');
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.cr-dialog').count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '0');
+  assert.deepEqual(s.errors, []);
+  await page.close();
+});
+
+browserTest('表示を拡大・縮小した時も、選んだ文字のすぐ下に表示する', async (s) => {
+  const page = await open(s);
+  for (const zoom of ['1.5', '0.7']) {
+    await page.evaluate((z) => document.documentElement.style.setProperty('--editor-zoom', z), zoom);
+    await page.waitForTimeout(400); // 大きさが変わった後の、位置の合わせ直しを待つ
+    await drag(page, '.rb-body', '片道', '片道');
+    const near = await page.evaluate(() => { const [b, r] = [document.querySelector('.cr-add').getBoundingClientRect(), getSelection().getRangeAt(0).getBoundingClientRect()]; return [b.top - r.bottom, b.left - r.left]; });
+    assert.ok(near[0] >= 0 && near[0] < 12 && Math.abs(near[1]) < 2, `本文 ${zoom}: ${near}`);
+    await page.click('.item.is-open .item-text');
+    await page.keyboard.press('Control+Home');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
+    await page.waitForSelector('.cr-add');
+    const at = await page.evaluate(() => { const [b, f] = [document.querySelector('.cr-add').getBoundingClientRect(), document.querySelector('.item.is-open .item-text').getBoundingClientRect()]; return [b.top - f.top, f.height, b.left - f.left]; });
+    assert.ok(at[0] > 0 && at[0] < at[1] + 12 && at[2] >= 0 && at[2] < 40, `手順の内容 ${zoom}: ${at}`);
+  }
   await page.close();
 });
 
