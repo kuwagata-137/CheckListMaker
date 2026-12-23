@@ -4067,15 +4067,37 @@
       if (cur && cur.closest('.tsb-phase.is-folded')) cur = cur.closest('.tsb-phase').querySelector('.tsb-phase-row');
       if (cur && typeof cur.scrollIntoView === 'function') cur.scrollIntoView({ block: 'nearest' });
     }
+    // 内容が変わった・増えた手順とフェーズの id。並び順だけの変化は含めない
+    // 中身が同じか。画像を含むデータを文字列に直して比べると、大きい手順書で元に戻すのが遅くなるため、値のまま比べる
+    function sameData(a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameData(a[k], b[k]));
+    }
+    function changedContent(before, after) {
+      const itemsOf = (c) => ((c && c.sections) || []).flatMap((s) => s.items || []);
+      const old = new Map(itemsOf(before).map((x) => [x.id, x]));
+      const titles = new Map(((before && before.sections) || []).map((s) => [s.id, s.title]));
+      return {
+        items: itemsOf(after).filter((x) => !sameData(old.get(x.id), x)).map((x) => x.id),
+        sections: ((after && after.sections) || []).filter((s) => titles.get(s.id) !== s.title).map((s) => s.id),
+      };
+    }
+    // 並び順が変わった範囲にある手順の id。どの手順を動かしたかの記録がない時（Claude による並べ替えなど）に使う
+    function reorderedItems(before, after) {
+      const flat = (c) => c.sections.flatMap((s) => s.items.map((x) => `${s.id} ${x.id}`));
+      const a = flat(before), b = flat(after);
+      let i = 0, k = 0;
+      while (i < b.length && a[i] === b[i]) i += 1;
+      while (k < b.length - i && a[a.length - 1 - k] === b[b.length - 1 - k]) k += 1;
+      return b.slice(i, b.length - k).map((x) => x.split(' ')[1]);
+    }
     // 2 つの時点の手順書を比べ、内容が変わった手順（なければフェーズ）を返す。表示中の物が変わった時はそれを返す
     // -- 純関数（テスト対象。window.__test__ に公開） --
     function changedPlace(before, after, shown = {}) {
-      const itemsOf = (c) => ((c && c.sections) || []).flatMap((s) => s.items || []);
-      const old = new Map(itemsOf(before).map((x) => [x.id, JSON.stringify(x)]));
-      const items = itemsOf(after).filter((x) => old.get(x.id) !== JSON.stringify(x)).map((x) => x.id);
+      const { items, sections: secs } = changedContent(before, after);
       if (items.length) return { item: items.includes(shown.item) ? shown.item : items[0] };
-      const titles = new Map(((before && before.sections) || []).map((s) => [s.id, s.title]));
-      const secs = ((after && after.sections) || []).filter((s) => titles.get(s.id) !== s.title).map((s) => s.id);
       if (secs.length) return { section: secs.includes(shown.section) && !shown.item ? shown.section : secs[0] };
       return null;
     }
@@ -4092,7 +4114,8 @@
       // 内容は変わらず、追加した物が消えた時と、並び順だけが戻った時
       return back.item === now.item && (back.item || back.section === now.section) ? null : back;
     }
-    // 変更する前の画面の状態。履歴に積んだ状態 → { list, ids（選択）, shown（表示中の物）, pick（［複数選択］の間か）, select（選択も戻すか）}（v1.3.0）
+    // 変更する前の画面の状態。履歴に積んだ状態 → { list, ids（選択）, shown（表示中の物）, pick（［複数選択］の間か）, select（選択も戻すか）,
+    // moved（動かした物 { items, sections }）}（v1.3.0）
     const viewBefore = new WeakMap();
     function rememberView(entry) {
       const c = currentChecklist();
@@ -4104,19 +4127,97 @@
       store.commit(mutator);
       lastView().select = true;
     }
+    // 並べ替え。動かした物を覚え、手順一覧の位置を、動かした物が見えるように保つ（v1.3.0）
+    function commitMove(moved, commit) {
+      const top = listScroll();
+      commit();
+      lastView().moved = moved;
+      keepListAt(top, moved);
+    }
+    const listScroll = () => { const box = thumbsEl && thumbsEl.querySelector('.tsb-scroll'); return box ? box.scrollTop : 0; };
+    // 手順一覧の位置を top に戻し、places（{ items, sections, cover }）が見えない時だけ、見える所まで送る。
+    // 全部を一度に表示できない時は、1 つでも見えていれば送らず、どれも見えなければ最初の物を表示する
+    function keepListAt(top, places) {
+      const box = thumbsEl && thumbsEl.querySelector('.tsb-scroll');
+      if (!box || !box.clientHeight) return;
+      box.scrollTop = top;
+      const view = box.getBoundingClientRect();
+      const items = new Set(places.items), sections = new Set(places.sections);
+      const spots = [];
+      const cover = places.cover && box.querySelector('.tsb-cover');
+      if (cover) { const r = cover.getBoundingClientRect(); spots.push({ top: r.top, bottom: r.bottom, seen: r.top >= view.top - 1 }); }
+      box.querySelectorAll('.tsb-phase').forEach((phase) => {
+        const cards = [...phase.querySelectorAll('.tsb-card')].filter((x) => items.has(x.dataset.item));
+        const head = phase.querySelector('.tsb-phase-row');
+        const h = head.getBoundingClientRect(); // 上に固定されて見えている時も、見えていると数える
+        const folded = phase.classList.contains('is-folded'); // たたんだフェーズの手順は、フェーズ名で示す
+        if (sections.has(phase.dataset.section) || (folded && cards.length)) {
+          const at = phase.getBoundingClientRect().top;
+          spots.push({ top: at, bottom: at + h.height + 14, seen: h.top >= view.top - 1 && h.bottom <= view.bottom + 1 });
+        }
+        if (!folded) for (const x of cards) {
+          const r = x.getBoundingClientRect();
+          spots.push({ top: r.top - h.height, bottom: r.bottom, seen: r.top >= view.top + h.height - 1 && r.bottom <= view.bottom + 1 });
+        }
+      });
+      if (!spots.length || spots.every((x) => x.seen)) return;
+      let last = spots[spots.length - 1];
+      if (last.bottom - spots[0].top > view.height) {
+        if (spots.some((x) => x.seen)) return;
+        last = spots[0];
+      }
+      box.scrollTop += spots[0].top < view.top ? spots[0].top - view.top : Math.max(0, last.bottom + 12 - view.bottom);
+    }
     // 元に戻す・やり直す。1 件だけを表示しているので、変わった手順を表示して、何が戻ったかを確認できるようにする
     function travelHistory(kind) {
       const before = currentChecklist();
-      const left = viewBefore.get(store.state);
+      const shown = detailTarget(before);
+      const top = listScroll();
+      const from = store.state;
+      const left = viewBefore.get(from);
       const stack = kind === 'undo' ? store.redoStack : store.undoStack;
       const depth = stack.length;
       store[kind]();
       if (left && stack.length > depth) viewBefore.set(stack[stack.length - 1], left); // やり直してから、もう一度元に戻す時のため
       const after = currentChecklist();
+      notifyHiddenChange(kind, from, after);
       const seen = viewBefore.get(store.state);
       if (kind === 'undo' && seen && (!after || after.id !== seen.list)) detailTargets.set(seen.list, seen.shown); // 別の画面で戻した時は、次に開いた時に表示する
       if (!before || !after || before.id !== after.id) return;
       const was = kind === 'undo' && seen && seen.list === after.id ? seen : null;
+      // 変わった手順が、手順一覧で見えるようにする（v1.3.0。docs/spec-split-view.md 2.2）
+      const op = was || (kind === 'redo' && left && left.list === after.id ? left : {});
+      const changed = changedContent(before, after);
+      const moved = op.moved || (changed.items.length || changed.sections.length ? changed : { items: reorderedItems(before, after) });
+      openChangedPhases(after, moved, !!(op.moved || op.select));
+      showAfterHistory(kind, before, after, was);
+      const now = detailTarget(after);
+      const same = now.item === shown.item && now.section === shown.section && !now.cover === !shown.cover;
+      if (moved.items && moved.items.length || moved.sections && moved.sections.length) keepListAt(top, moved);
+      else if (was && was.select && was.ids.length) keepListAt(top, { items: was.ids });
+      else keepListAt(top, same ? {} : now.item ? { items: [now.item] } : now.cover ? { cover: true } : { sections: [now.section] });
+    }
+    // 変わった手順があるフェーズを開く。移動・複製・削除（all）は、対象のフェーズをすべて開く。置換やリセットのように、
+    // 内容だけが変わった時は、変わった手順が 1 つも見えない時に、最初の手順のフェーズだけを開く（たたんだ状態をなるべく変えない）。
+    // フェーズそのものが戻った時は、たたんだ状態も戻るため、開かない
+    function openChangedPhases(c, { items = [], sections = [] }, all) {
+      const hit = c.sections.filter((s) => !sections.includes(s.id) && s.items.some((x) => items.includes(x.id)));
+      const folded = hit.filter((s) => isFolded(s.id));
+      if (all) setFolded(folded.map((s) => s.id), false);
+      else if (folded.length && folded.length === hit.length) setFolded([folded[0].id], false);
+    }
+    // 元に戻す・やり直すで、表示していない手順書が変わった時に知らせる（v1.3.0。5 章）
+    function notifyHiddenChange(kind, from, shown) {
+      const of = (s) => new Map(s.checklists.map((c) => [c.id, c]));
+      const a = of(from), b = of(store.state);
+      const names = [...new Set([...b.keys(), ...a.keys()])]
+        .filter((id) => !(shown && id === shown.id) && !sameData(a.get(id), b.get(id)))
+        .map((id) => (b.get(id) || a.get(id)).title.trim() || '無題');
+      if (!names.length) return;
+      const name = names.length > 1 ? `${names.length}件のチェックリスト` : `『${names[0].length > 24 ? names[0].slice(0, 24) + '…' : names[0]}』`;
+      showToast(`${name}の変更を${kind === 'undo' ? '元に戻しました' : 'やり直しました'}`);
+    }
+    function showAfterHistory(kind, before, after, was) {
       if (was && was.select && !thumbsCollapsed()) { // 一覧を閉じている時は、見えない手順を選択しない
         const auto = picking() && !was.pick && was.ids.length < 2; // 表示中の 1 件が選択されていただけの時は、［複数選択］の選択に入れない
         if (!auto) {
@@ -4124,7 +4225,6 @@
           setThumbSelection(was.ids, was.ids[0] || null);
         }
         setDetail(was.shown);
-        if (!auto) scrollToSteps(was.ids);
         return;
       }
       const now = detailTarget(after);
@@ -4134,15 +4234,18 @@
       if (!picking()) { if (want.item) selectThumb(want.item, {}); else setThumbSelection([], null); }
       setDetail(want);
     }
-    // 削除の後の通知。後に別の変更があった時は［元に戻す］を押せなくする（別の変更が戻るのを防ぐ。5 章）
+    // 変更の後の、［元に戻す］付きの通知。後に別の変更があった時は［元に戻す］を押せなくする（別の変更が戻るのを防ぐ。5 章）。
+    // メニューバーや Ctrl+Z で、その変更を元に戻した時は消す（v1.3.0）
     function notifyDeleted(message) {
       const version = store.version;
+      const entry = store.undoStack[store.undoStack.length - 1]; // 変更する前の状態。元に戻すと、これが今の状態になる
       const el = showToast(message, { action: { label: '元に戻す', run: () => {
         if (store.version === version) travelHistory('undo');
       } } });
       const off = store.subscribe(() => {
         if (store.version === version) return;
-        off();
+        if (store.state === entry) el.remove();
+        if (!el.isConnected) { off(); return; }
         const btn = el.querySelector('.toast-action');
         if (btn) { btn.disabled = true; btn.title = 'この後に別の変更があったため、ここからは戻せません。メニューバーの「元に戻す」を使ってください'; }
       });
@@ -4705,7 +4808,7 @@
       showSteps(made);
       notifyDeleted(`${name}を複製しました`);
       // 1 件の時は、続けて内容を書き換えられるようにする
-      const field = made.length === 1 && app.querySelector('.item.is-open .item-text');
+      const field = made.length === 1 && !picking() && app.querySelector('.item.is-open .item-text'); // ［複数選択］は、欄に移ると終わるため
       if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
       else if (thumbsEl) thumbsEl.focus({ preventScroll: true });
     }
@@ -7644,7 +7747,7 @@
       const trial = JSON.parse(JSON.stringify({ sections: c.sections.map((s) => ({ id: s.id, items: s.items.map((i) => ({ id: i.id })) })) }));
       M.moveItems(trial, ids, toSection, toIndex);
       if (orderKey(trial) === orderKey(c)) return false;
-      commitWithSelection((s) => M.moveItems(M.findChecklist(s, c.id), ids, toSection, toIndex));
+      commitMove({ items: ids }, () => commitWithSelection((s) => M.moveItems(M.findChecklist(s, c.id), ids, toSection, toIndex)));
       return true;
     }
     function handleMove(move) {
@@ -7665,10 +7768,10 @@
         const from = c.sections.findIndex((s) => s.id === move.sectionId);
         const at = move.toIndex > from ? move.toIndex - 1 : move.toIndex;
         if (from < 0 || at === from) return;
-        store.commit((s) => {
+        commitMove({ sections: [move.sectionId] }, () => store.commit((s) => {
           const cc = M.findChecklist(s, c.id);
           M.moveSection(cc, move.sectionId, at);
-        });
+        }));
       }
     }
 
@@ -12164,9 +12267,9 @@
         const to = M.nearPlace(c, itemId, action === 'move-item-up' ? -1 : 1);
         if (!to) return; // 文書の先頭・末尾
         // 動かした手順を画面上の同じ位置に残す（マウスを動かさずに続けて押せる。v1.0.12）
-        keepItemOnScreen(itemId, () => store.commit((s) =>
+        keepItemOnScreen(itemId, () => commitMove({ items: [itemId] }, () => store.commit((s) =>
           M.moveItem(M.findChecklist(s, c.id), to.from, itemId, to.section, to.index)
-        ));
+        )));
         if (to.crosses) revealStep(itemId); // 折りたたんだフェーズに入った時は開く（v1.3.0）
       } else if (action === 'merge-item-up') {
         // 直前の手順へ統合（同一セクション内のみ・先頭は無効）。1コミット＝Undo1回。
@@ -12365,7 +12468,7 @@
         const caret = bodyCaretIn(t.item);
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
         blurActiveField();
-        store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index));
+        commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
         if (to.crosses) revealStep(t.item);
         if (keep) refocusField(t.item, keep);
         else if (caret != null) restoreBodyCaret(t.item, caret);
@@ -12809,6 +12912,7 @@
     let pendingFocusSection = null; // 「＋」で挿入したセクションの見出し（名前をすぐ打てるように）
     function restoreFocus() {
       if (pendingFocusSection) {
+        if (!picking()) setThumbSelection([], null); // フェーズ名を押した時と同じ。前の手順を、Delete キーなどの対象に残さない（v1.3.0）
         setDetail({ section: pendingFocusSection }); // 隠れている欄にはカーソルを移せないので、先に表示する
         const title = app.querySelector(`.section[data-section="${pendingFocusSection}"] .section-title`);
         pendingFocusSection = null;
@@ -13661,7 +13765,7 @@
         // メニューバーの編集画面用ボタンと、手順／フェーズを追加する位置（v1.0.12）
         renderTopbarEditor, addHerePosition,
         // サムネイルサイドバー
-        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
+        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
         clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）
