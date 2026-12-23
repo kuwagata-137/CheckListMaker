@@ -15,6 +15,7 @@
 const { normalizeUia, stepText, dblClickText, inputText, keyStepText, dragText } = require('../../../steptext');
 const { classifyKeydown, keycodeFromScan, SNAP_KEY } = require('../../../keys');
 const { planShot } = require('../../../zoomcrop');
+const { createFiles } = require('../../../data-files');
 
 // main.js と同じ値（変えるときは両方を直す）
 const BTN_LEFT = 1;
@@ -223,25 +224,38 @@ function createRecorder(opts) {
   async function readGadgetSettings() {
     const p = settingsPath();
     if (!p) return {};
+    for (const file of [p, `${p}.bak`]) {
+      try {
+        const v = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      } catch (_) { /* ない・読めない時は、1 つ前の内容か既定 */ }
+    }
+    return {};
+  }
+  // 変わった項目だけを、ほかの項目を残して書く。デスクトップ版と、ほかの窓も同じファイルに書くため、鍵を取って読み直してから書く（data-files.js）。
+  // 読めない時（書いている途中・壊れた時）は、must の時だけ作り直す
+  const files = createFiles(fs, sep);
+  // 別の名前で書いてから置き換える（書いている途中で止まっても、前の内容が残る）
+  async function writeJson(file, value) {
+    const text = JSON.stringify(value, null, 2);
     try {
-      const v = JSON.parse(await fs.readFile(p, 'utf8'));
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      await fs.writeFile(`${file}.tmp`, text, 'utf8');
+      await fs.rename(`${file}.tmp`, file);
     } catch (_) {
-      return {}; // ない・読めない時は既定
+      await fs.rm(`${file}.tmp`).catch(() => {});
+      await fs.writeFile(file, text, 'utf8');
     }
   }
-  // 変わった項目だけを、ほかの項目を残して書く。読めない時（書いている途中・壊れた時）は、must の時だけ作り直す
   let settingsChain = Promise.resolve();
   function updateGadgetSettings(patch, must) {
     const p = settingsPath();
     if (!p) return Promise.resolve();
     settingsChain = settingsChain.then(async () => {
       try {
-        const v = await readGadgetSettings();
-        if (Object.keys(patch).every((k) => v[k] === patch[k])) return;
-        if (!must && !Object.keys(v).length && await fs.exists(p)) return;
-        await fs.mkdir(opts.userDataDir, { recursive: true });
-        await fs.writeFile(p, JSON.stringify(Object.assign(v, patch), null, 2), 'utf8');
+        if (!must && await fs.exists(p)) {
+          try { JSON.parse(await fs.readFile(p, 'utf8')); } catch (_) { return; }
+        }
+        await files.update(p, (v) => (Object.keys(patch).every((k) => v[k] === patch[k]) ? null : Object.assign(v, patch)));
       } catch (e) {
         console.warn('[recorder] 録画ガジェットの設定を保存できませんでした', e);
       }
@@ -571,7 +585,7 @@ function createRecorder(opts) {
     };
   }
   async function writeInfo(s, endedAt = null) {
-    await fs.writeFile(join(s.dir, 'session.json'), JSON.stringify(sessionInfo(s, endedAt), null, 2), 'utf8');
+    await writeJson(join(s.dir, 'session.json'), sessionInfo(s, endedAt));
   }
   async function startSession(name) {
     const parent = await screenshotDir();
@@ -694,7 +708,7 @@ function createRecorder(opts) {
     if (!sess || !sess.last) return false;
     try {
       const next = mutate(sess.last.sidecar) || sess.last.sidecar;
-      await fs.writeFile(join(sess.dir, `${sess.last.base}.json`), JSON.stringify(next, null, 2), 'utf8');
+      await writeJson(join(sess.dir, `${sess.last.base}.json`), next);
       sess.last.sidecar = next;
       return true;
     } catch (err) {
@@ -1329,7 +1343,7 @@ function createRecorder(opts) {
     info.importedAt = new Date(now()).toISOString();
     if (!info.version || info.version < SESSION_VERSION) info.version = SESSION_VERSION;
     try {
-      await fs.writeFile(join(d, 'session.json'), JSON.stringify(info, null, 2), 'utf8');
+      await writeJson(join(d, 'session.json'), info);
       return true;
     } catch (_) {
       return false;

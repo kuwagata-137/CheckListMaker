@@ -52,6 +52,7 @@
       "main.js",
       "preload.js",
       "storage.js",
+      "data-files.js",
       "save-before-close.js",
       "errorlog.js",
       "session.js",

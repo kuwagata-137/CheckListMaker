@@ -27,7 +27,9 @@ async function start({ memory, names, steps = [{ text: '請求書を集める' }
   const ask = async (text, answer, n) => { fake.answers.push(answer); setValue(d.getElementById('cp-instr'), text); d.getElementById('cp-dedupe').checked = false; click(panel.querySelector('.btn.primary')); return idle(n); };
   const saved = (name) => (fake.db.docs.get(`meta/${name}`) || { entries: [] }).entries;
   const bar = () => [...panel.querySelectorAll('.ck-bar button')].map((b) => b.textContent);
-  const press = async (root, text, until) => { click(buttonOf(root(), text)); await waitFor(until, { label: text }); };
+  const press = async (root, text, until) => { click(buttonOf(root(), text)); await waitFor(until, { label: text }); await stored(); };
+  // 書いた後の読み直しと、結果の描き直しが終わるのを待つ
+  const stored = async () => { await waitFor(() => ![...fake.db.docs.keys()].some((k) => k.startsWith('locks/')), { label: '保存' }); await new Promise((r) => setTimeout(r, 30)); };
   const learned = () => waitFor(() => last().textContent.includes('学習した内容'), { label: '学習した内容' });
   const last = () => entries()[entries().length - 1];
   return { fake, app, d, A, panel, entries, last, learned, idle, ask, saved, bar, press, ids: idsOf(A) };

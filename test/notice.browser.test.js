@@ -118,6 +118,29 @@ withApp('上の案内: 保存を止めた時は、打っている間も画面に
   assert.equal(await app.evaluate(() => { const [f, b] = ['#tb-search', '#notice-float'].map((q) => document.querySelector(q).getBoundingClientRect()); return b.top > f.bottom && Math.round(b.bottom) === window.innerHeight; }), true, '検索欄を隠さない');
 });
 
+// 壊れたデータの知らせ（data-files.js）は起動の時に出るため、同じ処理を、打っている間に呼ぶ
+const damaged = (src, name) => installed(name === 'index.html' ? src.replace(/^    showDataNotices\(\);$/m, () => '    window.__data = (text) => { dataNotices.push(text); showDataNotices(); };')
+  : name === 'artifact-boot.js' ? src.replace('  function showDamaged(', () => '  window.__damaged = (x) => showDamaged(x);\n  function showDamaged(') : src, name);
+withApp('上の案内: 壊れたデータと読めないデータの知らせも、打っている欄を動かさずに出し、打っている間に閉じても動かさない', { edit: damaged }, async (s) => {
+  const { app, page, ids } = s;
+  for (const [name, fn] of Object.entries({
+    手順書のファイル: () => window.__data('手順書のデータのファイルが壊れていたため、読めた手順書 2 件を戻しました。\n壊れたファイルは、名前を変えて残しています: a'),
+    登録内容のファイル: () => window.__damaged({ records: true, count: 3, kept: ['b'] }),
+    データベースの手順書: () => window.__damaged({ unreadable: 1 }),
+  })) {
+    await typeAround(s, NOTE(ids), () => app.evaluate(fn));
+    const [[at, seen, text]] = await bars(app);
+    assert.deepEqual([at, seen], ['notice-float', 'visible'], name);
+    assert.match(text, /壊れて|欠けて/);
+    if (name === '手順書のファイル') await shot(page, 'notice-damaged');
+    await leave(page);
+    await until(async () => (await bars(app))[0][0] === 'top', '一番上に入る');
+    await typeAround(s, NOTE(ids), () => app.evaluate(() => document.querySelector('.app-notice-bar .btn').click()));
+    await leave(page);
+    await until(async () => !(await bars(app)).length, '閉じる');
+  }
+});
+
 // 壊した版: 守る仕組みを外すと、同じ確認が不合格になる
 withApp('壊した版: 案内をすぐに入れると、打っている欄が動く', { edit: (src, f) => (f === 'index.html' ? installed(src.replace('if (!busy()) { dock(bar); return; }', () => 'if (bar) { dock(bar); return; }'), f) : src) }, async (s) => {
   await assert.rejects(typeAround(s, NOTE(s.ids), () => s.app.evaluate(() => window.__rec.onPreparing(true, false))), /打っている欄を動かさない/);

@@ -60,11 +60,16 @@ test('storage.js — 保存基盤', async (t) => {
     assert.equal(r.json, state1(), '.bak（直前世代）が返る');
   });
 
-  await t.test('起動時 GC — 参照されない画像だけ削除される', async () => {
+  await t.test('画像の削除 — 24 時間以上前に加えた、参照されない画像だけを消す', async () => {
     await st.ipc('storage:save', state1()); // ref を参照する正常な state に戻す
-    await st.ipc('image:save', PX_PNG); // 孤児画像
-    assert.equal(fs.readdirSync(st.imageDir).length, 2, 'GC 前は2ファイル');
-    await st.ipc('storage:load'); // load 時に GC が走る
+    const orphan = 'aaaaaaaa-1111-2222-3333-444444444444.png';
+    fs.writeFileSync(path.join(st.imageDir, orphan), Buffer.from(PX_PNG.split(',')[1], 'base64')); // 参照されない画像
+    assert.equal(fs.readdirSync(st.imageDir).length, 2);
+    await st.sweepImages();
+    assert.equal(fs.readdirSync(st.imageDir).length, 2, '加えたばかりの画像は消さない');
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const f of fs.readdirSync(st.imageDir)) fs.utimesSync(path.join(st.imageDir, f), old, old);
+    await st.sweepImages();
     const rest = fs.readdirSync(st.imageDir);
     assert.equal(rest.length, 1);
     assert.equal('img:' + rest[0], ref, '参照される画像は残る');

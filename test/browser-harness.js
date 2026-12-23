@@ -46,7 +46,7 @@ async function launch() {
 
 function serve() {
   const hits = [];
-  const files = new Map([['/', () => buildHtml()], ['/empty', () => '<!DOCTYPE html><body></body>'], ['/checklist-ops.js', () => fs.readFileSync(path.join(ROOT, 'checklist-ops.js'))]]);
+  const files = new Map([['/', () => buildHtml()], ['/empty', () => '<!DOCTYPE html><body></body>'], ...['checklist-ops.js', 'data-files.js'].map((f) => [`/${f}`, () => fs.readFileSync(path.join(ROOT, f))])]);
   for (const f of ['artifact-boot.js', 'artifact-pdf.js', ...PANEL, ...DXTM.map((x) => `dxtm/${x}`)]) files.set(`/${f}`, () => fs.readFileSync(path.join(SRC, f)));
   const server = http.createServer((req, res) => {
     const at = req.url.split('?')[0];

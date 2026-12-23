@@ -26,6 +26,7 @@ const screenshot = require('screenshot-desktop');
 const { uIOhook } = require('uiohook-napi');
 const windowStateKeeper = require('electron-window-state');
 const { initStorage } = require('./storage');
+const { createFiles } = require('./data-files');
 const { guardCloseUntilSaved, reloadAfterSave } = require('./save-before-close');
 const { initErrorLog } = require('./errorlog');
 const session = require('./session');
@@ -37,6 +38,7 @@ const { classifyKeydown, isSnapKey, SNAP_KEY } = require('./keys');
 const { planShot } = require('./zoomcrop');
 const { manualDir, prepareManual } = require('./manualfile');
 const mcpBridge = require('./mcp-bridge'); // MCP サーバーとの窓口（v1.1.0。docs/spec-claude-edition-mcp.md 4 章）
+let storageHandle = null;
 let mcpHandle = null;
 
 let mainWin = null;
@@ -404,25 +406,22 @@ function gadgetSettingsPath() {
   return path.join(app.getPath('userData'), 'gadget-settings.json');
 }
 function readGadgetSettings() {
-  try {
-    const v = JSON.parse(fs.readFileSync(gadgetSettingsPath(), 'utf8'));
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-  } catch (_) {
-    return {}; // ない・読めない時は既定
+  for (const file of [gadgetSettingsPath(), `${gadgetSettingsPath()}.bak`]) {
+    try {
+      const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+    } catch (_) { /* ない・読めない時は、1 つ前の内容か既定 */ }
   }
+  return {};
 }
 function loadGadgetOnTop() {
   const v = readGadgetSettings();
   return typeof v.alwaysOnTop === 'boolean' ? v.alwaysOnTop : true;
 }
+// 同じファイルに Claude 版も書くため、鍵を取って読み直し、この項目だけを変える（data-files.js）
 function saveGadgetOnTop(on) {
-  try {
-    const v = readGadgetSettings();
-    v.alwaysOnTop = on;
-    fs.writeFileSync(gadgetSettingsPath(), JSON.stringify(v, null, 2), 'utf8');
-  } catch (err) {
-    console.error('録画ガジェットの設定を保存できませんでした:', err);
-  }
+  return createFiles(fs.promises, path.sep).update(gadgetSettingsPath(), (v) => Object.assign(v, { alwaysOnTop: on }))
+    .catch((err) => console.error('録画ガジェットの設定を保存できませんでした:', err));
 }
 function applyGadgetOnTop(win) {
   if (!win || win.isDestroyed()) return;
@@ -1986,7 +1985,7 @@ app.whenReady().then(() => {
     },
   });
   // ファイル保存基盤（storage:* / image:*）。実装は storage.js（1-1）。
-  initStorage(app, ipcMain);
+  storageHandle = initStorage(app, ipcMain);
   // エラーのローカルログ（log:write）。実装は errorlog.js（1-3）。
   initErrorLog(app, ipcMain);
 
@@ -2001,6 +2000,9 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
+// この窓で使っている画像の記録を外す（storage.js）。before-quit は、閉じるのをやめた時にも届くため、窓が閉じた後に行う
+app.on('will-quit', () => { if (storageHandle) storageHandle.close(); });
 
 // 終了時はフックを確実に止め、録画中ならセッションを確定する
 // （通常は finishSession 経由で確定済み。ここは二重呼び出しでも無害）。

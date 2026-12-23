@@ -1,7 +1,7 @@
 // artifact-boot.js — CheckListMaker の Claude 版（Artifact 版）の土台（v1.1.0）
 //
 // 仕様: docs/spec-claude-edition-mcp.md 6・7 章。
-// index.html の本体のスクリプトより前に読み込む（tools/build-artifact.js が入れる）。
+// index.html の本体のスクリプトより前、data-files.js（保存の共用の処理）の後に読み込む（tools/build-artifact.js が入れる）。
 // デスクトップ版の preload.js と同じ形の窓口を、Artifact の機能（db・downloads・desktop）で作る:
 //   window.storageAPI   … 手順書と画像を保存する（6 章）。アプリとしてインストールした画面では、デスクトップ版と同じ
 //                         パソコンのフォルダ（desktop.fs）に、それ以外では Artifact のデータベースに保存する
@@ -16,11 +16,14 @@
 
   const CHUNK = 200000; // 1 件に入れる文字列の上限（JSON にした時の UTF-8 のバイト数）。1 件 256KiB の上限に、ほかの項目の分を残して収める（6 章）
   const IMG_NAME_RE = /^[0-9a-fA-F-]{36}\.(jpg|png)$/;
-  const IMG_REF_SCAN_RE = /img:([0-9a-fA-F-]{36}\.(?:jpg|png))/g;
+  const D = window.CLMDataFiles; // 保存の共用の処理（data-files.js）
+  const GC_DELAY_MS = 3000;
   const runtime = () => (window.claude && typeof window.claude.use === 'function' ? window.claude : null);
   const use = (name) => (runtime() ? runtime().use(name) : Promise.resolve(null));
   const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
   const errText = (e) => String((e && (e.message || e.code)) || e);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const { CONFLICT_TEXT } = D;
 
   // ---- データベース（6 章） -------------------------------------------------------
   const DB_UNAVAILABLE = 'データを保存できません。claude.ai にサインインしてから開き直してください。';
@@ -57,29 +60,40 @@
     }
     return parts.length ? parts : [''];
   };
-  // 1 件目 path に { ...extra, n, c0 }、2 件目以降を chunks/<key>~<k> に書く。前より減った分は消す
-  async function writeChunked(d, path, key, text, extra, prevN) {
+  // 1 件目 path に { ...extra, n, c0 }、2 件目以降を chunks/<key>~<k> に書く。書き直す時は、key に毎回違う名前を使い、
+  // 1 件目を書き終えてから、前の分（old）の 2 件目以降を消す（途中で止まっても、前の内容か新しい内容のどちらかを読めるように）
+  async function writeChunked(d, path, key, text, extra, old) {
     const parts = split(text);
     for (let k = 1; k < parts.length; k++) await d.doc(`chunks/${key}~${k}`).set({ c: parts[k] });
     await d.doc(path).set(Object.assign({}, extra || {}, { n: parts.length, c0: parts[0] }));
-    for (let k = parts.length; k < (prevN || 0); k++) await d.doc(`chunks/${key}~${k}`).delete();
+    if (old) for (let k = 1; k < (old.n || 1); k++) if (old.key !== key || k >= parts.length) await d.doc(`chunks/${old.key}~${k}`).delete();
     return parts.length;
   }
-  async function readChunked(d, path, key) {
-    const snap = await d.doc(path).get();
-    if (!snap.exists) return null;
-    const v = snap.data();
+  const chunkKey = (v, key) => (v && v.k) || key; // 2 件目以降の名前。k は手順書の件に書く（v1.2.0 までの件にはない）
+  async function readParts(d, v, key) {
     let text = String(v.c0 || '');
     for (let k = 1; k < (v.n || 1); k++) {
-      const s = await d.doc(`chunks/${key}~${k}`).get();
-      if (!s.exists) throw new Error('保存したデータの一部が見つかりません。');
+      const s = await d.doc(`chunks/${chunkKey(v, key)}~${k}`).get();
+      if (!s.exists) throw D.fail('damaged', '保存したデータの一部が見つかりません。');
       text += String(s.data().c || '');
     }
-    return { meta: v, text };
+    return text;
   }
-  async function deleteChunked(d, path, key, n) {
+  // ほかの窓が書いている途中で一部が見つからない時は、読み直す
+  async function readChunked(d, path, key) {
+    for (let i = 0; ; i++) {
+      const snap = await d.doc(path).get();
+      if (!snap.exists) return null;
+      const v = snap.data();
+      try { return { meta: v, text: await readParts(d, v, key) }; } catch (e) {
+        if (!e || e.code !== 'damaged' || i >= 3) throw e;
+        await sleep(200);
+      }
+    }
+  }
+  async function deleteChunked(d, path, key, v) {
     await d.doc(path).delete();
-    for (let k = 1; k < (n || 1); k++) await d.doc(`chunks/${key}~${k}`).delete();
+    for (let k = 1; k < ((v && v.n) || 1); k++) await d.doc(`chunks/${chunkKey(v, key)}~${k}`).delete();
   }
   // meta の記録は、データベースが答えた内容（fromCache でない）を待ってから読む。
   // 保存したデータがあるのに「ない」と読んで、空のデータで上書きしないため。
@@ -96,75 +110,198 @@
     });
   }
 
-  const saved = { checklists: new Map(), meta: '' }; // 前回保存した内容（id → { text, n }）
+  // 前に読み書きした内容。checklists: id → { text, n, key（2 件目以降の名前）, stamp（書いた回の印）, pending（書いている回の印） }。
+  // order・settings は、この画面の並びと設定。gone は、ほかの窓が消した手順書の id。absent は、並びにだけあって、手順書がない id
+  const saved = { checklists: new Map(), order: [], settings: {}, gone: new Set(), absent: new Set() };
   let loadFailed = null;
+  const stampOf = (v) => (v ? [v.rev || '', v.updatedAt || '', v.n || 1].join('|') : '');
+  const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-  async function gcImages(d, stateJson) {
+  // 鍵の印と、窓の記録（data-files.js）を置く場所
+  let dbParts = null;
+  function dbTools(d) {
+    if (!dbParts) {
+      dbParts = {
+        lock: D.createLock({
+          put: (t) => d.doc(`locks/${t}`).set({ at: Date.now() }),
+          list: async () => { const s = await d.collection('locks').limit(1000).get(); return s.metadata && s.metadata.fromCache ? null : s.docs.map((x) => x.id); },
+          drop: (t) => d.doc(`locks/${t}`).delete(),
+        }),
+        windows: D.createWindowList({ write: (id, record) => d.doc(`windows/${id}`).set(record), remove: (id) => d.doc(`windows/${id}`).delete() }),
+      };
+      closeWithPage(dbParts.windows);
+    }
+    return dbParts;
+  }
+  // 画面を閉じる時に、窓の記録を外す。外せずに残っても、7 日で閉じた窓の物とみなす
+  function closeWithPage(list) {
+    window.addEventListener('pagehide', () => { list.close(); });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) { list.open(); list.note('', true); } });
+  }
+
+  // 使っている画像の名前。確かめられない時は null（何も消さない）。窓の記録を先に読む（data-files.js の used と同じ）
+  async function usedInDb(d) {
+    const all = async (name) => {
+      const s = await d.collection(name).limit(1000).get();
+      return (s.metadata && s.metadata.fromCache) || s.size >= 1000 ? null : s.docs;
+    };
+    const own = dbTools(d).windows;
+    const out = new Set(own.names());
+    const windows = await all('windows');
+    if (!windows) return null;
+    for (const x of windows) {
+      if (x.id === own.id) continue;
+      const v = x.data() || {};
+      if (Date.now() - v.at > D.WINDOW_LIFE) { await d.doc(`windows/${x.id}`).delete(); continue; }
+      if (!Array.isArray(v.images)) return null;
+      v.images.forEach((n) => out.add(n));
+    }
+    const state = await readMeta(d, 'state');
+    if (!state || !Array.isArray(state.order)) return null;
+    const lists = await all('checklists'); // 並びにない手順書も含めて、すべて調べる
+    if (!lists || state.order.some((id) => !lists.some((x) => x.id === docId(id)))) return null;
+    for (const x of lists) D.imageNames(await readParts(d, x.data(), x.id)).forEach((n) => out.add(n));
+    const meta = await all('meta');
+    if (!meta) return null;
+    for (const x of meta) D.imageNames(JSON.stringify(x.data())).forEach((n) => out.add(n));
+    return out;
+  }
+  async function sweepDb(d) {
     try {
-      const referenced = new Set();
-      for (const m of stateJson.matchAll(IMG_REF_SCAN_RE)) referenced.add(m[1]);
-      const snap = await d.collection('images').limit(1000).get();
-      if (snap.metadata.fromCache || snap.size >= 1000) return; // 多すぎる時は消さない（6 章）
-      for (const doc of snap.docs) {
-        if (IMG_NAME_RE.test(doc.id) && !referenced.has(doc.id)) await deleteChunked(d, `images/${doc.id}`, doc.id, doc.data().n);
-      }
+      await D.sweepImages({
+        images: async () => {
+          const snap = await d.collection('images').limit(1000).get();
+          if (snap.metadata.fromCache || snap.size >= 1000) return null; // 多すぎる時は消さない（6 章）
+          return snap.docs.filter((x) => IMG_NAME_RE.test(x.id)).map((x) => ({ name: x.id, addedAt: (x.data() || {}).addedAt, data: x.data() }));
+        },
+        used: () => usedInDb(d),
+        stamp: (x) => d.doc(`images/${x.name}`).set(Object.assign({}, x.data, { addedAt: Date.now() })),
+        remove: (x) => deleteChunked(d, `images/${x.name}`, x.name, x.data),
+      });
     } catch (e) {
       console.warn('使っていない画像の削除に失敗しました（次の起動で再試行します）:', e);
     }
+  }
+
+  // この画面の並び（mine）と、保存先の並び（remote）を合わせる。どちらかだけにある手順書は、元の並びで前にある手順書の後に入れる
+  function mergeOrder(mine, remote) {
+    const put = (out, from, skip) => from.forEach((id, i) => {
+      if (out.includes(id) || skip(id)) return;
+      out.splice(i ? out.indexOf(from[i - 1]) + 1 || out.length : 0, 0, id);
+    });
+    const here = mine.filter((id) => !saved.gone.has(id));
+    if (!sameJson(mine, saved.order)) { put(here, remote, (id) => saved.checklists.has(id) || saved.absent.has(id)); return here; }
+    const out = remote.filter((id) => !saved.absent.has(id) && (!saved.checklists.has(id) || mine.includes(id)));
+    put(out, here, () => false);
+    return out;
+  }
+  // 項目ごとに、この画面で変えた物はこの画面の値、変えていない物は保存先の値にする
+  function mergeSettings(mine, remote) {
+    const out = Object.assign({}, remote);
+    for (const k of new Set([...Object.keys(mine), ...Object.keys(saved.settings)])) {
+      if (sameJson(mine[k], saved.settings[k])) continue;
+      if (mine[k] === undefined) delete out[k]; else out[k] = mine[k];
+    }
+    return out;
+  }
+
+  async function saveToDb(d, json, force) {
+    const state = JSON.parse(json);
+    const list = Array.isArray(state.checklists) ? state.checklists : [];
+    const order = list.map((c) => String(c.id));
+    const settings = state.settings || { theme: 'auto' };
+    const changed = list.map((c) => ({ id: String(c.id), c, text: JSON.stringify(c) })).filter((x) => { const p = saved.checklists.get(x.id); return !p || p.text !== x.text; });
+    const removed = [...saved.checklists.keys()].filter((id) => !order.includes(id));
+    if (!changed.length && !removed.length && sameJson(order, saved.order) && sameJson(settings, saved.settings)) return { ok: true };
+    return dbTools(d).lock.run('state', async (hold) => {
+      const meta = (await readMeta(d, 'state')) || {};
+      const remote = Array.isArray(meta.order) ? meta.order.map(String) : [];
+      // この画面で変えた手順書を、読み込んだ後にほかの窓が変えていた時は、何も書かずに選んでもらう（6.3 と同じ）
+      const heads = new Map();
+      for (const { id, text } of [...changed, ...removed.map((x) => ({ id: x, text: null }))]) {
+        const key = docId(id);
+        const snap = await d.doc(`checklists/${key}`).get();
+        const v = snap.exists ? snap.data() : null;
+        heads.set(id, v);
+        const p = saved.checklists.get(id);
+        const known = p ? stampOf(v) === p.stamp || (!!v && !!p.pending && v.rev === p.pending) : !v || !remote.includes(id);
+        if (force || known || (!v && text === null)) continue;
+        const now = v ? await readParts(d, v, key).catch((e) => { if (e && e.code === 'damaged') return null; throw e; }) : null; // 印が違っても、内容が同じなら、ほかの窓の変更ではない
+        if (now === null || (now !== text && now !== (p && p.text))) return { ok: false, conflict: true, error: CONFLICT_TEXT };
+      }
+      for (const { id, c, text } of changed) {
+        const key = docId(id);
+        const rev = D.uid();
+        const old = heads.get(id);
+        const p = saved.checklists.get(id);
+        if (p) p.pending = rev;
+        await hold();
+        const extra = { id, updatedAt: c.updatedAt || Date.now(), rev, k: `${key}~${rev}` };
+        const n = await writeChunked(d, `checklists/${key}`, extra.k, text, extra, old && { n: old.n, key: chunkKey(old, key) });
+        saved.checklists.set(id, { text, stamp: stampOf(Object.assign(extra, { n })) });
+        saved.gone.delete(id);
+      }
+      for (const id of saved.checklists.keys()) if (!remote.includes(id) && !changed.some((x) => x.id === id)) saved.gone.add(id);
+      for (const id of saved.absent) if ((await d.doc(`checklists/${docId(id)}`).get()).exists) saved.absent.delete(id); // 開く時に、ほかの窓が書いている途中だった物
+      const next = { order: mergeOrder(order, remote), settings: mergeSettings(settings, meta.settings || {}) };
+      if (!sameJson(next, { order: remote, settings: meta.settings })) {
+        await hold();
+        await d.doc('meta/state').set(Object.assign({}, next, { savedAt: Date.now() }));
+      }
+      saved.order = order;
+      saved.settings = settings;
+      for (const id of removed) {
+        await hold();
+        const key = docId(id);
+        if (heads.get(id)) await deleteChunked(d, `checklists/${key}`, key, heads.get(id));
+        saved.checklists.delete(id);
+        saved.gone.delete(id);
+      }
+      return { ok: true };
+    });
   }
 
   const dbStorage = {
     async load() {
       try {
         const d = await getDb();
+        const { windows } = dbTools(d);
+        await withTimeout(windows.open(), 10000, 'timeout').catch(() => {});
         const meta = await readMeta(d, 'state');
-        if (!meta) return { ok: true, json: null };
+        if (!meta) { windows.note('', true); return { ok: true, json: null }; }
         const checklists = [];
-        for (const id of Array.isArray(meta.order) ? meta.order : []) {
+        let unreadable = 0;
+        const order = (Array.isArray(meta.order) ? meta.order : []).map(String);
+        for (const id of order) {
           const key = docId(id);
-          const r = await readChunked(d, `checklists/${key}`, key);
-          if (!r) continue;
-          checklists.push(JSON.parse(r.text));
-          saved.checklists.set(String(id), { text: r.text, n: r.meta.n || 1 });
+          try {
+            const r = await readChunked(d, `checklists/${key}`, key);
+            if (!r) { saved.absent.add(id); continue; }
+            checklists.push(JSON.parse(r.text));
+            saved.checklists.set(id, { text: r.text, stamp: stampOf(r.meta) });
+          } catch (e) {
+            if (!(e instanceof SyntaxError) && !(e && e.code === 'damaged')) throw e;
+            unreadable += 1; // 並びとデータベースには残す（saved に入れないため、保存の時に消えない）
+          }
         }
+        if (unreadable) damaged = { unreadable };
         const state = { checklists, settings: meta.settings || { theme: 'auto' } };
         const json = JSON.stringify(state);
-        saved.meta = JSON.stringify({ order: meta.order || [], settings: state.settings });
-        setTimeout(() => gcImages(d, json), 3000);
+        saved.order = checklists.map((c) => String(c.id));
+        saved.settings = JSON.parse(JSON.stringify(state.settings));
+        windows.note(json, true);
+        setTimeout(() => sweepDb(d), GC_DELAY_MS);
         return { ok: true, json };
       } catch (e) {
         loadFailed = errText(e);
         return { ok: false, error: loadFailed };
       }
     },
-    async save(json) {
+    async save(json, opts) {
       try {
         const d = await getDb();
-        const state = JSON.parse(json);
-        const list = Array.isArray(state.checklists) ? state.checklists : [];
-        const ids = new Set();
-        for (const c of list) {
-          const id = String(c.id);
-          ids.add(id);
-          const text = JSON.stringify(c);
-          const prev = saved.checklists.get(id);
-          if (prev && prev.text === text) continue;
-          const key = docId(id);
-          const n = await writeChunked(d, `checklists/${key}`, key, text, { id, updatedAt: c.updatedAt || Date.now() }, prev && prev.n);
-          saved.checklists.set(id, { text, n });
-        }
-        const meta = JSON.stringify({ order: list.map((c) => String(c.id)), settings: state.settings || { theme: 'auto' } });
-        if (meta !== saved.meta) {
-          await d.doc('meta/state').set(Object.assign(JSON.parse(meta), { savedAt: Date.now() }));
-          saved.meta = meta;
-        }
-        for (const [id, v] of [...saved.checklists]) {
-          if (ids.has(id)) continue;
-          const key = docId(id);
-          await deleteChunked(d, `checklists/${key}`, key, v.n);
-          saved.checklists.delete(id);
-        }
-        return { ok: true };
+        dbTools(d).windows.note(json);
+        return await D.again(() => saveToDb(d, json, !!(opts && opts.force)));
       } catch (e) {
         return { ok: false, error: e && e.code === 'quota_exceeded' ? 'データベースの容量の上限に達しました。使っていない手順書や画像を削除してください。' : errText(e) };
       }
@@ -175,7 +312,8 @@
         if (!m) return { ok: false, error: '対応していない画像形式です。' };
         const d = await getDb();
         const name = crypto.randomUUID() + '.' + (m[1] === 'png' ? 'png' : 'jpg');
-        await writeChunked(d, `images/${name}`, name, m[2], { mime: 'image/' + m[1] }, 0);
+        dbTools(d).windows.note('img:' + name);
+        await writeChunked(d, `images/${name}`, name, m[2], { mime: 'image/' + m[1], addedAt: Date.now() }, null);
         return { ok: true, ref: 'img:' + name };
       } catch (e) {
         return { ok: false, error: errText(e) };
@@ -187,10 +325,10 @@
         if (!IMG_NAME_RE.test(name)) return { ok: false, error: '画像参照が不正です。' };
         const d = await getDb();
         const r = await readChunked(d, `images/${name}`, name);
-        if (!r) return { ok: false, error: '画像が見つかりません。' };
+        if (!r) return { ok: false, missing: true, error: '画像が見つかりません。' };
         return { ok: true, dataUrl: `data:${r.meta.mime || 'image/jpeg'};base64,${r.text}` };
       } catch (e) {
-        return { ok: false, error: errText(e) };
+        return { ok: false, missing: !!e && e.code === 'damaged', error: errText(e) };
       }
     },
     async imageDelete(ref) {
@@ -199,22 +337,34 @@
         if (!IMG_NAME_RE.test(name)) return { ok: false, error: '画像参照が不正です。' };
         const d = await getDb();
         const s = await d.doc(`images/${name}`).get();
-        if (s.exists) await deleteChunked(d, `images/${name}`, name, s.data().n);
+        if (s.exists) await deleteChunked(d, `images/${name}`, name, s.data());
         return { ok: true };
       } catch (e) {
         return { ok: false, error: errText(e) };
       }
     },
-    // 名寄せ辞書と Claudeメモリ（docs/spec-ai-knowledge.md 2.1）。読めない時・書けない時は例外を投げる
+    // 名寄せ辞書・Claudeメモリなどの記録（docs/spec-ai-knowledge.md 2.1）。読めない時・書けない時は例外を投げる。
+    // 書く時は、鍵を取って読み直し、ほかの窓が登録した行に、この窓の変更を合わせる（CLMRecords.mergeOf）
     async knowledgeGet(name) { return readMeta(await getDb(), name); },
-    async knowledgeSave(name, record) { await (await getDb()).doc(`meta/${name}`).set(record); },
+    async knowledgeSave(name, record) {
+      const d = await getDb();
+      const merge = mergeOf(record);
+      await D.again(() => dbTools(d).lock.run(name, async (hold) => {
+        const next = merge ? merge(await readMeta(d, name)) : record;
+        const rev = D.uid();
+        await hold();
+        await d.doc(`meta/${name}`).set(Object.assign({}, next, { rev }));
+        const back = await readMeta(d, name);
+        if (!back || back.rev !== rev) throw D.fail('changed', 'ほかの窓が同時に保存したため、保存を確かめられませんでした。もう一度押してください。');
+      }));
+    },
   };
+  const mergeOf = (record) => (window.CLMRecords && window.CLMRecords.mergeOf ? window.CLMRecords.mergeOf(record) : null);
+  let damaged = null; // 壊れていたデータ（clm:ready の後に知らせる）
+
   // ---- パソコンのファイル（6.1）: アプリとしてインストールした時 ---------------------------
   // デスクトップ版（storage.js）と同じフォルダの checklists.json と images/ を、同じ形で読み書きする。
   // 読み込んだ後にほかのアプリが保存していた時は書かずに { conflict: true } を返す（6.3。index.html の FileAdapter が受ける）。
-  const CONFLICT_TEXT = 'この画面で読み込んだ後に、ほかのアプリが手順書のデータを保存したため、保存を止めました。';
-  const GC_MIN_AGE = 24 * 60 * 60 * 1000; // これより新しい画像は、参照されていなくても消さない（デスクトップ版が保存した直後の画像を消さないため）
-
   const trimDir = (p) => String(p || '').trim().replace(/[\\/]+$/, '');
   const isWinDir = (p) => typeof p === 'string' && /^([A-Za-z]:\\|\\\\)/.test(p);
   const sameDir = (a, b) => trimDir(a).toLowerCase() === trimDir(b).toLowerCase();
@@ -222,10 +372,13 @@
   // 利用者が［デスクトップ版のデータを開く］で選んだ場所を覚えるファイル（6.1）。%APPDATA% が別の場所でも読めるよう、いつもホームの下に置く
   const placeFile = (home) => home + '\\AppData\\Roaming\\CheckListMaker\\claude-data-location.json';
   async function readPlace(fs, home) {
-    try {
-      const v = JSON.parse(await fs.readFile(placeFile(home), 'utf8'));
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-    } catch (_) { return {}; }
+    for (const file of [placeFile(home), placeFile(home) + '.bak']) {
+      try {
+        const v = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      } catch (_) { /* ない・読めない時は、1 つ前の内容か既定 */ }
+    }
+    return {};
   }
 
   // デスクトップ版（Electron の userData）のデータのフォルダ。lost は、覚えた場所にデータがなく、別の場所を開く時の、覚えた場所
@@ -253,98 +406,39 @@
     return base + '\\CheckListMaker\\data';
   }
 
+  // 読み書きと画像の削除の中身は、デスクトップ版（storage.js）と共用の data-files.js にある
   function makeFileStorage(fs, dir, sep) {
     const join = (...p) => p.join(sep);
     const imagesDir = join(dir, 'images');
-    const stateFile = join(dir, 'checklists.json');
-    const missing = (e) => /^ENOENT/.test(errText(e));
-    const mtimeOf = async (p) => {
-      try { return (await fs.stat(p)).mtimeMs; } catch (e) { if (missing(e)) return null; throw e; }
-    };
     const imageName = (ref) => {
       const name = String(ref || '').replace(/^img:/, '');
       return IMG_NAME_RE.test(name) ? name : null;
     };
+    const files = D.createFiles(fs, sep);
+    const state = files.createState(dir);
+    const images = files.createImages(dir);
     const knowledgeFile = join(dir, 'claude-knowledge.json');
-    let known = null; // 読み込んだ時・保存した時の checklists.json の更新日時（なければ null）
-    let chain = Promise.resolve();
-
-    async function readStateJson() {
-      for (const file of [stateFile, stateFile + '.bak']) {
-        try {
-          const text = await fs.readFile(file, 'utf8');
-          JSON.parse(text); // 壊れた JSON なら次の候補へ
-          return text;
-        } catch (_) { /* ない・壊れている */ }
-      }
-      return null;
-    }
-    // 名寄せ辞書と Claudeメモリの記録。どちらのファイルもない時は {}。
-    // .bak を使うのは、ファイルがない時と内容が壊れている時だけにする。使用中などで読めない時に .bak を使うと、直前の登録が失われるため、例外を投げる
-    async function readKnowledge() {
-      let broken = null;
-      for (const file of [knowledgeFile, knowledgeFile + '.bak']) {
-        let text = null;
-        try { text = await fs.readFile(file, 'utf8'); } catch (e) { if (!missing(e)) throw e; }
-        if (text === null) continue;
-        try { return JSON.parse(text) || {}; } catch (e) { broken = e; }
-      }
-      if (broken) throw broken;
-      return {};
-    }
-    async function writeKnowledge(all) {
-      await fs.mkdir(dir, { recursive: true });
-      const tmp = knowledgeFile + '.tmp';
-      await fs.writeFile(tmp, JSON.stringify(all, null, 1), 'utf8');
-      if (await mtimeOf(knowledgeFile) !== null) await fs.rename(knowledgeFile, knowledgeFile + '.bak');
-      await fs.rename(tmp, knowledgeFile);
-    }
-    async function gcImages(stateJson) {
-      try {
-        const referenced = new Set();
-        for (const m of stateJson.matchAll(IMG_REF_SCAN_RE)) referenced.add(m[1]);
-        for (const e of await fs.readdir(imagesDir)) {
-          if (!e.isFile || !IMG_NAME_RE.test(e.name) || referenced.has(e.name)) continue;
-          const p = join(imagesDir, e.name);
-          const st = await fs.stat(p);
-          if (Date.now() - st.mtimeMs < GC_MIN_AGE) continue;
-          await fs.rm(p);
-        }
-      } catch (e) {
-        console.warn('使っていない画像の削除に失敗しました（次の起動で再試行します）:', e);
-      }
-    }
+    const knowledgeOpts = { rescue: D.rescueKnowledge, onBroken: (b) => showDamaged(Object.assign({ records: true }, b)) };
+    closeWithPage(images);
 
     return {
       dir,
       async load() {
         try {
           await fs.mkdir(imagesDir, { recursive: true });
-          known = await mtimeOf(stateFile);
-          const json = await readStateJson();
-          if (json != null) setTimeout(() => gcImages(json), 3000);
-          return { ok: true, json };
+          await images.open();
+          const { json, broken } = await state.load();
+          images.note(json, true);
+          if (json != null) setTimeout(() => images.sweep(), GC_DELAY_MS);
+          return broken ? { ok: true, json, broken } : { ok: true, json };
         } catch (e) {
           return { ok: false, error: errText(e) };
         }
       },
-      save(json, opts) {
-        if (typeof json !== 'string' || !json) return Promise.resolve({ ok: false, error: '保存データが不正です。' });
-        const task = chain.then(async () => {
-          const now = await mtimeOf(stateFile);
-          if (now !== known && !(opts && opts.force)) return { ok: false, conflict: true, error: CONFLICT_TEXT };
-          await fs.mkdir(dir, { recursive: true });
-          const tmp = stateFile + '.tmp';
-          await fs.writeFile(tmp, json, 'utf8');
-          if (now !== null) {
-            try { await fs.rename(stateFile, stateFile + '.bak'); } catch (_) { /* 下の rename で置き換える */ }
-          }
-          await fs.rename(tmp, stateFile);
-          known = await mtimeOf(stateFile);
-          return { ok: true };
-        });
-        chain = task.catch(() => {});
-        return task.catch((e) => ({ ok: false, error: errText(e) }));
+      async save(json, opts) {
+        if (typeof json !== 'string' || !json) return { ok: false, error: '保存データが不正です。' };
+        images.note(json);
+        return state.save(json, !!(opts && opts.force)).catch((e) => ({ ok: false, error: errText(e) }));
       },
       async imageSave(dataUrl) {
         try {
@@ -352,6 +446,7 @@
           if (!m) return { ok: false, error: '対応していない画像形式です。' };
           await fs.mkdir(imagesDir, { recursive: true });
           const name = crypto.randomUUID() + '.' + (m[1] === 'png' ? 'png' : 'jpg');
+          images.note('img:' + name);
           await fs.writeFile(join(imagesDir, name), m[2], 'base64');
           return { ok: true, ref: 'img:' + name };
         } catch (e) {
@@ -365,7 +460,7 @@
           const b64 = await fs.readFile(join(imagesDir, name), 'base64');
           return { ok: true, dataUrl: `data:${name.endsWith('.png') ? 'image/png' : 'image/jpeg'};base64,${b64}` };
         } catch (e) {
-          return { ok: false, error: errText(e) };
+          return { ok: false, missing: /^ENOENT/.test(errText(e)), error: errText(e) };
         }
       },
       async imageDelete(ref) {
@@ -378,8 +473,12 @@
           return { ok: false, error: errText(e) };
         }
       },
-      async knowledgeGet(name) { return (await readKnowledge())[name] || null; },
-      async knowledgeSave(name, record) { await writeKnowledge(Object.assign(await readKnowledge(), { [name]: record })); },
+      // 本体が壊れている時だけ .bak を使う。使用中などで読めない時は、直前の登録が失われるため、.bak を使わずに例外を投げる（data-files.js の read）
+      async knowledgeGet(name) { return ((await files.read(knowledgeFile, knowledgeOpts)).value || {})[name] || null; },
+      async knowledgeSave(name, record) {
+        const merge = mergeOf(record);
+        await files.update(knowledgeFile, (all) => Object.assign(all, { [name]: merge ? merge(all[name] || null) : record }), knowledgeOpts);
+      },
     };
   }
 
@@ -411,7 +510,6 @@
     if (!desktopPromise) desktopPromise = withTimeout(use('desktop'), 20000, 'timeout').catch(() => null);
     return desktopPromise;
   };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 'unavailable' は、アプリがサインイン中などで、まだ分からない時にも返るため、少し待って確かめ直す
   async function fullAccessState(desktop) {
     let st = 'unavailable';
@@ -534,9 +632,7 @@
         if (rec && rec.__idle) await rec.__idle();
         const home = trimDir(await desktop.os.homedir());
         const file = placeFile(home);
-        const v = await readPlace(desktop.fs, home);
-        await desktop.fs.mkdir(file.slice(0, file.lastIndexOf('\\')), { recursive: true });
-        await desktop.fs.writeFile(file, JSON.stringify(Object.assign(v, { dataDir: real }), null, 2), 'utf8');
+        await D.createFiles(desktop.fs, '\\').update(file, (v) => Object.assign(v, { dataDir: real }));
       } catch (e) {
         b.disabled = false;
         n.say(text(`切り替えられませんでした（${errText(e)}）。`));
@@ -675,10 +771,20 @@
       noticeBar('デスクトップ版と同じデータ（手順書と画像）を使うには、Claude のデスクトップアプリでこの画面を開き、アプリとしてインストールしてください。' + DB_NOTE);
     }
   }
+  // 壊れていたデータの知らせ（6.4）。手順書のファイル（checklists.json）の分は、デスクトップ版と同じく index.html が知らせる
+  function showDamaged({ unreadable, records, count, kept }) {
+    if (unreadable) {
+      noticeBar(`手順書 ${unreadable} 件は、保存したデータの一部が欠けているため、読み込めませんでした。データベースからは消していません。\nこの画面を開き直しても表示されない時は、JSON で出力した控えを取り込んでください。`, { warn: true, urgent: true, cls: 'artifact-damaged-notice' });
+    } else if (records) {
+      const found = count ? `読めた ${count} 件を戻しました。足りない物は、もう一度登録してください。` : '読める登録がありませんでした。もう一度登録してください。';
+      noticeBar(`Claude の登録内容（名寄せ辞書・Claudeメモリなど）のファイルが壊れていたため、${found}\n壊れたファイルは、名前を変えて残しています: ${kept.join('、')}`, { warn: true, urgent: true, cls: 'artifact-damaged-notice' });
+    }
+  }
   document.addEventListener('clm:ready', () => {
+    if (damaged) showDamaged(damaged);
     // データベースも使えなかった時（本体は localStorage で続ける。6.2）
     if (loadFailed) {
-      noticeBar(`${DB_UNAVAILABLE}（${loadFailed}）この画面で編集した内容は、このブラウザの中にだけ残ります。`, { warn: true, closable: false, cls: 'artifact-db-warning' });
+      noticeBar(`${DB_UNAVAILABLE}（${loadFailed}）この画面で編集した内容は、このブラウザの中にだけ残ります。`, { warn: true, closable: false, urgent: true, cls: 'artifact-db-warning' });
     }
     if (!notice) return;
     const { kind, desktop } = notice;

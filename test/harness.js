@@ -41,8 +41,9 @@ function createMainStorage() {
   const { initStorage } = require(path.join(ROOT, 'storage.js'));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-test-'));
   const handlers = {};
-  initStorage({ getPath: () => tmp }, { handle: (ch, fn) => { handlers[ch] = fn; } });
+  const { sweepImages } = initStorage({ getPath: () => tmp }, { handle: (ch, fn) => { handlers[ch] = fn; } });
   return {
+    sweepImages, // 使っていない画像の削除を、起動の 3 秒後を待たずに行う
     dir: tmp,
     dataDir: path.join(tmp, 'data'),
     imageDir: path.join(tmp, 'data', 'images'),

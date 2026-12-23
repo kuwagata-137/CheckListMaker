@@ -2886,8 +2886,12 @@
         const json = JSON.stringify(state);
         this.latestJson = json;
         this.queue = this.queue
-          .then(() => (this.conflict ? { ok: false, conflict: true } : window.storageAPI.save(json)))
+          .then(() => {
+            if (this.conflict) return { ok: false, conflict: true };
+            return json === this.latestJson ? window.storageAPI.save(json) : { skipped: true }; // 待つ間に新しい内容の保存を頼まれた時は、そちらだけを書く
+          })
           .then((res) => {
+            if (res && res.skipped) return;
             if (res && res.conflict) {
               this.lastError = new Error(SAVE_CONFLICT_TEXT);
               if (!this.conflict) {
@@ -2972,6 +2976,37 @@
     // 読み込み中プレースホルダ（薄いグレーの矩形）
     const IMG_PLACEHOLDER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><rect width="100%" height="100%" fill="#e5e7eb"/></svg>');
+    // 保存先にない画像と、読み込めなかった画像の代わりに表示する絵（画面・印刷・Word・Excel・HTML の出力で使う。
+    // docs/spec-file-storage-migration.md「見つからない画像の表示」）。Word と Excel は SVG を扱えないため、PNG で作る
+    const IMG_MISSING_TEXT = '画像が見つかりません';
+    const IMG_UNREAD_TEXT = '画像を読み込めませんでした';
+    const insteadPictures = new Map();
+    function insteadPicture(text) {
+      if (insteadPictures.has(text)) return insteadPictures.get(text);
+      const [w, h] = [640, 360];
+      const c2 = canvas2d(w, h);
+      let url = '';
+      if (c2) {
+        const g = c2.ctx;
+        g.fillStyle = '#f3f4f6';
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#6b7280';
+        g.lineWidth = 6;
+        g.strokeRect(3, 3, w - 6, h - 6);
+        g.fillStyle = '#374151';
+        g.font = '600 44px "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(text, w / 2, h / 2, w - 40);
+        try { url = c2.cv.toDataURL('image/png'); } catch (_) { /* 下の SVG を使う */ }
+      }
+      if (!/^data:image\/png/.test(url || '')) {
+        url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect x="3" y="3" width="${w - 6}" height="${h - 6}" fill="#f3f4f6" stroke="#6b7280" stroke-width="6"/><text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" font-size="44" font-family="sans-serif" fill="#374151">${text}</text></svg>`);
+      }
+      insteadPictures.set(text, url);
+      return url;
+    }
+    const missingImages = new Set(); // 保存先にないと分かった画像の参照
     const imageCache = new Map(); // ref -> dataURL（セッション中キャッシュ）
     const imageFetching = new Set();
     // Claude の下書き（aiBridge.openDraft）で作った画像。'draft:<番号>' → dataURL。保存先には置かず、開いている下書きが使う間だけ持つ
@@ -2983,43 +3018,47 @@
     // 非同期取得を発火する。取得後は再描画せず該当 <img> の src を直接差し替える
     // （全再描画すると編集中のフォーカスが壊れるため）。
     function resolveImageSync(src) {
-      if (isDraftRef(src)) return draftImages.get(src) || IMG_PLACEHOLDER;
+      if (isDraftRef(src)) return draftImages.get(src) || insteadPicture(IMG_MISSING_TEXT);
       if (!isImgRef(src)) return src;
       if (imageCache.has(src)) return imageCache.get(src);
+      if (missingImages.has(src)) return insteadPicture(IMG_MISSING_TEXT);
       fetchImageRef(src);
       return IMG_PLACEHOLDER;
+    }
+    // 保存先から読む。ない時は missingImages に入れる（読み込み直すまで、ない物として扱う）。
+    // 通信などで失敗した時は、少し待って 2 回まで読み直す。それでも読めない時は、次に表示する時に、また読む
+    async function readImageRef(ref) {
+      for (let i = 0; ; i++) {
+        const res = await window.storageAPI.imageGet(ref).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
+        if (res && res.ok && res.dataUrl) { imageCache.set(ref, res.dataUrl); return res.dataUrl; }
+        if ((res && res.missing) || i >= 2) {
+          if (res && res.missing) missingImages.add(ref);
+          console.warn('画像を読み込めませんでした:', ref, res && res.error);
+          return '';
+        }
+        await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+      }
     }
     function fetchImageRef(ref) {
       if (imageFetching.has(ref) || imageCache.has(ref)) return;
       imageFetching.add(ref);
-      window.storageAPI.imageGet(ref)
-        .then((res) => {
-          const url = res && res.ok ? res.dataUrl : '';
-          if (url) {
-            imageCache.set(ref, url);
-            document.querySelectorAll(`img[data-img-ref="${CSS.escape(ref)}"]`)
-              .forEach((el) => { el.src = url; });
-          } else {
-            // 破損参照はプレースホルダのまま固定（無限リトライしない）
-            imageCache.set(ref, IMG_PLACEHOLDER);
-            console.warn('画像を読み込めませんでした:', ref, res && res.error);
-          }
+      readImageRef(ref)
+        .then((url) => {
+          const shown = url || insteadPicture(missingImages.has(ref) ? IMG_MISSING_TEXT : IMG_UNREAD_TEXT);
+          document.querySelectorAll(`img[data-img-ref="${CSS.escape(ref)}"]`)
+            .forEach((el) => { el.src = shown; });
         })
-        .catch((e) => console.warn('画像の取得に失敗しました:', ref, e))
         .finally(() => imageFetching.delete(ref));
     }
+    // 読めない時は '' を返す（ないのか、読めなかったのかは missingImages で分かる）
     async function resolveImageAsync(src) {
-      if (isDraftRef(src)) return draftImages.get(src) || ''; // 捨てた下書きの画像は、破損した参照と同じ扱い
+      if (isDraftRef(src)) return draftImages.get(src) || ''; // 捨てた下書きの画像は、ない物と同じ扱い
       if (!isImgRef(src)) return src;
       if (imageCache.has(src)) return imageCache.get(src);
-      const res = await window.storageAPI.imageGet(src);
-      if (res && res.ok && res.dataUrl) {
-        imageCache.set(src, res.dataUrl);
-        return res.dataUrl;
-      }
-      console.warn('画像を読み込めませんでした:', src, res && res.error);
-      return ''; // 破損参照は空（<img src=""> は表示されないだけ）
+      return missingImages.has(src) ? '' : readImageRef(src);
     }
+    // 出力に入れる画像。読めない時は、代わりの絵にする
+    const resolveForOutput = async (src) => (await resolveImageAsync(src)) || (isImgRef(src) ? insteadPicture(missingImages.has(src) ? IMG_MISSING_TEXT : IMG_UNREAD_TEXT) : '');
     // dataURL を個別ファイルへ保存して参照を返す（ブラウザモードは素通し）
     async function storeImage(dataUrl) {
       if (!fileImages() || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
@@ -3074,15 +3113,26 @@
     }
     // 参照 → dataURL（視覚出力用の deep clone。印刷/PDF/Word/Excel/単体HTMLの前段）。
     // 原寸(imagesFull)があればそれを使い、無ければサムネ(images)にフォールバックする。
+    // 読めない画像は、代わりの絵にする。原寸だけがない時は、サムネを使う。
     async function materializeChecklist(checklist) {
-      const copy = swapToFullRes(clone(checklist));
-      if (!HAS_FILE_IMAGES) return copy;
-      return mapChecklistImages(copy, resolveImageAsync);
+      const copy = clone(checklist);
+      if (!HAS_FILE_IMAGES) return swapToFullRes(copy);
+      for (const it of (copy.sections || []).flatMap((s) => s.items || [])) {
+        for (let i = 0; Array.isArray(it.imagesFull) && i < it.imagesFull.length; i++) {
+          if (it.imagesFull[i] && !(await resolveImageAsync(it.imagesFull[i])) && await resolveImageAsync((it.images || [])[i])) it.imagesFull[i] = null;
+        }
+        for (const ed of Array.isArray(it.imageEdits) ? it.imageEdits : []) {
+          for (const k of ['base', 'strokes']) if (ed && typeof ed === 'object' && ed[k]) ed[k] = await resolveImageAsync(ed[k]);
+        }
+      }
+      return mapChecklistImages(swapToFullRes(copy), resolveForOutput);
     }
+    // JSON の出力用。読めない画像は、参照のまま残す（代わりの絵を、手順書の画像として取り込まないように）
+    const resolveForJson = async (src) => (await resolveImageAsync(src)) || src;
     async function materializeState(state) {
       const copy = clone(state);
       if (!HAS_FILE_IMAGES) return copy;
-      for (const c of copy.checklists || []) await mapChecklistImages(c, resolveImageAsync);
+      for (const c of copy.checklists || []) await mapChecklistImages(c, resolveForJson);
       return copy;
     }
     // dataURL → 参照（インポート/マイグレーション時。渡されたオブジェクトを直接書き換える）
@@ -8289,6 +8339,11 @@
       try {
         const res = await window.storageAPI.load();
         if (!res || !res.ok) throw new Error((res && res.error) || 'storage:load に失敗しました');
+        if (res.broken) {
+          const { count, kept } = res.broken;
+          dataNotices.push(`手順書のデータのファイルが壊れていたため、${count ? `読めた手順書 ${count} 件を戻しました。最後に保存した変更が、戻っていないことがあります。` : '1 つ前に保存した内容を開いたか、新しいデータで始めました。'}` +
+            `\n壊れたファイルは、名前を変えて残しています: ${kept.join('、')}`);
+        }
         if (res.json != null) return new Store(new FileAdapter(JSON.parse(res.json)));
         // ファイル未作成（初回）。localStorage に旧データがあれば一括移行する。
         let legacy = null;
@@ -8312,7 +8367,27 @@
         //（移行マーカーは書いていないので、次回起動時に再試行される）。
         console.error('ファイル保存を初期化できないため localStorage で続行します:', e);
         storageFallback = true;
+        // Claude 版は artifact-boot.js が知らせる
+        if (!window.__CLM_ARTIFACT__) dataNotices.push(`手順書のデータを読み込めませんでした（${(e && e.message) || e}）。いつものデータは、消さずに残しています。\nこの画面で編集した内容は、いつものデータには入りません。アプリを閉じて、もう一度開いてください。`);
         return new Store(new LocalStorageAdapter());
+      }
+    }
+    // 保存先のデータの知らせ（壊れていた・読めなかった）。画面ができてから、上に表示する
+    const dataNotices = [];
+    function showDataNotices() {
+      for (const text of dataNotices.splice(0)) {
+        const bar = document.createElement('div');
+        bar.className = 'app-notice-bar warn data-notice-bar';
+        bar.setAttribute('role', 'alert');
+        const msg = document.createElement('span');
+        msg.className = 'app-notice-text';
+        msg.textContent = text;
+        const x = document.createElement('button');
+        x.className = 'btn';
+        x.textContent = '閉じる';
+        x.addEventListener('click', () => CLMNotice.drop(bar));
+        bar.append(msg, x);
+        CLMNotice.show(bar, { urgent: true }); // 開いた直後に欄を押していても、欄を動かさない
       }
     }
     const store = await createAppStore();
@@ -9382,7 +9457,7 @@
         const imgs = stepImages();
         seen = imgs.slice();
         if (p && imgs.length) {
-          try { p.image = await resolveImageAsync(imgs[imgIndex]); } catch (_) { /* 画像なしで続行 */ }
+          try { p.image = await resolveForOutput(imgs[imgIndex]); } catch (_) { /* 画像なしで続行 */ }
         }
         return p;
       }
@@ -12784,6 +12859,12 @@
         ? await resolveImageAsync(savedEdit.base)
         : (fullUrl || srcUrl);
       const strokesSrc = (isV1 && savedEdit.strokes) ? await resolveImageAsync(savedEdit.strokes) : '';
+      // 元になる画像を読めない時は開かない（空の画像や、描いた物が欠けた画像で上書きしないため）
+      if (!baseSrc || (isV1 && savedEdit.strokes && !strokesSrc)) {
+        const gone = [item.images[index], fullRef, isV1 && savedEdit.base, isV1 && savedEdit.strokes].some((ref) => missingImages.has(ref));
+        showToast(gone ? '画像が見つからないため、編集できません。この画像を削除して、もう一度追加してください。' : '画像を読み込めなかったため、編集できません。少し待ってから、もう一度押してください。', { type: 'error' });
+        return false;
+      }
 
       // 手順書の中での位置（仕様 27.4）。画像を読み込む間に手順書が変わり、画像がなくなった時は開かない
       const liveImages = () => checklistImages(M.findChecklist(store.state, c.id));
@@ -17100,7 +17181,7 @@
       async exportPayload(checklistId, format) {
         const src = checklistOrThrow(checklistId);
         const title = sanitizeFilename(src.title || 'checklist');
-        const c = await materializeChecklist(src);
+        const c = format === 'json' ? await mapChecklistImages(swapToFullRes(clone(src)), HAS_FILE_IMAGES ? resolveForJson : (x) => x) : await materializeChecklist(src);
         switch (format) {
           case 'json':
             return { title, text: JSON.stringify({ checklists: [c], settings: clone(store.state.settings || { theme: 'auto' }) }, null, 2) };
@@ -17261,7 +17342,7 @@
     // Artifact 版の［Claudeに指示する］（artifact/src/claude-panel.js）が使う窓口
     window.__clmApp = {
       aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
-      currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
+      currentChecklist, resolveImageAsync, imageForView: resolveForOutput, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
       overlayOpen, settleFocus, openImageZoom, whenAsked, inField: () => CLMInput.inField(),
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
       shownStepId: () => detailTarget(currentChecklist()).item || null,
@@ -17278,6 +17359,7 @@
       saveSetting: saveDisplaySetting,
     };
     document.dispatchEvent(new CustomEvent('clm:ready'));
+    showDataNotices();
 
     // ---- テスト専用フック ----
     // test/harness.js が起動前に window.__test__ = {} を用意したときだけ、
