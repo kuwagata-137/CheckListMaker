@@ -66,7 +66,7 @@ test('手順詳細 — 並べ方は、窓の幅ではなく手順詳細の幅（
   const wide = css.slice(css.indexOf('@container detail (min-width: 1080px)'));
   assert.match(wide.slice(0, 700), /\.detail-cols \{ display: grid; grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1\.05fr\)/);
   assert.match(css, /\.item \.rb-body \{ overflow-x: auto; \}/, '収まらない表は、欄の中で送る');
-  assert.match(css, /html:not\(\.ie-open\):has\(> body\.has-thumbs\) \{ overflow-y: scroll; \}/, '縦のスクロールバーの有無で、手順詳細の幅を変えない');
+  assert.match(css, /html:not\(\.ie-open, \.is-covered\):has\(> body\.has-thumbs\) \{ overflow-y: scroll; \}/, '縦のスクロールバーの有無で、手順詳細の幅を変えない');
 });
 
 test('手順詳細 — 幅が変わった時に描き直さず、入力中の欄を画面の同じ高さに残す', async (t) => {
@@ -229,6 +229,47 @@ test('書式ボタン — キーボードで移った時はすぐに開き、画
   assert.ok(b.top('.rb-body') + 40 <= 620, `本文の上端 ${b.top('.rb-body')}`);
 });
 
+test('書式ボタン — 検索欄・置換・帯のボタン・手順一覧へ移っても、Esc で戻っても、入力していた行は動かない', async (t) => {
+  const b = await bootTools(t, { y: 450 });
+  const root = b.app.document.documentElement;
+  const key = (k, more = {}) => b.app.document.activeElement.dispatchEvent(new b.win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more }));
+  const moves = {
+    'Ctrl+F': () => key('f', { ctrlKey: true }),
+    'Ctrl+F で次の候補へ': () => { key('f', { ctrlKey: true }); key('ArrowDown'); key('ArrowDown'); },
+    'Ctrl+H': () => key('h', { ctrlKey: true }),
+    '帯のボタン': () => b.$('#topbar [data-action="cover"]').focus(),
+    '手順一覧': () => b.$('#thumbs .tsb-fold').focus(),
+  };
+  for (const [name, move] of Object.entries(moves)) {
+    await b.press('.rb-body'); await b.release('.rb-body');
+    assert.equal(b.open(), 1, name);
+    // html に余白を付けると、帯の中へ移った時にブラウザがページを送る（Chromium の動き。jsdom では起きないため、余白がないことを確かめる）
+    assert.equal(root.style.scrollPaddingTop, '', name);
+    const at = b.top('.rb-body p');
+    move();
+    await b.tick();
+    assert.equal(b.el('.rb-body').contains(b.app.document.activeElement), false, `${name}: 移った`);
+    assert.equal(b.top('.rb-body p'), at, name);
+    key('Escape');
+    await b.tick();
+    assert.equal(b.top('.rb-body p'), at, `${name}: Esc の後`);
+    b.all('.modal-overlay').forEach((x) => x.remove());
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').split('</style>')[0], /(html|:root)[^{}]*\{[^}]*scroll-padding/);
+});
+
+test('書式ボタン — 矢印キーで移った行が書式ボタンの裏に入ったら、見える所まで送る。マウスで送っただけの時は送らない', async (t) => {
+  const b = await bootTools(t);
+  await b.press('.rb-body'); await b.release('.rb-body');
+  b.y(600); // 1 行目が書式ボタン（100〜150px）の裏
+  b.win.getSelection().collapse(b.el('.rb-body p').firstChild, 0);
+  b.app.document.dispatchEvent(new b.win.Event('selectionchange'));
+  assert.equal(b.y(), 600);
+  b.el('.rb-body').dispatchEvent(new b.win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  b.app.document.dispatchEvent(new b.win.Event('selectionchange'));
+  assert.ok(b.top('.rb-body p') >= 150, `行の上端 ${b.top('.rb-body p')}`);
+});
+
 test('書式ボタン — 描き直しの後も、入力中の行の高さを変えない', async (t) => {
   const b = await bootTools(t);
   await b.press('.rb-body'); await b.release('.rb-body');
@@ -300,6 +341,63 @@ for (const [name, body, pick] of [
     assert.equal(line(), at, '元の幅に戻した後');
   });
 }
+
+test('幅の変更 — 複数行の欄では、欄の上端ではなくカーソルの行を同じ高さに残す。指示欄へ移った後も同じ', async (t) => {
+  let resize = null, width = 900, wrap = 20;
+  const frames = [];
+  const b = await bootTools(t);
+  b.win.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe(el) { if (el.classList.contains('editor')) resize = this.fn; } disconnect() {} };
+  b.win.requestAnimationFrame = (fn) => frames.push(fn);
+  const flush = () => { while (frames.length) frames.shift()(); };
+  Object.defineProperty(b.win.HTMLElement.prototype, 'offsetWidth', { get: () => width });
+  // 写した箱の中の印は、前にある改行の数だけ下にある。幅が狭いと 1 行の高さが増える（折り返しの見本）
+  const rects = b.win.Element.prototype.getBoundingClientRect;
+  b.win.Element.prototype.getBoundingClientRect = function () {
+    const r = rects.call(this);
+    if (this.tagName !== 'SPAN' || this.textContent !== '\u200b') return r;
+    const top = r.top + wrap * (this.previousSibling || this.parentElement.firstChild).textContent.split('\n').length;
+    return { ...r, top, bottom: top + 20, height: 20 };
+  };
+  b.T.store.commit((s) => { s.settings.x = 1; });
+  resize([{ target: b.$('.editor') }]);
+  const field = b.el('.item-text'); // 種類によらず、すべての複数行の欄に効く
+  assert.equal(field.tagName, 'TEXTAREA');
+  field.value = Array.from({ length: 10 }, (_, i) => `${i + 1}行目`).join('\n');
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+  b.app.document.dispatchEvent(new b.win.Event('selectionchange'));
+  flush();
+  const before = b.top('.item-text');
+  const panel = b.app.document.body.appendChild(b.app.document.createElement('textarea'));
+  panel.focus();
+  width = 500; wrap = 40;
+  resize([{ target: b.$('.editor') }]);
+  assert.equal(before - b.top('.item-text'), 200, '10 行目が下へ動いた分だけ、欄を上へ送る');
+  assert.equal(b.el('.detail-main').querySelectorAll('div > span').length, 0, '測るための箱を残さない');
+});
+
+test('画面全体を覆う表示 — 開いている間だけ裏のスクロールバーを隠し、幅を余白で残す。普通の窓では隠さない', async (t) => {
+  const b = await boot(t, { lists: seed(), id: 'c1' });
+  const root = b.app.document.documentElement;
+  root.getBoundingClientRect = () => ({ width: b.win.innerWidth - 15 });
+  const covered = () => root.classList.contains('is-covered');
+  const show = async (cls, inner = '') => {
+    const el = b.app.document.createElement('div');
+    el.className = cls; el.innerHTML = inner;
+    b.app.document.body.appendChild(el);
+    await Promise.resolve();
+    return el;
+  };
+  for (const [cls, inner] of [['player-overlay'], ['img-zoom'], ['modal-overlay ie-overlay'], ['modal-overlay', '<div class="modal cover-editor"></div>']]) {
+    const el = await show(cls, inner);
+    assert.deepEqual([covered(), root.style.getPropertyValue('--bar-w')], [true, '15px'], cls);
+    el.remove();
+    await Promise.resolve();
+    assert.equal(covered(), false, `${cls} を閉じた後`);
+  }
+  await show('modal-overlay', '<div class="modal"></div>');
+  assert.equal(covered(), false, '普通の窓');
+});
 
 test('手順一覧 — 閉じれば画像が右に並ぶ幅の時だけ、［閉じる］の説明で伝える', async (t) => {
   let width = 1000;
