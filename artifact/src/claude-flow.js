@@ -95,7 +95,7 @@
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
     const images = typeof o.images.on === 'function' ? o.images.on(draft) : o.images; // 画像は、下書きから読む
-    const F = { o, limits, draft, images, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(), askAgain: false,
+    const F = { o, limits, draft, images, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(),
       region: null, viewing: null, regions: 1, retracted: [], known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
 
     const progress = (p) => { if (o.onProgress) o.onProgress(p); };
@@ -187,13 +187,19 @@
     const { limits } = F;
     let current = null;
     let queue = []; // まだ渡していない、求められた画像
-    const canAsk = (first) => (first || F.askAgain) && !F.answer && F.canAsk;
+    let shown = []; // 今の送信で見せている、求められた画像
+    // 質問できるのは、最初の区切りで、Claude の操作をまだ 1 件も下書きに入れていない間（書き直しと、画像を求めた後も）。1 つの指示で 1 回まで
+    let edited = false;
+    let badAsks = 0; // 形に誤りのある質問。書き直しは 1 回だけ受け付ける
+    let offered = false; // 今の依頼文に、質問の決まりを書いたか。受け付ける時も、これだけで判定する（依頼文と食い違わないようにするため）
+    const canAsk = (round) => F.canAsk && !F.answer && round === 1 && !edited && badAsks < 2;
 
     async function takeImages(ctx) {
       const room = F.caps.images.ok ? ctx.room : 0;
       if (!room) { const ids = queue.map((x) => x.id); queue = []; return { feedback: `求められた画像は、添付できませんでした（添付資料の画像で、1 回に送れる枚数に達しています）: ${ids.join(', ')}` }; }
       const now = queue.slice(0, room);
       queue = queue.slice(room);
+      shown = now;
       const where = await F.stepsText(now.map((x) => x.id));
       F.viewing = () => (where() ? `画像を確認しています（${where()}）` : '画像を確認しています'); // 次の送信の間、表示する
       const got = await F.images.prepare(now, room, limits.edge);
@@ -216,28 +222,30 @@
       return edits.filter((x) => !blind(x));
     }
 
-    async function askUser(q) {
+    async function askUser(q, ctx, seen) {
       const a = await F.wait(Promise.resolve(F.o.ui.ask(q)));
       const answer = !a || a.kind === 'auto' ? null : a.kind === 'option' ? q.options[a.index].label + (q.options[a.index].detail ? `（${q.options[a.index].detail}）` : '') : a.text;
       F.answer = { question: q.question, answer };
       F.result.question = { question: q.question, answer: answer == null ? null : a.kind === 'option' ? q.options[a.index].label : a.text };
       noteDropped(F, F.draft.rebase()); // 待っている間に編集された手順を、下書きに入れる
-      return { next: 'again' };
+      if (!seen.length) return { next: 'again' };
+      queue.unshift(...seen); // 質問の前に見せた画像を、編集する時にも見せる（求める回数には数えない）
+      const { feedback, images } = await takeImages(ctx);
+      return { next: 'again', feedback, images };
     }
 
     async function handle(parsed, ctx) {
       const { edits: all, commands, ask } = Protocol.split(parsed.operations);
       const feedback = [];
       let again = false;
-      const mayAsk = canAsk(ctx.first);
-      const retry = F.askAgain; // 前の返事の質問の形に誤りがあり、書き直させた時
-      F.askAgain = false;
-      if (ask && mayAsk) {
+      const seen = shown;
+      shown = [];
+      if (ask && offered) {
         const q = Protocol.readAsk(ask);
-        if (!q.error) return askUser(q);
+        if (!q.error) return askUser(q, ctx, seen);
+        badAsks += 1;
         if (!all.length) {
-          F.askAgain = !retry; // 書き直した質問は、1 回だけ受け付ける
-          feedback.push(retry ? TEXT.askAgain : Protocol.errorLine(1, 'ask', q.error));
+          feedback.push(badAsks > 1 ? TEXT.askAgain : Protocol.errorLine(1, 'ask', q.error));
           again = true;
         }
       } else if (ask && !all.length) { feedback.push(TEXT.askAgain); again = true; }
@@ -256,6 +264,7 @@
         for (const d of applied.drawn || []) noteDrawn(F, d);
       }
       const changed = applied ? applied.changes.length : 0;
+      if (changed) edited = true;
 
       // 操作以外の命令。登録した順に行う
       let failed = 0;
@@ -318,9 +327,13 @@
         current = { sends: 0, maxSends: limits.sends, looks: 0, errors: 0, blank: 0, refused: false };
         F.region = current;
         queue = [];
+        shown = [];
         F.looks = [];
       },
-      rules: ({ first }) => Protocol.rules(F.caps, { canAsk: canAsk(first), answer: F.answer }),
+      rules: ({ round }) => {
+        offered = canAsk(round);
+        return Protocol.rules(F.caps, { canAsk: offered, answer: F.answer });
+      },
       handle,
     };
   }

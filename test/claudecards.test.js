@@ -47,6 +47,21 @@ test('質問のカード: 選択肢で答えると、答えを入れて送り、
   t.app.close();
 });
 
+test('質問のカード: 最初の返事の形に誤りがあっても、書き直しの返事で質問でき、回答に合わせて編集する', async () => {
+  const t = await open();
+  t.go('古い手順を消して', '古い手順を削除します。', row(ASK), row({ op: 'deleteStep', stepId: t.ids[2] }, DONE));
+  const c = await t.card('.cc-question');
+  assert.equal(t.fake.prompts.length, 2);
+  assert.match(t.fake.prompts[1].prompt, /"op":"ask"/);
+  click(c.querySelector('input[type="radio"]'));
+  click(buttonOf(c, '回答して編集を始める'));
+  await t.press('.cc-approval', 'すべて反映する');
+  await t.idle(1);
+  assert.doesNotMatch(t.fake.prompts[2].prompt, /"op":"ask"/);
+  assert.equal(t.items().length, 2);
+  t.app.close();
+});
+
 test('質問のカード: ほかの答えは、空なら送らない。おまかせと［止める］も使える', async () => {
   const t = await open();
   t.go('古い手順を消して', row(ASK), row(note(t.ids[0]), DONE));

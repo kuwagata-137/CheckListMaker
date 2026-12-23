@@ -187,6 +187,65 @@ test('進行: 質問の答えを次の送信に入れる。質問は 1 回だけ
   assert.doesNotMatch(tool.log.prompts[0], /"op":"ask"/);
 });
 
+const ASK = { op: 'ask', question: 'どれを消しますか。', options: [{ label: '手順 1' }, { label: '手順 2' }] };
+const PICK = { ask: { kind: 'option', index: 0 } };
+const asks = (log) => log.prompts.map((p) => /"op":"ask"/.test(p));
+
+test('進行: 操作を 1 件も受け付けていない間は、書き直しの返事でも質問できる。1 件でも下書きに入れた後は質問できない', async () => {
+  const none = { op: 'updateStep', stepId: 'zz', note: 'x' };
+  // 形の誤り → 質問 → 回答 → 編集
+  for (const [name, bad] of Object.entries({ 読めない返事: '古い手順を消します。', 受け付けない操作: lines(none, DONE), 範囲の誤った命令: lines({ op: 'look', images: [] }, DONE), 質問の形の誤り: lines({ op: 'ask', question: 'よいですか。', options: ['はい'] }) })) {
+    const { result, log, store } = await run({ items: pics(2), images: IMAGES, answers: [bad, lines(ASK), lines(note('p1'), DONE)], ui: PICK });
+    assert.deepEqual(log.ui.map((x) => x[0]), ['ask'], name);
+    assert.deepEqual(asks(log), [true, true, false], `${name}: 回答の後は、質問の決まりを書かない`);
+    assert.match(log.prompts[2], /回答: 手順 1/, name);
+    assert.equal(result.ended, 'applied', name);
+    assert.equal(itemsOf(store)[0].note, 'メモ', name);
+  }
+  // 1 件でも下書きに入れた後は、依頼文にも書かず、受け付けない
+  const late = await run({ answers: [lines(note('a')), lines(ASK), lines(DONE)] });
+  assert.deepEqual([asks(late.log), late.log.ui.length], [[true, false, false], 0]);
+  assert.match(late.log.prompts[2], /もう質問はできません/);
+  const mixed = await run({ items: pics(1), images: IMAGES, answers: [lines(note('p1'), { op: 'look', images: [{ id: 'p1#0' }] }), lines(ASK), lines(DONE)] });
+  assert.deepEqual([asks(mixed.log), mixed.log.ui.length], [[true, false, false], 0], '画像と一緒に操作も書いた返事の後');
+  // 手順別AI編集と、点検の指摘の修正では、書き直しの時も質問しない
+  const tool = await run({ job: { only: { stepIds: ['a'], ops: ['updateStep'] } }, answers: [lines(none, DONE), lines(ASK), lines(note('a'), DONE)] });
+  assert.deepEqual([asks(tool.log), tool.log.ui.length], [[false, false, false], 0]);
+});
+
+test('進行: 画像を求めた返事の後も質問でき、回答の後の編集でも、質問の前に見せた画像を見せる', async () => {
+  const look = { op: 'look', images: [{ id: 'p1#0' }, { id: 'p2#0' }] };
+  const { result, log, shown } = await run({ items: pics(2), images: IMAGES, answers: [lines(look), lines(ASK), lines(note('p1'), DONE)], ui: PICK });
+  assert.equal(result.ended, 'applied');
+  assert.deepEqual([asks(log), log.ui.length, log.blobs], [[true, true, false], 1, [0, 2, 2]]);
+  assert.deepEqual(shown.filter((x) => x.length).map((x) => x.map((y) => y.id)), [['p1#0', 'p2#0'], ['p1#0', 'p2#0']]);
+  assert.match(log.prompts[2], /求められた画像を、この順に添付しています: p1#0, p2#0/);
+  // 渡し終えていない画像は、その後に渡す
+  const many = { op: 'look', images: Array.from({ length: 6 }, (_, i) => ({ id: `p${i + 1}#0` })) };
+  const r = await run({ items: pics(6), images: IMAGES, answers: [lines(many), lines(ASK), lines(note('p1')), lines(note('p6'), DONE)], ui: PICK });
+  assert.deepEqual(r.log.blobs, [0, 4, 4, 2]);
+  // 見せ直した分は、画像を求める回数に数えない
+  const again = await run({ items: pics(2), images: IMAGES, answers: [lines(look), lines(ASK), lines(look), lines(look), lines(look), lines(note('p1'), DONE)], ui: PICK });
+  assert.deepEqual(again.log.blobs, [0, 2, 2, 2, 2, 0]);
+  assert.match(again.log.prompts[5], /画像を求められるのは 3 回までです/);
+});
+
+test('進行: 形の誤りが続いても、質問できることで送信の回数は増えない', async () => {
+  const bads = { 質問の形: lines({ op: 'ask', question: 'よいですか。', options: ['はい'] }), 命令の形: lines({ op: 'look', images: [] }), 読めない返事: '消します。' };
+  // 失敗として終わるまでの、送信の回数
+  const sends = async (bad, first = []) => {
+    let n = 0;
+    const answers = [...first, ...Array.from({ length: 20 }, () => bad)].map((x) => () => { n += 1; return x; });
+    await assert.rejects(run({ answers, ui: PICK }), /用意した返事を使い切る/);
+    assert.equal(answers.length, 20 + first.length - n);
+    return n;
+  };
+  const before = { 質問の形: 4, 命令の形: 4, 読めない返事: 2 };
+  for (const [name, bad] of Object.entries(bads)) assert.equal(await sends(bad), before[name], name);
+  // 途中で質問した時も、誤りの回数は 0 に戻さない。増えるのは、質問の 1 回だけ
+  for (const name of ['命令の形', '読めない返事']) assert.equal(await sends(bads[name], [bads[name], lines(ASK)]), before[name] + 1, name);
+});
+
 test('進行: 枠を付けた画像を見せて確かめ、違う時は 2 回まで直す。直せない時は、確かめられなかった画像を返す', async () => {
   const fix = (id) => lines({ op: 'editImage', imageId: id, add: [{ type: 'rect', x: 12, y: 12, w: 20, h: 20 }] }, { done: true });
   const ok = (id) => lines({ image: id, ok: true }, { done: true });
