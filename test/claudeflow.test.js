@@ -187,7 +187,10 @@ test('進行: 枠を付けた画像を見せて確かめ、違う時は 2 回ま
   const never = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), fix('p1#0'), fix('p1#0'), lines({ image: 'p1#0', ok: false }, { done: true })] });
   assert.equal(never.result.ended, 'applied');
   assert.deepEqual(never.result.verify, { ok: 0, unsure: ['p1'], fixes: 0, tried: 2, noun: '付けた枠' });
-  assert.match(ResultText.notes(never.result, () => 1).join(), /付けた枠の位置を 2 回直しましたが、合っていることを確かめられませんでした。/);
+  assert.match(ResultText.notes(never.result, () => ({ no: 1, where: '' })).join(), /付けた枠の位置を 2 回直しましたが、合っていることを確かめられませんでした。/);
+  const two = Object.assign({}, never.result, { verify: { ok: 0, unsure: ['x', 'y', 'z'], fixes: 0, tried: 0, noun: '付けた枠' } });
+  const at = { x: { no: 3, where: '「A」の' }, y: { no: 2, where: '「B」の' }, z: { no: 1, where: '「A」の' } };
+  assert.match(ResultText.notes(two, (id) => at[id]).join(), /^「A」の手順 1・3、「B」の手順 2 の画像は、付けた枠の位置が/);
   // 確認の返事に、画像の編集のほかの操作があっても使わない
   const evil = await run({ items: pics(2), images: IMAGES, answers: [lines(frame('p1#0'), DONE), lines({ op: 'deleteStep', stepId: 'p2' }, { image: 'p1#0', ok: true }, { done: true })] });
   assert.equal(itemsOf(evil.store).length, 2);

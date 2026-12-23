@@ -9,7 +9,7 @@
 //   notice(r)          一番上の件数の文
 //   summary(r)         要約（重複の整理・Claude の要約・画像の確認）
 //   skipped(r)         待つ間に手順書が編集されたため、反映しなかった変更の件数の文。ない時は空
-//   notes(r, noOf)     補足の文の並び。noOf(stepId) は、今の手順書での番号
+//   notes(r, placeOf)  補足の文の並び。placeOf(stepId) は、今の手順書での { no（番号）, where（「○○」の。表示中の手順書だけの時は空） }。手順がない時は null
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     const ops = require('../../checklist-ops.js');
@@ -51,11 +51,17 @@
   function skipped(r) {
     return shown(r) && r.skipped ? `Claude に送った後に手順書が編集されたため、変更 ${r.skipped} 件は反映していません。手順と理由は、下の「受け付けなかった操作」に表示しています。` : '';
   }
-  function notes(r, noOf) {
+  // 「○○」の手順 1・3、「△△」の手順 2
+  function placesText(places) {
+    const by = new Map();
+    for (const p of places) by.set(p.where, (by.get(p.where) || new Set()).add(p.no));
+    return [...by].map(([where, nos]) => `${where}手順 ${[...nos].sort((a, b) => a - b).join('・')}`).join('、');
+  }
+  function notes(r, placeOf) {
     const out = r.notices.slice();
     if (!shown(r)) return out;
-    const nos = [...new Set(r.verify.unsure.map(noOf).filter(Boolean))].sort((a, b) => a - b);
-    if (nos.length) out.push(`手順 ${nos.join('・')} の画像は、${r.verify.noun}の位置${r.verify.tried ? `を ${r.verify.tried} 回直しましたが、` : 'が'}合っていることを確かめられませんでした。位置を確かめてください。`);
+    const places = r.verify.unsure.map(placeOf).filter(Boolean);
+    if (places.length) out.push(`${placesText(places)} の画像は、${r.verify.noun}の位置${r.verify.tried ? `を ${r.verify.tried} 回直しましたが、` : 'が'}合っていることを確かめられませんでした。位置を確かめてください。`);
     if (r.excluded) {
       const same = '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。';
       out.push(`削除 ${r.excluded.deletes} 件は反映していません。${r.excluded.changes ? `削除に関わる変更 ${r.excluded.changes} 件も反映していません。` : ''}${same}`);

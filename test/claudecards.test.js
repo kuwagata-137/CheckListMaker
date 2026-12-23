@@ -58,6 +58,7 @@ test('質問のカード: ほかの答えは、空なら送らない。おまか
   assert.equal(c.querySelector('input[value="free"]').checked, true);
   click(buttonOf(c, '回答して編集を始める'));
   assert.equal(c.querySelector('.cp-errors').textContent, '答えを入力してください。');
+  assert.ok(c.querySelector('.cp-acts').contains(c.querySelector('.cp-errors')), '下端に残すボタンの行の中に書く');
   assert.equal(t.fake.prompts.length, 1);
   free.value = '手順 1 だけ';
   free.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -181,17 +182,100 @@ test('確認のカード: 消える中身と、元に戻せることを書く。
   assert.match(c.textContent, /反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。/);
   await t.press('.cc-approval', '反映しない');
   await t.idle(1);
+  // 移した画像は、消える物に書かない。空にした手順は、元の手順の内容で書く
+  t.$('cp-revise-mode').checked = false;
+  t.go('空にして', row({ op: 'updateStep', stepId: t.ids[1], text: '' }, { op: 'moveImage', imageId: `${t.ids[1]}#0`, toStepId: t.ids[2] }, DONE));
+  const m = await t.card('.cc-approval');
+  assert.equal(m.querySelector('.cc-list').textContent, '手順 2　作業 2（文字がすべて消え、空の手順が残ります。画像はほかの手順に残ります）');
+  await t.press('.cc-approval', 'すべて反映する');
+  const done = await t.idle(2);
+  assert.match(done.querySelector('.cp-changes').textContent, /手順 2「作業 2」の手順の内容を変更/);
+  assert.doesNotMatch(done.textContent, /手順 2「」/);
+  t.A.store.undo();
   const r = await t.A.aiBridge.apply([{ op: 'createChecklist', title: '別の手順書', sections: [{ title: '準備', steps: [{ text: 'い' }, { text: 'ろ' }] }] }]);
   const before = t.json();
   t.$('cp-target').value = 'all';
   t.go('別の手順書を消して', row({ op: 'deleteChecklist', checklistId: r.created[0] }, DONE));
   const d = await t.card('.cc-approval');
-  assert.match(d.textContent, /手順書を 1 冊削除[^]*別の手順書（手順 2 件）/);
+  assert.equal(d.querySelector('.cc-delete').textContent, '手順書を 1 冊削除');
+  assert.match(d.textContent, /別の手順書（手順 2 件）/);
+  assert.doesNotMatch(d.textContent, /削除する手順(?!書)/, '手順書の中の手順を、二重に書かない');
   await t.press('.cc-approval', 'すべて反映する');
-  const e = await t.idle(2);
+  const e = await t.idle(3);
+  assert.equal(e.querySelector('.cp-notice').textContent, 'Claude が 1 件を変更しました。');
   assert.notEqual(t.json(), before);
   click(buttonOf(e, '元に戻す'));
   assert.equal(t.json(), before);
+  t.app.close();
+});
+
+// 開いている手順書のほかに、もう 1 冊（手順は「申請書を開く」「押印する」）を作る
+async function twoLists() {
+  const t = await open();
+  const r = await t.A.aiBridge.apply([{ op: 'createChecklist', title: '旧・出張申請', sections: [{ title: '準備', steps: [{ text: '申請書を開く' }, { text: '押印する' }] }] }]);
+  t.first = t.A.store.state.checklists.find((c) => c.id !== r.created[0]).id;
+  t.other = r.created[0];
+  t.otherIds = t.A.store.state.checklists.find((c) => c.id === t.other).sections[0].items.map((x) => x.id);
+  t.firstTitle = t.A.store.state.checklists.find((c) => c.id === t.first).title;
+  t.show = async (id) => { t.w.__clmApp.goEditor(id); await new Promise((done) => setTimeout(done, 60)); }; // 指示欄は、画面の切り替えの後に合わせる
+  t.toasts = () => [...t.d.querySelectorAll('.toast')].map((x) => x.textContent).join('/');
+  return t;
+}
+const heads = (node) => [...node.querySelectorAll('.cp-diff-head')].map((x) => x.textContent);
+
+test('手順書の題: 対象が「すべての手順書」の時は、確認・質問・上限・結果・通知に、どの手順書かを書く', async () => {
+  const t = await twoLists();
+  t.$('cp-target').value = 'all';
+  t.go('古い手順を消して', row({ op: 'ask', question: 'どれですか。', options: [{ label: 'A' }, { label: 'B' }] }), row({ op: 'deleteStep', stepId: t.otherIds[0] }, note(t.otherIds[1]), note(t.ids[1]), DONE));
+  const q = await t.card('.cc-question');
+  assert.match(t.fake.prompts[0].prompt, /どの手順書の手順か分かるように/);
+  assert.equal(q.querySelector('.cp-target-note').textContent, '対象: すべての手順書');
+  click(buttonOf(t.panel, '閉じる'));
+  assert.match(t.toasts(), /Claude から質問があります。回答すると、編集を始めます。（対象: すべての手順書）/);
+  click(t.$('tb-claude'));
+  await t.press('.cc-question', 'おまかせで編集する');
+  const c = await t.card('.cc-approval');
+  assert.equal(c.querySelector('.cc-list').textContent, '「旧・出張申請」の手順 1　申請書を開く');
+  click(buttonOf(c, '2 件の変更を表示'));
+  assert.deepEqual(heads(c), ['「旧・出張申請」の手順 1「押印する」のメモ', `「${t.firstTitle}」の手順 2「金額を確かめる」のメモ`]);
+  await t.press('.cc-approval', 'すべて反映する');
+  const e = await t.idle(1);
+  assert.ok([...e.querySelectorAll('.cp-label-line')].every((x) => /^「.+」の手順/.test(x.textContent)));
+  t.$('cp-target').value = 'all';
+  t.$('cp-revise-mode').checked = false;
+  t.go('メモを書いて', row(note(t.otherIds[1], 'あ')), Object.assign(new Error('x'), { code: 'rate_limited' }), Object.assign(new Error('x'), { code: 'rate_limited' }));
+  const l = await t.card('.cc-limit');
+  assert.equal(l.querySelector('.cp-target-note').textContent, '対象: すべての手順書');
+  t.app.close();
+});
+
+test('手順書の題: 1 冊を対象にした時は、別の手順書を開いている間だけ書く', async () => {
+  const t = await twoLists();
+  t.go('直して', row({ op: 'deleteStep', stepId: t.ids[2] }, note(t.ids[0]), DONE));
+  const c = await t.card('.cc-approval');
+  const line = () => c.querySelector('.cc-list').textContent;
+  assert.equal(line(), '手順 3　旧システムを開く');
+  await t.show(t.other);
+  assert.equal(line(), `「${t.firstTitle}」の手順 3　旧システムを開く`);
+  click(buttonOf(c, '1 件の変更を表示'));
+  assert.deepEqual(heads(c), [`「${t.firstTitle}」の手順 1「請求書を集める」のメモ`]);
+  click(buttonOf(t.panel, '閉じる'));
+  assert.ok(t.toasts().includes(`（対象: ${t.firstTitle}）`));
+  await t.show(t.first);
+  assert.equal(line(), '手順 3　旧システムを開く');
+  assert.deepEqual(heads(c), ['手順 1「請求書を集める」のメモ']);
+  await t.show(t.other);
+  await t.press('.cc-approval', 'すべて反映する');
+  const e = await t.idle(1);
+  assert.match(t.toasts(), /Claude が 2 件を変更しました。（対象: /);
+  const note2 = () => { const x = t.panel.querySelector('.cp-result .cp-target-note'); return x && x.textContent; };
+  assert.equal(note2(), `対象: ${t.firstTitle}`);
+  await t.show(t.first);
+  assert.equal(note2(), null);
+  // 手順別AI編集の対象にも、手順書の題を書く
+  t.fake.answers.push(row(DONE));
+  click(t.d.querySelector('[data-claude-tool="proof"]'));
+  assert.match((await t.idle(2)).querySelector('.cp-ask').textContent, new RegExp(`対象: 「${t.firstTitle}」の手順 1「請求書を集める」`));
   t.app.close();
 });
 

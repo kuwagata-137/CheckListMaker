@@ -513,3 +513,113 @@ test('claude-changes: 同じ指示の中で Claude が自分で直した分は�
   // 統合は、内容が移るため、まとめない
   assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
 });
+
+// ---- 変わった物が、必ず変更の一覧のどれか 1 件に載ること（docs/spec-ai-panel.md 3.1） ----
+// 下書きと同じく、何回かに分けた操作を 1 層にまとめる
+function tidied(before, batches) {
+  let lists = before;
+  const all = [];
+  for (const ops of batches) {
+    const r = R.applyOps(lists, typeof ops === 'function' ? ops(lists) : ops);
+    lists = r.lists;
+    all.push(...r.changes);
+  }
+  const changes = Changes.tidy(all, before, lists);
+  return { after: lists, changes, req: Changes.build([record(before, lists, changes)]) };
+}
+const NAMES = { text: '手順の内容', caution: '注意', note: 'メモ', time: '所要時間', body: '本文' };
+// 載っていない変更と、件数の食い違いを返す
+function uncovered(before, after, req) {
+  const out = [];
+  const flat = (lists) => new Map(lists.flatMap((c) => c.sections.flatMap((s) => s.items.map((it) => [it.id, { it, s, c }]))));
+  const [a, b] = [flat(before), flat(after)];
+  const has = (lists, id) => lists.some((c) => c.id === id);
+  const need = (key, what, test) => { const u = req.units.find((x) => x.keys.includes(key)); if (!u || !u.changes.some(test)) out.push(`${what}（${u ? u.labels.join('／') : '一覧にない'}）`); };
+  const names = (c) => (/の([^「」]+)を変更$/.exec(c.label) || ['', ''])[1].split('・');
+  for (const c of before) if (!has(after, c.id)) need(`list:${c.id}`, '手順書の削除', (x) => x.kind === 'deleteChecklist');
+  for (const c of after) if (!has(before, c.id)) need(`list:${c.id}`, '手順書の作成', (x) => /Checklist$/.test(x.kind));
+  for (const [id, { it, s, c }] of a) {
+    const y = b.get(id);
+    if (!y && has(after, c.id)) need(`step:${id}`, `手順 ${id} の削除`, (x) => (x.kind === 'deleteStep' && x.stepId === id) || (x.kind === 'mergeSteps' && x.fromStepId === id) || (x.kind === 'clearCompleted' && x.steps.includes(id)));
+    if (!y || !has(before, y.c.id)) continue;
+    for (const k of Object.keys(NAMES)) if ((it[k] || '') !== (y.it[k] || '')) need(`step:${id}`, `手順 ${id} の${NAMES[k]}`, (x) => (x.kind === 'updateStep' && x.stepId === id && names(x).includes(NAMES[k])) || (x.kind === 'mergeSteps' && x.stepId === id));
+    if (!!it.done !== !!y.it.done) need(`step:${id}`, `手順 ${id} のチェック`, (x) => (x.kind === 'updateStep' && x.stepId === id && names(x).includes('チェック')) || (x.kind === 'resetChecks' && x.steps.includes(id)));
+    if (JSON.stringify(it.images || []) !== JSON.stringify(y.it.images || [])) need(`step:${id}`, `手順 ${id} の画像`, (x) => [x.stepId, x.fromStepId].includes(id) && /Image$|^mergeSteps$/.test(x.kind));
+    if (s.id !== y.s.id) need(`step:${id}`, `手順 ${id} の移動`, (x) => x.kind === 'moveStep' && x.stepId === id);
+  }
+  for (const [id, { c }] of b) if (!a.has(id) && has(before, c.id)) need(`step:${id}`, `手順 ${id} の追加`, (x) => x.kind === 'addStep' && x.stepId === id);
+  // 戻す物がないのに載っている物と、一括の操作の件数
+  for (const u of req.units) {
+    const bulk = u.changes.filter((c) => c.steps);
+    for (const c of bulk) if (Number(/（(\d+) 件）$/.exec(c.label)[1]) !== c.steps.length) out.push(`件数 ${c.label}`);
+    for (const id of bulk.flatMap((c) => c.steps)) if (a.has(id) && !u.keys.includes(`step:${id}`) && has(after, a.get(id).c.id)) out.push(`戻る範囲の外 ${id} ${u.labels.join('／')}`);
+    const gone = bulk.filter((c) => c.kind === 'resetChecks').flatMap((c) => c.steps);
+    if (new Set(gone).size !== gone.length) out.push(`二重 ${u.labels.join('／')}`);
+  }
+  return out;
+}
+
+test('claude-changes: 一括の操作と、同じ手順への変更が重なっても、すべての変更が一覧に載り、件数と［元に戻す］で戻る範囲が合う', () => {
+  const done = (...ids) => { const lists = sample(); for (const it of R.stepsIn(lists)) it.done = ids.includes(it.id); return lists; };
+  const go = (before, ...ops) => { const x = tidied(before, [ops]); assert.deepEqual(uncovered(before, x.after, x.req), []); return Object.assign(x, { labels: x.req.units.flatMap((u) => u.labels) }); };
+  const check = (stepId, more) => Object.assign({ op: 'updateStep', stepId, done: true }, more);
+  assert.deepEqual(go(done(), check('c'), check('d'), { op: 'clearCompleted' }).labels, ['チェックの付いた手順を削除（2 件）']);
+  const before = done('d');
+  const two = go(before, check('c', { note: 'x' }), { op: 'clearCompleted' });
+  assert.deepEqual(two.labels, ['チェックの付いた手順を削除（2 件）']);
+  assert.deepEqual(Changes.undo(two.after, two.req, [two.req.units[0].id]).checklists, before, '2 件とも戻る');
+  const memo = { op: 'updateStep', stepId: 'a', note: 'メモ' };
+  assert.deepEqual(go(done('a'), memo, { op: 'resetChecks' }).labels, ['手順 1「領収書を集める」のメモ・チェックを変更']);
+  assert.deepEqual(go(done('a', 'c', 'd'), memo, { op: 'resetChecks' }).labels, ['手順 1「領収書を集める」のメモ・チェックを変更', 'すべての手順のチェックを外す（2 件）']);
+  assert.deepEqual(go(done('a'), { op: 'removeImage', imageId: 'a#0' }, { op: 'resetChecks' }).labels, ['手順 1「領収書を集める」の画像を 1 枚削除', '手順 1「領収書を集める」のチェックを変更']);
+  assert.deepEqual(go(done(), check('c'), { op: 'resetChecks' }).labels, [], '付けて外したチェックは、変更ではない');
+  assert.deepEqual(go(done('d'), { op: 'updateStep', stepId: 'd', text: '' }).labels, ['手順 4「金額を入力する」の手順の内容を変更'], '空にした手順は、元の内容で書く');
+});
+
+test('claude-changes: 無作為な操作（一括の操作・統合・移動・フェーズの削除・画像の移動を含む）で、一覧に載らない変更がない', () => {
+  let bulk = 0;
+  for (let seed = 1; seed <= 4000; seed++) {
+    const pick = R.rng(seed * 4099);
+    const before = R.twoBooks();
+    for (const it of R.stepsIn(before)) it.done = pick(2) === 1;
+    const extra = (lists) => (pick(2) ? [{ op: 'updateStep', stepId: R.stepsIn(lists)[0] ? R.stepsIn(lists)[pick(R.stepsIn(lists).length)].id : 'none', done: true }, { op: pick(2) ? 'clearCompleted' : 'resetChecks', checklistId: lists[pick(lists.length)].id }] : []);
+    const x = tidied(before, Array.from({ length: 1 + pick(3) }, () => (lists) => (lists.length ? [...R.randomOps(lists, pick, 4), ...extra(lists), ...R.randomOps(lists, pick, 2)] : [])));
+    const memo = `seed ${seed}: ${x.req.units.map((u) => `[${u.labels.join('／')}]`).join(' ')}`;
+    assert.deepEqual(uncovered(before, x.after, x.req), [], memo);
+    if (x.changes.some((c) => c.steps)) bulk++;
+    // 1 件ずつ戻すと、一括の件数の手順がすべて戻り、最後は元の内容になる
+    const undone = new Set();
+    let cur = x.after;
+    for (const u of x.req.units.filter((v) => v.keys.length).sort(() => pick(3) - 1)) {
+      const r = Changes.undo(cur, x.req, [u.id], { undone, now: 3000 });
+      assert.deepEqual(r.failed, [], memo);
+      undone.add(u.id);
+      cur = r.checklists;
+      const now = new Map(R.stepsIn(cur).map((it) => [it.id, it]));
+      const was = new Map(R.stepsIn(before).map((it) => [it.id, it]));
+      for (const id of u.changes.flatMap((c) => c.steps || [])) if (was.has(id)) assert.equal(now.has(id) && now.get(id).done, was.get(id).done, `手順 ${id} ${memo}`);
+    }
+    assert.deepEqual(R.contentOf(cur), R.contentOf(before), memo);
+  }
+  assert.ok(bulk > 1000, `一括の操作を含む数 ${bulk}`);
+});
+
+test('画像の編集データの配列が画像の枚数より短い手順は、長さをそろえただけでは変更に数えない', () => {
+  const lists = () => [{ id: 'c', title: '題', updatedAt: 1, sections: [{ id: 's', title: '準備', items: [
+    { id: 'a', text: '開く', images: ['x', 'y'], imagesFull: [], imageEdits: [null] },
+    { id: 'b', text: '送る', images: ['z'], imagesFull: ['Z'], imageEdits: [] },
+    { id: 'd', text: '控える', images: [] },
+  ] }] }];
+  const r = Ops.applyOperations({ checklists: lists() }, [{ op: 'updateStep', stepId: 'd', note: 'メモ' }], { checklistId: 'c' });
+  const req = Changes.build([{ before: lists(), after: r.state.checklists, changes: r.changes }]);
+  assert.deepEqual(req.units.map((u) => u.labels.length), [1], '文のない行を作らない');
+  // 反映した後に、画面が配列の長さをそろえても、［元に戻す］で戻せる
+  const edit = Ops.applyOperations({ checklists: lists() }, [{ op: 'updateStep', stepId: 'a', note: 'メモ' }], { checklistId: 'c' });
+  const one = Changes.build([{ before: lists(), after: edit.state.checklists, changes: edit.changes }]);
+  const now = edit.state.checklists;
+  now[0].sections[0].items[0].imageEdits = [];
+  assert.deepEqual(Changes.undo(now, one, one.units.map((u) => u.id)).failed, []);
+  // 画像の編集データが変わった時は、内容の違いとする
+  now[0].sections[0].items[0].imageEdits = [null, { v: 1 }];
+  assert.equal(Changes.undo(now, one, one.units.map((u) => u.id)).failed.length, 1);
+});

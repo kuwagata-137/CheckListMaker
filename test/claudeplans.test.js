@@ -49,6 +49,15 @@ test('文章の案: 場所の名前と、比べる内容。使えない案と同
   const v = s.view(s.places()[0].id);
   assert.deepEqual([v.rows[0].now, ...v.plans.map((p) => p.cells[v.rows[0].id])], [{ html: BODY }, { html: '<p>短い</p>' }, { html: '<p>長い例</p>' }]);
   assert.deepEqual(s.view(s.places()[1].id).rows.map((x) => [x.label, x.now]), [['手順 3 の内容', { text: '申請する' }], ['手順 3 の注意', { note: '（なし）' }]]);
+  // 待つ間に別の手順書を開いた時は、手順書の題を書く（here を関数で渡した時）
+  let open = 'c1';
+  const moved = setOf(w, { here: () => open });
+  await moved.add([plan('p1', 1, '短く', text('b', '<p>短い</p>', 'body'))]);
+  const nameNow = () => moved.places()[0].name;
+  assert.equal(nameNow(), '手順 2 の本文');
+  open = 'c2';
+  assert.equal(nameNow(), '「精算」の手順 2 の本文');
+  moved.dispose();
   assert.equal(JSON.stringify(w.items().map((x) => x.text)), JSON.stringify(['ログインする', '金額を入力する', '申請する', '印刷する']), '案を作っても、手順書は変わらない');
   s.dispose();
   assert.equal(w.live(), 0, '開いた下書きは、すべて捨てる');

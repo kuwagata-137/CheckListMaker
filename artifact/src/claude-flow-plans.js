@@ -1,7 +1,7 @@
 // claude-flow-plans.js — 案を比べてから反映する指示の進め方（CLMFlow.parts と CLMProtocol に登録する。画面に依存しない処理）
 //
 // 仕様: docs/design-ai-editing.md 7 章・14.10。案の用意とまとめ方は claude-plans.js、並べて選ぶ窓は claude-compare.js
-// CLMFlow.run の o.compare が true の時だけ働く。
+// CLMFlow.run の o.compare が true の時だけ働く。o.here は、手順書の題を書かずに場所を表示する手順書の ID（開いている手順書）を返す関数
 //   編集の段階: Claude の返事の命令 plan を集め、案ごとの下書きに入れる。手順書の下書き（F.draft）には、何も入れない
 //   確認の段階: すべての案の画像を確かめる（F.drawn に、案ごとの下書きと呼び名を付けて加える）
 //   選択の段階: o.ui.choose({ plans, ready, more }) → { [場所の id]: 案の番号 | null }。選んだ案をまとめた下書きを、F.draft にする
@@ -43,7 +43,7 @@
       lists: () => F.draft.preview().before, // Claude に見せた内容を基準にする
       now: () => F.openDraft(),
       ranges,
-      here: scope.target === 'current' ? scope.checklistId : null,
+      here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
         const { operations: edits, rejected } = sender.screen(operations);

@@ -197,7 +197,8 @@
     view.selNote.textContent = view.target.value === 'current' ? pointedText() : '';
     view.selNote.hidden = !view.selNote.textContent;
     const key = lists().map((x) => itemsOf(x).map((it) => it.id).join()).join('/');
-    if (key !== st.stepsKey) { st.stepsKey = key; st.entries.forEach((e) => { renumber(e); redraw(e); }); } // 手順の番号と有無が変わった
+    if (moved || key !== st.stepsKey) { st.stepsKey = key; st.entries.forEach((e) => { renumber(e); redraw(e); }); } // 手順の番号と有無か、表示中の手順書が変わった
+    if (moved && st.card) syncCard();
     syncForm();
   }
 
@@ -266,16 +267,44 @@
     }
     if (st.marked) markChanged(st.marked);
   }
+  // ---- どの手順書の手順か（2.5）: 対象が「すべての手順書」の時と、表示中の手順書でない時は、手順書の題を書く ----------
+  // 1 冊だけを対象にした依頼の、手順書の ID（ほかは null）
+  const oneList = (entry) => (!entry.scope ? entry.listIds[0] : entry.scope.target === 'current' ? entry.scope.checklistId : null) || null;
+  const away = (entry) => !!oneList(entry) && oneList(entry) !== st.listId;
+  // 通知・質問・上限のカードに書く対象。表示中の手順書だけの時は空
+  const targetText = (entry) => (oneList(entry) && !away(entry) ? '' : `対象: ${entry.target}`);
+  function whereText(entry, cid, title) {
+    if (!cid || (cid === st.listId && !(entry.scope && entry.scope.target === 'all'))) return '';
+    const c = act.lists([cid])[0];
+    return c || title != null ? `「${window.CLMOps.short((c || {}).title || title) || '無題'}」の` : '';
+  }
+  // カードは作り直さないため、待つ間に別の手順書を開いた時は、題を書き直す
+  const cardTexts = new WeakMap(); // 要素 → 文を作る処理
+  function live(node, text) {
+    const write = () => { node.textContent = text(); node.hidden = !node.textContent; };
+    write();
+    cardTexts.set(node, write);
+    return node;
+  }
+  const syncCard = () => st.card.querySelectorAll('.cp-where, .cp-target-note').forEach((node) => cardTexts.get(node)());
+  // カードの見出しの下に、対象を書く
+  function targeted(entry, card) {
+    card.querySelector('h3').after(live(window.CLMPanelView.el('p', { class: 'cp-note cp-target-note' }), () => targetText(entry)));
+    return card;
+  }
   // 会話の履歴の手順の番号を、今の手順書に合わせる（3.1）
   function renumber(entry) {
     if (entry.request) window.CLMChanges.renumber(entry.request, lists());
-    if (entry.result) entry.notes = notesOf(entry.result);
+    if (entry.result) entry.notes = notesOf(entry, entry.result);
   }
   // 会話の履歴のボタンの処理（claude-panel-view.js から呼ぶ）
   const act = {
     busy: () => st.busy,
     hasStep: (id) => !!findStep(id),
     stepNo: (id) => (findStep(id) || { no: 0 }).no,
+    listIdOf: (id) => (findStep(id) || { c: {} }).c.id,
+    away, targeted,
+    where: (entry, cid, title) => live(window.CLMPanelView.el('span', { class: 'cp-where' }), () => whereText(entry, cid, title)),
     lists: (ids) => ids.map((id) => app().M.findChecklist(app().store.state, id)).filter(Boolean),
     image: (ref) => app().resolveImageAsync(ref),
     zoom: (images, index, word, from) => app().openImageZoom({ images, index, word, onClose: () => { if (from.isConnected) from.focus({ preventScroll: true }); } }),
@@ -364,7 +393,8 @@
   }
   // ---- 利用者の回答を待つカード（質問・反映の前の確認・上限。docs/design-ai-editing.md 14.5） ---------------
   function notifyWait() {
-    st.toast = app().showToast(st.wait.toast, { action: { label: '表示', run: () => setOpen(true, { focus: true }) } });
+    const target = targetText(st.cardEntry);
+    st.toast = app().showToast(`${st.wait.toast}${target ? `（${target}）` : ''}`, { action: { label: '表示', run: () => setOpen(true, { focus: true }) } });
   }
   function dropToast() { if (st.toast) st.toast.remove(); st.toast = null; }
   function waitFor(card, wait) {
@@ -426,13 +456,14 @@
   }
   const uiFor = (entry) => Object.assign({
     async ask(q) {
-      const a = await present(entry, WAIT.ask, (done) => window.CLMCards.question(q, done));
+      const a = await present(entry, WAIT.ask, (done) => targeted(entry, window.CLMCards.question(q, done)));
       entry.question = { question: q.question, answer: a.kind === 'option' ? q.options[a.index].label : a.kind === 'text' ? a.text : null };
       redraw(entry);
       return a;
     },
-    approve: (info) => present(entry, WAIT.approve, (done) => window.CLMCards.approval(info, (request, unit) => window.CLMPanelView.diffNode({ request }, unit, act), done)),
-    limit: (info) => present(entry, WAIT.limit, (done) => window.CLMCards.limit(info, done)),
+    approve: (info) => present(entry, WAIT.approve, (done) => window.CLMCards.approval(Object.assign({ where: (cid, title) => act.where(entry, cid, title), toTop }, info),
+      (request, unit, gone) => window.CLMPanelView.diffNode({ request, scope: entry.scope }, unit, act, gone), done)),
+    limit: (info) => present(entry, WAIT.limit, (done) => targeted(entry, window.CLMCards.limit(info, done))),
   }, ...features.map((x) => x.ui));
 
   // req: { scope, instruction, attachments, dedupe, dedupeOnly, only, imageIds, wantsImages, revise(mark), reportRule, learn, flow（CLMFlow.run に加える内容） }
@@ -457,8 +488,8 @@
         dedupe: !!req.dedupe, dedupeOnly: !!req.dedupeOnly, only: req.only || null, wantsImages: !!req.wantsImages, selectedImages: req.imageIds || [],
         revise: req.revise ? req.revise(mark) : null, reportRule: req.reportRule, knowledge: prep.section, lastLine: prep.lastLine }],
       bridge: app().aiBridge, lists: req.scope.target === 'all' ? null : req.scope.checklistIds || [],
-      ask: askText, images, caps: await window.CLMFlow.capabilities({ imageLimits: limits, runtime: sample }), ui: uiFor(entry), ready: waitReady, signal: st.ctrl.signal, errorText: errorOf,
-      onProgress: (p) => { if (!st.wait) view.statusText.textContent = progressText(p); },
+      ask: askText, images, caps: await window.CLMFlow.capabilities({ imageLimits: limits, runtime: sample }), ui: uiFor(entry), here: () => (req.scope.target === 'all' ? null : st.listId), ready: waitReady, signal: st.ctrl.signal, errorText: errorOf,
+      onProgress: (p) => { if (!st.wait) view.statusText.textContent = `${progressText(p)}${p.label && away(entry) ? `（対象: ${entry.target}）` : ''}`; },
       common: { ops: window.CLMOps, attachmentSection: (list) => D().attachmentPrompt.section(list, PURPOSE, mark), maxPromptBytes, today: app().todayIso(), editEdge: EDIT_IMAGE_EDGE, mark },
     }, req.flow));
   }
@@ -467,6 +498,7 @@
     const typed = view.form.contains(document.activeElement) || view.sendBtn === document.activeElement;
     st.busy = true;
     st.ctrl = new AbortController();
+    st.cardEntry = entry; // カードと通知に書く対象
     st.busyText = text;
     view.status.hidden = false;
     view.statusText.textContent = text;
@@ -496,11 +528,11 @@
     if (entry.afterShown) entry.afterShown();
     if (typed && (view.root.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
     toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
-    if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
+    if (!st.open) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.skipped, targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.skipped ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
-  const notesOf = (r) => window.CLMResultText.notes(r, (id) => (findStep(id) || {}).no);
+  const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, where: whereText(entry, f.c.id) }; });
   // 結果を entry に入れる。手順書を変更していない時（失敗・中止・反映しない・すべての操作を受け付けなかった時）は、false を返す（もう一度依頼できるようにする）
   function settle(entry, r) {
     entry.waitedMs = r.waitedMs;
@@ -508,7 +540,7 @@
     entry.rejected = r.rejected;
     if (r.ended !== 'cancelled') entry.cannot = r.cannot.map((x) => Object.assign({ asked: false }, x));
     entry.result = r;
-    entry.notes = notesOf(r);
+    entry.notes = notesOf(entry, r);
     if (r.ended === 'cancelled' || r.ended === 'failed') {
       entry.isError = true;
       entry.message = r.ended === 'cancelled' ? TEXT.cancelled : `${errorOf(r.error)}${TEXT.unchanged}`.replace(TEXT.unchanged + TEXT.unchanged, TEXT.unchanged);
@@ -612,6 +644,8 @@
     return Object.assign({}, prev, { target: all ? 'all' : 'current', checklistIds: all ? undefined : (prev.checklistIds || []).concat(last.created),
       checklistId: prev.checklistId || last.created[0] || null, label: prev.target === 'new' ? '前回の依頼で作った手順書' : prev.label });
   }
+  // 続けて送る依頼に表示する対象。前回の依頼で手順書を作った時は、その題にする
+  const targetAfter = (last, scope) => (last.scope.target === 'new' && scope.target !== 'new' ? titleOf(scope) : last.target);
   // 修正指示（12.5・spec-ai-panel.md 7 章）: 前回の変更を適用した後の手順書に、修正指示を新しい依頼として送る
   async function sendRevise() {
     const bad = D().claudeRevise.checkInstruction(view.instr.value);
@@ -631,7 +665,7 @@
       ...(unitsOf(last, true).length ? ['前回の依頼で適用した後に、利用者が元に戻した変更（修正指示にない限り、もう一度適用しないでください）:', fence(mark, '元に戻した変更', labelsOf(true, 16))] : []),
       ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(last.rejected, Math.floor(maxPromptBytes / 16)))] : []),
     ].join('\n');
-    const entry = addEntry({ title: text, target: last.target, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, attachments: files, listIds: last.listIds });
+    const entry = addEntry({ title: text, target: targetAfter(last, scope), files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, attachments: files, listIds: last.listIds });
     return submit(entry, async () => {
       const r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: afterOnly(last.only), revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`)));
       const ok = settle(entry, r);
@@ -665,7 +699,7 @@
     const scope = scopeAfter(from);
     const instruction = ['前の指示のうち、対応できなかった要望の代わりに、次の方法で手順書を編集してください。', `代わりの方法: ${item.alternative}`, `対応できなかった要望: ${item.request}`,
       `前の指示（参考。済んでいる変更は繰り返さないでください）: ${from.instruction}`].join('\n');
-    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: from.target, instruction, scope, only: from.only, attachments: from.attachments || [], listIds: from.listIds });
+    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: targetAfter(from, scope), instruction, scope, only: from.only, attachments: from.attachments || [], listIds: from.listIds });
     item.asked = true;
     redraw(from);
     markChanged(null);
@@ -685,7 +719,7 @@
     const { c, no, item } = findStep(row.dataset.item);
     const why = tool.needs === 'image' && !limits ? TEXT.noImages : window.CLMStepEdit.unusable(tool, item);
     if (why) { app().showToast(why, { type: 'error' }); return; }
-    sendLimited({ title: tool.label, target: `手順 ${no}「${item.text || '（未入力）'}」`, checklistId: c.id, stepIds: [item.id], instruction: tool.instruction,
+    sendLimited({ title: tool.label, target: `「${window.CLMOps.short(c.title) || '無題'}」の手順 ${no}「${item.text || '（未入力）'}」`, checklistId: c.id, stepIds: [item.id], instruction: tool.instruction,
       only: Object.assign({ steps: [item.id] }, tool.only), imageStepIds: tool.images ? [item.id] : [] });
   }
   function sendFix(review, findings) {
