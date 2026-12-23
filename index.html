@@ -917,6 +917,7 @@
   .pl-step .mk { color: color-mix(in srgb, #16a34a 75%, var(--text)); font-weight: 700; }
   .pl-step .tx { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
   .pl-step .tx.is-empty { color: var(--muted); }
+  .pl-step .sk { grid-column: 3; color: var(--muted); font-size: 0.8rem; font-weight: 400; }
   .pl-step.is-current { background: color-mix(in srgb, var(--primary) 15%, transparent); font-weight: 700; }
   /* 画像を画面いっぱいに使う。高さを親から流し込むため、overlay→main→shot→img の
      どこでも縦が詰まらないよう min-height:0 を通し、余りは img に吸わせる。 */
@@ -1012,6 +1013,12 @@
   }
   .pl-stat .k { font-size: 0.72rem; color: var(--muted); letter-spacing: 0.05em; }
   .pl-stat .v { font-size: 1.4rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .pl-tablebox { overflow: auto; min-height: 180px; } /* 件数が多い時は、表だけをスクロールし、下のボタンを隠さない */
+  table.pl-table tbody tr { cursor: pointer; }
+  table.pl-table tbody tr:hover { background: var(--surface-2); }
+  table.pl-table tr:has(.pl-row:focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
+  .pl-row { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+  .pl-row:focus-visible { outline: none; }
   table.pl-table {
     border-collapse: collapse; width: 100%;
     background: var(--surface); border: 1px solid var(--border);
@@ -7715,20 +7722,21 @@
       const s = Math.max(0, Math.round(Number(seconds) || 0));
       return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     }
-    // 集計: results[i] = { status: 'pending'|'done'|'skip', seconds }
+    // 手順の状態（'done' 完了・'skip' スキップ・'pending' 未実施）。完了は、手順書の今の状態で決める（作業中に元に戻すことがあるため）。
+    // 手順一覧・進み具合・作業の結果は、どれもこの見方にそろえる
+    const playerStatus = (st, result) => (st.item.done ? 'done' : result && result.skipped ? 'skip' : 'pending');
+    // 集計: results[i] = { skipped, seconds }
     function playerSummary(steps, results) {
-      let done = 0;
-      let skipped = 0;
+      const count = { done: 0, skip: 0, pending: 0 };
       let seconds = 0;
       let stdSeconds = 0;
       steps.forEach((st, i) => {
         const r = results[i] || {};
-        if (r.status === 'done') done += 1;
-        else if (r.status === 'skip') skipped += 1;
+        count[playerStatus(st, r)] += 1;
         seconds += Number(r.seconds) || 0;
         stdSeconds += (parseInt(st.item.time, 10) || 0) * 60;
       });
-      return { total: steps.length, done, skipped, seconds, stdSeconds };
+      return { total: steps.length, done: count.done, skipped: count.skip, pending: count.pending, seconds, stdSeconds };
     }
 
     // 作業中の画面と小窓に表示する本文（安全化した HTML）。本文の欄がない ToDo 型と、中身が空の本文は ''。
@@ -7752,6 +7760,7 @@
         sectionTitle: st.sectionTitle || '',
         index: idx + 1,
         total: steps.length,
+        done: playerSummary(steps, results || []).done, // 進み具合の線
         text: st.item.text || '',
         caution: cautionOf(checklist, st.item),
         body: playerBodyHtml(checklist, st.item),
@@ -7963,10 +7972,11 @@
       const listName = `${word}一覧`;
       const phases = new Map(checklist.sections.map((sec, i) => [sec.id, { no: i + 1, title: sec.title || '' }]));
       const showPhases = checklist.sections.length > 1 || !!checklist.sections[0].title;
-      const NARROW = 1000; // 幅がこれより狭い時は、初めは一覧を隠す。表示しても、設定には保存しない
+      const NARROW = 1200; // 幅がこれより狭い時は、初めは一覧を隠す。表示しても、設定には保存しない
       let narrowOpen = false;
       let listShown = false; // 最後に描いた時に、一覧を表示していたか
       let listAt = -1; // 最後に一覧を送った時の手順
+      let shownAt = -1; // 最後に描いた手順（作業の結果の時は -1）
       const listOn = () => (window.innerWidth < NARROW ? narrowOpen : !(store.state.settings || {}).playerListHidden);
       function toggleList() {
         if (window.innerWidth < NARROW) narrowOpen = !narrowOpen;
@@ -7979,7 +7989,7 @@
       window.addEventListener('resize', onResize);
       function initRun() {
         // 開始時点でチェック済みのステップは「完了(0:00)」として扱う（決定1・3）
-        results = steps.map((st) => ({ status: st.item.done ? 'done' : 'pending', seconds: 0 }));
+        results = steps.map(() => ({ skipped: false, seconds: 0 }));
         goStep(playerStartIndex(steps));
       }
       function goStep(i) {
@@ -8022,8 +8032,16 @@
       const canGuide = !!(window.guideAPI && window.guideAPI.available);
       let guideOn = false;
       let guideSeq = 0; // 小窓へ送る順番。画像の読み込みが遅れた古い内容で、新しい手順の表示を上書きしない
+      let guideDone = 0; // 小窓へ最後に送った、完了した件数
+      // 小窓で作業している間に、本体で完了を変えた時（元に戻すなど）は、小窓の進み具合の線もすぐに変える
+      const offStore = store.subscribe(() => {
+        if (!guideOn) return;
+        refreshSteps();
+        if (playerSummary(steps, results).done !== guideDone) renderPlayer();
+      });
       async function guidePayloadWithImage() {
         const p = guideStepPayload(checklist, steps, idx, results, imgIndex);
+        guideDone = p.done;
         const imgs = stepImages();
         seen = imgs.slice();
         if (p && imgs.length) {
@@ -8063,6 +8081,7 @@
 
       function close({ keepGuide = false } = {}) {
         clearInterval(timer);
+        offStore();
         window.removeEventListener('keydown', onKey, true);
         window.removeEventListener('resize', onResize);
         if (zoom) zoom.close();
@@ -8074,10 +8093,12 @@
         activePlayer = null;
       }
       // 完了して次へ: 本体のチェック状態へ同期（決定1）。Undo できる通常 commit。
+      const isPending = (i) => playerStatus(steps[i], results[i]) === 'pending';
       function complete() {
         refreshSteps();
         const st = steps[idx];
-        results[idx].status = 'done';
+        const wasPending = isPending(idx);
+        results[idx].skipped = false;
         if (!st.item.done) {
           store.commit((s) => {
             const cc = M.findChecklist(s, checklist.id);
@@ -8089,15 +8110,18 @@
           });
           st.item.done = true; // 作業中に消された手順も、一覧では完了にする
         }
-        advance();
+        advance(wasPending);
       }
       // スキップ: チェックは付けず次へ（決定4）。チェック済みの項目は「完了」のまま。
       function skip() {
-        if (results[idx].status !== 'done') results[idx].status = 'skip';
-        advance();
+        refreshSteps();
+        const wasPending = isPending(idx);
+        if (!steps[idx].item.done) results[idx].skipped = true;
+        advance(wasPending);
       }
-      function advance() {
-        if (idx + 1 >= steps.length) {
+      // 最後の未実施の手順が済んだ時は、途中の手順でも、作業の結果を表示する。済んだ手順を見直している時は、次の手順へ進む
+      function advance(wasPending) {
+        if (idx + 1 >= steps.length || (wasPending && !steps.some((_, i) => isPending(i)))) {
           view = 'summary';
         } else {
           goStep(idx + 1);
@@ -8159,7 +8183,7 @@
           if (opener) opener.focus({ preventScroll: true });
           return;
         }
-        const at = tabFocus && el && el.closest('.pl-steps'); // Tab で一覧へ移った時は、↑・↓ などで一覧の中を移る
+        const at = tabFocus && el && el.closest('.pl-steps, .pl-table'); // Tab で手順一覧か結果の表へ移った時は、↑・↓ などでその中を移る
         if (at && !e.ctrlKey && !e.metaKey && !e.altKey && ['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
           e.preventDefault();
           const i = Number(el.dataset.i) + ({ ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -steps.length, End: steps.length }[e.key]);
@@ -8170,9 +8194,14 @@
           return;
         }
         // 長い本文を読む。窓の幅が狭い時は画像と文章をまとめて、完了の画面では結果の表をスクロールする
-        const long = [...overlay.querySelectorAll('.pl-pane, .pl-main, .pl-summary')]
-          .find((x) => x.scrollHeight > x.clientHeight + 1 && getComputedStyle(x).overflowY === 'auto');
-        if (long && scrollByKey(long, e)) return;
+        const longs = [...overlay.querySelectorAll('.pl-pane, .pl-main, .pl-tablebox, .pl-summary')] // 外側の枠が先
+          .filter((x) => x.scrollHeight > x.clientHeight + 1 && getComputedStyle(x).overflowY === 'auto');
+        // 窓が低い時は、結果の画面の中で、表もスクロールする。下へは画面全体・表の順、上へは表・画面全体の順に動かし、
+        // 端まで動いたら次の枠へ切り替える（表が見えない所で動かないようにするため）。Home・End は、どちらも端まで動かす
+        const up = e.key === 'ArrowUp' || e.key === 'PageUp';
+        const next = (up ? longs.slice().reverse() : longs)
+          .find((x) => (up ? x.scrollTop >= 1 : x.scrollTop + x.clientHeight < x.scrollHeight - 1)) || longs[0];
+        if ((e.key === 'Home' || e.key === 'End' ? longs : longs.filter((x) => x === next)).map((x) => scrollByKey(x, e)).includes(true)) return;
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault(); // 完了の画面でも止める（後ろのボタンを押さない）
           if (view === 'step') complete();
@@ -8210,6 +8239,8 @@
           <div class="pl-shotbar">${thumbs}<button class="btn small" data-pl="zoom" type="button">画像を拡大</button></div>
         </figure>`;
       }
+      // 進み具合の線。表示中の位置ではなく、完了した件数で伸ばす
+      const progressHtml = () => `<div class="pl-progress"><i style="width:${Math.round((playerSummary(steps, results).done / steps.length) * 100)}%"></i></div>`;
       const listButtonHtml = () => `<button class="btn" data-pl="list" type="button" aria-expanded="${listShown}">${listName}を${listShown ? '隠す' : '表示'}</button>`;
       function listHtml() {
         let phase = null;
@@ -8219,9 +8250,10 @@
           phase = p;
           const { text, done } = st.item;
           const now = i === idx;
+          const skipped = playerStatus(st, results[i]) === 'skip';
           return `${head}<button class="pl-step${now ? ' is-current' : ''}${done ? ' done' : ''}" data-pl="goto" data-i="${i}" type="button"${now ? ' aria-current="step"' : ''}
-            tabindex="${now ? 0 : -1}" title="${word} ${i + 1}${done ? '（完了）' : ''}${text ? `: ${escapeHtml(text)}` : ''}">
-            <span class="mk"${done ? ' role="img" aria-label="完了"' : ''}>${done ? '✓' : ''}</span><span class="no">${i + 1}</span><span class="tx${text ? '' : ' is-empty'}">${text ? escapeHtml(text) : `（無題の${word}）`}</span></button>`;
+            tabindex="${now ? 0 : -1}" title="${word} ${i + 1}${done ? '（完了）' : skipped ? '（スキップ）' : ''}${text ? `: ${escapeHtml(text)}` : ''}">
+            <span class="mk"${done ? ' role="img" aria-label="完了"' : ''}>${done ? '✓' : ''}</span><span class="no">${i + 1}</span><span class="tx${text ? '' : ' is-empty'}">${text ? escapeHtml(text) : `（無題の${word}）`}</span>${skipped ? '<span class="sk">スキップ</span>' : ''}</button>`;
         }).join('');
       }
       function stepHtml() {
@@ -8240,7 +8272,7 @@
             ${listButtonHtml()}
             <button class="btn" data-pl="exit" type="button">✕ 終了</button>
           </div>
-          <div class="pl-progress"><i style="width:${Math.round((idx / steps.length) * 100)}%"></i></div>
+          ${progressHtml()}
           <div class="pl-mid">
           ${listShown ? `<nav class="pl-steps" aria-label="${listName}" style="--digits:${String(steps.length).length}"><h2>${listName}</h2>${listHtml()}</nav>` : ''}
           <div class="pl-view"><div class="pl-main${shot ? '' : ' no-image'}">
@@ -8274,22 +8306,19 @@
       }
       function summaryHtml() {
         const sum = playerSummary(steps, results);
+        const states = steps.map((st, i) => playerStatus(st, results[i]));
+        const first = Math.max(0, states.indexOf('pending')); // Tab で表へ移った時に止まる行
         const rows = steps
           .map((st, i) => {
             const r = results[i];
             const stdSec = (parseInt(st.item.time, 10) || 0) * 60;
-            const over = r.status !== 'pending' && stdSec > 0 && r.seconds > stdSec;
-            const chip =
-              r.status === 'done'
-                ? '<span class="pl-chip done">完了</span>'
-                : r.status === 'skip'
-                  ? '<span class="pl-chip">スキップ</span>'
-                  : '<span class="pl-chip">未実施</span>';
+            const over = stdSec > 0 && r.seconds > stdSec;
+            const name = { done: '完了', skip: 'スキップ', pending: '未実施' }[states[i]];
             return `<tr>
               <td>${i + 1}</td>
-              <td>${st.item.text ? escapeHtml(st.item.text) : `（無題の${word}）`}</td>
-              <td>${chip}</td>
-              <td class="num${over ? ' over' : ''}">${r.status === 'pending' ? '—' : formatPlayerTime(r.seconds)}</td>
+              <td><button class="pl-row" data-pl="goto" data-i="${i}" type="button" tabindex="${i === first ? 0 : -1}" title="${word} ${i + 1}（${name}）を表示する">${st.item.text ? escapeHtml(st.item.text) : `（無題の${word}）`}</button></td>
+              <td><span class="pl-chip ${states[i]}">${name}</span></td>
+              <td class="num${over ? ' over' : ''}">${states[i] === 'pending' && !r.seconds ? '—' : formatPlayerTime(r.seconds)}</td>
               <td class="num">${stdSec ? formatPlayerTime(stdSec) : '—'}</td>
             </tr>`;
           })
@@ -8300,31 +8329,53 @@
             <span class="pl-counter">${word} ${steps.length}件</span>
             <button class="btn" data-pl="exit" type="button">✕ 終了</button>
           </div>
-          <div class="pl-progress"><i style="width:100%"></i></div>
+          ${progressHtml()}
           <div class="pl-summary">
-            <h3>🏁 実行完了 — ${escapeHtml(checklist.title)}</h3>
+            <h3>${sum.pending ? `未実施の${word}が ${sum.pending} 件あります` : `🏁 実行完了 — ${escapeHtml(checklist.title)}`}</h3>
             <div class="pl-stats">
               <div class="pl-stat"><div class="k">完了</div><div class="v">${sum.done} / ${sum.total}</div></div>
               <div class="pl-stat"><div class="k">スキップ</div><div class="v">${sum.skipped}</div></div>
+              <div class="pl-stat"><div class="k">未実施</div><div class="v">${sum.pending}</div></div>
               <div class="pl-stat"><div class="k">実測の合計</div><div class="v">${formatPlayerTime(sum.seconds)}</div></div>
               <div class="pl-stat"><div class="k">所要時間の合計</div><div class="v">${sum.stdSeconds ? formatPlayerTime(sum.stdSeconds) : '—'}</div></div>
             </div>
-            <div style="overflow-x:auto">
+            <div class="pl-tablebox">
               <table class="pl-table">
                 <thead><tr><th>#</th><th>${word}</th><th>結果</th><th style="text-align:right">実測</th><th style="text-align:right">所要時間</th></tr></thead>
                 <tbody>${rows}</tbody>
               </table>
             </div>
             <div style="display:flex; gap:10px; flex-wrap:wrap">
-              <button class="btn primary" data-pl="exit" type="button">リストに戻る</button>
+              ${sum.pending ? `<button class="btn primary" data-pl="remain" type="button">未実施の${word}に戻る</button>` : ''}
+              <button class="btn${sum.pending ? '' : ' primary'}" data-pl="exit" type="button">リストに戻る</button>
               <button class="btn" data-pl="again" type="button">もう一度実行</button>
               <button class="btn" data-pl="prev" type="button">← 最後の${word}に戻る</button>
             </div>
           </div>`;
       }
+      // 読んでいた所。文章の部分の上端にある段落や行と、その中の位置（割合）で覚える（幅が変わると、折り返しの行数が変わるため）
+      function readingAt() {
+        const pane = overlay.querySelector('.pl-pane');
+        if (!pane || !(pane.scrollTop || pane.closest('.pl-main').scrollTop)) return null;
+        const top = Math.max(pane.getBoundingClientRect().top, pane.closest('.pl-main').getBoundingClientRect().top);
+        const boxes = [...pane.querySelectorAll('*')].map((el) => el.getBoundingClientRect());
+        let i = boxes.findLastIndex((b) => b.top <= top && b.bottom > top);
+        if (i < 0) i = boxes.findIndex((b) => b.top > top);
+        return i < 0 ? null : { i, rate: (top - boxes[i].top) / (boxes[i].height || 1) };
+      }
+      function readFrom({ i, rate }) {
+        const pane = overlay.querySelector('.pl-pane'), main = pane.closest('.pl-main');
+        const el = pane.querySelectorAll('*')[i];
+        const box = getComputedStyle(pane).overflowY === 'auto' && !main.matches('.no-image') ? pane : main; // 幅が狭い時は、画像と文章をまとめてスクロールする
+        const b = el && el.getBoundingClientRect();
+        if (b) box.scrollTop += b.top + rate * b.height - box.getBoundingClientRect().top;
+      }
       function paint(html, op = '') {
         const top = overlay.querySelector('.pl-steps')?.scrollTop;
+        const reading = view === 'step' && shownAt === idx ? readingAt() : null; // 一覧を隠す・表示する時も、読んでいた所を変えない
+        shownAt = view === 'step' ? idx : -1;
         overlay.innerHTML = html;
+        if (reading) readFrom(reading);
         const b = op && (overlay.querySelector(op) || overlay.querySelector('button[data-pl="complete"]'));
         const list = overlay.querySelector('.pl-steps');
         if (list) {
@@ -8358,7 +8409,8 @@
         // Tab で移ったボタンを押して表示が変わった時は、同じボタンにフォーカスを戻す（続けて押せるようにする）。
         // そのボタンを押せなくなった時は［完了して次へ］へ移す
         const at = tabFocus && overlay.contains(document.activeElement) ? document.activeElement.dataset : {};
-        const op = at.pl ? `button[data-pl="${at.pl}"]${at.i ? '[tabindex="0"]' : ''}:not(:disabled)` : '';
+        const op = at.pl && overlay.querySelector('.pl-summary') ? 'button[data-pl="complete"]' // 作業の結果から手順へ移った時
+          : at.pl ? `button[data-pl="${at.pl}"]${at.i ? '[tabindex="0"]' : ''}:not(:disabled)` : '';
         paint(view === 'summary' ? summaryHtml() : stepHtml(), op);
       }
       overlay.addEventListener('click', (e) => {
@@ -8370,7 +8422,8 @@
           renderShot();
           return;
         }
-        const btn = e.target.closest('[data-pl]');
+        const row = e.target.closest('.pl-table tbody tr'); // 結果の表は、行のどこを押してもよい
+        const btn = row ? row.querySelector('[data-pl]') : e.target.closest('[data-pl]');
         if (!btn || btn.disabled) return;
         const op = btn.dataset.pl;
         if (op === 'exit') close();
@@ -8381,7 +8434,13 @@
         else if (op === 'list') toggleList();
         else if (op === 'goto') { // 移るだけで、完了にもスキップにもしない（［← 戻る］と同じ）
           const i = Number(btn.dataset.i);
-          if (i !== idx) { goStep(i); renderPlayer(); }
+          if (i !== idx || view === 'summary') { goStep(i); renderPlayer(); }
+        }
+        else if (op === 'remain') { // 最初の未実施の手順へ
+          refreshSteps();
+          const i = steps.findIndex((_, n) => isPending(n));
+          if (i >= 0) goStep(i);
+          renderPlayer();
         }
         else if (op === 'zoom') zoomImage(e.detail === 0);
         else if (op === 'again') {
