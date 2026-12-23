@@ -41,6 +41,7 @@ test('guide — guideStepPayload（純関数）', async (t) => {
 
   await t.test('フィールド一式（index は 1 始まり・stdMin は分・image は null）', () => {
     const p = T.guideStepPayload(c, steps, 0, [{ status: 'pending', seconds: 42 }]);
+    assert.deepEqual([p.checklistId, p.stepId], [c.id, c.sections[0].items[0].id]);
     assert.equal(p.title, '手順書');
     assert.equal(p.sectionTitle, '準備');
     assert.equal(p.index, 1);
@@ -187,19 +188,30 @@ test('guide — 本文と画像の枚数を小窓へ送る（v1.3.0 4-6）', asy
   });
 });
 
-test('guide.html — 本文・画像の切り替え・拡大の表示（v1.3.0 4-6）', async (t) => {
+// guide.html を jsdom で開く
+function openGuideHtml(t) {
   const sent = [];
   const sizes = [];
+  const out = { sent, sizes, closed: 0 };
   let step;
   const dom = new JSDOM(fs.readFileSync(path.join(ROOT, 'guide.html'), 'utf8'), {
     runScripts: 'dangerously',
     beforeParse(w) { w.guideAPI = { onStep: (f) => { step = f; }, sendAction: (a) => sent.push(a), resize: (s) => sizes.push(s) }; },
   });
-  t.after(() => dom.window.close());
   const doc = dom.window.document;
   const $ = (id) => doc.getElementById(id);
-  const key = (k, el = doc.body) => el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
-  const base = { title: 'A', word: '手順', index: 1, total: 3, text: '入力する', body: '<p>説明</p><table><tbody><tr><td>表</td></tr></tbody></table>', note: '', stdMin: 0, seconds: 0, image: PX_PNG, imageIndex: 1, imageCount: 2 };
+  const key = (k, el = doc.body, over = {}) => el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...over }));
+  const real = dom.window.close.bind(dom.window);
+  dom.window.close = () => { out.closed += 1; };
+  t.after(real);
+  const zoomed = () => $('card').classList.contains('zoomed');
+  return Object.assign(out, { dom, doc, $, key, zoomed, step: (p) => step(p) });
+}
+const STEP = { checklistId: 'c1', stepId: 's1', title: 'A', word: '手順', index: 1, total: 3, text: '入力する', body: '<p>説明</p><table><tbody><tr><td>表</td></tr></tbody></table>', note: '', stdMin: 0, seconds: 0, image: PX_PNG, imageIndex: 1, imageCount: 2 };
+
+test('guide.html — 本文・画像の切り替えの表示（v1.3.0 4-6）', (t) => {
+  const { dom, doc, $, key, step, sent } = openGuideHtml(t);
+  const base = STEP;
 
   step(base);
   assert.equal($('detail').hidden, false);
@@ -232,13 +244,135 @@ test('guide.html — 本文・画像の切り替え・拡大の表示（v1.3.0 4
   key(' ');
   assert.deepEqual(sent, ['image-next', 'complete']);
 
-  $('shot').click();
-  assert.equal($('card').classList.contains('zoomed'), true);
-  step({ ...base, index: 2, body: '', image: null, imageIndex: 1, imageCount: 0 });
+  step({ ...base, stepId: 's2', index: 2, body: '', image: null, imageIndex: 1, imageCount: 0 });
   assert.equal($('body').scrollTop, 0);
-  assert.deepEqual([$('detail').hidden, $('imgnav').hidden, $('shot').hidden], [true, true, true], '本文も画像もない手順は、前の版と同じ表示');
-  assert.equal($('card').classList.contains('zoomed'), false, '画像のない手順では、元の大きさに戻す');
-  assert.equal(sizes.at(-1).width, 320);
+  assert.deepEqual([$('detail').hidden, $('imgbar').hidden, $('shot').hidden], [true, true, true], '本文も画像もない手順では、欄を表示しない');
+  step({ ...base, stepId: 's3', imageCount: 1 });
+  assert.deepEqual([$('imgbar').hidden, $('imgnav').hidden, $('zoom').textContent], [false, true, '画像を拡大'], '画像が 1 枚の時も、［画像を拡大］を表示する');
+});
+
+test('guide.html — 画像の拡大（v1.3.0 4-6）', (t) => {
+  const g = openGuideHtml(t);
+  const { doc, $, key, step, sent, sizes, zoomed } = g;
+  step(STEP);
+  assert.equal($('size').hidden, true);
+  $('zoom').click();
+  assert.ok(zoomed());
+  assert.deepEqual([$('zoom').textContent, $('size').textContent, $('size').hidden, sizes.at(-1).width], ['元の大きさに戻す', 'さらに大きく表示', false, 900]);
+  assert.match($('hint').textContent, /画像を押すと、元の大きさに戻ります/);
+  key('Escape');
+  key('Escape', doc.body, { repeat: true });
+  assert.deepEqual([zoomed(), g.closed, sizes.at(-1).height], [false, 0, 560], '拡大中の Esc は、元の大きさに戻すだけ');
+  key('Escape');
+  assert.equal(g.closed, 1, '拡大していない時の Esc は、小窓を閉じる');
+
+  // 画像を押した時: 全体の表示なら元の大きさへ、さらに大きく表示なら全体の表示へ
+  $('shot').click();
+  $('size').click();
+  assert.deepEqual([$('size').textContent, $('shot').classList.contains('is-large')], ['全体を表示', true]);
+  $('shot').click();
+  assert.deepEqual([zoomed(), $('size').textContent], [true, 'さらに大きく表示']);
+  $('shot').click();
+  assert.equal(zoomed(), false);
+
+  // キー: さらに大きく表示の時は画像を、それ以外は文章を動かす
+  $('zoom').click();
+  $('size').click();
+  $('shot').scrollTop = 0;
+  key('ArrowDown', $('size'));
+  key('ArrowRight', $('size'), { shiftKey: true });
+  assert.deepEqual([$('shot').scrollTop, $('shot').scrollLeft, $('body').scrollTop, sent.length], [40, 40, 0, 0]);
+  step({ ...STEP, imageIndex: 2 });
+  assert.deepEqual([zoomed(), $('shot').classList.contains('is-large')], [true, true], '画像を切り替えた時は、大きさを変えない');
+
+  // 手順を移ったら、どの操作でも元の大きさに戻す
+  for (const [name, next] of Object.entries({
+    次の手順: { stepId: 's2', index: 2 },
+    前の手順: { stepId: 's1', index: 1 },
+    '並べ替えで、同じ番号が別の手順になった時': { stepId: 's9', index: 1 },
+    別の手順書: { checklistId: 'c2', stepId: 's9', index: 1 },
+  })) {
+    if (!zoomed()) $('zoom').click();
+    if ($('size').textContent !== '全体を表示') $('size').click();
+    step({ ...STEP, ...next });
+    assert.deepEqual([zoomed(), $('shot').classList.contains('is-large'), $('size').hidden, sizes.at(-1).width], [false, false, true, 320], name);
+  }
+
+  // Tab で移ったボタンが消えた時は、対になるボタンへ移す（続けて押した Enter が、完了にならない）
+  $('zoom').click();
+  key('Tab');
+  $('size').focus();
+  key('Escape');
+  assert.equal(doc.activeElement.id, 'zoom');
+  $('zoom').click();
+  $('toggle').click();
+  assert.deepEqual([zoomed(), $('card').classList.contains('mini'), sizes.at(-1).height], [false, true, 56]);
+  const e = new g.dom.window.KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  $('zoom').dispatchEvent(e);
+  assert.equal(e.defaultPrevented, true, 'Enter を押し続けても 1 回だけ');
+});
+
+test('guide.html — 手順書か手順が変わった時は、番号が同じでも全部を表示し直す（v1.3.0）', (t) => {
+  const { $, step } = openGuideHtml(t);
+  const shown = () => [$('title').textContent, $('text').textContent, $('detail').textContent, $('body').scrollTop, $('elapsed').textContent, $('imgCount').textContent];
+  step({ ...STEP, seconds: 65, imageIndex: 2 });
+  $('body').scrollTop = 70;
+  step({ ...STEP, checklistId: 'c2', stepId: 't1', title: 'B', text: '電源を切る', body: '<p>赤いボタンを押す。</p>' });
+  assert.deepEqual(shown(), ['B', '電源を切る', '赤いボタンを押す。', 0, '0:00', '1 / 2枚'], '別の手順書');
+  $('body').scrollTop = 70;
+  step({ ...STEP, checklistId: 'c2', stepId: 't1', title: 'B', text: '電源を入れる', body: '<p>青いボタンを押す。</p>' });
+  assert.deepEqual(shown(), ['B', '電源を入れる', '青いボタンを押す。', 70, '0:00', '1 / 2枚'], '同じ手順の内容が変わった時は、読んでいた位置を保つ');
+  step({ ...STEP, checklistId: 'c2', stepId: 't2', title: 'B', text: '片付ける', body: '<p>青いボタンを押す。</p>' });
+  assert.deepEqual(shown().slice(1, 4), ['片付ける', '青いボタンを押す。', 0], '並べ替えで、同じ番号が別の手順になった時');
+  step({ ...STEP, checklistId: 'c2', stepId: 't2', body: '' });
+  assert.equal($('detail').hidden, true);
+});
+
+test('小窓で作業している間に別の手順書を始めると、前の作業を終えて、同じ小窓で続ける（v1.3.0）', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  const T = await app.api();
+  const { M, store } = T;
+  const { stub, calls } = stubGuideAPI();
+  app.window.guideAPI = stub;
+  const [a, b] = ['A', 'B'].map((x) => { const c = M.createChecklist('template', x); M.addItem(c, c.sections[0].id, x + '1'); M.addItem(c, c.sections[0].id, x + '2'); store.commit((s) => M.addChecklist(s, c)); return c; });
+  const first = T.openPlayer(a.id, null, { gadget: true });
+  await waitFor(() => calls.open.length === 1, { label: 'open' });
+  const second = T.openPlayer(b.id, null, { gadget: true });
+  await waitFor(() => calls.open.length === 2, { label: 'open 2' });
+  assert.deepEqual([first.isConnected, second.isConnected, calls.close.length], [false, true, 0]);
+  assert.deepEqual([calls.open[1].checklistId, calls.open[1].text], [b.id, 'B1']);
+  stub.actionCb('complete');
+  const done = (c) => [...M.findChecklist(store.state, c.id).sections[0].items].map((x) => x.done);
+  assert.equal(JSON.stringify([done(a), done(b)]), '[[false,false],[true,false]]');
+  T.openPlayer(a.id); // 全画面で始めた時は、小窓を閉じる
+  assert.equal(calls.close.length, 1);
+  app.document.querySelector('.player-overlay [data-pl="exit"]').click();
+  assert.equal(app.document.querySelector('.player-overlay'), null);
+});
+
+test('画像の拡大の共通の処理は、index.html と guide.html で同じ内容', () => {
+  const [a, b] = ['index.html', 'guide.html'].map((f) => {
+    const m = /\/\/ ---- 画像の拡大の共通の処理（ここから[^]*?ここまで） ----/.exec(fs.readFileSync(path.join(ROOT, f), 'utf8'));
+    assert.ok(m, f);
+    return m[0].replace(/^ +/gm, '');
+  });
+  assert.equal(a, b);
+});
+
+test('小窓の大きさと位置は、画面の作業領域に収める', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const code = /const GUIDE_SIZE[^]*?\n}\n/.exec(src)[0];
+  const { GUIDE_SIZE, guideBounds } = new Function(`${code}; return { GUIDE_SIZE, guideBounds };`)();
+  assert.match(fs.readFileSync(path.join(ROOT, 'guide.html'), 'utf8'), new RegExp(`normal: \\{ width: ${GUIDE_SIZE.width}, height: ${GUIDE_SIZE.height} \\}`));
+  for (const area of [{ x: 0, y: 0, width: 1366, height: 728 }, { x: 60, y: 0, width: 1306, height: 768 }, { x: 0, y: 40, width: 911, height: 472 }, { x: -1920, y: 0, width: 1920, height: 1040 }]) {
+    for (const anchor of [{ right: area.x + area.width - 24, top: area.y + 24 }, { right: area.x + 100, top: area.y - 50 }, { right: area.x + area.width + 200, top: area.y + area.height - 60 }]) {
+      for (const size of [GUIDE_SIZE, { width: 540, height: 56 }, { width: 900, height: 700 }]) {
+        const b = guideBounds(anchor, size, area);
+        assert.ok(b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height, JSON.stringify([area, anchor, b]));
+      }
+    }
+  }
 });
 
 test('小窓の画面を、別のページへ移さない', () => {
