@@ -578,6 +578,23 @@ CH.m02 = async () => {
   await sleep(300);
   await shot('m02_search', { clip: { c: [0, 0, 1280, 420] }, pad: 0,
     anno: [{ box: '.tb-search', n: 1, pad: 1, at: 'l', bdx: -10 }, { box: { sel: '.card .hit', i: 0 }, n: 2, pad: 1, at: 'r' }] });
+  // 置換の窓（編集画面）
+  await open();
+  await openList('交通費を精算する手順');
+  await click('#topbar [data-action="replace"]');
+  await click('.rp-find');
+  await type('金額');
+  await click('.rp-to');
+  await type('支払金額');
+  await click({ sel: '.rp-row input', i: 1 });
+  await sleep(300);
+  await shot('m02_replace', { clip: '.replace-dlg', pad: 14,
+    anno: [
+      { box: '.rp-find', n: 1, pad: 1, at: 'r', bdx: -14 },
+      { box: '.rp-to', n: 2, pad: 1, at: 'r', bdx: -14 },
+      { box: '.rp-list', n: 3, pad: 1, at: 'r', bdx: -14 },
+      { box: '.replace-dlg [data-rp="run"]', n: 4, pad: 2, at: 'l', bdx: -8 },
+    ] });
   await open();
   await openList('交通費を精算する手順');
   await scrollEl(step('m-i4'), 140);
@@ -682,13 +699,15 @@ CH.m03 = async () => {
     anno: [
       { box: `${step('m-i3')} [data-action="move-item-up"]`, n: 1, pad: 2, at: 't', bdy: -8 },
       { box: `${step('m-i3')} [data-action="move-item-down"]`, n: 2, pad: 2, at: 't', bdy: -8 },
-      { box: `${step('m-i3')} [data-action="merge-item-up"]`, n: 3, pad: 2, at: 't', bdy: -8 },
-      { box: `${step('m-i3')} [data-action="delete-item"]`, n: 4, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="menu-move-to"]`, n: 3, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="duplicate-item"]`, n: 4, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="merge-item-up"]`, n: 5, pad: 2, at: 't', bdy: -8 },
+      { box: `${step('m-i3')} [data-action="delete-item"]`, n: 6, pad: 2, at: 't', bdy: -8 },
     ] });
   await shot('m03_thumbs', { clip: { c: [0, 0, 345, 800] }, pad: 0,
     anno: [
       { box: '#thumbs .tsb-head', n: 1, pad: -2, at: 'l', bdx: 100 },
-      { box: { sel: '#thumbs .tsb-phase-head', i: 0 }, n: 3, pad: -1, at: 'r', bdx: -14 },
+      { box: { sel: '#thumbs .tsb-phase-row', i: 0 }, n: 3, pad: -1, at: 'l', bdx: -3 },
       { box: { sel: '#thumbs .tsb-card', i: 1 }, n: 4, pad: -1, at: 'r', bdx: -14 },
       { box: '#thumbs .tsb-resizer', n: 5, pad: 0, at: 'b', bdy: -330 },
       { box: '#thumbs .tsb-summary', n: 2, pad: -2, at: 'r', bdx: -14 },
