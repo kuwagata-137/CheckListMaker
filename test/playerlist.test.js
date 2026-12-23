@@ -31,7 +31,7 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
   const items = (id) => [...M.findChecklist(store.state, id).sections.flatMap((x) => x.items)];
   const $ = (sel) => doc.querySelector(`.player-overlay ${sel}`);
   const $$ = (sel) => [...doc.querySelectorAll(`.player-overlay ${sel}`)];
-  const rows = () => $$('.pl-step').map((b) => `${b.querySelector('.no').textContent} ${b.querySelector('.tx').textContent}`);
+  const rows = () => $$('.pl-step').map((b) => `${b.querySelector('.mk').textContent}${b.querySelector('.no').textContent} ${b.querySelector('.tx').textContent}`);
   const heads = () => $$('.pl-steps h3').map((x) => x.textContent);
   const counter = () => $('.pl-counter').textContent;
   const resize = (w) => {
@@ -46,7 +46,7 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     T.openPlayer(id);
     assert.equal($('.pl-steps h2').textContent, '手順一覧');
     assert.deepEqual(heads(), ['準備', 'フェーズ 2', '申請'], '名前のないフェーズは、編集画面の手順一覧と同じ名前');
-    assert.deepEqual(rows(), ['✓ a', '2 （無題の手順）', '3 c', '4 d']);
+    assert.deepEqual(rows(), ['✓1 a', '2 （無題の手順）', '3 c', '4 d']);
     assert.equal($('.pl-step.is-current').getAttribute('aria-current'), 'step');
     $$('.pl-step')[3].click();
     assert.match(counter(), /手順 4 \/ 4/);
@@ -162,7 +162,7 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
       c.sections[0].items = [b];
     });
     key('ArrowRight');
-    assert.deepEqual([rows(), heads()], [['1 a', '✓ b2', '3 c'], ['名前', '2']]);
+    assert.deepEqual([rows(), heads()], [['1 a', '✓2 b2', '3 c'], ['名前', '2']]);
     $$('.pl-step')[2].click();
     $('[data-pl="complete"]').click(); // 消された手順
     assert.equal($$('.pl-table tbody tr')[2].children[2].textContent.trim(), '完了');
