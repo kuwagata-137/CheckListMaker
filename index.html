@@ -10245,8 +10245,7 @@
     function saveIeStyles(styles) {
       const next = normalizeIeStyles(styles);
       if (JSON.stringify((store.state.settings || {}).imageEditStyle || {}) === JSON.stringify(next)) return;
-      commitInPlace((s) => { s.settings = s.settings || {}; s.settings.imageEditStyle = next; }, { history: false });
-      for (const past of [...store.undoStack, ...store.redoStack]) past.settings = { ...(past.settings || {}), imageEditStyle: JSON.parse(JSON.stringify(next)) };
+      saveDisplaySetting('imageEditStyle', next);
     }
     // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close, run }。
     // run は、画像編集を開いてから閉じるまで引き継ぐ: { histories: 画像ごとの履歴, saved: 自動で保存した画像 }（キーは「手順の id:何枚目」）。
