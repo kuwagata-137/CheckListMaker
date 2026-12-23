@@ -2851,7 +2851,7 @@
           while (force || (!this.conflict && this.unsaved())) {
             const at = this.asked;
             const json = this.latestJson;
-            const res = await (force ? window.storageAPI.save(json, { force: true }) : window.storageAPI.save(json)).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
+            const res = await Promise.resolve().then(() => (force ? window.storageAPI.save(json, { force: true }) : window.storageAPI.save(json))).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
             if (res && res.ok) {
               const retried = this.failures > 0;
               if (retried) hideSaveRetry();

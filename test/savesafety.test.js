@@ -346,7 +346,7 @@ test('データベース: 途中で失敗した保存が残した 2 件目以降
   y.a.close();
 });
 
-test('データベース: 一部が欠けた手順書があっても、画像の片付けを続ける。読める部分を書き出すか、このまま残すかを選べる', async () => {
+test('データベース: 一部が欠けた手順書があっても、画像の片付けを続ける。読める部分を出力するか、このまま残すかを選べる', async () => {
   const saved = Date.now() - 100 * HOUR;
   const db = fakeDb();
   const list = checklist('p', '欠けた手順書', [`img:${imageId(1)}`]);
@@ -367,13 +367,13 @@ test('データベース: 一部が欠けた手順書があっても、画像の
   assert.deepEqual([1, 2, 4].map((n) => db.docs.has(`images/${imageId(n)}`)), [true, true, true]);
   const bar = a.document.querySelector('.artifact-damaged-notice');
   assert.match(bar.textContent, /「欠けた手順書」: 読める手順 2 件/);
-  button(bar, '読める部分を書き出す').click();
-  await waitFor(() => fake.saved.length, { label: '書き出し' });
+  button(bar, '読める部分を出力する').click();
+  await waitFor(() => fake.saved.length, { label: '出力' });
   const out = JSON.parse(fake.saved[0].data).checklists[0];
   assert.equal(out.title, '欠けた手順書（読める部分）');
   assert.deepEqual(out.sections.flatMap((s) => s.items.map((i) => i.text)), ['手順', '読める手順 2']);
   assert.equal(out.sections.flatMap((s) => s.items)[0].images[0], 'data:image/png;base64,AAAA');
-  await waitFor(() => /読める部分を書き出しました。/.test(bar.textContent), { label: '書き出した事の表示' });
+  await waitFor(() => /読める部分を出力しました。/.test(bar.textContent), { label: '出力した事の表示' });
   button(bar, 'このまま残す').click();
   await waitFor(() => !a.document.querySelector('.artifact-damaged-notice'), { label: '通知を消す' });
   a.close();

@@ -906,7 +906,7 @@
       noticeBar(`Claude の登録内容（名寄せ辞書・Claudeメモリなど）のファイルが壊れていたため、${found}\n壊れたファイルは、名前を変えて残しています。消すまでは、その中の画像も残します。不要になったら消してください: ${kept.join('、')}`, { warn: true, cls: 'artifact-damaged-notice' });
     }
   }
-  // 一部が欠けた手順書。読める部分を JSON に書き出すか、このまま残すかを選んでもらう。どちらでも、データベースからは消さない
+  // 一部が欠けた手順書。読める部分を JSON に出力するか、このまま残すかを選んでもらう。どちらでも、データベースからは消さない
   function showLacking(lists, kept) {
     const steps = (x) => (x.rescued ? x.rescued.count : 0);
     const names = lists.map((x) => (x.title ? `「${x.title}」` : '（手順書名は読めません）') + `: 読める手順 ${steps(x)} 件`).join('\n');
@@ -927,7 +927,7 @@
     });
     const found = lists.filter((x) => steps(x));
     if (!found.length) return;
-    n.add('読める部分を書き出す', async (b) => {
+    n.add('読める部分を出力する', async (b) => {
       b.disabled = true;
       const checklists = found.map((x) => x.rescued.checklist);
       for (const it of checklists.flatMap((c) => c.sections).flatMap((x) => x.items)) { // 画像も入れる。読めない物は、参照のまま書く
@@ -941,7 +941,7 @@
       const r = await download('読める部分.json', JSON.stringify({ checklists, settings: { theme: 'auto' } }, null, 2));
       b.disabled = false;
       if (r.canceled) return;
-      n.msg.textContent = `${text}\n${r.error ? `書き出せませんでした（${r.error}）。` : '読める部分を書き出しました。［インポート］で読み込むと、別の手順書として追加できます。'}`;
+      n.msg.textContent = `${text}\n${r.error ? `出力できませんでした（${r.error}）。` : '読める部分を出力しました。［インポート］で読み込むと、別の手順書として追加できます。'}`;
     });
   }
   document.addEventListener('clm:ready', () => {

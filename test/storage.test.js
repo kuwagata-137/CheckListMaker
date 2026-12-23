@@ -70,6 +70,9 @@ test('storage.js — 保存基盤', async (t) => {
     const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
     for (const f of fs.readdirSync(st.imageDir)) fs.utimesSync(path.join(st.imageDir, f), old, old);
     await st.sweepImages();
+    assert.equal(fs.readdirSync(st.imageDir).length, 2, '前の試験で壊れたファイルを残している間は、中を読めないため消さない');
+    for (const f of fs.readdirSync(st.dataDir)) if (f.includes('.broken-')) fs.rmSync(path.join(st.dataDir, f));
+    await st.sweepImages();
     const rest = fs.readdirSync(st.imageDir);
     assert.equal(rest.length, 1);
     assert.equal('img:' + rest[0], ref, '参照される画像は残る');
