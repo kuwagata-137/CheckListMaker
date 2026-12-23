@@ -35,6 +35,7 @@
 | 目次（TOC 複合フィールド＋「目次」ラベル） | `new TableOfContents("目次",{hyperlink,headingStyleRange:"1-4"})` | ◎ ネイティブ |
 | 開時のフィールド更新（settings の updateFields） | `Document({features:{updateFields:true}})` | ◎ 文字列依存が消える |
 | 所要時間の右詰め（`@@DXTAB@@`→タブへ文字列分割） | 段落 `tabStops` ＋ `new TextRun({children:[new Tab(),"⏱5分"], color})` | ◎ ハック撤廃 |
+| 注意の枠と地の色（`@@DXCAUTION@@`→段落の罫線・網かけ。v1.3.0） | 段落の `border`・`shading` | ◎ ハック撤廃 |
 | フッター PAGE/NUMPAGES（footer1.xml 丸ごと置換） | `Footer` ＋ `Paragraph({alignment:CENTER, children:[PageNumber.CURRENT," / ",PageNumber.TOTAL_PAGES]})` | ◎ |
 | docDefaults の和文フォント游明朝（後付け） | `Document.styles.default.document.run.font:{eastAsia:"游明朝"}` | ◎ |
 | 見出しへの直付け spacing 除去（正規表現） | 不要（余計な spacing を注入するライブラリが無い） | ◎ 問題自体が消える |

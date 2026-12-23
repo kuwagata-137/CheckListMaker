@@ -371,10 +371,10 @@ async function makeFakeImages() {
 //  見本のデータ（架空）
 // ============================================================
 let IMG = null; // makeFakeImages() の結果
-const it = (id, text, o = {}) => ({ id, text, done: !!o.done, note: o.note || '', time: o.time || '', images: o.images || [], body: o.body || '' });
+const it = (id, text, o = {}) => ({ id, text, done: !!o.done, caution: o.caution || '', note: o.note || '', time: o.time || '', images: o.images || [], body: o.body || '' });
 function sampleState() {
   const travel = {
-    id: 'm-travel', title: '交通費を精算する手順', type: 'template', createdAt: 1762819200000, updatedAt: 1762819200000,
+    id: 'm-travel', title: '交通費を精算する手順', type: 'template', category: '経理', createdAt: 1762819200000, updatedAt: 1762819200000,
     coverPage: {
       enabled: true, includeToc: true, preset: 'doc-header', accent: '#0f766e',
       title: '交通費を精算する手順', subtitle: '経費精算システムでの申請のしかた', author: '総務課',
@@ -389,7 +389,7 @@ function sampleState() {
       ] },
       { id: 'm-s2', title: '② 入力：交通費を入力する', items: [
         it('m-i3', 'メニューの「交通費精算」を押す', { time: '1', images: [IMG.menu] }),
-        it('m-i4', '利用日・区間・金額・目的を入力して「確認へ進む」を押す', { time: '5', images: [IMG.form],
+        it('m-i4', '利用日・区間・金額・目的を入力して「確認へ進む」を押す', { time: '5', images: [IMG.form], caution: '申請した後は、金額を直せません。領収書の金額と同じか確かめてから進んでください。',
           body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>金額は片道ではなく、実際に払った合計を入れる</li></ul>' }),
       ] },
       { id: 'm-s3', title: '③ 申請：内容を確かめて送る', items: [
@@ -399,7 +399,7 @@ function sampleState() {
     ],
   };
   const pc = {
-    id: 'm-pc', title: '新しいパソコンの初期設定', type: 'template', createdAt: 1762732800000, updatedAt: 1762732800000,
+    id: 'm-pc', title: '新しいパソコンの初期設定', type: 'template', category: '総務', createdAt: 1762732800000, updatedAt: 1762732800000,
     sections: [
       { id: 'm-p1', title: '初期設定', items: [
         it('m-p1a', 'Windows Update を済ませる', { done: true, time: '30' }),
@@ -410,7 +410,7 @@ function sampleState() {
     ],
   };
   const todo = {
-    id: 'm-todo', title: '月末の締め作業', type: 'todo', createdAt: 1762646400000, updatedAt: 1762646400000,
+    id: 'm-todo', title: '月末の締め作業', type: 'todo', category: '経理', createdAt: 1762646400000, updatedAt: 1762646400000,
     sections: [
       { id: 'm-t1', title: '経理', items: [
         it('m-t1a', '交通費の申請を出す', { done: true }),
@@ -571,6 +571,7 @@ CH.m02 = async () => {
       { box: { sel: '.card [data-action="duplicate"]', i: 0 }, n: 5, at: 'b', pad: 2 },
       { box: { sel: '.card [data-action="rename"]', i: 0 }, n: 6, at: 'b', pad: 2 },
       { box: { sel: '.card [data-action="delete"]', i: 0 }, n: 7, at: 'b', pad: 2 },
+      { box: { sel: '.card [data-action="category"]', i: 0 }, n: 8, at: 't', pad: 2, bdy: -8 },
     ] });
   // 検索（ホーム画面）
   await click('#tb-search');
@@ -668,6 +669,7 @@ CH.m03 = async () => {
       { box: `${step('m-i4')} .rb`, n: 6, pad: 2, at: 'l', bdx: -8 },
       { box: `${step('m-i4')} .step-note-input`, n: 7, pad: 2, at: 'l', bdx: -8 },
       { box: `${step('m-i4')} .item-images`, n: 8, pad: 2, at: 'l' },
+      { box: `${step('m-i4')} .step-caution-input`, n: 9, pad: 2, at: 'l', bdx: -8 },
     ] });
   // フェーズの見出し
   await scrollEl('.section', 160);
@@ -1107,7 +1109,7 @@ CH.m09 = async () => {
   // 小窓（guide.html）
   await openFile('guide.html', 320, 560, { fn: guideStub });
   await ev((im) => window.__g.step({ title: '交通費を精算する手順', sectionTitle: '② 入力：交通費を入力する', index: 4, total: 6,
-    text: '利用日・区間・金額・目的を入力して「確認へ進む」を押す', note: '', stdMin: 5, seconds: 75, image: im, imageIndex: 1, imageCount: 2,
+    text: '利用日・区間・金額・目的を入力して「確認へ進む」を押す', caution: '申請した後は、金額を直せません。領収書の金額と同じか確かめてから進んでください。', note: '', stdMin: 5, seconds: 75, image: im, imageIndex: 1, imageCount: 2,
     body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>金額は片道ではなく、実際に払った合計を入れる</li></ul>' }), IMG.form);
   await sleep(400);
   await shot('m09_guide');
