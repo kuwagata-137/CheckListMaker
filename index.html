@@ -103,6 +103,7 @@
   }
   .tb-search input::placeholder { color: var(--band-muted); }
   .tb-search input::-webkit-search-cancel-button { filter: invert(1) grayscale(1); }
+  .tb-replace[hidden] { display: none; }
   .tb-saved { font-size: 0.8rem; color: var(--band-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .tb-saved:empty { display: none; }
   #topbar .topbar-brand-row :focus-visible { outline: 2px solid #f0a04b; outline-offset: 1px; }
@@ -261,7 +262,8 @@
   .card-prog { grid-column: 2; grid-row: 1 / span 2; }
   .card-tools { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 10px; }
   .btn.small { font-size: 0.82rem; padding: 4px 10px; border-radius: 7px; white-space: nowrap; }
-  .btn.small:disabled { opacity: 0.4; cursor: default; }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .btn[aria-busy="true"]:disabled { opacity: 1; cursor: progress; } /* 押した処理が続いている間（setBusy）。進み具合を読めるように薄くしない */
   .btn.danger { color: var(--danger); }
   .card-hits { padding: 0 0 4px 4px; }
   @media (max-width: 760px) {
@@ -323,6 +325,9 @@
     position: fixed;
     z-index: 80; /* #thumbs(20) より上・.player-overlay(90) より下 */
     min-width: 190px;
+    max-width: min(380px, calc(100vw - 16px));
+    max-height: 60vh; /* フェーズの多い手順書の［フェーズへ移動］は、一覧の中で縦に送る（v1.3.0） */
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     background: var(--surface);
@@ -331,7 +336,9 @@
     box-shadow: var(--shadow);
     padding: 5px;
   }
+  .tb-menu-head { padding: 4px 12px 6px; color: var(--muted); font-size: 0.8rem; }
   .tb-menu-item {
+    flex: none; overflow: hidden; text-overflow: ellipsis;
     font: inherit;
     text-align: left;
     white-space: nowrap;
@@ -342,6 +349,9 @@
     padding: 8px 12px;
     border-radius: 6px;
   }
+  .tb-menu-item:has(.nm) { display: flex; }
+  .tb-menu-item > span { flex: none; }
+  .tb-menu-item > .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tb-menu-item:hover:not([disabled]) { background: var(--surface-2); }
   .tb-menu-item[disabled] { color: var(--muted); cursor: default; }
 
@@ -385,7 +395,13 @@
   .detail-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 12px; }
   .detail-no { font-size: 1.1rem; font-weight: 700; white-space: nowrap; }
   .detail-phase { flex: 1; min-width: 60px; color: var(--muted); font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .detail-ops { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+  .detail-ops { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 5px; margin-left: auto; }
+  .detail-ops .btn { padding-left: 8px; padding-right: 8px; }
+  /* 選択した手順が対象の間は、表示中の 1 件だけに働くボタンを隠す。件数や番号を付けても選択の前より幅が狭くなり、段が増えない（v1.3.0） */
+  .detail-ops.for-selection :is([data-action="move-item-up"], [data-action="move-item-down"], [data-action="merge-item-up"]) { display: none; }
+  /* 選択の前後で欄の位置が動かないように、番号と同じ段に置くか下の段に置くかを、ボタンの幅ではなく、手順詳細の幅で決める */
+  .item > .detail-bar { container-type: inline-size; }
+  @container (max-width: 800px) { .item > .detail-bar > .detail-ops { flex-basis: 100%; } }
   .detail-done { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; cursor: pointer; white-space: nowrap; }
   .detail-main { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 12px; align-items: start; }
   .is-todo .detail-main { grid-template-columns: minmax(0, 1fr); }
@@ -971,6 +987,40 @@
   }
   .warn { color: var(--danger); font-size: 0.85rem; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  /* ---- 置換の窓（v1.3.0。docs/spec-replace.md）---- */
+  .modal.replace-dlg { max-width: 940px; max-height: 88vh; display: flex; flex-direction: column; }
+  .rp-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+  .rp-fields label { display: grid; gap: 4px; font-size: 0.86rem; color: var(--muted); }
+  .rp-fields input {
+    font: inherit; font-size: 1rem; padding: 7px 10px; min-width: 0; width: 100%;
+    border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text);
+  }
+  .rp-case { display: inline-flex; align-items: center; gap: 6px; margin: 10px 0; font-size: 0.88rem; cursor: pointer; }
+  .rp-opts { display: flex; flex-wrap: wrap; gap: 0 22px; }
+  .rp-fields input:disabled { opacity: 0.45; }
+  .rp-none { color: var(--muted); }
+  .modal .rp-width, .modal .rp-scope { margin: 0 0 8px; color: var(--text); font-size: 0.88rem; }
+  .modal .rp-width[hidden] { display: none; }
+  .modal .rp-scope { margin: 10px 0 0; color: var(--muted); font-size: 0.82rem; }
+  .rp-case input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+  .rp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; min-height: 30px; }
+  .rp-bar[hidden], .rp-bar [hidden] { display: none; }
+  .rp-count { flex: 1; min-width: 180px; font-size: 0.9rem; }
+  .rp-list { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 8px; font-size: 0.88rem; }
+  .rp-list[hidden] { display: none; }
+  .rp-row { display: grid; grid-template-columns: 22px 104px minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 10px; border-top: 1px solid var(--border); }
+  label.rp-row { cursor: pointer; }
+  label.rp-row:hover { background: var(--surface-2); }
+  .rp-row.rp-head { position: sticky; top: 0; z-index: 1; border-top: 0; background: var(--surface-2); color: var(--muted); font-size: 0.8rem; }
+  .rp-row input { margin: 2px 0 0; width: 16px; height: 16px; accent-color: var(--primary); }
+  .rp-where { color: var(--muted); }
+  .rp-text { overflow-wrap: anywhere; }
+  .rp-row:not(.rp-head):has(input:not(:checked)) .rp-after { opacity: 0.4; }
+  .rp-row del { background: color-mix(in srgb, var(--danger) 22%, transparent); border-radius: 2px; }
+  .rp-row ins { background: color-mix(in srgb, #16a34a 26%, transparent); text-decoration: none; font-weight: 700; border-radius: 2px; }
+  .modal .rp-note { margin: 10px 0 0; color: var(--text); font-size: 0.88rem; }
+  .modal .rp-note[hidden] { display: none; }
+  .modal .rp-note.is-warn { color: var(--danger); }
   /* 画面の中の確認の窓（appAlert・appConfirm・appPrompt。v1.1.0） */
   .app-dialog-msg { white-space: normal; margin: 4px 0 10px; }
   .modal.app-dialog-choices { max-width: 540px; } /* ボタンが 3 つでも 1 行に収める */
@@ -1117,6 +1167,20 @@
   }
   .tsb-missing button:hover, .tsb-view:hover { border-color: var(--primary); color: var(--primary); }
   #thumbs.is-collapsed .tsb-summary, #thumbs.is-collapsed .tsb-view { display: none; }
+  /* ［すべて折りたたむ］［すべて開く］（v1.3.0） */
+  .tsb-tools { display: flex; flex-wrap: wrap; gap: 6px 4px; margin-top: 6px; }
+  .tsb-foldall { display: contents; }
+  .tsb-tools button, .tsb-phase-fold {
+    font: inherit; font-size: 0.78rem; white-space: nowrap; cursor: pointer; padding: 2px 8px;
+    border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text);
+  }
+  .tsb-tools button:hover:not(:disabled), .tsb-phase-fold:hover { border-color: var(--primary); color: var(--primary); }
+  .tsb-tools button:disabled { opacity: .45; cursor: default; }
+  .tsb-tools button { padding: 2px 4px; } /* ［複数選択を終了］の時も、既定の幅で 1 段に収める */
+  #thumbs.is-picking [data-action="toggle-pick"], #thumbs.is-picking [data-action="toggle-pick"]:hover { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+  /* ［複数選択］の間は、行のどこを押しても選択・解除にする（チェック欄を押して、意図せず完了にしないため） */
+  #thumbs.is-picking .tsb-check { pointer-events: none; opacity: .35; }
+  #thumbs.is-picking .tsb-card .tsb-ops { display: none !important; }
   /* 文字の行（既定）。［画像を表示］でサムネイルを付けた表示に切り替わる */
   #thumbs:not(.with-images) .tsb-shot, #thumbs:not(.with-images) .tsb-noimg { display: none; }
   #thumbs:not(.with-images) { --tsb-cap-fs: 0.88rem; --tsb-no-fs: 0.8rem; --tsb-no-w: 22px; }
@@ -1148,12 +1212,12 @@
   /* ドラッグ中は本文の文字選択とカーソルのちらつきを止める */
   body.tsb-resizing { cursor: col-resize; user-select: none; }
   .tsb-head {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
     padding: 9px 6px 9px 12px;
     border-bottom: 1px solid var(--border);
     font-size: 0.86rem; font-weight: 700;
   }
-  .tsb-head .tsb-ttl { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .tsb-head .tsb-ttl { flex: 1 0 auto; white-space: nowrap; }
   #thumbs.is-collapsed .tsb-head { padding: 9px 2px; justify-content: center; }
   #thumbs.is-collapsed .tsb-scroll { display: none; }
   /* 手順一覧を閉じている時だけ、前後の手順へ移るボタンを置く */
@@ -1178,25 +1242,47 @@
     container-type: inline-size;
   }
   /* 一覧が狭い時は、手順の内容の幅を優先する */
-  @container (max-width: 210px) { #thumbs:not(.with-images) .tsb-meta { display: none; } }
+  @container (max-width: 210px) {
+    #thumbs:not(.with-images) .tsb-meta { display: none; }
+    /* フェーズ名を 1 段目、件数を 2 段目に置く。［たたむ］［開く］の文字は残す（v1.3.0） */
+    .tsb-phase-row .tsb-phase-head { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; }
+    .tsb-phase-row .tsb-phase-head .nm { flex: none; }
+    .tsb-phase-row .tsb-phase-fold { padding: 2px 5px; }
+    .tsb-phase-row .tsb-phase-fold svg { display: none; }
+  }
 
   /* フェーズの区切りは色を増やさず「見出しバー＋左の縦罫＋余白」で出す */
   .tsb-phase { display: flex; flex-direction: column; }
   .tsb-phase + .tsb-phase { border-top: 1px solid var(--border); padding-top: 13px; margin-top: 13px; }
-  .tsb-phase-head {
+  /* フェーズ名と、手順の行の折りたたみのボタン（v1.3.0）。ボタンは、フェーズ名（role="button"）の外に置く */
+  .tsb-phase-row {
     position: sticky; top: calc(-1 * var(--tsb-pad)); z-index: 2; /* 一覧の上の余白に、送った行が見えないようにする */
+    display: flex; align-items: stretch; gap: 5px; padding-bottom: 7px; background: var(--surface);
+  }
+  .tsb-phase.is-folded .tsb-phase-row { padding-bottom: 0; }
+  .tsb-phase.is-folded .tsb-body { display: none; }
+  .tsb-phase-fold { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 0.74rem; padding: 2px 7px 2px 4px; }
+  .tsb-phase-fold svg { width: 14px; height: 14px; transition: transform 0.12s ease; }
+  .tsb-phase.is-folded .tsb-phase-fold svg { transform: rotate(-90deg); }
+  .tsb-phase-head .ct-more { display: none; }
+  .tsb-phase.is-folded .ct-more { display: inline; }
+  /* 折りたたんだフェーズの中の手順を表示している時は、フェーズ名の左に印を付ける */
+  .tsb-phase.is-folded:has(.tsb-card.is-current) .tsb-phase-head { background: color-mix(in srgb, var(--primary) 20%, var(--surface-2)); }
+  .tsb-phase-head {
+    flex: 1; min-width: 0;
     display: flex; align-items: center; gap: 6px;
-    padding: 5px 7px 5px 8px; margin-bottom: 7px;
+    padding: 5px 7px 5px 8px;
     background: var(--surface-2);
     /* <button> の既定枠線を消してから、左だけアクセント帯にする */
     border: 0; border-radius: 6px; border-left: 4px solid var(--primary);
     font-size: 0.78rem; font-weight: 700;
     color: inherit; font-family: inherit; text-align: left;
-    width: 100%; cursor: pointer;
+    cursor: pointer;
   }
   .tsb-phase-head:hover { background: color-mix(in srgb, var(--primary) 12%, var(--surface-2)); }
+  .tsb-phase-head.is-current:hover { background: color-mix(in srgb, var(--primary) 28%, var(--surface-2)); }
   .tsb-phase-head .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tsb-phase-head .ct { color: var(--muted); font-weight: 600; font-size: 0.72rem; font-variant-numeric: tabular-nums; }
+  .tsb-phase-head .ct { white-space: nowrap; color: var(--muted); font-weight: 600; font-size: 0.72rem; font-variant-numeric: tabular-nums; }
   .tsb-body {
     display: flex; flex-direction: column; gap: 6px;
     border-left: 2px solid var(--border); margin-left: 4px; padding-left: 8px;
@@ -1214,6 +1300,7 @@
     cursor: pointer;
   }
   .tsb-card:hover { background: var(--surface-2); box-shadow: var(--shadow-item); }
+  .tsb-card.is-current:hover { background: color-mix(in srgb, var(--primary) 22%, transparent); box-shadow: inset 3px 0 0 var(--primary), var(--shadow-item); } /* 表示中の印は、マウスを載せても残す（v1.3.0） */
   /* 行の表示では、所要時間を隠すので置かない（削除は手順詳細の［削除］か Delete キー）。画像の表示では画像の右上に置く */
   #thumbs.with-images .tsb-card:hover .tsb-ops { display: flex; }
   /* 複数選択（仕様 docs/spec-thumbnail-multiselect.md・モック screenshots/mock-thumbs-multiselect.png）。
@@ -1233,18 +1320,20 @@
   #thumbs:focus-visible .is-current { outline: 2px solid var(--primary); outline-offset: 1px; }
   /* 選択バー（2件以上で見出しの下に出す） */
   .tsb-selbar {
-    display: flex; align-items: center; gap: 4px;
-    padding: 6px 6px 6px 12px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    padding: 6px 12px;
     border-bottom: 1px solid var(--border);
     background: color-mix(in srgb, var(--primary) 10%, var(--surface));
     font-size: 0.76rem;
   }
   .tsb-selbar[hidden], #thumbs.is-collapsed .tsb-selbar { display: none; }
-  .tsb-selbar .cnt { flex: 1; min-width: 0; white-space: nowrap; font-weight: 700; color: var(--primary); }
+  .tsb-selbar .brk { flex-basis: 100%; height: 0; } /* 件数と［選択解除］を 1 段目、操作のボタンを 2 段目に置く */
+  .tsb-selbar .cnt { flex: 1 0 auto; white-space: nowrap; font-weight: 700; color: var(--primary); }
   .tsb-selbar button {
-    font: inherit; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+    font: inherit; white-space: nowrap; padding: 2px 8px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--border); background: var(--surface); color: var(--text);
   }
+  .tsb-selbar button:disabled { opacity: .45; cursor: default; }
   .tsb-selbar button.del { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
   /* まとめてドラッグするときの絵（setDragImage に渡す。画面外に置いて撮らせる） */
   .tsb-drag-ghost {
@@ -2264,6 +2353,22 @@
       to.items.splice(Math.min(at - before, to.items.length), 0, ...moving);
       return touch(checklist);
     }
+    // 手順の複製（v1.3.0）。元の手順のすぐ下に入れる。複数の時は、フェーズごとに、選んだ最後の手順の下に元の順序で入れる。
+    // 画像は保存先のファイルの参照を共有する。編集・削除は参照を付け替えるだけでファイルを書き換えないため、互いに影響しない。
+    // 完了は外す。戻り値は、作った手順の id（表示順）
+    function duplicateItems(checklist, itemIds) {
+      const ids = new Set(itemIds || []);
+      const made = [];
+      checklist.sections.forEach((s) => {
+        const picked = s.items.filter((x) => ids.has(x.id));
+        if (!picked.length) return;
+        const copies = picked.map((x) => Object.assign(JSON.parse(JSON.stringify(x)), { id: uid(), done: false }));
+        s.items.splice(s.items.indexOf(picked[picked.length - 1]) + 1, 0, ...copies);
+        made.push(...copies.map((x) => x.id));
+      });
+      if (made.length) touch(checklist);
+      return made;
+    }
     function moveSection(checklist, sectionId, toIndex) {
       const idx = checklist.sections.findIndex((s) => s.id === sectionId);
       if (idx < 0) return checklist;
@@ -2322,7 +2427,7 @@
       removeChecklist, duplicateChecklist,
       renameChecklist, addSection, renameSection, removeSection, addItem, addBlankItem,
       setItemField, editItem, toggleItem, removeItem, removeItems, resetChecklist, clearCompleted,
-      moveItem, moveItems, nearPlace, moveSection, mergeItemUp, mergeItemInto, mergeTimeValue,
+      moveItem, moveItems, duplicateItems, nearPlace, moveSection, mergeItemUp, mergeItemInto, mergeTimeValue,
       addItemImage, replaceItemImage, removeItemImage, copyItemImage,
     };
 
@@ -2438,7 +2543,7 @@
       over.className = 'btn';
       over.textContent = 'この画面の内容で上書きする';
       over.addEventListener('click', async () => {
-        over.disabled = true;
+        setBusy(over, true);
         reload.disabled = true;
         const res = await window.storageAPI.save(adapter.latestJson, { force: true }).catch((e) => ({ ok: false, error: e.message || String(e) }));
         if (res && res.ok) {
@@ -2447,13 +2552,19 @@
           bar.remove();
           showToast('この画面の内容で保存しました。');
         } else {
-          over.disabled = false;
+          setBusy(over, false);
           reload.disabled = false;
           notifySaveError('データのファイル保存に失敗しました: ' + ((res && res.error) || '不明なエラー'), { force: true });
         }
       });
       bar.append(msg, reload, over);
       document.body.insertBefore(bar, document.body.firstChild);
+    }
+
+    // 押した処理が終わるまで、そのボタンを押せなくする。使えないボタンと区別し、薄くしない（.btn[aria-busy]）
+    function setBusy(btn, on) {
+      btn.disabled = on;
+      if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy');
     }
 
     const clone = (obj) => JSON.parse(JSON.stringify(obj));
@@ -2587,6 +2698,21 @@
       return mapChecklistImages(checklist, storeImage);
     }
 
+    // 折りたたんだフェーズの id（settings.foldedSections。v1.3.0）から、なくなったフェーズの id を除く。
+    // 履歴の中の値は変えないので、フェーズの削除を元に戻した時は、折りたたみも元に戻る。
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    function tidyFolded(state) {
+      const s = state && state.settings;
+      if (!s || s.foldedSections === undefined) return state;
+      const list = Array.isArray(s.foldedSections) ? s.foldedSections : [];
+      if (list.length) {
+        const live = new Set((state.checklists || []).flatMap((c) => (c.sections || []).map((x) => x.id)));
+        const kept = list.filter((id) => live.has(id));
+        if (kept.length !== list.length) s.foldedSections = kept;
+      } else if (list !== s.foldedSections) delete s.foldedSections;
+      return state;
+    }
+
     class Store {
       constructor(adapter) {
         this.adapter = adapter;
@@ -2595,6 +2721,7 @@
         if (!Array.isArray(this.state.checklists)) this.state.checklists = [];
         this.state.checklists = this.state.checklists.filter((c) => c && typeof c === 'object');
         this.state.checklists.forEach(tidyChecklist);
+        tidyFolded(this.state);
         this.undoStack = [];
         this.redoStack = [];
         this.listeners = new Set();
@@ -2608,23 +2735,30 @@
       notify() {
         this.listeners.forEach((fn) => fn(this.state));
       }
+      // onPush は、変更する前の画面の状態を覚えるため（元に戻した時に使う）
+      pushHistory() {
+        const entry = clone(this.state);
+        this.undoStack.push(entry);
+        if (this.onPush) this.onPush(entry);
+      }
       commit(mutator, { history = true } = {}) {
         if (history) {
-          this.undoStack.push(clone(this.state));
+          this.pushHistory();
           if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
           this.redoStack = [];
           this.version += 1;
         }
         mutator(this.state);
+        tidyFolded(this.state);
         this.persist();
         this.notify();
       }
       replaceState(newState, { history = true } = {}) {
         if (history) {
-          this.undoStack.push(clone(this.state));
+          this.pushHistory();
           this.redoStack = [];
         }
-        this.state = newState;
+        this.state = tidyFolded(newState);
         this.version += 1;
         this.persist();
         this.notify();
@@ -3316,14 +3450,19 @@
       }
       return searchBodyCache.get(html);
     }
-    // 1 冊を検索する。語が全部含まれる題名・フェーズ名・手順だけを該当とする。該当しない時は null
-    // 戻り値 { title: 題名が該当したか, hits: [{ section, item（フェーズ名の時は null）, no, where, parts }] }
+    // 1 冊を検索する。語が全部含まれる題名・表紙・フェーズ名・手順だけを該当とする。該当しない時は null
+    // 戻り値 { title: 題名が該当したか, hits: [{ cover（表紙の時だけ true）, section, item（フェーズ名の時は null）, no, where, parts }] }
     function searchChecklist(checklist, terms) {
       if (!terms.length) return null;
       const has = (text) => { const f = searchFold(text).folded; return terms.every((t) => f.includes(t)); };
       const template = checklist.type === MODES.TEMPLATE;
       const hits = [];
       let no = 0;
+      // 表紙は、該当した欄をすべて並べる。語が別々の欄にある時は、最初の語がある欄だけにする
+      const cover = coverTexts(checklist);
+      let found = cover.filter((f) => has(f.text));
+      if (!found.length && has(cover.map((f) => f.text).join('\n'))) found = cover.filter((f) => searchFold(f.text).folded.includes(terms[0])).slice(0, 1);
+      for (const f of found) hits.push({ cover: true, section: null, item: null, no: 0, where: f.where, parts: searchSnippet(f.text, terms) });
       for (const s of checklist.sections || []) {
         if (has(s.title)) hits.push({ section: s.id, item: null, no: 0, where: template ? 'フェーズ' : 'セクション', parts: searchSnippet(s.title, terms) });
         for (const it of s.items || []) {
@@ -3337,9 +3476,253 @@
       const title = has(checklist.title);
       return title || hits.length ? { title, hits } : null;
     }
+    // ---- 置換（v1.3.0。docs/spec-replace.md）----
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    // 検索（searchFold）と違い、入力した文字列どおりに探す。戻り値は [先頭, 末尾の次] の並び（重ならない）
+    function replaceRanges(text, find, caseSensitive = true) {
+      if (!find) return [];
+      const re = new RegExp(String(find).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'gu' : 'giu');
+      return [...String(text || '').matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
+    }
+    const RICH_BLOCKS = /^(P|DIV|LI|UL|OL|TABLE|THEAD|TBODY|TR|TH|TD)$/;
+    // 本文の要素から、文字と「どの文字がどのテキストノードにあるか」を取り出す。段落・セル・改行の境目は \n にし、
+    // 境目をまたいで該当しないようにする。画面で空白に見える文字（&nbsp;・タブ・改行）は、同じ長さの空白にそろえる
+    function richTextMap(root) {
+      let text = '';
+      const nodes = [];
+      const cut = () => { if (text && !text.endsWith('\n')) text += '\n'; };
+      (function walk(parent) {
+        for (const n of parent.childNodes) {
+          if (n.nodeType === 3) { nodes.push({ node: n, start: text.length }); text += n.data.replace(/[\u00a0\t\r\n]/g, ' '); continue; }
+          if (n.nodeType !== 1) continue;
+          if (n.tagName === 'BR') { text += '\n'; continue; }
+          const block = RICH_BLOCKS.test(n.tagName);
+          if (block) cut();
+          walk(n);
+          if (block) cut();
+        }
+      })(root);
+      return { text, nodes };
+    }
+    const richRoot = (html) => { const el = document.createElement('div'); el.innerHTML = sanitizeBodyHtml(html); return el; };
+    // 本文の ranges（richTextMap の文字の位置）を置き換えた HTML を返す。置換後の文字列は、先頭の文字の装飾に合わせる
+    function replaceInBody(html, ranges, to) {
+      const root = richRoot(html);
+      const { nodes } = richTextMap(root);
+      const put = String(to).replace(/ {2,}/g, (m) => '\u00a0'.repeat(m.length - 1) + ' '); // 続く空白は、そのままでは画面で 1 つになる
+      for (const [from, end] of [...ranges].sort((a, b) => b[0] - a[0])) {
+        const hit = nodes.filter((x) => x.start < end && x.start + x.node.data.length > from);
+        // 後ろの文字列から順に置き換えるので、前の方の位置は変わらない
+        hit.reverse().forEach((x) => {
+          const first = x === hit[hit.length - 1];
+          const a = Math.max(0, from - x.start), b = Math.min(x.node.data.length, end - x.start);
+          x.node.data = x.node.data.slice(0, a) + (first ? put : '') + x.node.data.slice(b);
+          if (x.node.data) return;
+          // 文字がなくなった装飾の要素を取り除く。段落・セルは残し、中に改行を入れて高さを保つ
+          let box = x.node.parentNode;
+          x.node.remove();
+          while (box && box !== root && !box.childNodes.length && !RICH_BLOCKS.test(box.tagName)) { const up = box.parentNode; box.remove(); box = up; }
+          if (box && box !== root && !box.childNodes.length) box.appendChild(document.createElement('br'));
+        });
+      }
+      return root.textContent.trim() || root.querySelector('table') ? root.innerHTML : '';
+    }
+    // 全角・半角の違いだけをそろえた文字列と、その各文字の元の位置（searchFold と違い、大文字と小文字や「①」などは変えない）
+    function widthFold(text) {
+      const src = plainSpace(text);
+      const map = [];
+      let folded = '';
+      for (const m of src.matchAll(/[\uff66-\uff9d][\uff9e\uff9f]?|[^]/g)) {
+        const f = /^[\uff01-\uff5e\uff61-\uff9f\u3000]/.test(m[0]) ? m[0].normalize('NFKC') : m[0];
+        for (let i = 0; i < f.length; i++) map.push(m.index);
+        folded += f;
+      }
+      map.push(src.length);
+      return { folded, map };
+    }
+    // hits（該当箇所）のほかに、全角・半角の違いをそろえると該当する箇所の数
+    function countWidthVariants(targets, find, caseSensitive, hits) {
+      const want = widthFold(find).folded;
+      return targets.reduce((n, target) => {
+        const { folded, map } = widthFold(target.text);
+        const own = hits.filter((h) => h.target === target);
+        return n + replaceRanges(folded, want, caseSensitive).filter(([a, b]) => !own.some((h) => h.start < map[b] && h.end > map[a])).length;
+      }, 0);
+    }
+    // 表紙の文字の欄 [{ key, where, text }]。検索と置換の対象。表紙を無効にしている時は空
+    function coverTexts(checklist) {
+      if (!hasCover(checklist)) return [];
+      return Object.entries(COVER_TEXT_LABELS).filter(([key]) => checklist.coverPage[key]).map(([key, label]) =>
+        ({ key, where: `表紙 ${label.replace(/（.*）$/, '')}`, text: richTextMap(richRoot(checklist.coverPage[key])).text }));
+    }
+    // 置換の対象の欄を、手順書の順に並べる。ToDo 型は、画面に表示しない本文とメモを含めない
+    function replaceTargets(checklist) {
+      const template = checklist.type === MODES.TEMPLATE;
+      const out = [{ field: 'title', where: '題名', text: String(checklist.title || '') }];
+      for (const f of coverTexts(checklist)) out.push({ field: 'cover', ...f });
+      let no = 0;
+      for (const s of checklist.sections || []) {
+        out.push({ field: 'section', section: s.id, where: `${thumbUnit(checklist)}名`, text: String(s.title || '') });
+        for (const it of s.items || []) {
+          no += 1;
+          const at = (field, label, text) => out.push({ field, section: s.id, item: it.id, where: `${stepWordOf(checklist)} ${no} ${label}`, text });
+          at('text', '内容', String(it.text || ''));
+          if (!template) continue;
+          if (it.body) at('body', '本文', richTextMap(richRoot(it.body)).text);
+          if (it.note) at('note', 'メモ', String(it.note));
+        }
+      }
+      return out;
+    }
+    // 改行しない空白（U+00A0）は、画面で普通の空白と見分けられないため、同じ文字として探す。文字数は変わらない
+    const plainSpace = (text) => String(text || '').replace(/\u00a0/g, ' ');
+    // 該当箇所の一覧 [{ target, start, end }]。target.text は元のままなので、置き換えない部分の U+00A0 は残る
+    function findReplacements(targets, find, caseSensitive) {
+      return targets.flatMap((target) => replaceRanges(plainSpace(target.text), plainSpace(find), caseSensitive).map(([start, end]) => ({ target, start, end })));
+    }
+    // hits の箇所を置き換える（checklist を書き換える）
+    function applyReplacements(checklist, hits, to) {
+      const byTarget = new Map();
+      hits.forEach((h) => byTarget.set(h.target, [...(byTarget.get(h.target) || []), [h.start, h.end]]));
+      for (const [t, ranges] of byTarget) {
+        const plain = (text) => [...ranges].sort((a, b) => b[0] - a[0]).reduce((v, [a, b]) => v.slice(0, a) + to + v.slice(b), String(text || ''));
+        if (t.field === 'title') { M.renameChecklist(checklist, plain(checklist.title)); continue; }
+        if (t.field === 'cover') {
+          checklist.coverPage[t.key] = replaceInBody(checklist.coverPage[t.key], ranges, to);
+          checklist.updatedAt = Date.now();
+          continue;
+        }
+        const sec = checklist.sections.find((s) => s.id === t.section);
+        if (!sec) continue;
+        if (t.field === 'section') { M.renameSection(checklist, sec.id, plain(sec.title)); continue; }
+        const it = sec.items.find((x) => x.id === t.item);
+        if (it) M.setItemField(checklist, sec.id, it.id, t.field, t.field === 'body' ? replaceInBody(it.body, ranges, to) : plain(it[t.field]));
+      }
+      return checklist;
+    }
+    function openReplaceDialog() {
+      blurActiveField(); // 入力中の欄を確定してから、対象の文字を集める
+      const c0 = currentChecklist();
+      if (!c0) return;
+      const ask = searchQuery.trim(); // 検索欄に入力した文字列を引き継ぐ
+      closeSearch();
+      document.getElementById('toast-host')?.replaceChildren(); // 右下の通知が、窓の［置換］に重ならないようにする
+      const word = stepWordOf(c0);
+      const overlay = buildModal(`
+        <h3>置換</h3>
+        <div class="rp-fields">
+          <label>検索する文字列<input type="text" class="rp-find" autocomplete="off" value="${escapeHtml(ask)}" /></label>
+          <label>置換後の文字列<input type="text" class="rp-to" autocomplete="off" /></label>
+        </div>
+        <div class="rp-opts">
+          <label class="rp-case"><input type="checkbox" class="rp-cs" checked />大文字と小文字を区別する</label>
+          <label class="rp-case"><input type="checkbox" class="rp-del" />検索した文字列を削除する</label>
+        </div>
+        <div class="rp-bar">
+          <span class="rp-count" role="status"></span>
+          <button type="button" class="btn small" data-rp="all">すべて選択</button>
+          <button type="button" class="btn small" data-rp="none">すべて解除</button>
+        </div>
+        <p class="rp-width" role="status" hidden></p>
+        <div class="rp-list" hidden></div>
+        <p class="rp-note" hidden></p>
+        <p class="rp-scope">${hasCover(c0) ? '表紙の改訂履歴と、' : ''}画像の中の文字は、置換の対象外です。</p>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close>キャンセル</button>
+          <button type="button" class="btn primary" data-rp="run">置換</button>
+        </div>`);
+      overlay.querySelector('.modal').classList.add('replace-dlg');
+      overlay.querySelector('.modal').setAttribute('aria-label', '置換');
+      const $ = (sel) => overlay.querySelector(sel);
+      const [findEl, toEl, csEl, listEl, countEl, noteEl, runEl] = ['.rp-find', '.rp-to', '.rp-cs', '.rp-list', '.rp-count', '.rp-note', '[data-rp="run"]'].map($);
+      const delEl = $('.rp-del');
+      const newText = () => (delEl.checked ? '' : toEl.value);
+      const ready = () => delEl.checked || (!!toEl.value && toEl.value !== findEl.value); // 置き換える内容が決まっている
+      let version, targets, hits = [], off = new Set(); // off: 選択を外した該当箇所（hits の番号）
+      const collect = () => { version = store.version; targets = replaceTargets(M.findChecklist(store.state, c0.id)); };
+      const search = () => { hits = findReplacements(targets, findEl.value, csEl.checked); off = new Set();
+        const n = findEl.value ? countWidthVariants(targets, findEl.value, csEl.checked, hits) : 0;
+        $('.rp-width').hidden = !n;
+        $('.rp-width').textContent = n ? `全角・半角が違う文字列が、ほかに ${n}箇所あります。その文字列でもう一度検索してください。` : '';
+        draw();
+        listEl.scrollTop = 0;
+      };
+      const side = (h, mid) => {
+        // 該当箇所がある行（段落・セル）の中だけを切り出す
+        const t = h.target.text;
+        const head = t.lastIndexOf('\n', h.start - 1) + 1;
+        const tail = t.indexOf('\n', h.end) < 0 ? t.length : t.indexOf('\n', h.end);
+        const a = Math.max(head, h.start - 14), b = Math.min(tail, h.end + 24);
+        return `${a > head ? '…' : ''}${escapeHtml(t.slice(a, h.start))}${mid}${escapeHtml(t.slice(h.end, b))}${b < tail ? '…' : ''}`;
+      };
+      function sync() { // 件数・注意・ボタンだけを直す
+        const find = findEl.value, del = delEl.checked;
+        const n = hits.length - off.size;
+        const same = !del && !!find && find === toEl.value;
+        toEl.disabled = del;
+        $('.rp-bar').hidden = !find;
+        countEl.textContent = !find ? '' : `該当 ${hits.length}箇所${hits.length ? `・選択中 ${n}箇所` : ''}`;
+        $('[data-rp="all"]').hidden = $('[data-rp="none"]').hidden = !hits.length;
+        $('[data-rp="all"]').disabled = !off.size;
+        $('[data-rp="none"]').disabled = !n;
+        const note = !find ? `検索する文字列を入力すると、題名・${hasCover(c0) ? '表紙・' : ''}${thumbUnit(c0)}名・${word}の内容${c0.type === MODES.TEMPLATE ? '・本文・メモ' : ''}から、該当箇所を一覧で表示します。`
+          : !hits.length ? '該当する箇所はありません。入力した文字列と同じ文字列だけを探し、全角と半角は区別します。'
+          : same ? '検索する文字列と置換後の文字列が同じです。'
+          : del ? '選択した箇所の文字列を削除します。'
+          : !toEl.value ? '置換後の文字列を入力してください。' : '';
+        noteEl.hidden = !note;
+        noteEl.textContent = note;
+        noteEl.classList.toggle('is-warn', !!find && !!hits.length && (same || del));
+        runEl.disabled = !n || !ready();
+        runEl.textContent = `${n && ready() ? `${n}箇所を` : ''}${del ? '削除' : '置換'}`;
+      }
+      function draw() {
+        const top = listEl.scrollTop;
+        const ins = newText() ? `<ins>${escapeHtml(newText())}</ins>` : '';
+        const after = (h) => (delEl.checked || toEl.value ? side(h, ins) : '<span class="rp-none">（未入力）</span>');
+        listEl.hidden = !hits.length;
+        listEl.innerHTML = !hits.length ? '' : '<div class="rp-row rp-head"><span></span><span>場所</span><span>変更前</span><span>変更後</span></div>' +
+          hits.map((h, i) => `<label class="rp-row"><input type="checkbox" data-i="${i}"${off.has(i) ? '' : ' checked'} /><span class="rp-where">${h.target.where}</span><span class="rp-text">${
+            side(h, `<del>${escapeHtml(h.target.text.slice(h.start, h.end))}</del>`)}</span><span class="rp-text rp-after">${after(h)}</span></label>`).join('');
+        listEl.scrollTop = top;
+        sync();
+      }
+      findEl.addEventListener('input', search);
+      csEl.addEventListener('change', search);
+      toEl.addEventListener('input', draw);
+      delEl.addEventListener('change', () => { draw(); if (!delEl.checked) toEl.focus(); });
+      listEl.addEventListener('change', (e) => {
+        const i = Number(e.target.dataset.i);
+        if (e.target.checked) off.delete(i); else off.add(i);
+        sync();
+      });
+      const setAll = (on) => { off = new Set(on ? [] : hits.map((_, i) => i)); draw(); };
+      $('[data-rp="all"]').addEventListener('click', () => setAll(true));
+      $('[data-rp="none"]').addEventListener('click', () => setAll(false));
+      runEl.addEventListener('click', () => {
+        if (store.version !== version) { // 窓を開いた後に、Claude などが手順書を変えた時
+          collect();
+          search();
+          showToast('手順書が変更されたため、該当箇所を探し直しました。内容を確認してから、もう一度押してください。');
+          return;
+        }
+        const picked = hits.filter((_, i) => !off.has(i));
+        const to = newText();
+        if (!picked.length || !ready()) return;
+        closeModal(overlay);
+        store.commit((s) => applyReplacements(M.findChecklist(s, c0.id), picked, to));
+        notifyDeleted(`${picked.length}箇所を${to ? '置換' : '削除'}しました`);
+      });
+      // 入力した文字列をドラッグで選んで窓の外で離した時に閉じないよう、背景では閉じない
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) e.stopImmediatePropagation(); }, true);
+      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); closeModal(overlay); } });
+      collect();
+      search();
+      (ask ? toEl : findEl).focus();
+    }
     const partsHtml = (parts) => parts.map((p) => (p.hit ? `<mark>${escapeHtml(p.text)}</mark>` : escapeHtml(p.text))).join('');
     function hitHtml(checklistId, h) {
-      return `<button type="button" class="hit" data-action="open-hit" data-id="${checklistId}" data-section="${h.section}"${h.item ? ` data-item="${h.item}"` : ''}><span class="hit-where">${h.where}</span>${partsHtml(h.parts)}</button>`;
+      return `<button type="button" class="hit" data-action="open-hit" data-id="${checklistId}"${h.cover ? ' data-cover="1"' : ` data-section="${h.section}"`}${h.item ? ` data-item="${h.item}"` : ''}><span class="hit-where">${h.where}</span>${partsHtml(h.parts)}</button>`;
     }
     const HOME_HIT_MAX = 5; // ホーム画面で 1 冊につき表示する該当箇所の数
     let homeType = ''; // ホーム画面で表示する種類（''＝すべて）。保存しない
@@ -3582,10 +3965,12 @@
           <div class="detail-bar">
             <span class="detail-no">${word} ${no}</span>
             <label class="detail-done"><input type="checkbox" ${item.done ? 'checked' : ''} data-action="toggle" ${at} />完了</label>
-            <span class="detail-phase">${escapeHtml(section.title)}</span>
+            <span class="detail-phase" title="${escapeHtml(section.title)}">${escapeHtml(section.title)}</span>
             <span class="detail-ops">
               ${op('move-item-up', '↑ 上へ移動', idx === 0)}
               ${op('move-item-down', '↓ 下へ移動', idx === section.items.length - 1)}
+              ${op('menu-move-to', `${isTemplate ? 'フェーズ' : 'セクション'}へ移動 ▾`, false)}
+              ${op('duplicate-item', '複製', false, '', `この${word}と同じ内容の${word}を、すぐ下に作ります`)}
               ${op('merge-item-up', `上の${word}と統合`, idx === 0, '', idx === 0 ? `${isTemplate ? 'フェーズ' : 'セクション'}の先頭にあるため、統合できません` : '')}
               ${op('delete-item', '削除', false, ' danger')}
             </span>
@@ -3651,6 +4036,7 @@
       const c = currentChecklist();
       if (!c) return;
       const before = detailTarget(c);
+      if (want && want.item) revealStep(want.item);
       detailTargets.set(c.id, want);
       applyDetail(c);
       const after = detailTarget(c);
@@ -3661,6 +4047,8 @@
     function applyDetail(c) {
       const t = resolveDetailTarget(c, detailTargets.get(c.id));
       detailTargets.set(c.id, t);
+      // 元に戻す・手順の追加などで別の手順を表示した時は、前に表示していた 1 件の選択を残さない（対象の誤りを防ぐ。v1.3.0）
+      if (t.item && t.item !== currentItemId && !picking() && thumbSel.size === 1 && !thumbSel.has(t.item)) setThumbSelection([t.item], t.item);
       app.querySelectorAll('.section').forEach((el) => {
         const on = !t.cover && el.dataset.section === t.section;
         el.classList.toggle('is-open', on);
@@ -3683,6 +4071,9 @@
           b.disabled = !to;
           b.title = !to ? `いちばん${dir < 0 ? '上' : '下'}にあるため、移動できません` : to.crosses ? `${side}の${unit}の${dir < 0 ? '末尾' : '先頭'}へ移動します` : '';
         }
+        const move = open && open.querySelector('[data-action="menu-move-to"]');
+        if (move) move.disabled = c.sections.length < 2;
+        syncDetailOps();
       }
       const nav = app.querySelector('.detail-nav');
       if (nav) {
@@ -3699,44 +4090,189 @@
       const key = [c.id, t.cover ? 'cover' : t.item || t.section, at].join('|');
       if (key === lastDetailKey) return;
       lastDetailKey = key;
-      const cur = thumbsEl.querySelector('.tsb-scroll .is-current');
+      let cur = thumbsEl.querySelector('.tsb-scroll .is-current');
+      if (cur && cur.closest('.tsb-phase.is-folded')) cur = cur.closest('.tsb-phase').querySelector('.tsb-phase-row');
       if (cur && typeof cur.scrollIntoView === 'function') cur.scrollIntoView({ block: 'nearest' });
+    }
+    // 内容が変わった・増えた手順とフェーズの id。並び順だけの変化は含めない
+    // 中身が同じか。画像を含むデータを文字列に直して比べると、大きい手順書で元に戻すのが遅くなるため、値のまま比べる
+    function sameData(a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameData(a[k], b[k]));
+    }
+    function changedContent(before, after) {
+      const itemsOf = (c) => ((c && c.sections) || []).flatMap((s) => s.items || []);
+      const old = new Map(itemsOf(before).map((x) => [x.id, x]));
+      const titles = new Map(((before && before.sections) || []).map((s) => [s.id, s.title]));
+      return {
+        items: itemsOf(after).filter((x) => !sameData(old.get(x.id), x)).map((x) => x.id),
+        sections: ((after && after.sections) || []).filter((s) => titles.get(s.id) !== s.title).map((s) => s.id),
+      };
+    }
+    // 並び順が変わった範囲にある手順の id。どの手順を動かしたかの記録がない時（Claude による並べ替えなど）に使う
+    function reorderedItems(before, after) {
+      const flat = (c) => c.sections.flatMap((s) => s.items.map((x) => `${s.id} ${x.id}`));
+      const a = flat(before), b = flat(after);
+      let i = 0, k = 0;
+      while (i < b.length && a[i] === b[i]) i += 1;
+      while (k < b.length - i && a[a.length - 1 - k] === b[b.length - 1 - k]) k += 1;
+      return b.slice(i, b.length - k).map((x) => x.split(' ')[1]);
     }
     // 2 つの時点の手順書を比べ、内容が変わった手順（なければフェーズ）を返す。表示中の物が変わった時はそれを返す
     // -- 純関数（テスト対象。window.__test__ に公開） --
     function changedPlace(before, after, shown = {}) {
-      const itemsOf = (c) => ((c && c.sections) || []).flatMap((s) => s.items || []);
-      const old = new Map(itemsOf(before).map((x) => [x.id, JSON.stringify(x)]));
-      const items = itemsOf(after).filter((x) => old.get(x.id) !== JSON.stringify(x)).map((x) => x.id);
+      const { items, sections: secs } = changedContent(before, after);
       if (items.length) return { item: items.includes(shown.item) ? shown.item : items[0] };
-      const titles = new Map(((before && before.sections) || []).map((s) => [s.id, s.title]));
-      const secs = ((after && after.sections) || []).filter((s) => titles.get(s.id) !== s.title).map((s) => s.id);
       if (secs.length) return { section: secs.includes(shown.section) && !shown.item ? shown.section : secs[0] };
       return null;
+    }
+    // 元に戻した後に表示する物。何もしなくてよい時は null（v1.3.0。docs/spec-split-view.md 2.2）
+    // was は変更する前に表示していた物、now は元に戻した直後に表示している物
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    function undonePlace(before, after, was, now = {}) {
+      const has = (c, p) => (p.cover ? hasCover(c) : c.sections.some((s) => (p.item ? s.items.some((x) => x.id === p.item) : s.id === p.section)));
+      const order = (c) => c.sections.map((s) => [s.id, ...s.items.map((x) => x.id)].join()).join('|');
+      const back = was && has(after, was) ? was : null;
+      if (back && !has(before, back)) return back; // 変更で消えた物を表示していた時（統合・削除など）
+      const changed = changedPlace(before, after, now);
+      if (changed || !back || order(before) === order(after)) return changed;
+      // 内容は変わらず、追加した物が消えた時と、並び順だけが戻った時
+      return back.item === now.item && (back.item || back.section === now.section) ? null : back;
+    }
+    // 変更する前の画面の状態。履歴に積んだ状態 → { list, ids（選択）, shown（表示中の物）, pick（［複数選択］の間か）, select（選択も戻すか）,
+    // moved（動かした物 { items, sections }）}（v1.3.0）
+    const viewBefore = new WeakMap();
+    function rememberView(entry) {
+      const c = currentChecklist();
+      if (c) viewBefore.set(entry, { list: c.id, ids: [...thumbSel], shown: detailTarget(c), pick: picking() });
+    }
+    const lastView = () => viewBefore.get(store.undoStack[store.undoStack.length - 1]) || {};
+    // 選択した手順をまとめて変える操作（移動・複製・削除）。元に戻した時に、選択も戻す（v1.3.0）
+    function commitWithSelection(mutator) {
+      store.commit(mutator);
+      lastView().select = true;
+    }
+    // 並べ替え。動かした物を覚え、手順一覧の位置を、動かした物が見えるように保つ（v1.3.0）
+    function commitMove(moved, commit) {
+      const top = listScroll();
+      commit();
+      lastView().moved = moved;
+      keepListAt(top, moved);
+    }
+    const listScroll = () => { const box = thumbsEl && thumbsEl.querySelector('.tsb-scroll'); return box ? box.scrollTop : 0; };
+    // 手順一覧の位置を top に戻し、places（{ items, sections, cover }）が見えない時だけ、見える所まで送る。
+    // 全部を一度に表示できない時は、1 つでも見えていれば送らず、どれも見えなければ最初の物を表示する
+    function keepListAt(top, places) {
+      const box = thumbsEl && thumbsEl.querySelector('.tsb-scroll');
+      if (!box || !box.clientHeight) return;
+      box.scrollTop = top;
+      const view = box.getBoundingClientRect();
+      const items = new Set(places.items), sections = new Set(places.sections);
+      const spots = [];
+      const cover = places.cover && box.querySelector('.tsb-cover');
+      if (cover) { const r = cover.getBoundingClientRect(); spots.push({ top: r.top, bottom: r.bottom, seen: r.top >= view.top - 1 }); }
+      box.querySelectorAll('.tsb-phase').forEach((phase) => {
+        const cards = [...phase.querySelectorAll('.tsb-card')].filter((x) => items.has(x.dataset.item));
+        const head = phase.querySelector('.tsb-phase-row');
+        const h = head.getBoundingClientRect(); // 上に固定されて見えている時も、見えていると数える
+        const folded = phase.classList.contains('is-folded'); // たたんだフェーズの手順は、フェーズ名で示す
+        if (sections.has(phase.dataset.section) || (folded && cards.length)) {
+          const at = phase.getBoundingClientRect().top;
+          spots.push({ top: at, bottom: at + h.height + 14, seen: h.top >= view.top - 1 && h.bottom <= view.bottom + 1 });
+        }
+        if (!folded) for (const x of cards) {
+          const r = x.getBoundingClientRect();
+          spots.push({ top: r.top - h.height, bottom: r.bottom, seen: r.top >= view.top + h.height - 1 && r.bottom <= view.bottom + 1 });
+        }
+      });
+      if (!spots.length || spots.every((x) => x.seen)) return;
+      let last = spots[spots.length - 1];
+      if (last.bottom - spots[0].top > view.height) {
+        if (spots.some((x) => x.seen)) return;
+        last = spots[0];
+      }
+      box.scrollTop += spots[0].top < view.top ? spots[0].top - view.top : Math.max(0, last.bottom + 12 - view.bottom);
     }
     // 元に戻す・やり直す。1 件だけを表示しているので、変わった手順を表示して、何が戻ったかを確認できるようにする
     function travelHistory(kind) {
       const before = currentChecklist();
+      const shown = detailTarget(before);
+      const top = listScroll();
+      const from = store.state;
+      const left = viewBefore.get(from);
+      const stack = kind === 'undo' ? store.redoStack : store.undoStack;
+      const depth = stack.length;
       store[kind]();
+      if (left && stack.length > depth) viewBefore.set(stack[stack.length - 1], left); // やり直してから、もう一度元に戻す時のため
       const after = currentChecklist();
+      notifyHiddenChange(kind, from, after);
+      const seen = viewBefore.get(store.state);
+      if (kind === 'undo' && seen && (!after || after.id !== seen.list)) detailTargets.set(seen.list, seen.shown); // 別の画面で戻した時は、次に開いた時に表示する
       if (!before || !after || before.id !== after.id) return;
-      const want = changedPlace(before, after, detailTarget(after));
+      const was = kind === 'undo' && seen && seen.list === after.id ? seen : null;
+      // 変わった手順が、手順一覧で見えるようにする（v1.3.0。docs/spec-split-view.md 2.2）
+      const op = was || (kind === 'redo' && left && left.list === after.id ? left : {});
+      const changed = changedContent(before, after);
+      const moved = op.moved || (changed.items.length || changed.sections.length ? changed : { items: reorderedItems(before, after) });
+      openChangedPhases(after, moved, !!(op.moved || op.select));
+      showAfterHistory(kind, before, after, was);
+      const now = detailTarget(after);
+      const same = now.item === shown.item && now.section === shown.section && !now.cover === !shown.cover;
+      if (moved.items && moved.items.length || moved.sections && moved.sections.length) keepListAt(top, moved);
+      else if (was && was.select && was.ids.length) keepListAt(top, { items: was.ids });
+      else keepListAt(top, same ? {} : now.item ? { items: [now.item] } : now.cover ? { cover: true } : { sections: [now.section] });
+    }
+    // 変わった手順があるフェーズを開く。移動・複製・削除（all）は、対象のフェーズをすべて開く。置換やリセットのように、
+    // 内容だけが変わった時は、変わった手順が 1 つも見えない時に、最初の手順のフェーズだけを開く（たたんだ状態をなるべく変えない）。
+    // フェーズそのものが戻った時は、たたんだ状態も戻るため、開かない
+    function openChangedPhases(c, { items = [], sections = [] }, all) {
+      const hit = c.sections.filter((s) => !sections.includes(s.id) && s.items.some((x) => items.includes(x.id)));
+      const folded = hit.filter((s) => isFolded(s.id));
+      if (all) setFolded(folded.map((s) => s.id), false);
+      else if (folded.length && folded.length === hit.length) setFolded([folded[0].id], false);
+    }
+    // 元に戻す・やり直すで、表示していない手順書が変わった時に知らせる（v1.3.0。5 章）
+    function notifyHiddenChange(kind, from, shown) {
+      const of = (s) => new Map(s.checklists.map((c) => [c.id, c]));
+      const a = of(from), b = of(store.state);
+      const names = [...new Set([...b.keys(), ...a.keys()])]
+        .filter((id) => !(shown && id === shown.id) && !sameData(a.get(id), b.get(id)))
+        .map((id) => (b.get(id) || a.get(id)).title.trim() || '無題');
+      if (!names.length) return;
+      const name = names.length > 1 ? `${names.length}件のチェックリスト` : `『${names[0].length > 24 ? names[0].slice(0, 24) + '…' : names[0]}』`;
+      showToast(`${name}の変更を${kind === 'undo' ? '元に戻しました' : 'やり直しました'}`);
+    }
+    function showAfterHistory(kind, before, after, was) {
+      if (was && was.select && !thumbsCollapsed()) { // 一覧を閉じている時は、見えない手順を選択しない
+        const auto = picking() && !was.pick && was.ids.length < 2; // 表示中の 1 件が選択されていただけの時は、［複数選択］の選択に入れない
+        if (!auto) {
+          was.ids.forEach((id) => revealStep(id)); // たたんだフェーズの手順は選択できないため、先に開く
+          setThumbSelection(was.ids, was.ids[0] || null);
+        }
+        setDetail(was.shown);
+        return;
+      }
+      const now = detailTarget(after);
+      const want = kind === 'undo' ? undonePlace(before, after, was && was.shown, now) : changedPlace(before, after, now);
       if (!want) return;
-      if (want.item) selectThumb(want.item, {}); else setThumbSelection([], null);
+      // ［複数選択］の間は、表示だけを変え、選んだ手順はそのまま残す
+      if (!picking()) { if (want.item) selectThumb(want.item, {}); else setThumbSelection([], null); }
       setDetail(want);
     }
-    // 削除の後の通知。後に別の変更があった時は［元に戻す］を押せなくする（別の変更が戻るのを防ぐ。5 章）
-    function notifyDeleted(message, back = null) {
+    // 変更の後の、［元に戻す］付きの通知。後に別の変更があった時は［元に戻す］を押せなくする（別の変更が戻るのを防ぐ。5 章）。
+    // メニューバーや Ctrl+Z で、その変更を元に戻した時は消す（v1.3.0）
+    function notifyDeleted(message) {
       const version = store.version;
-      const from = currentChecklist();
+      const entry = store.undoStack[store.undoStack.length - 1]; // 変更する前の状態。元に戻すと、これが今の状態になる
       const el = showToast(message, { action: { label: '元に戻す', run: () => {
-        if (store.version !== version) return;
-        if (from && back) detailTargets.set(from.id, back);
-        store.undo();
+        if (store.version === version) travelHistory('undo');
       } } });
       const off = store.subscribe(() => {
         if (store.version === version) return;
-        off();
+        if (store.state === entry) el.remove();
+        if (!el.isConnected) { off(); return; }
         const btn = el.querySelector('.toast-action');
         if (btn) { btn.disabled = true; btn.title = 'この後に別の変更があったため、ここからは戻せません。メニューバーの「元に戻す」を使ってください'; }
       });
@@ -3821,13 +4357,11 @@
       return !!(s && s.thumbsCollapsed);
     }
     function setThumbsCollapsed(v) {
-      // 見た目の設定なので Undo 履歴には積まない（印刷レイアウト設定と同じ扱い）
-      commitInPlace((s) => {
-        s.settings = s.settings || {};
-        s.settings.thumbsCollapsed = !!v;
-      }, { history: false });
-      // commitInPlace は再描画しないので、見出し（« / »）は自分で描き直す
+      // 見た目の設定なので Undo 履歴には積まない。元に戻した時に一覧が開閉しないよう、履歴の中の設定もそろえる（v1.3.0）
+      saveDisplaySetting('thumbsCollapsed', !!v);
+      // 再描画しないので、見出し（« / »）は自分で描き直す
       updateThumbSidebar(currentChecklist());
+      if (v) setPicking(false); // 閉じると選択が見えないため、表示中の 1 件に戻す（v1.3.0）
     }
     const TSB_CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" role="img" aria-label="画像あり"><path d="M15 8h.01"/><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M4 16l4 -4l5 5"/><path d="M13 14l2 -2l5 4"/></svg>';
     let aiChangedSteps = new Set(); // Claude の直前の結果で変わった手順（docs/spec-ai-panel.md 3.1）
@@ -3845,6 +4379,55 @@
       const btn = (kind) => `<button type="button" data-action="goto-missing" data-kind="${kind}"${m[kind].length ? '' : ' hidden'}
         title="押すたびに、該当する手順を順に表示します">${MISSING_LABEL[kind]} ${m[kind].length}件</button>`;
       return Object.keys(MISSING_LABEL).map(btn).join('');
+    }
+    // ---- フェーズごとの折りたたみ（v1.3.0。docs/spec-split-view.md 2.1）----
+    // 行は描画したまま CSS で隠す。隠した行は、キー操作・全選択・複数選択の対象にしない（thumbOrder）
+    const foldedIds = () => (store.state.settings && store.state.settings.foldedSections) || [];
+    const isFolded = (sectionId) => foldedIds().includes(sectionId);
+    function setFolded(sectionIds, on) {
+      const now = foldedIds();
+      const next = on ? [...new Set([...now, ...sectionIds])] : now.filter((id) => !sectionIds.includes(id));
+      if (next.length === now.length) return;
+      saveDisplaySetting('foldedSections', next);
+      const c = currentChecklist();
+      if (!c || !thumbsEl) return;
+      thumbsEl.querySelectorAll('.tsb-phase').forEach((el) => {
+        const folded = isFolded(el.dataset.section);
+        if (el.classList.contains('is-folded') === folded) return;
+        el.classList.toggle('is-folded', folded);
+        const btn = el.querySelector('.tsb-phase-fold');
+        const name = el.querySelector('.tsb-phase-head .nm');
+        if (btn) { btn.outerHTML = foldBtnHtml(el.dataset.section, name ? name.textContent : '', folded, stepWordOf(c)); }
+      });
+      const all = thumbsEl.querySelector('.tsb-foldall');
+      if (all) all.innerHTML = foldAllHtml(c);
+      markThumbSelection(); // 隠した手順を選択から外す（見えない手順を、まとめて削除・移動しないため）
+      // 表示中の 1 件の選択に戻す。［複数選択］の間は、選んでいない手順を対象に入れない
+      if (!on && !picking() && !thumbSel.size && currentItemId && thumbOrder().includes(currentItemId)) setThumbSelection([currentItemId], currentItemId);
+    }
+    // 手順へ移る前に、その手順があるフェーズを開く
+    function revealStep(itemId, c = currentChecklist()) {
+      const sec = c && c.sections.find((s) => s.items.some((x) => x.id === itemId));
+      if (!sec || !isFolded(sec.id)) return;
+      setFolded([sec.id], false);
+      lastDetailKey = ''; // 表示中の手順でも、一覧の位置を合わせ直す
+    }
+    // ほかの手順書（またはホーム画面）から、手順かフェーズを選んで編集画面を開く
+    function openAt(checklistId, want) {
+      if (want.item) revealStep(want.item, M.findChecklist(store.state, checklistId));
+      detailTargets.set(checklistId, want);
+      goEditor(checklistId);
+    }
+    const TSB_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6l6 -6"/></svg>';
+    const foldBtnLabel = (name, folded, word) => `${name}の${word}を${folded ? '開く' : 'たたむ'}`;
+    const foldBtnTitle = (name, folded, word) => `${name}の${word}の行を${folded ? '開きます' : 'たたみます'}`;
+    const foldBtnHtml = (sectionId, name, folded, word) =>
+      `<button type="button" class="tsb-phase-fold" data-action="toggle-fold" data-section="${sectionId}" aria-expanded="${!folded}"
+        aria-label="${escapeHtml(foldBtnLabel(name, folded, word))}" title="${escapeHtml(foldBtnTitle(name, folded, word))}">${TSB_CHEVRON}${folded ? '開く' : 'たたむ'}</button>`;
+    function foldAllHtml(checklist) {
+      const n = checklist.sections.filter((s) => isFolded(s.id)).length;
+      return `<button type="button" data-action="fold-all"${n === checklist.sections.length ? ' disabled' : ''}>すべてたたむ</button>` +
+        `<button type="button" data-action="unfold-all"${n ? '' : ' disabled'}>すべて開く</button>`;
     }
     const thumbsWithImages = () => !!(store.state.settings && store.state.settings.thumbsImages);
     function renderThumbSidebar(checklist) {
@@ -3864,9 +4447,9 @@
               const cap = it.text || '（未入力）';
               return `
               <div class="tsb-card${it.done ? ' done' : ''}" data-item="${it.id}" data-section="${p.id}" data-drag="item"
-                   data-action="goto-item" title="${escapeHtml(cap)}&#10;ドラッグで並べ替え（${unit}間も可）">
+                   data-action="goto-item" title="${escapeHtml(cap)}&#10;ドラッグで並べ替え（${unit}間も可）&#10;Ctrl＋クリックで 1 件ずつ、Shift＋クリックで範囲を選択">
                 <span class="tsb-no">${it.no}</span>
-                <input type="checkbox" class="tsb-check" tabindex="-1" ${it.done ? 'checked' : ''} aria-label="${it.no} を完了にする"
+                <input type="checkbox" class="tsb-check" tabindex="-1" ${it.done ? 'checked' : ''} aria-label="${it.no} ${it.done ? 'の完了を取り消す' : 'を完了にする'}" title="${it.done ? '完了を取り消す' : '完了にする'}"
                        data-action="toggle" data-section="${p.id}" data-item="${it.id}" />
                 <span class="tsb-fig">${fig}<span class="tsb-cap">${escapeHtml(cap)}</span></span>
                 <span class="tsb-meta">${tsbMetaHtml(it)}</span>
@@ -3878,11 +4461,14 @@
             })
             .join('');
           return `
-          <div class="tsb-phase" data-section="${p.id}">
-            <div role="button" tabindex="0" class="tsb-phase-head" data-action="goto-section" data-section="${p.id}"
-                 data-drag="section" title="この${unit}を表示&#10;ドラッグで並べ替え">
-              <span class="nm">${escapeHtml(p.title)}</span>
-              <span class="ct">${prog.sections[pi].done}/${p.count}</span>
+          <div class="tsb-phase${isFolded(p.id) ? ' is-folded' : ''}" data-section="${p.id}">
+            <div class="tsb-phase-row">
+              <div role="button" tabindex="0" class="tsb-phase-head" data-action="goto-section" data-section="${p.id}"
+                   data-drag="section" title="${escapeHtml(p.title)}&#10;押すと、この${unit}を表示&#10;ドラッグで並べ替え">
+                <span class="nm">${escapeHtml(p.title)}</span>
+                <span class="ct">${prog.sections[pi].done} / ${p.count}<span class="ct-more"> 完了</span></span>
+              </div>
+              ${foldBtnHtml(p.id, p.title, isFolded(p.id), stepWordOf(checklist))}
             </div>
             <div class="tsb-body" data-section="${p.id}">${cards}</div>
           </div>`;
@@ -3904,11 +4490,18 @@
           <div class="progress"><div class="progress-bar" style="width:${prog.percent}%"></div></div>
           <small class="tsb-progress">${listSummaryText(checklist)}</small>
           <div class="tsb-missing">${listMissingHtml(checklist)}</div>
+          <div class="tsb-tools">
+            <button type="button" data-action="toggle-pick">複数選択</button>
+            ${model.length > 1 ? `<span class="tsb-foldall">${foldAllHtml(checklist)}</span>` : ''}
+          </div>
         </div>
         <div class="tsb-selbar" hidden>
           <span class="cnt"></span>
-          <button type="button" class="del" data-action="thumbs-delete-selected" title="選んだ${todo ? '項目' : '手順'}を削除（Delete キーでも）">削除</button>
           <button type="button" data-action="thumbs-clear-selection" title="選択を外す（Esc キーでも）">選択解除</button>
+          <span class="brk"></span>
+          <button type="button" data-action="menu-move-to"${model.length < 2 ? ' disabled' : ''} title="${moveToTitle(checklist)}">${unit}へ移動 ▾</button>
+          <button type="button" data-action="thumbs-duplicate-selected" title="選んだ${stepWordOf(checklist)}と同じ内容の${stepWordOf(checklist)}を、すぐ下に作ります">複製</button>
+          <button type="button" class="del" data-action="thumbs-delete-selected" title="選んだ${todo ? '項目' : '手順'}を削除（Delete キーでも）">削除</button>
         </div>
         <div class="tsb-scroll">${hasCover(checklist) ? '<button type="button" class="tsb-cover" data-action="goto-cover">表紙</button>' : ''}${phases || `<p class="tsb-empty">${todo ? '項目' : '手順'}がありません</p>`}</div>`;
     }
@@ -3943,6 +4536,7 @@
     // render() から呼ぶ。編集画面のときだけ中身を作って出す（テンプレート型・ToDo 型の両方）。
     function updateThumbSidebar(checklist) {
       const on = !!checklist;
+      if (!on || checklist.id !== pickFor) pickFor = null;
       document.body.classList.toggle('has-thumbs', on);
       if (!on) {
         if (thumbsEl) thumbsEl.innerHTML = '';
@@ -3995,19 +4589,31 @@
         t.innerHTML = html;
         if (t.innerHTML !== el.innerHTML) el.innerHTML = html;
       };
+      // 説明（title）は、名前の後ろに操作の説明が 2 行続く
+      const putTitle = (el, name) => put(el, 'title', [name, ...el.title.split('\n').slice(-2)].join('\n'));
       const p = progress(c);
       const template = c.type === MODES.TEMPLATE;
       thumbStepModel(c).forEach((sec, i) => {
-        put(thumbsEl.querySelector(`.tsb-phase-head[data-section="${CSS.escape(sec.id)}"] .nm`), 'textContent', sec.title);
+        const head = thumbsEl.querySelector(`.tsb-phase-head[data-section="${CSS.escape(sec.id)}"]`);
+        if (head) {
+          put(head.querySelector('.nm'), 'textContent', sec.title);
+          putTitle(head, sec.title);
+          const fold = head.parentNode.querySelector('.tsb-phase-fold');
+          if (fold) {
+            fold.setAttribute('aria-label', foldBtnLabel(sec.title, isFolded(sec.id), stepWordOf(c)));
+            put(fold, 'title', foldBtnTitle(sec.title, isFolded(sec.id), stepWordOf(c)));
+          }
+        }
         const box = app.querySelector(`.section[data-section="${CSS.escape(sec.id)}"]`);
         if (box) {
           put(box.querySelector('.section-progress'), 'textContent', sectionMeta(c.sections[i], p.sections[i], template));
-          box.querySelectorAll('.detail-phase').forEach((el) => put(el, 'textContent', c.sections[i].title || ''));
+          box.querySelectorAll('.detail-phase').forEach((el) => { put(el, 'textContent', c.sections[i].title || ''); put(el, 'title', c.sections[i].title || ''); });
         }
         sec.items.forEach((it) => {
           const card = thumbsEl.querySelector(`.tsb-card[data-item="${CSS.escape(it.id)}"]`);
           if (!card) return;
           put(card.querySelector('.tsb-cap'), 'textContent', it.text || '（未入力）');
+          putTitle(card, it.text || '（未入力）');
           putHtml(card.querySelector('.tsb-meta'), tsbMetaHtml(it));
         });
       });
@@ -4025,6 +4631,17 @@
     // 選択は手順 ID の Set と、Shift の範囲の起点。表示は class の付け替えだけで行う。
     let thumbSel = new Set();
     let thumbAnchor = null;
+    let thumbEnd = null; // 最後に選んだ手順。Shift+↑・↓ は、ここから広げる・狭める（v1.3.0）
+    let rangeBase = null; // Shift+↑・↓ を続けている間の、範囲のほかに選択していた手順（［複数選択］の時）
+    let pickFor = null; // ［複数選択］を押している手順書の id。保存しない
+    const picking = () => !!pickFor && (currentChecklist() || {}).id === pickFor;
+    function setPicking(on) {
+      const c = currentChecklist();
+      pickFor = on && c ? c.id : null;
+      // 始める時は、表示中の 1 件の選択を外し、選んだ手順だけを対象にする。終わる時は、表示中の 1 件の選択に戻す
+      if (on ? thumbSel.size < 2 : true) setThumbSelection(!on && thumbOrder().includes(currentItemId) ? [currentItemId] : [], on ? null : currentItemId);
+      else markThumbSelection();
+    }
     // -- 純関数（テスト対象。window.__test__ に公開） --
     // order は表示順（番号順）の手順 ID。クリック＝その1件（起点）、Ctrl＝足す／外す（起点を移す）、
     // Shift＝起点からの範囲（起点は変えない）、Ctrl+Shift＝範囲を足す。返り値の sel は表示順。
@@ -4048,10 +4665,13 @@
     }
     // 表示する手順書・手順・選択が変わったことを、Claude 版の指示欄に知らせる
     const notifyView = () => document.dispatchEvent(new CustomEvent('clm:view'));
-    const thumbOrder = () => (thumbsEl ? [...thumbsEl.querySelectorAll('.tsb-card')].map((el) => el.dataset.item) : []);
+    // 一覧に見えている手順の id（表示順）。折りたたんだフェーズの手順は含めない（v1.3.0）
+    const thumbOrder = () => (thumbsEl ? [...thumbsEl.querySelectorAll('.tsb-phase:not(.is-folded) .tsb-card')].map((el) => el.dataset.item) : []);
     function setThumbSelection(ids, anchor) {
       thumbSel = new Set(ids || []);
       thumbAnchor = anchor === undefined ? thumbAnchor : anchor;
+      thumbEnd = thumbAnchor;
+      rangeBase = null;
       markThumbSelection();
     }
     // 選択を画面へ反映する（カードの class・2件以上の見た目・選択バー）。消えた手順は外す。
@@ -4064,18 +4684,77 @@
         el.classList.toggle('is-selected', thumbSel.has(el.dataset.item));
       });
       const n = thumbSel.size;
-      thumbsEl.classList.toggle('has-multi', n >= 2);
-      const bar = thumbsEl.querySelector('.tsb-selbar');
-      if (bar) {
-        bar.hidden = n < 2;
-        const cnt = bar.querySelector('.cnt');
-        if (cnt) cnt.textContent = `${n}件選択中`;
+      const pick = picking();
+      const c = currentChecklist();
+      thumbsEl.classList.toggle('has-multi', n >= 2 || (pick && n > 0));
+      thumbsEl.classList.toggle('is-picking', pick);
+      const pickBtn = thumbsEl.querySelector('[data-action="toggle-pick"]');
+      if (pickBtn) {
+        pickBtn.textContent = pick ? '複数選択を終了' : '複数選択';
+        pickBtn.title = pick ? '選択を外して、複数選択を終わります（Esc キーでも）' : `${stepWordOf(c)}の行を押して、選択・解除できるようにします`;
       }
+      const bar = thumbsEl.querySelector('.tsb-selbar');
+      if (bar && c) {
+        bar.hidden = n < 2 && !pick;
+        const cnt = bar.querySelector('.cnt');
+        if (cnt) cnt.textContent = n ? `${n}件選択中` : `${stepWordOf(c)}を押して選択`;
+        bar.querySelectorAll('button').forEach((b) => { b.disabled = !n || (b.dataset.action === 'menu-move-to' && c.sections.length < 2); });
+      }
+      syncDetailOps();
       notifyView();
     }
+    // 手順詳細の［フェーズへ移動］［複製］［削除］の対象（v1.3.0）。手順一覧で選択した手順にし、選択がない時だけ表示中の手順にする。
+    // 選択した手順が表示中の手順と違う時に、選んでいない手順を変えないため。表示中の 1 件だけの時のほかは、ボタンに件数（1 件の時は番号）を表示する
+    const detailTargetIds = (itemId) => (thumbSel.size ? thumbOrder().filter((id) => thumbSel.has(id)) : [itemId]);
+    function syncDetailOps() {
+      const open = app.querySelector('.item.is-open');
+      const c = currentChecklist();
+      if (!open || !c) return;
+      const ids = detailTargetIds(open.dataset.item);
+      const step = stepWordOf(c);
+      const other = ids[0] !== open.dataset.item && stepsName(c, ids); // 表示中と違う 1 件の時の「手順 6「…」」
+      const mark = ids.length > 1 ? `（${ids.length}件）` : other ? `（${other.slice(0, other.indexOf('「'))}）` : '';
+      const who = ids.length > 1 ? `選んだ${ids.length}件の${step}` : other || `この${step}`;
+      open.querySelector('.detail-ops').classList.toggle('for-selection', !!mark);
+      const put = (action, label, title) => {
+        const btn = open.querySelector(`[data-action="${action}"]`);
+        if (btn) { btn.textContent = label; btn.title = title; }
+      };
+      put('menu-move-to', `${thumbUnit(c)}へ移動${mark || ' '}▾`, c.sections.length < 2 ? moveToTitle(c) : `${who}を、${moveToTitle(c)}`);
+      put('duplicate-item', `複製${mark}`, `${who}と同じ内容の${step}を、すぐ下に作ります`);
+      put('delete-item', `削除${mark}`, `${who}を削除します`);
+    }
     function selectThumb(itemId, mods) {
+      if (!mods.ctrl && !mods.shift) pickFor = null; // 検索結果などから 1 件を表示する時は、［複数選択］を終える
+      revealStep(itemId);
       const r = nextThumbSelection(thumbOrder(), [...thumbSel], thumbAnchor, itemId, mods);
       setThumbSelection(r.sel, r.anchor);
+      thumbEnd = itemId;
+    }
+    // id の手順から見て、dir の方向（1＝下、-1＝上）で最も近い、見えている手順（v1.3.0）。id がたたんだフェーズの中にある時は、
+    // その前後の手順を返す。移る先がない時は、id が見えていれば id、隠れていれば null。手順を表示していない時は最初の手順
+    function nearVisibleStep(id, dir) {
+      const order = thumbOrder();
+      const all = [...thumbsEl.querySelectorAll('.tsb-card')].map((el) => el.dataset.item);
+      const at = all.indexOf(id);
+      if (at < 0) return order[0] || null;
+      const beyond = order.filter((x) => (all.indexOf(x) - at) * dir > 0);
+      return beyond[dir > 0 ? 0 : beyond.length - 1] || (order.includes(id) ? id : null);
+    }
+    // Shift+↑・↓（v1.3.0）。Shift+クリックと同じく、起点からの範囲を選ぶ。表示中の手順は変えない
+    function extendThumbRange(dir) {
+      const order = thumbOrder();
+      const from = [thumbEnd, currentItemId].find((id) => order.includes(id));
+      const to = nearVisibleStep(from || currentItemId, dir);
+      if (!to) return;
+      const base = rangeBase || (picking() ? [...thumbSel] : []);
+      const anchor = thumbAnchor || from || to;
+      const range = nextThumbSelection(order, [], anchor, to, { shift: true });
+      setThumbSelection([...base, ...range.sel], anchor);
+      thumbEnd = to;
+      rangeBase = base;
+      const row = thumbsEl.querySelector(`.tsb-card[data-item="${CSS.escape(to)}"]`);
+      if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
     }
     // サイドバーからの削除（Delete キー・選択バー・カードの ✕）。1件でも確認を出し（ユーザー決定
     // 2026-09-29）、1回の削除＝元に戻す1回にまとめる。消したあとは右下に通知する。
@@ -4093,10 +4772,72 @@
         : `${noun} ${one.no}「${text}」を削除しますか？`;
       return withConfirm(msg, () => {
         const idList = targets.map((it) => it.id);
-        store.commit((s) => M.removeItems(M.findChecklist(s, c.id), idList));
+        const name = stepsName(c, idList);
+        commitWithSelection((s) => M.removeItems(M.findChecklist(s, c.id), idList));
         setThumbSelection([], null);
-        notifyDeleted(`${targets.length}件の${noun}を削除しました`, { item: one.id });
+        notifyDeleted(`${name}を削除しました`);
       });
+    }
+    // ---- 選んだ手順を、別のフェーズへまとめて移す・複製する（v1.3.0。docs/spec-split-view.md 2.4）----
+    const moveToTitle = (c) => (c.sections.length < 2 ? `ほかの${thumbUnit(c)}がないため、移動できません`
+      : `一覧から選んだ${thumbUnit(c)}の末尾へ移動します`);
+    let moveToIds = []; // ［フェーズへ移動］の一覧を開いた時の対象
+    function openMoveToMenu(btn, itemId) {
+      const c = currentChecklist();
+      if (!c) return;
+      moveToIds = itemId ? detailTargetIds(itemId) : thumbOrder().filter((id) => thumbSel.has(id));
+      const model = thumbStepModel(c);
+      const here = model.filter((p) => p.items.some((x) => moveToIds.includes(x.id)));
+      tbOpenMenu(btn, model.map((p) => {
+        const same = here.length === 1 && here[0] === p;
+        return { action: 'move-to-section', section: p.id, disabled: same, label: p.title, note: `（${same ? `現在の${thumbUnit(c)}` : `${p.count}件`}）` };
+      }), { head: `移動先の${thumbUnit(c)}` });
+    }
+    // 操作の後に、対象の手順を選択して表示する。表示中の手順が対象に含まれる時は、そのまま表示する
+    function showSteps(ids) {
+      const shown = detailTarget(currentChecklist()).item;
+      const first = ids.includes(shown) ? shown : ids[0];
+      ids.forEach((id) => revealStep(id));
+      // ［複数選択］で 0 件のまま、表示中の手順を移動・複製した時は、選択に入れない
+      if (!picking() || thumbSel.size) setThumbSelection(ids, first);
+      setDetail({ item: first });
+      scrollToSteps([first, ...ids.slice(1)]);
+    }
+    function scrollToSteps(ids) {
+      if (!ids.length) return;
+      for (const id of [ids[ids.length - 1], ids[0]]) { // 複数の時は、対象の全体が見える位置まで一覧を送る
+        const row = thumbsEl && thumbsEl.querySelector(`.tsb-card[data-item="${CSS.escape(id)}"]`);
+        if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    function stepsName(c, ids) {
+      if (ids.length > 1) return `${ids.length}件の${stepWordOf(c)}`;
+      const it = thumbStepModel(c).flatMap((p) => p.items).find((x) => x.id === ids[0]);
+      return it ? `${stepWordOf(c)} ${it.no}${quoteName(it.text, '未入力')}` : stepWordOf(c);
+    }
+    function moveStepsTo(sectionId, ids) {
+      const c = currentChecklist();
+      const to = c && thumbStepModel(c).find((p) => p.id === sectionId);
+      if (!to || !ids.length) return;
+      const name = stepsName(c, ids);
+      if (moveSteps(c, ids, sectionId, to.count)) notifyDeleted(`${name}を${quoteName(to.title)}の末尾へ移動しました`);
+      showSteps(ids);
+      if (thumbsEl) thumbsEl.focus({ preventScroll: true });
+    }
+    function duplicateSteps(ids) {
+      blurActiveField(); // 入力中の欄を確定してから複製する
+      const c = currentChecklist();
+      if (!c || !ids.length) return;
+      const name = stepsName(c, ids);
+      let made = [];
+      commitWithSelection((s) => { made = M.duplicateItems(M.findChecklist(s, c.id), ids); });
+      if (!made.length) return;
+      showSteps(made);
+      notifyDeleted(`${name}を複製しました`);
+      // 1 件の時は、続けて内容を書き換えられるようにする
+      const field = made.length === 1 && !picking() && app.querySelector('.item.is-open .item-text'); // ［複数選択］は、欄に移ると終わるため
+      if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
+      else if (thumbsEl) thumbsEl.focus({ preventScroll: true });
     }
     // #thumbs のキー操作と空白クリック（ensureThumbsEl から1回だけ配線する）
     function wireThumbsKeys(el) {
@@ -4108,7 +4849,7 @@
         if ((e.key === 'Delete' || e.key === 'Backspace') && thumbSel.size) {
           e.preventDefault();
           deleteThumbItems([...thumbSel]);
-        } else if (e.key === 'Escape' && thumbSel.size) {
+        } else if (e.key === 'Escape' && thumbSel.size && !picking()) { // ［複数選択］の間は、document の側で終える
           setThumbSelection([], null);
         } else if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
           e.preventDefault();
@@ -4117,19 +4858,26 @@
         } else if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('.tsb-phase-head')) {
           e.preventDefault();
           e.target.closest('.tsb-phase-head').click();
-        } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !ctrl && !e.altKey && !e.shiftKey) {
-          // ↑・↓ で前後の手順を表示する（v1.2.0）
-          const order = thumbOrder();
-          if (!order.length) return;
+        } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !ctrl && !e.altKey && e.shiftKey) {
           e.preventDefault();
-          const at = order.indexOf(currentItemId);
-          const next = order[at < 0 ? 0 : Math.max(0, Math.min(order.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
-          selectThumb(next, {});
+          extendThumbRange(e.key === 'ArrowDown' ? 1 : -1);
+          el.focus({ preventScroll: true });
+        } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !ctrl && !e.altKey) {
+          // ↑・↓ で前後の手順を表示する（v1.2.0）
+          e.preventDefault();
+          const next = nearVisibleStep(currentItemId, e.key === 'ArrowDown' ? 1 : -1);
+          if (!next) return;
+          if (picking()) { thumbAnchor = thumbEnd = next; rangeBase = null; } // 選択を変えずに移り、Space で選択・解除する
+          else selectThumb(next, {});
           setDetail({ item: next });
           el.focus({ preventScroll: true });
         } else if (e.key === ' ' && e.target === el && currentItemId) {
           e.preventDefault();
           if (e.repeat) return;
+          if (picking()) {
+            if (thumbOrder().includes(currentItemId)) selectThumb(currentItemId, { ctrl: true });
+            return;
+          }
           thumbsEl.querySelector('.tsb-card.is-current .tsb-check')?.click();
           thumbsEl.focus({ preventScroll: true });
         } else if (e.key === 'Enter' && e.target === el && currentItemId) {
@@ -4139,7 +4887,7 @@
       });
       el.addEventListener('click', (e) => {
         if (e.target.closest('.tsb-card, button, .tsb-resizer, .tsb-selbar')) return;
-        if (thumbSel.size) setThumbSelection([], null); // 空白クリックで選択を外す
+        if (thumbSel.size && !picking()) setThumbSelection([], null); // 空白クリックで選択を外す
       });
     }
 
@@ -5354,6 +6102,11 @@
 
     // 表紙（カバーページ）の HTML を組み立てる。画面プレビュー・印刷で共用。
     // cover: coverPage オブジェクト（または編集中ドラフト）。fallbackTitle: タイトル未入力時の代替。
+    // 表紙の文字の欄（書式付き）と、編集画面での欄名。置換の対象と場所の表示にも使う
+    const COVER_TEXT_LABELS = {
+      title: 'タイトル（大見出し）', subtitle: 'サブタイトル・説明', author: '作成者・組織名',
+      version: 'バージョン / 版数', docNumber: '文書番号（任意）',
+    };
     const COVER_PRESETS = ['centered','left-top','top-band','side-band','framed','hero','logo-top','split','minimal','doc-header'];
     const COVER_PRESET_NAMES = {
       centered:'1. 中央', 'left-top':'2. 左上', 'top-band':'3. 上帯', 'side-band':'4. 左帯',
@@ -5671,13 +6424,15 @@
           if (list) {
             const items = list.querySelectorAll(SEL.item);
             const listRect = list.getBoundingClientRect();
-            const before = e.clientY < listRect.top;
+            // 折りたたんだフェーズでは、どこに落としても末尾に入れる（v1.3.0）
+            const folded = overSection.classList.contains('is-folded');
+            const before = !folded && e.clientY < listRect.top;
             const last = items[items.length - 1];
             const rect = listRect.width ? listRect : overSection.getBoundingClientRect();
             return {
               toSection: list.dataset.section,
               toIndex: before ? 0 : items.length,
-              lineY: before || !last ? rect.top : last.getBoundingClientRect().bottom,
+              lineY: folded ? rect.bottom : before || !last ? rect.top : last.getBoundingClientRect().bottom,
               rect,
             };
           }
@@ -5891,6 +6646,7 @@
       }
     }
     const store = await createAppStore();
+    store.onPush = rememberView;
     // 窓を閉じる前・再読み込みの前に、編集中の欄（手順名・メモ・本文など）を確定し、ファイルへの書き込みが
     // 終わるのを待つ（v1.0.14・計画外。docs/spec-file-storage-migration.md「閉じる前と再読み込みの前の保存」）。欄の保存は change・focusout
     //（欄を離れた時）に行うので、フォーカスを外して確定させる。main プロセスの save-before-close.js が呼ぶ。
@@ -5915,6 +6671,13 @@
     function commitInPlace(mutator, opts) {
       suppressRender = true;
       try { store.commit(mutator, opts); } finally { suppressRender = false; }
+    }
+
+    // 見た目の設定を保存する（元に戻すの履歴には積まない）。履歴の中の値も同じにし、元に戻した時に古い値へ戻らないようにする
+    function saveDisplaySetting(key, value) {
+      const put = (s) => { s.settings = s.settings || {}; s.settings[key] = value; };
+      [...store.undoStack, ...store.redoStack].forEach(put);
+      commitInPlace(put, { history: false });
     }
 
     // ---- 録画（クリック連動スクリーンショット） ----
@@ -6175,11 +6938,11 @@
       const pickBtn = overlay.querySelector('[data-iw-pick-files]');
       if (pickBtn) {
         pickBtn.addEventListener('click', async () => {
-          pickBtn.disabled = true;
+          setBusy(pickBtn, true);
           let res = null;
           try { res = await window.fileAPI.pickImages(); }
           catch (_) { res = { error: true }; }
-          pickBtn.disabled = false;
+          setBusy(pickBtn, false);
           if (!res || res.canceled) return; // キャンセルはモーダルに留まる
           if (res.error || !Array.isArray(res.files) || !res.files.length) {
             showToast('画像を選択できませんでした。', { type: 'error' });
@@ -6491,7 +7254,7 @@
       const importBtn = overlay.querySelector('[data-iw-import]');
       importBtn.addEventListener('click', async () => {
         if (!steps.length) { showToast(`取り込む${iwStep()}がありません。`, { type: 'error' }); return; }
-        importBtn.disabled = true;
+        setBusy(importBtn, true);
         try {
           // 画像を原寸で読み直し → 既存パイプラインで圧縮 → （Electronでは）参照化。
           // 1枚の失敗はそのステップの画像だけ諦めて続行する（文は取り込む）。
@@ -6561,7 +7324,7 @@
               : `${steps.length}件の${stepWord}を取り込みました（Ctrl+Z で取り消せます）。`
           );
         } finally {
-          importBtn.disabled = false;
+          setBusy(importBtn, false);
           importBtn.textContent = importLabel();
         }
       });
@@ -6990,6 +7753,8 @@
         add.innerHTML = parts.add;
         if (title) title.innerHTML = parts.title;
       }
+      const swap = document.querySelector('#topbar .tb-replace');
+      if (swap) swap.hidden = !c;
       const input = title && title.querySelector('.title-input');
       if (c && input && input !== document.activeElement && input.value !== c.title) input.value = c.title;
       const run = main.querySelector('[data-action="menu-run"], [data-action="play"]');
@@ -7003,26 +7768,38 @@
       return route.name === 'editor' ? M.findChecklist(store.state, route.id) : null;
     }
 
+    // 手順を動かす。toIndex は動かす前の並びでの挿入位置（M.moveItems の約束）。
+    // 並びが変わらない時はコミットせず（元に戻す履歴を汚さない）、false を返す。
+    function moveSteps(c, ids, toSection, toIndex) {
+      const orderKey = (cl) => cl.sections.map((s) => s.id + ':' + s.items.map((i) => i.id).join(',')).join('|');
+      const trial = JSON.parse(JSON.stringify({ sections: c.sections.map((s) => ({ id: s.id, items: s.items.map((i) => ({ id: i.id })) })) }));
+      M.moveItems(trial, ids, toSection, toIndex);
+      if (orderKey(trial) === orderKey(c)) return false;
+      commitMove({ items: ids }, () => commitWithSelection((s) => M.moveItems(M.findChecklist(s, c.id), ids, toSection, toIndex)));
+      return true;
+    }
     function handleMove(move) {
       const c = currentChecklist();
       if (!c) return;
       if (move.kind === 'item') {
-        // toIndex はドラッグの破線の位置（動かす前の並び）。M.moveItems がその約束で動かす。
-        // 並びが変わらないドロップはコミットしない（元に戻す履歴を汚さない）。
         const ids = move.itemIds && move.itemIds.length ? move.itemIds : [move.itemId];
-        const orderKey = (cl) => cl.sections.map((s) => s.id + ':' + s.items.map((i) => i.id).join(',')).join('|');
-        const trial = JSON.parse(JSON.stringify({ sections: c.sections.map((s) => ({ id: s.id, items: s.items.map((i) => ({ id: i.id })) })) }));
-        M.moveItems(trial, ids, move.toSection, move.toIndex);
-        if (orderKey(trial) === orderKey(c)) return;
-        store.commit((s) => {
-          const cc = M.findChecklist(s, c.id);
-          M.moveItems(cc, ids, move.toSection, move.toIndex);
-        });
+        const name = stepsName(c, ids);
+        const to = c.sections.find((s) => s.id === move.toSection);
+        // 折りたたんだフェーズに入れた手順は一覧で見えないので、どこへ移したかを通知する（v1.3.0）
+        if (moveSteps(c, ids, move.toSection, move.toIndex) && to && isFolded(to.id)) {
+          const title = thumbStepModel(c).find((p) => p.id === to.id).title;
+          notifyDeleted(`${name}を${quoteName(title)}の末尾へ移動しました`);
+        }
       } else if (move.kind === 'section') {
-        store.commit((s) => {
+        // toIndex は動かす前の並びでの位置。M.moveSection は取り除いた後の位置を受け取るので、下へ動かす時は 1 つ詰める
+        //（詰めないと、破線より 1 つ下に入る。v1.3.0・計画外）
+        const from = c.sections.findIndex((s) => s.id === move.sectionId);
+        const at = move.toIndex > from ? move.toIndex - 1 : move.toIndex;
+        if (from < 0 || at === from) return;
+        commitMove({ sections: [move.sectionId] }, () => store.commit((s) => {
           const cc = M.findChecklist(s, c.id);
-          M.moveSection(cc, move.sectionId, move.toIndex);
-        });
+          M.moveSection(cc, move.sectionId, at);
+        }));
       }
     }
 
@@ -7974,9 +8751,9 @@
       const pdfBtn = overlay.querySelector('[data-pp-pdf]');
       if (pdfBtn) {
         pdfBtn.addEventListener('click', async () => {
-          pdfBtn.disabled = true;
+          setBusy(pdfBtn, true);
           try { await savePdfViaElectron(checklist, currentPdfPageRanges()); }
-          finally { pdfBtn.disabled = false; }
+          finally { setBusy(pdfBtn, false); }
         });
       }
     }
@@ -8107,7 +8884,7 @@
       const SWATCHES = [['#3b6ea5', '青'], ['#2f8f6b', '緑'], ['#2b3a67', '紺'], ['#5b6470', 'グレー'], ['#9b3b4a', '臙脂']];
       // 表紙のテキスト欄（本文編集と同じリッチ編集）。data-rb-cover に対象フィールド名を持たせ、
       // 保存・コミットは coverRichCommit 経由で draft へ書き戻す。
-      const coverRichField = (field, label, colClass) =>
+      const coverRichField = (field, colClass, label = COVER_TEXT_LABELS[field]) =>
         `<div class="ce-field${colClass ? ' ' + colClass : ''}">${label}
            <div class="rb rb-cover">${rbToolbarHtml()}<div class="rb-body" contenteditable="true" data-rb-edit data-rb-cover="${field}" data-placeholder="${escapeHtml(label)}">${sanitizeBodyHtml(draft[field] || '')}</div></div>
          </div>`;
@@ -8151,12 +8928,12 @@
               <div class="ce-grp">
                 <div class="ce-lbl">テキスト</div>
                 <div class="ce-fields">
-                  ${coverRichField('title', 'タイトル（大見出し）', 'col2')}
-                  ${coverRichField('subtitle', 'サブタイトル・説明', 'col2')}
-                  ${coverRichField('author', '作成者・組織名')}
+                  ${coverRichField('title', 'col2')}
+                  ${coverRichField('subtitle', 'col2')}
+                  ${coverRichField('author')}
                   <label class="ce-field">日付<input type="date" data-ce-field="date" /></label>
-                  ${coverRichField('version', 'バージョン / 版数')}
-                  ${coverRichField('docNumber', '文書番号（任意）')}
+                  ${coverRichField('version')}
+                  ${coverRichField('docNumber')}
                 </div>
               </div>
               <div class="ce-grp">
@@ -9468,8 +10245,7 @@
     function saveIeStyles(styles) {
       const next = normalizeIeStyles(styles);
       if (JSON.stringify((store.state.settings || {}).imageEditStyle || {}) === JSON.stringify(next)) return;
-      commitInPlace((s) => { s.settings = s.settings || {}; s.settings.imageEditStyle = next; }, { history: false });
-      for (const past of [...store.undoStack, ...store.redoStack]) past.settings = { ...(past.settings || {}), imageEditStyle: JSON.parse(JSON.stringify(next)) };
+      saveDisplaySetting('imageEditStyle', next);
     }
     // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close, run }。
     // run は、画像編集を開いてから閉じるまで引き継ぐ: { histories: 画像ごとの履歴, saved: 自動で保存した画像 }（キーは「手順の id:何枚目」）。
@@ -12058,9 +12834,10 @@
         const to = M.nearPlace(c, itemId, action === 'move-item-up' ? -1 : 1);
         if (!to) return; // 文書の先頭・末尾
         // 動かした手順を画面上の同じ位置に残す（マウスを動かさずに続けて押せる。v1.0.12）
-        keepItemOnScreen(itemId, () => store.commit((s) =>
+        keepItemOnScreen(itemId, () => commitMove({ items: [itemId] }, () => store.commit((s) =>
           M.moveItem(M.findChecklist(s, c.id), to.from, itemId, to.section, to.index)
-        ));
+        )));
+        if (to.crosses) revealStep(itemId); // 折りたたんだフェーズに入った時は開く（v1.3.0）
       } else if (action === 'merge-item-up') {
         // 直前の手順へ統合（同一セクション内のみ・先頭は無効）。1コミット＝Undo1回。
         const sec = c.sections.find((x) => x.id === sectionId);
@@ -12068,13 +12845,15 @@
         if (i <= 0) return; // 先頭 or 見つからない → 何もしない
         // 統合先の手順を表示する。何もしないと、同じ位置に来た次の手順が表示され、続けて押した時に無関係な手順まで統合する
         const into = sec.items[i - 1].id;
+        const shown = detailTarget(c);
         detailTargets.set(c.id, { item: into });
         store.commit((s) =>
           M.mergeItemUp(M.findChecklist(s, c.id), sectionId, itemId)
         );
+        lastView().shown = shown; // 元に戻した時は、統合する前に表示していた手順へ戻る
         selectThumb(into, {});
         const word = c.type === MODES.TEMPLATE ? '手順' : '項目';
-        notifyDeleted(`選択した${word}を、上の${word}に統合しました`, { item: itemId });
+        notifyDeleted(`選択した${word}を、上の${word}に統合しました`);
       }
     });
 
@@ -12098,8 +12877,29 @@
       if (!row) return;
       if (row.dataset.item !== currentItemId) setDetail({ item: row.dataset.item });
       // 本文の手順にフォーカスが入ったら、サイドバーの選択はその1件に戻す（複数選択 v1.0.8）
-      if (thumbSel.size !== 1 || !thumbSel.has(row.dataset.item)) setThumbSelection([row.dataset.item], row.dataset.item);
+      // 複数の選択を対象にするボタンがあるため、ボタンを押しただけでは変えない（v1.3.0）
+      if (e.target.closest('.detail-ops')) return;
+      const id = row.dataset.item;
+      whenReleased(() => {
+        const was = picking();
+        pickFor = null; // 手順詳細の編集を始めたら、［複数選択］を終える
+        if (thumbSel.size !== 1 || !thumbSel.has(id)) setThumbSelection([id], id);
+        else if (was) markThumbSelection();
+      });
     });
+    // マウスのボタンを押している間は待つ。選択が変わると手順詳細のボタンの幅と段数が変わり、押した所が動いて、クリックが失われるため
+    let pressing = false;
+    let onRelease = null;
+    const whenReleased = (fn) => { if (pressing) onRelease = fn; else fn(); };
+    document.addEventListener('pointerdown', () => { pressing = true; onRelease = null; }, true);
+    for (const type of ['pointerup', 'pointercancel']) {
+      document.addEventListener(type, () => setTimeout(() => {
+        pressing = false;
+        const fn = onRelease;
+        onRelease = null;
+        if (fn) fn();
+      }, 0), true);
+    }
     // ---- メニューバーの「手順を追加」「フェーズを追加」の基準＝最後にさわった所（v1.0.12）----
     // 手順（入力欄・番号・画像・↑↓ など、手順の中のどこでも）にさわればその手順、フェーズの見出しに
     // さわればそのフェーズ。フォーカスが入ったときと押したときの両方で覚える（仕様 docs/spec-editor-menubar.md 6章）。
@@ -12134,6 +12934,14 @@
     // ---- 検索欄（v1.2.0。docs/spec-split-view.md 4 章）----
     // ホーム画面は一覧を絞り込み、編集画面は検索欄の下に結果を表示する
     const searchInput = document.getElementById('tb-search');
+    // ［置換］は検索欄の右に置く（編集画面だけ。v1.3.0）。出力した HTML の帯にも付くように、ここで作る
+    const replaceBtn = searchInput && document.createElement('button');
+    if (replaceBtn) {
+      Object.assign(replaceBtn, { type: 'button', className: 'tb-back tb-replace', textContent: '置換', hidden: true });
+      replaceBtn.dataset.action = 'replace';
+      replaceBtn.dataset.tip = '手順書の中の文字列を、別の文字列にまとめて置き換えます（Ctrl+H）';
+      searchInput.closest('.tb-search').after(replaceBtn);
+    }
     function closeSearch() {
       searchQuery = '';
       if (searchInput) searchInput.value = '';
@@ -12151,7 +12959,7 @@
       pop.id = 'search-pop';
       pop.innerHTML = found && found.hits.length
         ? found.hits.map((h) => hitHtml(c.id, h)).join('')
-        : `<p class="hit-none">${found && found.title ? '題名が該当しました。' : ''}該当する${c.type === MODES.TEMPLATE ? '手順' : '項目'}はありません。</p>`;
+        : `<p class="hit-none">${found && found.title ? '題名が該当しました。ほかに' : ''}該当する箇所はありません。</p>`;
       document.body.appendChild(pop);
       const r = searchInput.getBoundingClientRect();
       pop.style.top = `${r.bottom + 6}px`;
@@ -12202,11 +13010,16 @@
       }
       const c = currentChecklist();
       if (!c) return;
-      if (ctrl && !e.shiftKey && !e.altKey && key === 'p') {
+      if (key === 'escape' && picking() && !document.getElementById('tb-menu') && !e.target.closest?.('input:not(.tsb-check), textarea, [contenteditable]')) {
+        setPicking(false);
+      } else if (ctrl && !e.shiftKey && !e.altKey && key === 'p') {
         e.preventDefault();
         if (e.repeat) return;
         blurActiveField(); // 入力中の欄を確定してから印刷する
         openPrintPreview(currentChecklist());
+      } else if (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && key === 'h') {
+        e.preventDefault();
+        if (!e.repeat) openReplaceDialog();
       } else if (ctrl && !e.shiftKey && !e.altKey && key === 'enter') {
         e.preventDefault();
         if (e.repeat) return; // 押し続けた時に、空の手順が増え続けないようにする
@@ -12222,7 +13035,8 @@
         const caret = bodyCaretIn(t.item);
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
         blurActiveField();
-        store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index));
+        commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
+        if (to.crosses) revealStep(t.item);
         if (keep) refocusField(t.item, keep);
         else if (caret != null) restoreBodyCaret(t.item, caret);
         else if (inList) thumbsEl.focus({ preventScroll: true });
@@ -12273,18 +13087,20 @@
       return items;
     }
     function tbCloseMenu() { const m = document.getElementById('tb-menu'); if (m) m.remove(); }
-    function tbOpenMenu(btn, items) {
+    // items: { action, label, note（長い label を省略しても残す）, section（data-section に入れる）, disabled }。head はメニューの見出し
+    function tbOpenMenu(btn, items, { head = '' } = {}) {
       const open = document.getElementById('tb-menu');
-      const same = open && open.dataset.for === btn.dataset.action;
+      const same = open && open.__btn === btn;
       tbCloseMenu();
       if (same || !items.length) return; // 同じボタンの再クリックは閉じるだけ
       const menu = document.createElement('div');
       menu.className = 'tb-menu';
       menu.id = 'tb-menu';
       menu.dataset.for = btn.dataset.action;
+      menu.__btn = btn;
       menu.setAttribute('role', 'menu');
-      menu.innerHTML = items
-        .map((it) => `<button type="button" role="menuitem" class="tb-menu-item" data-action="${it.action}">${escapeHtml(it.label)}</button>`)
+      menu.innerHTML = (head ? `<div class="tb-menu-head">${escapeHtml(head)}</div>` : '') + items
+        .map((it) => `<button type="button" role="menuitem" class="tb-menu-item" data-action="${it.action}"${it.section ? ` data-section="${it.section}" title="${escapeHtml(it.label + (it.note || ''))}"` : ''}${it.disabled ? ' disabled' : ''}>${it.note ? `<span class="nm">${escapeHtml(it.label)}</span><span>${escapeHtml(it.note)}</span>` : escapeHtml(it.label)}</button>`)
         .join('');
       document.body.appendChild(menu);
       const r = btn.getBoundingClientRect();
@@ -12293,13 +13109,20 @@
       menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
       // 下にはみ出すときはボタンの上側に開く（rb-palette と同じ作法）
       menu.style.top = `${r.bottom + 4 + h > window.innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
-      const first = menu.querySelector('.tb-menu-item');
+      const first = menu.querySelector('.tb-menu-item:not([disabled])');
       if (first) first.focus();
+      menu.addEventListener('keydown', (e) => { // ↑・↓ で項目を移る（v1.3.0）
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault();
+        const list = [...menu.querySelectorAll('.tb-menu-item:not([disabled])')];
+        const at = list.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+        list[Math.max(0, Math.min(list.length - 1, at))]?.focus();
+      });
     }
     // 外側クリックで閉じる。メニューを開くボタン自身と項目は click 側で処理する。
     document.addEventListener('mousedown', (e) => {
       if (!document.getElementById('tb-menu')) return;
-      if (e.target.closest('.tb-menu, [data-action="menu-run"], [data-action="menu-export"]')) return;
+      if (e.target.closest('.tb-menu, [data-action="menu-run"], [data-action="menu-export"], [data-action="menu-move-to"]')) return;
       tbCloseMenu();
     });
 
@@ -12382,6 +13205,17 @@
       switch (action) {
         case 'menu-run': return tbOpenMenu(btn, tbRunItems());
         case 'menu-export': return tbOpenMenu(btn, tbExportItems());
+        case 'menu-move-to': return openMoveToMenu(btn, itemId);
+        case 'move-to-section': return moveStepsTo(sectionId, moveToIds);
+        case 'duplicate-item': return duplicateSteps(detailTargetIds(itemId));
+        case 'thumbs-duplicate-selected': return duplicateSteps(thumbOrder().filter((x) => thumbSel.has(x)));
+        case 'toggle-fold':
+          setFolded([sectionId], !isFolded(sectionId));
+          // ボタンを作り直すので、キー操作を続けられるようにフォーカスを戻す
+          return thumbsEl.querySelector(`.tsb-phase[data-section="${CSS.escape(sectionId)}"] .tsb-phase-fold`)?.focus({ preventScroll: true });
+        case 'fold-all': return c && setFolded(c.sections.map((s) => s.id), true);
+        case 'unfold-all': return c && setFolded(c.sections.map((s) => s.id), false);
+        case 'replace': return openReplaceDialog();
         case 'undo': return travelHistory('undo');
         case 'redo': return travelHistory('redo');
         case 'record': return toggleRecording();
@@ -12394,17 +13228,16 @@
         case 'open': return goEditor(id);
         case 'home-type': homeType = btn.dataset.type || ''; return render();
         case 'resume': return openPlayer(id); // 未完了の最初の手順から始まる（playerStartIndex）
-        case 'open-hit': { // 検索結果：該当した手順（フェーズ名の時はフェーズ）を選んで編集画面を開く
-          const want = itemId ? { item: itemId } : { section: sectionId };
+        case 'open-hit': { // 検索結果：該当した手順（フェーズ名の時はフェーズ、表紙の時は表紙）を選んで編集画面を開く
+          const want = itemId ? { item: itemId } : btn.dataset.cover ? { cover: true } : { section: sectionId };
           closeSearch();
           if (c && c.id === id) {
-            if (itemId) selectThumb(itemId, {});
+            if (itemId) selectThumb(itemId, {}); else if (!picking()) setThumbSelection([], null);
             setDetail(want);
             if (thumbsEl) thumbsEl.focus({ preventScroll: true });
             return;
           }
-          detailTargets.set(id, want);
-          return goEditor(id);
+          return openAt(id, want);
         }
         case 'import': return fileInput.click();
         case 'export':
@@ -12446,7 +13279,7 @@
           return setDetail({ item: next });
         }
         case 'goto-cover':
-          setThumbSelection([], null);
+          if (!picking()) setThumbSelection([], null);
           return setDetail({ cover: true });
         case 'goto-missing': { // 未入力件数：表示中の手順より後ろの該当手順へ。最後まで進んだら最初に戻る
           if (!c) return;
@@ -12461,15 +13294,18 @@
           if (field) app.querySelector(`.item.is-open ${field}`)?.focus(); // すぐ入力できるように
           return;
         }
+        case 'toggle-pick':
+          setPicking(!picking());
+          return thumbsEl.focus({ preventScroll: true }); // 続けて ↑・↓・Space・Esc が効くようにする
         case 'goto-section':
-          setThumbSelection([], null);
+          if (!picking()) setThumbSelection([], null);
           return setDetail({ section: sectionId });
         case 'goto-item': {
           // 削除ボタン（.tsb-ops 内）を押したときは移動しない
           if (e.target.closest('[data-action="delete-item"]')) return;
           // Ctrl／Shift 付きは選ぶだけ（本文へは移動しない。Delete などのキーが効くようサイドバーに
           // フォーカスを置く）。仕様 docs/spec-thumbnail-multiselect.md
-          const ctrl = e.ctrlKey || e.metaKey;
+          const ctrl = e.ctrlKey || e.metaKey || picking();
           if (ctrl || e.shiftKey) {
             selectThumb(itemId, { ctrl, shift: e.shiftKey });
             if (thumbsEl) thumbsEl.focus({ preventScroll: true });
@@ -12528,7 +13364,7 @@
             const sec = c.sections.find((x) => x.id === sectionId);
             const unit = c.type === MODES.TEMPLATE ? 'フェーズ' : 'セクション';
             store.commit((s) => M.removeSection(M.findChecklist(s, c.id), sectionId));
-            notifyDeleted(`${unit}${quoteName(sec && sec.title, '名称なし')}を削除しました`, { section: sectionId });
+            notifyDeleted(`${unit}${quoteName(sec && sec.title, '名称なし')}を削除しました`);
           }
           return;
         case 'delete-item':
@@ -12536,12 +13372,14 @@
           // 手順詳細の［削除］は確認なしで、削除後の通知から元に戻せる（v1.2.0）。
           if (btn.closest('#thumbs')) return deleteThumbItems([itemId]);
           if (!c) return;
+          { // 選択した手順を対象にする時は、一覧の上の［削除］と同じ確認を出す（v1.3.0）
+            const ids = detailTargetIds(itemId);
+            if (ids.length > 1 || ids[0] !== itemId) return deleteThumbItems(ids);
+          }
           {
-            const all = c.sections.flatMap((x) => x.items);
-            const no = all.findIndex((x) => x.id === itemId) + 1;
-            const text = no ? all[no - 1].text : '';
+            const name = stepsName(c, [itemId]);
             store.commit((s) => M.removeItem(M.findChecklist(s, c.id), sectionId, itemId));
-            notifyDeleted(`${c.type === MODES.TEMPLATE ? '手順' : '項目'} ${no}${quoteName(text, '未入力')}を削除しました`, { item: itemId });
+            notifyDeleted(`${name}を削除しました`);
           }
           return;
         case 'reset':
@@ -12641,6 +13479,7 @@
     let pendingFocusSection = null; // 「＋」で挿入したセクションの見出し（名前をすぐ打てるように）
     function restoreFocus() {
       if (pendingFocusSection) {
+        if (!picking()) setThumbSelection([], null); // フェーズ名を押した時と同じ。前の手順を、Delete キーなどの対象に残さない（v1.3.0）
         setDetail({ section: pendingFocusSection }); // 隠れている欄にはカーソルを移せないので、先に表示する
         const title = app.querySelector(`.section[data-section="${pendingFocusSection}"] .section-title`);
         pendingFocusSection = null;
@@ -12889,7 +13728,7 @@
         sh.text = String(o.text || '');
         sh.fontSize = Math.round((Number(o.fs) || 16) / k);
         if (o.type === 'callout' && o.tip) Object.assign(sh, { tipX: px(o.tip.x), tipY: py(o.tip.y) });
-        sh.textColor = o.textColor || null;
+        sh.textColor = o.textColor || o.color || '#ff3b30'; // 「なし」は表示できないため、画面に出ている色を返す
       }
       sh.color = o.color || null;
       if (o.fill) sh.fill = o.fill;
@@ -13444,17 +14283,12 @@
       shownStepId: () => detailTarget(currentChecklist()).item || null,
       showStep(checklistId, stepId) {
         if (parseHash().name === 'editor' && parseHash().id === checklistId) selectThumb(stepId, {});
-        else { detailTargets.set(checklistId, { item: stepId }); goEditor(checklistId); return; }
+        else { openAt(checklistId, { item: stepId }); return; }
         setDetail({ item: stepId });
       },
       setChangedSteps(ids) { aiChangedSteps = new Set(ids); refreshListLabels(); },
       setStepTools(fn) { stepToolsHtml = fn; render(); },
-      // 見た目の設定を保存する（元に戻すの履歴には積まない）。履歴の中の値も同じにし、元に戻した時に古い値へ戻らないようにする
-      saveSetting(key, value) {
-        const put = (s) => { s.settings = s.settings || {}; s.settings[key] = value; };
-        [...store.undoStack, ...store.redoStack].forEach(put);
-        commitInPlace(put, { history: false });
-      },
+      saveSetting: saveDisplaySetting,
     };
     document.dispatchEvent(new CustomEvent('clm:ready'));
 
@@ -13515,11 +14349,13 @@
         // メニューバーの編集画面用ボタンと、手順／フェーズを追加する位置（v1.0.12）
         renderTopbarEditor, addHerePosition,
         // サムネイルサイドバー
-        addImageFromDataUrl, tidyChecklist, changedPlace, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
+        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
         clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）
         nextThumbSelection,
+        // フェーズの折りたたみ・置換（v1.3.0）
+        tidyFolded, replaceRanges, replaceInBody, replaceTargets, findReplacements, applyReplacements, countWidthVariants, openReplaceDialog,
         // 実行モード（3-R5）とガイド小窓（3-R6）
         playerSteps, playerStartIndex, formatPlayerTime, playerSummary, openPlayer,
         guideStepPayload,

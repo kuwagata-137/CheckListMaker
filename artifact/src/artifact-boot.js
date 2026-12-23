@@ -429,6 +429,7 @@
       const done = (st) => { wrap.remove(); resolve(st); };
       ok.addEventListener('click', async () => {
         ok.disabled = skip.disabled = true;
+        ok.setAttribute('aria-busy', 'true'); // 処理中のボタンは薄くしない（index.html の .btn[aria-busy]）
         try {
           const map = await desktop.permissions.request(['full-access']);
           const st = map && map['full-access'];
@@ -438,6 +439,7 @@
           err.textContent = `許可を確かめられませんでした（${errText(e)}）。もう一度、［許可する］を押してください。`;
         }
         ok.disabled = skip.disabled = false;
+        ok.removeAttribute('aria-busy');
       });
       skip.addEventListener('click', () => done('prompt'));
       row.append(ok, skip);

@@ -119,7 +119,7 @@ test('thumbsidebar — 画面への出方', async (t) => {
       // 区切りの呼び名はテンプレート型の「フェーズ」ではなく「セクション」
       assert.equal(sidebar.querySelector('.tsb-phase-head .nm').textContent, 'セクション 1');
       assert.match(sidebar.querySelector('.tsb-card').getAttribute('title'),
-        /\nドラッグで並べ替え（セクション間も可）$/, '並べ替えの説明はカードの title の2行目');
+        /\nドラッグで並べ替え（セクション間も可）\nCtrl＋クリックで 1 件ずつ、Shift＋クリックで範囲を選択$/, '並べ替えの説明はカードの title の2行目');
       assert.equal(sidebar.querySelector('.tsb-card button').getAttribute('title'), 'この項目を削除');
     } finally {
       app.close();
@@ -496,4 +496,32 @@ test('thumbsidebar — サイドバーの幅', async (t) => {
     assert.equal(T.thumbsWidth(), 320, '表示は窓に収まる幅へ丸める');
     assert.equal(T.store.state.settings.thumbsWidth, 500, '保存値は書き換えない');
   });
+});
+
+test('処理中のボタン — 押せない間も薄くせず、進み具合を読めるようにする（v1.3.0）', async (t) => {
+  const app = bootApp({ localStorage: { [STORAGE_KEY]: JSON.stringify(seedState()) } });
+  t.after(() => app.close());
+  const T = await app.api();
+  const { window: win, document: doc } = app;
+  const waits = [];
+  win.recorderAPI = Object.assign(stubRecorderAPI(), { readImage: () => new Promise((r) => waits.push(r)) });
+  win.location.hash = '#/c/c1';
+  await waitFor(() => doc.querySelector('#thumbs .tsb-card'), { label: 'エディタ' });
+  const opacity = (el) => win.getComputedStyle(el).opacity;
+  T.openImportWizard(T.makeSessionSource('D:/shots/session'));
+  const btn = await waitFor(() => doc.querySelector('[data-iw-import]'), { label: 'ウィザード' });
+  const shown = waits.length; // 一覧の画像の読み込み
+  btn.click();
+  await waitFor(() => waits.length > shown, { label: '1 件目の読み込み' });
+  waits.splice(0).forEach((r) => r(null));
+  await waitFor(() => btn.textContent === '取り込み中… 1/2', { label: '進み具合' });
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.getAttribute('aria-busy'), 'true');
+  assert.equal(opacity(btn), '1');
+  btn.removeAttribute('aria-busy');
+  assert.equal(opacity(btn), '0.4', '使えないボタンは薄くする');
+  await waitFor(() => waits.length, { label: '2 件目の読み込み' });
+  waits.splice(0).forEach((r) => r(null));
+  await waitFor(() => !doc.querySelector('.modal.import-wiz'), { label: '取り込み完了' });
+  assert.equal(btn.disabled, false);
 });
