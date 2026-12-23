@@ -285,3 +285,17 @@ withApp('デスクトップ版: 打っている間に、AI エージェントの
   assert.match(await app.evaluate(() => document.getElementById('toast-host').textContent), /Claude が「取り込み」を開こうとしています。開く/);
   assert.deepEqual(s.errors, []);
 });
+
+// ---- 通知の高さが変わった時の配置 ----
+withApp('保存できていない事の通知の行数が変わっても、手順一覧が上の帯に重ならない', {}, async ({ app }) => {
+  const gap = () => app.evaluate(() => Math.round(document.getElementById('thumbs').getBoundingClientRect().top - document.getElementById('topbar').getBoundingClientRect().bottom) || 0);
+  const fail = (r) => app.evaluate((x) => { window.storageAPI.save = async () => x; window.__clmApp.store.commit((s) => { s.checklists[0].title += '。'; }); }, r);
+  await wait(300);
+  const usual = await gap();
+  await fail({ ok: false, code: 'locked', error: '試験' });
+  await appear(app, '.save-retry-bar');
+  await fail({ ok: false, error: 'ENOSPC: 試験' });
+  await until(() => app.evaluate(() => /空き容量/.test(document.querySelector('.save-retry-bar').textContent)), '通知の文章');
+  await wait(300);
+  assert.equal(await gap(), usual);
+});

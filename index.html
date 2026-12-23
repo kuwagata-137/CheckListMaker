@@ -16166,7 +16166,11 @@
       new ResizeObserver(syncTopbarHeight).observe(document.getElementById('topbar'));
     }
     // 帯の上に通知（保存の停止など）が付いた時・外れた時は、帯の大きさは変わらず位置だけが変わる
-    if (window.MutationObserver) new MutationObserver(syncTopbarHeight).observe(document.body, { childList: true });
+    // 通知の文章が変わって高さが変わった時も、位置を合わせる
+    const barSize = window.ResizeObserver ? new ResizeObserver(syncTopbarHeight) : null;
+    const watchBars = () => { if (barSize) document.querySelectorAll('body > .app-notice-bar').forEach((b) => barSize.observe(b)); };
+    watchBars();
+    if (window.MutationObserver) new MutationObserver(() => { watchBars(); syncTopbarHeight(); }).observe(document.body, { childList: true });
     // サイドバーの幅ドラッグ。窓を縮めたときは保存幅を上限で丸め直す（保存値は変えない）。
     initThumbsResize();
     window.addEventListener('resize', applyThumbsChrome);
