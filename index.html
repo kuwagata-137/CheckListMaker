@@ -15522,12 +15522,13 @@
         }
       }
       // 描いた画像 → 元の画像（コピーした後に描いた画像のつながりを保つため）。to は、参照の置き換え（使わない画像は undefined）
-      const sourcesOf = (to) => Object.fromEntries([...origins].map(([ref, o]) => [to(ref), to(o.src)]).filter(([ref, src]) => ref && src));
+      const sourcesOf = (to, links = [...origins].map(([ref, o]) => [ref, o.src])) => Object.fromEntries(links.map(([ref, src]) => [to(ref), to(src)]).filter(([ref, src]) => ref && src));
       function preview() {
         if (!shown) {
           const after = clone(ctx.state.checklists);
           const given = Changes.tidy(changes, base, after);
           shown = { request: Changes.build([{ before: base, after, changes: given, sources: sourcesOf((ref) => ref) }]), before: base, after, changes: given };
+          shown.request.sources = sourcesOf((ref) => ref); // commit に渡す。ほかの下書きの変更を合わせて反映する時は、合わせた物を入れる（claude-plans.js）
         }
         return shown;
       }
@@ -15590,7 +15591,7 @@
             // 記録は、手順書を変える前に作る（ここで誤りが出ても、手順書を変えないため）
             const before = JSON.parse(beforeJson);
             const [was, is] = [before, r.checklists].map((x) => new Set(x.map((c) => c.id)));
-            const record = { before, after: clone(r.checklists), changes: r.changes, sources: sourcesOf((ref) => (isDraftRef(ref) ? stored.get(ref) : ref)) };
+            const record = { before, after: clone(r.checklists), changes: r.changes, sources: sourcesOf((ref) => (isDraftRef(ref) ? stored.get(ref) : ref), request.sources && Object.entries(request.sources)) };
             const done = { ok: true, record, request: Changes.build([record]), changes: r.changes, created: [...is].filter((id) => !was.has(id)),
               deleted: [...was].filter((id) => !is.has(id)), unapplied: r.unapplied, images: reflected };
             writeAll(r.checklists, done.created, beforeJson);
