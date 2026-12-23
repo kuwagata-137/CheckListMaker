@@ -32,13 +32,49 @@ const contrast = (a, b) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test('暗い表示では、本文に入れた表の見出し行の背景を暗い色にし、文字と十分な差を付ける', () => {
+test('暗い配色では、本文を表示する所を白い面にし、文字・見出し行・表の操作ボタンと十分な差を付ける（v1.3.0）', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const m = /@media \(prefers-color-scheme: dark\)\s*\{\s*:root:not\(\[data-theme\]\) \.rb-body thead th \{ background: (#[0-9a-fA-F]{6}); \}/.exec(html);
-  assert.ok(m, '暗い表示の時の、見出し行の背景の規則がある');
-  const darkText = /:root:not\(\[data-theme\]\) \{[^}]*--text: (#[0-9a-fA-F]{6});/.exec(html);
-  assert.ok(darkText, '暗い表示の文字色（--text）が読める');
-  assert.ok(contrast(m[1], darkText[1]) >= 4.5, `見出し行の背景 ${m[1]} と文字色 ${darkText[1]} のコントラスト比が 4.5 以上`);
+  const m = /@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme\]\) :is\(([^{]*)\) \{([^}]*)\}([\s\S]*?)\n  \}/.exec(html);
+  assert.ok(m, '暗い配色の時の、本文の面の規則がある');
+  for (const sel of ['.pl-bodyview', '.rb-body:not(.is-blank)', '.rb:focus-within .rb-body']) assert.ok(m[1].includes(sel), sel);
+  assert.match(m[2], /background: #fff; color: var\(--text\)/);
+  const text = /--text: (#[0-9a-f]{6})/.exec(m[2])[1];
+  const head = /\.rb-body thead th \{ background: (#[0-9a-f]{6})/.exec(html)[1];
+  assert.doesNotMatch(html, /:root:not\(\[data-theme\]\) \.rb-body thead th/, '見出し行も、明るい配色と同じ色にする');
+  const ctl = /#rb-tctl \{ --primary: (#[0-9a-f]{6}); --muted: (#[0-9a-f]{6})/.exec(m[3]);
+  for (const [fg, bg] of [[text, '#ffffff'], [text, head], [ctl[1], '#ffffff'], [ctl[2], '#ffffff']]) {
+    assert.ok(contrast(fg, bg) >= 4.5, `${fg} と ${bg} のコントラスト比が 4.5 以上`);
+  }
+  assert.match(m[3], /\.print-body p, \.cover p, \.rb-body p \{ color: inherit; \}/, '窓の中の白い面では、窓の文字色を使わない');
+});
+
+test('中身が空の本文には印（is-blank）を付け、入力して欄を離れると外す（v1.3.0）', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  const T = await app.api();
+  const c = T.M.createChecklist('template', '空');
+  for (const body of ['', '<p><br></p>', '<p>\u00a0</p>', '<p>文字</p>', '<table><tbody><tr><td></td></tr></tbody></table>']) {
+    const it = T.M.createItem('x');
+    it.body = body;
+    c.sections[0].items.push(it);
+  }
+  c.coverPage = T.M.createCoverPage();
+  c.coverPage.author = '総務部';
+  T.store.commit((s) => { s.checklists.push(c); });
+  app.window.location.hash = `#/c/${c.id}`;
+  const all = await waitFor(() => { const l = [...app.document.querySelectorAll('#app [data-rb-edit]')]; return l.length === 5 && l; }, { label: '手順の本文' });
+  const blank = (el) => el.classList.contains('is-blank');
+  assert.deepEqual(all.map(blank), [true, true, true, false, false]);
+  const leave = (el) => el.dispatchEvent(new app.window.FocusEvent('focusout', { bubbles: true }));
+  all[0].innerHTML = '入力した文字';
+  leave(all[0]);
+  assert.equal(blank(all[0]), false);
+  all[0].innerHTML = '<br>';
+  leave(all[0]);
+  assert.equal(blank(all[0]), true);
+  app.document.querySelector('[data-action="cover"]').click();
+  const field = (f) => app.document.querySelector(`[data-rb-cover="${f}"]`);
+  assert.deepEqual([blank(field('author')), blank(field('version'))], [false, true]);
 });
 
 test('本文で選んだ文字をドラッグしても（文字のノードで dragstart が起きても）、エラーにならない', async (t) => {

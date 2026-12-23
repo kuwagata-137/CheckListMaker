@@ -215,8 +215,17 @@ test('guide.html — 本文・画像の切り替え・拡大の表示（v1.3.0 4
   step({ ...base, imageIndex: 2 });
   assert.equal($('body').scrollTop, 50, '画像だけを切り替えた時は、読んでいた位置を変えない');
   assert.deepEqual([$('imgPrev').disabled, $('imgNext').disabled], [false, true]);
+  key('Tab');
+  $('imgPrev').focus();
   key('Enter', $('imgPrev'));
-  assert.deepEqual(sent, ['image-next'], 'ボタンに移って押した Enter は、完了にしない');
+  key(' ', $('skip'));
+  assert.deepEqual(sent, ['image-next'], 'Tab で移ったボタンの Enter・Space は、完了にしない');
+  step(base);
+  assert.equal(doc.activeElement.id, 'imgNext', '押せなくなった時は、反対のボタンへ移す');
+  step({ ...base, imageIndex: 2 });
+  doc.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+  key(' ', $('skip'));
+  assert.deepEqual(sent.splice(1), ['complete'], 'マウスで押した後の Space は、完了にする');
   key('ArrowDown');
   assert.equal($('body').scrollTop, 90);
   assert.equal(sent.length, 1);

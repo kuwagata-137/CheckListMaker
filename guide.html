@@ -155,6 +155,10 @@
       // 描画して操作（complete/skip/prev）を送り返すだけ。仕様は
       // docs/spec-3-R6-guide-overlay.md 参照。
       let cur = null; // 最新ペイロード
+      // true: Tab で移ったボタンにフォーカスがある。マウスで押した後の Space は「完了して次へ」のままにする（index.html と同じ）
+      let tabFocus = false;
+      window.addEventListener('keydown', (e) => { if (e.key === 'Tab') tabFocus = true; }, true);
+      window.addEventListener('pointerdown', () => { tabFocus = false; }, true);
       let seconds = 0; // 実測表示（ペイロードの秒を種にローカルで進める）
       let mini = false;
       let zoomed = false;
@@ -166,6 +170,7 @@
       }
       function render(sameStep) {
         if (!cur) return;
+        const at = document.activeElement; // 押せなくすると、フォーカスはすぐに外れるため、先に覚える
         const word = cur.word === '項目' ? '項目' : '手順'; // ToDo 型は「項目」
         $('title').textContent = cur.title || '';
         $('title').title = cur.title || '';
@@ -178,6 +183,9 @@
         $('imgCount').textContent = cur.imageIndex + ' / ' + cur.imageCount + '枚';
         $('imgPrev').disabled = cur.imageIndex <= 1;
         $('imgNext').disabled = cur.imageIndex >= cur.imageCount;
+        // Tab で移ったボタン（at）が押せなくなった時は、反対のボタンか［完了して次へ］へ移す
+        $('prev').disabled = cur.index <= 1;
+        if (tabFocus && at.disabled) $(at.id === 'imgNext' ? 'imgPrev' : at.id === 'imgPrev' ? 'imgNext' : 'complete').focus();
         if (zoomed && !hasImg && !(cur.imageCount > 1)) setZoomed(false); // 画像のない手順では、元の大きさに戻す
         $('text').textContent = cur.text || '（無題の' + word + '）';
         $('text').classList.toggle('empty', !cur.text);
@@ -189,7 +197,6 @@
         $('stdwrap').hidden = !cur.stdMin;
         $('std').textContent = cur.stdMin ? fmt(cur.stdMin * 60) : '';
         $('elapsed').textContent = fmt(seconds);
-        $('prev').disabled = cur.index <= 1;
         if (!sameStep) { $('body').scrollTop = 0; keepTop = null; } // 画像を切り替えただけの時は、読んでいた位置を変えない
         fitBody();
       }
@@ -249,15 +256,12 @@
         $('complete').addEventListener('click', () => api.sendAction('complete'));
         $('skip').addEventListener('click', () => api.sendAction('skip'));
         $('prev').addEventListener('click', () => api.sendAction('prev'));
-        for (const [id, action] of [['imgPrev', 'image-prev'], ['imgNext', 'image-next']]) {
-          $(id).addEventListener('click', (e) => {
-            if (e.detail) $(id).blur(); // マウスで押した後の Space は「完了して次へ」のままにする
-            api.sendAction(action);
-          });
-        }
+        $('imgPrev').addEventListener('click', () => api.sendAction('image-prev'));
+        $('imgNext').addEventListener('click', () => api.sendAction('image-next'));
         // キーボードは小窓にフォーカスがあるときだけ（決定5・グローバルフックなし）
         document.addEventListener('keydown', (e) => {
-          if ((e.key === ' ' || e.key === 'Enter') && e.target.closest && e.target.closest('.imgnav button')) return; // Tab で移って押した時は、画像の切り替え
+          if (e.repeat && ['Escape', 'Enter', ' '].includes(e.key)) { e.preventDefault(); return; } // 押し続けても 1 回だけ（全画面と同じ）
+          if (tabFocus && (e.key === ' ' || e.key === 'Enter') && e.target.closest && e.target.closest('button')) return; // Tab で移ったボタンを押す
           if (!mini && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); $('body').scrollTop += e.key === 'ArrowUp' ? -40 : 40; } // 長い本文を読む
           else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); api.sendAction('complete'); }
           else if (e.key === 'ArrowLeft') { e.preventDefault(); api.sendAction('prev'); }

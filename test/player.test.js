@@ -258,9 +258,40 @@ test('player — 画像の拡大（v1.3.0 4-5）', async (t) => {
     key('Escape');
   });
 
+  await t.test('Tab で移ったボタンでは、Enter・Space でそのボタンを押す。マウスで押した後は、完了にする', () => {
+    const p = open('template', [PX_JPEG]);
+    const op = () => doc.activeElement.dataset.pl;
+    const press = (k) => { // ブラウザは、止められていない Enter・Space の後に click を送る
+      const el = doc.activeElement;
+      const e = new app.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+      el.dispatchEvent(e);
+      if (!e.defaultPrevented && el.matches('button')) el.click();
+    };
+    const tabTo = (name) => { for (let i = 0; i < 9 && op() !== name; i++) key('Tab'); };
+    key('Tab');
+    assert.equal(op(), 'exit', '最初の Tab で、作業中の画面のボタンへ移る');
+    key('Tab', { shiftKey: true });
+    assert.equal(op(), 'skip', 'Tab は、作業中の画面の中を回る');
+    press('Enter');
+    assert.match(p.step(), /手順 2 \/ 2/);
+    assert.equal(p.items()[0].done, false, '［スキップ］を押した Enter は、完了にしない');
+    assert.equal(op(), 'skip', '表示が変わっても、同じボタンにフォーカスを残す');
+    tabTo('prev');
+    press(' ');
+    assert.match(p.step(), /手順 1 \/ 2/);
+    assert.equal(op(), 'complete', '［戻る］を押せなくなった時は［完了して次へ］へ移す');
+    // マウスで押したボタンにフォーカスが残っていても、Space は完了にする
+    doc.dispatchEvent(new app.window.Event('pointerdown', { bubbles: true }));
+    p.overlay.querySelector('button[data-pl="skip"]').focus();
+    press(' ');
+    assert.equal(p.items()[0].done, true);
+    p.overlay.querySelector('[data-pl="exit"]').click();
+  });
+
   await t.test('［画像を拡大］へ移って Enter を押した時は、完了にしない', () => {
     const p = open('template', [PX_JPEG]);
     const b = p.overlay.querySelector('button[data-pl="zoom"]');
+    key('Tab');
     b.focus();
     key('Enter', {}, b);
     assert.equal(p.items()[0].done, false);

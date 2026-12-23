@@ -1654,9 +1654,19 @@
   [data-rb-edit] table { margin-top: 26px; }
   .rb-body th, .rb-body td { border: 1px solid #c9ccd2; padding: 5px 9px; text-align: left; vertical-align: top; min-width: 48px; }
   .rb-body thead th { background: #eef4fb; font-weight: 700; }
-  /* 暗い表示では、見出し行の背景を暗い色にする（明るい背景に明るい文字で読めなかった。v1.0.14・計画外） */
+  /* 暗い配色でも、本文は白い面に表示する（v1.3.0）。文字の色・ハイライト・セルの塗りつぶしを、印刷や Word と同じに見せるため。
+     中身が空（.is-blank）で、入力中でもない欄は、ほかの欄と同じ暗い面のままにする。 */
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme]) .rb-body thead th { background: #243042; }
+    :root:not([data-theme]) :is(.pl-bodyview, .rb-body:not(.is-blank), .rb:focus-within .rb-body) {
+      --text: #1c2430; --muted: #5f6b7a; --border: #dfe3e8; --border-strong: #c4cbd3;
+      color-scheme: light; background: #fff; color: var(--text);
+    }
+    :root:not([data-theme]) .rb-body { border-radius: 7px; }
+    :root:not([data-theme]) .rb:focus-within .rb-body { border-radius: 0 0 7px 7px; }
+    /* 表の操作ボタンは白いので、文字と枠も明るい配色の色にする */
+    :root:not([data-theme]) #rb-tctl { --primary: #b45309; --muted: #5f6b7a; --border: #c4cbd3; }
+    /* 窓の中の白い面（印刷プレビュー・表紙の編集画面）では、窓の文字色（.modal p）を使わない */
+    .print-body p, .cover p, .rb-body p { color: inherit; }
   }
   /* 行列コントロール（フローティング・近接時のみ表示） */
   #rb-tctl { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
@@ -4910,12 +4920,19 @@
     }
     // 手順の「リッチ本文」: 書式付きテキスト＋表を編集できる contenteditable 領域。
     // ツールバーはフォーカス時のみ表示。保存はフォーカスアウト時に sanitize して commit。
+    // 本文に表示する物がない時は true（文字も表もない。改行だけの時も）
+    const rbIsBlank = (el) => !el.textContent.trim() && !el.querySelector('table');
+    const rbBlankClass = (html) => {
+      const el = document.createElement('template');
+      el.innerHTML = html;
+      return rbIsBlank(el.content) ? ' is-blank' : '';
+    };
     function renderRichBody(sectionId, item) {
       const body = sanitizeBodyHtml(item.body || '');
       return `
         <div class="rb" draggable="false">
           ${rbToolbarHtml()}
-          <div class="rb-body" contenteditable="true" data-rb-edit
+          <div class="rb-body${rbBlankClass(body)}" contenteditable="true" data-rb-edit
                data-section="${sectionId}" data-item="${item.id}"
                data-placeholder="本文（任意）。書式や表を使えます">${body}</div>
         </div>`;
@@ -5926,6 +5943,7 @@
       document.addEventListener('focusout', (e) => {
         const ed = e.target.closest && e.target.closest('[data-rb-edit]');
         if (!ed) return;
+        ed.classList.toggle('is-blank', rbIsBlank(ed));
         const to = e.relatedTarget;
         if (to && to.closest && (to.closest('.rb-palette') || to.closest('#rb-tctl'))) return;
         rbCommitEditor(ed);
@@ -7228,7 +7246,7 @@
     function playerBodyHtml(checklist, item) {
       if (checklist.type === MODES.TODO || !item.body) return '';
       const html = sanitizeBodyHtml(item.body);
-      return /<table/i.test(html) || htmlToPlainText(html).trim() ? html : '';
+      return rbBlankClass(html) ? '' : html;
     }
 
     // ガイド小窓（3-R6）へ送る描画データ。image は null のまま返し、
@@ -7251,6 +7269,21 @@
         imageIndex: imgIndex + 1,
         imageCount: Array.isArray(st.item.images) ? st.item.images.length : 0,
       };
+    }
+
+    // Tab で移ったボタンでは、Space・Enter でそのボタンを押せるようにする。マウスで押したボタンに残ったフォーカスでは、
+    // 今までどおり「完了して次へ」にするため、最後の操作がどちらかを覚える（:focus-visible は、マウスで押した後に
+    // ほかのキーを押すと、付くことがあるため使わない）。
+    let tabFocus = false;
+    window.addEventListener('keydown', (e) => { if (e.key === 'Tab') tabFocus = true; }, true);
+    window.addEventListener('pointerdown', () => { tabFocus = false; }, true);
+    // Tab の移動先を box の中だけにする（後ろの画面のボタンへ移らない）
+    function trapTab(box, e) {
+      const list = [...box.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')];
+      if (!list.length) return;
+      const at = list.indexOf(document.activeElement);
+      e.preventDefault();
+      list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
     }
 
     // 画像の拡大（v1.3.0 案 11。docs/spec-3-R5-player.md）。画面いっぱいに表示し、閉じた時に、表示していた画像の
@@ -7323,11 +7356,8 @@
           go(e.key === 'ArrowLeft' ? -1 : 1);
         } else if ((e.key === ' ' || e.key === 'Enter') && !btn) {
           e.preventDefault();
-        } else if (e.key === 'Tab') { // 後ろの画面のボタンへ移らないようにする
-          const list = [...box.querySelectorAll('button:not(:disabled)')];
-          const at = list.indexOf(btn);
-          e.preventDefault();
-          list[(at + (e.shiftKey ? (at < 0 ? 0 : -1) : 1) + list.length) % list.length].focus();
+        } else if (e.key === 'Tab') {
+          trapTab(box, e);
         }
       }
       let drag = null;
@@ -7532,8 +7562,10 @@
           e.preventDefault();
           return;
         }
-        // Tab で［画像を拡大］へ移って押した時は、完了ではなく拡大にする
-        if ((e.key === ' ' || e.key === 'Enter') && e.target.closest && e.target.closest('button[data-pl="zoom"]')) return;
+        if (e.key === 'Tab') { trapTab(overlay, e); return; }
+        const el = overlay.contains(e.target) ? e.target.closest('button, a[href], input, select, textarea') : null;
+        if (el && e.key !== 'Escape' && el.matches('input, select, textarea')) return; // 入力欄のキー操作を優先する
+        if (el && tabFocus && (e.key === ' ' || e.key === 'Enter')) return; // Tab で移ったボタンを押す
         if (e.key === 'Escape') {
           e.preventDefault();
           close();
@@ -7678,7 +7710,11 @@
           });
           return;
         }
+        // Tab で移ったボタンを押して表示が変わった時は、同じボタンにフォーカスを戻す（続けて押せるようにする）。
+        // そのボタンを押せなくなった時は［完了して次へ］へ移す
+        const op = tabFocus && overlay.contains(document.activeElement) ? document.activeElement.dataset.pl : '';
         overlay.innerHTML = view === 'summary' ? summaryHtml() : stepHtml();
+        if (op) (overlay.querySelector(`button[data-pl="${op}"]:not(:disabled)`) || overlay.querySelector('button[data-pl="complete"]'))?.focus();
       }
       overlay.addEventListener('click', (e) => {
         const thumb = e.target.closest('[data-pl-img]');
@@ -8886,10 +8922,12 @@
       const SWATCHES = [['#3b6ea5', '青'], ['#2f8f6b', '緑'], ['#2b3a67', '紺'], ['#5b6470', 'グレー'], ['#9b3b4a', '臙脂']];
       // 表紙のテキスト欄（本文編集と同じリッチ編集）。data-rb-cover に対象フィールド名を持たせ、
       // 保存・コミットは coverRichCommit 経由で draft へ書き戻す。
-      const coverRichField = (field, colClass, label = COVER_TEXT_LABELS[field]) =>
-        `<div class="ce-field${colClass ? ' ' + colClass : ''}">${label}
-           <div class="rb rb-cover">${rbToolbarHtml()}<div class="rb-body" contenteditable="true" data-rb-edit data-rb-cover="${field}" data-placeholder="${escapeHtml(label)}">${sanitizeBodyHtml(draft[field] || '')}</div></div>
+      const coverRichField = (field, colClass, label = COVER_TEXT_LABELS[field]) => {
+        const html = sanitizeBodyHtml(draft[field] || '');
+        return `<div class="ce-field${colClass ? ' ' + colClass : ''}">${label}
+           <div class="rb rb-cover">${rbToolbarHtml()}<div class="rb-body${rbBlankClass(html)}" contenteditable="true" data-rb-edit data-rb-cover="${field}" data-placeholder="${escapeHtml(label)}">${html}</div></div>
          </div>`;
+      };
 
       const overlay = document.createElement('div');
       overlay.className = 'modal-overlay';
