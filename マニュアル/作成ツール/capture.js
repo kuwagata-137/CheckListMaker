@@ -1173,12 +1173,15 @@ CH.m11 = async () => {
     clip: '.cp-panel', pad: 0,
     anno: [
       { box: '#cp-target', n: 1, pad: 2, at: 'r' },
-      { box: '#cp-instr', n: 2, pad: 2, at: 'r' },
-      { box: '.cp-dedupe-row', n: 3, pad: 2, at: 'r' },
-      { box: { sel: '.cp-send .btn', text: '添付資料追加' }, n: 4, pad: 2, at: 'r' },
-      { box: { sel: '.cp-panel .btn.primary' }, n: 5, pad: 2, at: 'l' },
-      { box: { sel: '.cp-head .btn', text: '手順書点検' }, n: 6, pad: 2, at: 'l' },
-      { box: ['.ck-bar .btn:first-child', '.ck-bar .btn:last-child'], n: 7, pad: 2, at: 'r' },
+      { box: '#cp-example', n: 2, pad: 2, at: 'r' },
+      { box: '#cp-instr', n: 3, pad: 2, at: 'r' },
+      { box: '.cp-dedupe-row', n: 4, pad: 2, at: 'r' },
+      { box: { sel: '.cp-check', text: '案を比べてから反映する' }, n: 5, pad: 2, at: 'r' },
+      { box: '.cs-buttons', n: 6, pad: 2, at: 'r' },
+      { box: { sel: '.cp-send .btn', text: '添付資料追加' }, n: 7, pad: 2, at: 'r' },
+      { box: { sel: '.cp-panel .btn.primary' }, n: 8, pad: 2, at: 'l' },
+      { box: { sel: '.cp-head .btn', text: '手順書点検' }, n: 9, pad: 2, at: 'l' },
+      { box: ['.ck-bar .btn:nth-child(1)', '.ck-bar .btn:nth-child(2)', '.ck-bar .btn:nth-child(3)'], n: 10, pad: 2, at: 'r' },
     ],
   });
   // 送った後の結果（見本の返事: 手順の本文とメモを書き換える）

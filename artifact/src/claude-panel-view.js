@@ -113,6 +113,7 @@
   .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
+  .cp-rejected li { white-space: pre-line; }
   .cp-panel.is-empty .cp-foot { max-height: none; }
   .cp-send { flex: none; } /* 入りきらない時は、入力の部分（.cp-form）の中で送り、送るボタンと［添付資料追加］は、いつも見せる */
   .cp-panel.is-empty .cp-log { min-height: 0; }
@@ -214,11 +215,12 @@
       msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
     };
     u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
+    u.reviseNote = el('p', { class: 'cp-note', id: 'cp-revise-note', hidden: true }); // 前回選んだ範囲だけを直す時の知らせ
     u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する', u.dedupeWhy);
     u.status = el('div', { class: 'cp-status', hidden: true }, u.spin, u.statusText, u.time, u.stopBtn);
     u.form = el('div', { class: 'cp-form' },
       el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), u.target, u.selNote),
-      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.instr, u.reviseRow, u.dedupeRow),
+      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.reviseNote, u.instr, u.reviseRow, u.dedupeRow),
       attachments.box);
     const foot = el('div', { class: 'cp-foot' }, u.status, u.msg, u.form, el('div', { class: 'cp-send' }, attachments.addBtn, u.sendBtn));
     u.root = el('aside', { class: 'cp-panel', id: 'cp-panel', 'aria-labelledby': 'cp-title', hidden: true },
@@ -227,6 +229,7 @@
   }
   const emptyNote = () => el('div', { class: 'cp-empty' },
     el('p', { text: '指示を送ると、Claude が手順書を変更します。手順を削除する時と、変更が 20 件以上の時は、反映の前に確認を表示します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
+    el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }),
     el('p', { text: '例: 添付した議事メモの内容を、各手順の本文に反映してください。' }),
     el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }));
 
@@ -320,16 +323,24 @@
   // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
   const notesNode = (entry) => entry.notes.map((t) => el('p', { class: 'cp-note cp-extra', text: t }));
   // 対応できなかった要望のカード（結果の下に置く）
-  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) })))
+  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x), wider: act.wider(entry, x) })))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
   // entry: { title, target, files, example（手本 { id, title, unused（使わなかった理由） }）, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
-  //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
+  //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文）,
+  //   outside（範囲の外の変更を断った時の { text, places, asked }） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
       entry.example ? el('p', { class: 'cp-note cp-example-line', text: `手本: ${entry.example.title}${entry.example.unused || ''}` }) : null,
       entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
-    if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
+    const notice = entry.notice ? el('p', { class: 'cp-notice', text: entry.notice }) : '';
+    if (!entry.outside) result.append(notice);
+    else { // 何も反映しなかった時は、その理由を先頭に書く
+      const { text, places, asked, first } = entry.outside;
+      const wider = act.wider(entry, entry.outside);
+      result.append(first ? '' : notice, el('p', { class: 'cp-msg is-error cp-outside', text }), ...(places ? [el('p', { class: 'cp-note', text: places })] : []),
+        el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), first ? notice : '');
+    }
     if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
     if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
     if (entry.skipped) result.append(el('p', { class: 'cp-msg is-error cp-skipped', text: entry.skipped }));

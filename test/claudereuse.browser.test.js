@@ -134,8 +134,10 @@ browserTest('手本と範囲・案の比較・質問: 範囲の中だけを変�
   const t = await begin(s);
   await t.choose('c3');
   await t.pickField('edit-caution', '税込みで入力する');
-  await t.order('手本の調子に', row({ op: 'replaceRange', range: 'r1', text: '税込みで入力します' }, note('c', 'x'), DONE));
+  const fixed = { op: 'replaceRange', range: 'r1', text: '税込みで入力します' };
+  await t.order('手本の調子に', row(fixed, note('c', 'x'), DONE), row(fixed, DONE));
   await t.idle();
+  assert.match((await t.sent())[1].prompt, /範囲の外の変更が含まれていたため/);
   assert.match((await t.sent())[0].prompt, /# 選んだ範囲[^]*# 手本の手順書/);
   assert.deepEqual([(await t.step('a')).caution, (await t.step('c')).note], ['税込みで入力します', '起動に 1 分かかる']);
   // 案の比較
@@ -149,6 +151,13 @@ browserTest('手本と範囲・案の比較・質問: 範囲の中だけを変�
   assert.match(sent[0].prompt, SECTION);
   assert.match(sent[1].prompt, /案「写し」は使えません: 手順 4「旧システムで印刷する」: 手本の文と同じ所が残っていた/);
   assert.ok((await t.run(() => document.querySelector('.cmp-dialog').textContent)).includes('両面で印刷します'));
+  // ［別の案を作る］でも、同じ手本を使い、写した案は受け付けない
+  await t.run(([v, w]) => { window.sent.length = 0; window.answers.push(v, w); }, [row(plan(1, '写し', COPY), DONE), row(plan(1, '写し', COPY), DONE)]);
+  await t.press('別の案を作る', '.cmp-dialog');
+  await t.page.waitForFunction(() => window.sent.length > 0 && [...document.querySelectorAll('.cmp-dialog .btn')].some((b) => b.textContent === '別の案を作る' && !b.disabled));
+  assert.match((await t.sent())[0].prompt, SECTION);
+  assert.ok(!(await t.run(() => document.querySelector('.cmp-dialog').textContent)).includes(COPY));
+  await t.run(() => { window.answers.length = 0; });
   await realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
   await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 2 && document.querySelector('.cp-status').hidden);
   assert.equal((await t.step('d')).note, '両面で印刷します');
@@ -161,6 +170,60 @@ browserTest('手本と範囲・案の比較・質問: 範囲の中だけを変�
   await t.press('回答して編集を始める');
   await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 3 && document.querySelector('.cp-status').hidden);
   assert.equal((await t.step('d')).note, COPY);
+  await t.page.close();
+});
+
+browserTest('手本と範囲: 写した操作を外すと範囲の文が消えるだけになる返事は、何も入れずに、全部を書き直させる。書き直しでも同じ時は、何も反映しない', async (s) => {
+  const t = await begin(s);
+  await t.choose('c3');
+  await t.pickField('edit-caution', '税込みで');
+  await t.pickField('edit-caution', '入力する');
+  const gone = { op: 'replaceRange', range: 'r1', text: '' };
+  const copy = { op: 'replaceRange', range: 'r2', text: COPY };
+  await t.order('1 つ目を 2 つ目へ移して', row(gone, copy, DONE), row(gone, { op: 'replaceRange', range: 'r2', text: '税込みで打つ' }, DONE));
+  let text = await t.idle();
+  let sent = await t.sent();
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].prompt, /範囲の文が消えるだけになるため、この返事の操作は、まだ何も適用していません/);
+  assert.match(sent[1].prompt, /手本の文と同じ所が残っていた/);
+  assert.doesNotMatch(sent[1].prompt, /ほかの操作は書き直さないでください/, '全部を書き直させる文と、食い違う文を送らない');
+  assert.equal((await t.step('a')).caution, '税込みで打つ');
+  assert.doesNotMatch(text, /受け付けなかった操作/);
+  // 書き直しでも写した時
+  await t.press('元に戻す');
+  await t.run(() => { const b = document.getElementById('cp-revise-mode'); if (b.checked) b.click(); window.CLMPanelRange.view.clear(); });
+  await t.pickField('edit-caution', '税込みで');
+  await t.pickField('edit-caution', '入力する');
+  const ids = await t.run(() => window.CLMPanelRange.view.list().map((x) => x.id));
+  const again = [Object.assign({}, gone, { range: ids[0] }), Object.assign({}, copy, { range: ids[1] })];
+  const before = await t.all();
+  await t.order('1 つ目を 2 つ目へ移して', row(...again, DONE), row(...again, DONE));
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 2 && document.querySelector('.cp-status').hidden);
+  text = await t.last();
+  sent = await t.sent();
+  assert.equal(sent.length, 2);
+  assert.equal(await t.all(), before);
+  assert.match(text, /選んだ範囲の文が消えるだけになるため、何も反映しませんでした/);
+  assert.match(text, /手本の文と同じ所が残っていたため/);
+  await t.page.close();
+});
+
+browserTest('手本と範囲の外の変更: ［対象を「この手順書」に変えて依頼］も、同じ手本を使い、［この指示を登録］を表示する', async (s) => {
+  const t = await begin(s);
+  await t.choose('c3');
+  await t.pickField('edit-caution', '税込みで');
+  const out = row(note('c', '起動します'), DONE);
+  await t.order('メモも直して', out, out);
+  await t.idle();
+  await t.run(([v]) => { window.sent.length = 0; window.answers.push(v); }, [out]);
+  await realClick(t.page, () => [...document.querySelectorAll('.cp-log button')].find((b) => b.textContent === '対象を「この手順書」に変えて依頼'));
+  await t.page.waitForFunction(() => document.querySelectorAll('.cp-entry').length === 2 && document.querySelector('.cp-status').hidden);
+  assert.match((await t.sent())[0].prompt, SECTION);
+  assert.equal((await t.step('c')).note, '起動します');
+  assert.match(await t.last(), /手本: ガス漏れ通報の受付手順/);
+  await t.press('この指示を登録');
+  await t.page.waitForSelector('#cs-step-0');
+  assert.equal(await t.run(() => document.getElementById('cs-step-0').value), 'メモも直して');
   await t.page.close();
 });
 
@@ -298,19 +361,19 @@ browserTest('高さ: 1366×768 で、手本・登録した指示・範囲 5 件�
     const rows = [...list.children].map((x) => x.getBoundingClientRect()).filter((x) => x.top >= r('.crv-list').top - 1 && x.bottom <= r('.crv-list').bottom + 1).length;
     const form = document.querySelector('.cp-form');
     const seen = (q) => { form.scrollTop = 0; document.querySelector(q).scrollIntoView({ block: 'nearest' }); const b = r(q); const f = r('.cp-form'); return b.top >= f.top - 1 && b.bottom <= f.bottom + 1; };
-    const out = { head: document.getElementById('crv-head').textContent, rows, list: list.clientHeight, buttons: [...document.querySelectorAll('.cp-send .btn')].filter((b) => b.getClientRects().length).map((b) => { const x = b.getBoundingClientRect(); return document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2) === b && x.bottom <= innerHeight; }),
+    const out = { head: document.querySelector('#crv-head span').textContent, clear: !!document.querySelector('#crv-head button').getClientRects().length, rows, list: list.clientHeight, buttons: [...document.querySelectorAll('.cp-send .btn')].filter((b) => b.getClientRects().length).map((b) => { const x = b.getBoundingClientRect(); return document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2) === b && x.bottom <= innerHeight; }),
       reach: ['#cp-target', '#cp-example', '#cp-instr', '#cp-compare', '.cs-buttons'].map(seen), log: document.querySelector('.cp-log').clientHeight, over: form.scrollHeight - form.clientHeight };
     form.scrollTop = 0;
     return out;
   });
   for (const w of ['往復', '付ける']) await t.pick('.rb-body', w);
-  assert.equal((await look()).head, '選んだ範囲: 2 か所');
+  { const x = await look(); assert.deepEqual([x.head, x.clear], ['選んだ範囲 2 か所', true]); }
   for (const w of ['片道', '払った', '合計']) await t.pick('.rb-body', w);
   const shot = async (n) => { if (process.env.CLM_SHOT) await t.page.screenshot({ path: path.join(process.env.CLM_SHOT, `${n}.png`) }); };
   const check = async (where) => {
     const x = await look();
     if (process.env.CLM_SHOT) console.log(where, JSON.stringify(x));
-    assert.equal(x.head, '選んだ範囲: 5 か所（下へ送ると、残りを表示します）', where);
+    assert.equal(x.head, '選んだ範囲 5 か所', where);
     assert.deepEqual([x.rows, x.buttons, x.reach], [2, [true, true], Array(5).fill(true)], where);
     return x;
   };

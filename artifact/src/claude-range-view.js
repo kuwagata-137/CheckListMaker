@@ -1,8 +1,9 @@
 // claude-range-view.js — 指示の対象に加えた範囲の画面（CLMRangeView。Claude 版だけ）
 //
 // 仕様: docs/design-ai-editing.md 6 章・15 章の場面 4。範囲の記録と判定は claude-range.js、文字の位置と画像の読み取りは index.html（readSelection など）。
-//   create({ onAdd, onChange, narrow })   画面の部品を作り、手順詳細に［指示の対象に加える］［範囲を指示に加える］を出す。呼ぶまでは、何も表示しない
-//     onAdd(range)                範囲を加えた後（指示欄を開くため）
+//   create({ onAdd, onChange, onEmpty, narrow })   画面の部品を作り、手順詳細に［指示の対象に加える］［範囲を指示に加える］を出す。呼ぶまでは、何も表示しない
+//     onAdd(range, { type })      範囲を加えた後（指示欄を開くため）。type: 続けて指示を打てるよう、「指示内容」へフォーカスを移す時は true（ボタンで加えた時）
+//     onEmpty()                   一覧のボタンで、範囲をすべて外した後（フォーカスを移すため）
 //     onChange()                  範囲の数か、有効・無効か、表示名が変わった後
 //     narrow()                    指示欄が手順に重なる、幅の狭い画面か。true の時は onAdd を呼ばず、加えた件数を知らせる（続けて選べるようにするため）
 //   戻り値:
@@ -21,20 +22,29 @@
     added: (n) => `指示の対象に加えました（${n} か所）。続けて選べます。指示は、［Claudeに指示する］を押して書きます。`,
     addImage: '範囲を指示に加える',
     target: '選んだ範囲',
-    head: (n, hidden) => `選んだ範囲: ${n} か所${hidden ? '（下へ送ると、残りを表示します）' : ''}`,
     remove: '✕ 外す',
+    head: (n) => `選んだ範囲 ${n} か所`,
+    clear: 'すべて外す',
     unread: '選んだ文字の位置を確かめられませんでした。もう一度選んでください。',
-    noImage: '画像を読み込めませんでした。',
+    loading: '画像を読み込んでいます…',
+    noImage: '画像を読み込めませんでした。［キャンセル］を押して、もう一度お試しください。',
     dialog: '範囲を囲む',
     help: '画像の上をドラッグして、Claude に直してほしい範囲を囲んでください。',
+    keys: 'キーボードでは、矢印キーで動かす、Shift+矢印キーで大きさを変える、Enter キーで加えます。',
+    stage: '範囲を囲む画像。矢印キーで範囲を動かし、Shift+矢印キーで大きさを変えます',
     ok: 'この範囲を加える',
     cancel: 'キャンセル',
   };
+  const START = { x: 30, y: 30, w: 40, h: 40 }; // キーボードで囲む時の、初めの範囲
   const MIN = 1; // 囲む範囲の最小（画像の幅・高さの %）
   const STYLE = `
-  .crv-box { grid-column: 1 / -1; display: grid; gap: 4px; min-width: 0; }
-  .crv-box[hidden] { display: none; }
-  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; max-height: max(96px, calc(100vh - 860px)); overflow-y: auto; } /* 2 件分の高さにし、多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
+  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; max-height: max(96px, calc(100vh - 860px)); overflow-y: auto; } /* 「手本」と「登録した指示」の行があるため、2 件分の高さにし、多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
+  .crv-list[hidden] { display: none; }
+  .crv-box { grid-column: 1 / -1; display: grid; gap: 5px; min-width: 0; }
+  .crv-box[hidden], .crv-head[hidden] { display: none; }
+  .crv-box ~ .crv-away { grid-column: 1 / -1; }
+  .crv-box:has(~ .crv-away:not([hidden])) .crv-list.crv-list { max-height: max(96px, calc(100vh - 890px)); } /* 知らせの 1 行分、一覧を低くする */
+  .crv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.84rem; font-weight: 700; }
   .crv-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
   .crv-list > li.is-bad { border-color: var(--danger); }
   .crv-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -45,10 +55,14 @@
   .modal.crv-dialog { max-width: 1080px; width: min(1080px, calc(100vw - 48px)); }
   .crv-dialog h2 { margin: 0 0 4px; font-size: 1.3rem; }
   .crv-dialog p { margin: 0; font-size: 0.9rem; }
-  .crv-stage { margin: 12px 0; padding: 0; border: 1px solid var(--border); text-align: center; line-height: 0; user-select: none; cursor: crosshair; touch-action: none; }
+  .crv-stage { margin: 12px 0; outline-offset: 2px; padding: 0; border: 1px solid var(--border); text-align: center; line-height: 0; user-select: none; cursor: crosshair; touch-action: none; }
+  .crv-stage > p { padding: 60px 16px; font-size: 0.95rem; line-height: 1.6; }
+  .crv-stage > p.is-error { color: var(--danger); }
+  .crv-stage > span[hidden], .crv-stage > p[hidden] { display: none; }
   .crv-stage > span { position: relative; display: inline-block; max-width: 100%; }
   .crv-stage img { display: block; max-width: 100%; max-height: calc(100vh - 290px); -webkit-user-drag: none; }
   .crv-stage i { position: absolute; border: 2px dashed #2563eb; background: rgba(37, 99, 235, .12); pointer-events: none; }
+  body:has(.crv-dialog) #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない */
   @media print { .crv-add { display: none !important; } }
   `;
   const el = (...a) => window.CLMPanelView.el(...a);
@@ -57,25 +71,20 @@
   const lists = () => app().store.state.checklists;
   let seq = 0;
 
-  function create({ onAdd = () => {}, onChange = () => {}, narrow = () => false } = {}) {
+  function create({ onAdd = () => {}, onChange = () => {}, onEmpty = () => {}, narrow = () => false } = {}) {
     if (!document.getElementById('crv-style')) document.head.append(el('style', { id: 'crv-style', text: STYLE }));
     let ranges = [];
     let shown = ''; // 表示中の一覧の控え（変わっていない時は作り直さない）
     let enabled = true;
     const pics = new Map(); // 画像の範囲の ID → 一覧に出す小さい画像
-    const rowsBox = el('ul', { class: 'crv-list', 'aria-labelledby': 'crv-head' });
-    const head = el('p', { class: 'cp-note', id: 'crv-head' });
-    const box = el('div', { class: 'crv-box', hidden: true }, head, rowsBox);
-    // 一覧の見出し。隠れている範囲がある時は、そのことも書く
-    function writeHead() {
-      const text = TEXT.head(ranges.length, rowsBox.scrollHeight > rowsBox.clientHeight + 1);
-      if (head.textContent !== text) head.textContent = text;
-    }
-    window.addEventListener('resize', writeHead);
+    const list = el('ul', { class: 'crv-list', 'aria-label': '指示の対象に加えた範囲' });
+    const headText = el('span');
+    const head = el('div', { class: 'crv-head', id: 'crv-head', hidden: true }, headText, el('button', { class: 'cp-x', type: 'button', text: TEXT.clear, onclick: () => clear() }));
+    const box = el('div', { class: 'crv-box', hidden: true }, head, list);
     // 一覧の中で、範囲 id の行を見せる
     function reveal(id) {
-      const row = [...rowsBox.children][ranges.findIndex((x) => x.id === id)];
-      if (row && row.getBoundingClientRect) rowsBox.scrollTop += row.getBoundingClientRect().bottom - rowsBox.getBoundingClientRect().bottom;
+      const row = [...list.children][ranges.findIndex((x) => x.id === id)];
+      if (row && row.getBoundingClientRect) list.scrollTop += row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
     }
 
     // ---- 加えた範囲の一覧 -------------------------------------------------------------
@@ -85,25 +94,30 @@
       const key = JSON.stringify(rows.map((x) => [x.range.id, x.label, x.ok]));
       if (key !== shown) {
         shown = key;
-        const at = [...box.querySelectorAll('button')].indexOf(document.activeElement);
-        rowsBox.replaceChildren(...rows.map((x) => el('li', { class: x.ok ? null : 'is-bad' }, pics.get(x.range.id) || null,
+        const at = [...list.querySelectorAll('button')].indexOf(document.activeElement);
+        const inHead = head.contains(document.activeElement);
+        list.replaceChildren(...rows.map((x) => el('li', { class: x.ok ? null : 'is-bad' }, pics.get(x.range.id) || null,
           el('span', { class: 'crv-text' }, x.label, x.ok ? null : el('span', { class: 'crv-bad', text: x.reason })),
           el('button', { class: 'cp-x', type: 'button', text: TEXT.remove, 'aria-label': `${x.label}を外す`, onclick: () => remove(x.range.id) }))));
         box.hidden = !rows.length;
-        writeHead();
-        const left = box.querySelectorAll('button');
-        if (at >= 0 && left.length) left[Math.min(at, left.length - 1)].focus({ preventScroll: true });
+        head.hidden = rows.length < 2;
+        headText.textContent = TEXT.head(rows.length);
+        const left = list.querySelectorAll('button');
+        if ((at >= 0 || (inHead && head.hidden)) && left.length) left[Math.max(0, Math.min(at, left.length - 1))].focus({ preventScroll: true });
+        else if ((at >= 0 || inHead) && !left.length) onEmpty();
         onChange();
       }
       return rows.filter((x) => !x.ok).length;
     }
-    function add(range, pic = null) {
+    let told = null; // 範囲を加えた時の知らせ。前の物と置き換えて、1 つだけ表示する
+    const tell = (text) => { if (told) told.remove(); told = text ? app().showToast(text) : null; };
+    function add(range, pic = null, { type = false } = {}) {
       const r = Object.assign({ id: `r${++seq}` }, range);
       ranges = R().addTo(ranges, r, lists());
       if (pic) pics.set(r.id, pic);
       refresh();
       reveal(r.id);
-      if (narrow()) app().showToast(TEXT.added(ranges.length)); else onAdd(r);
+      if (narrow()) tell(TEXT.added(ranges.length)); else onAdd(r, { type });
     }
     function remove(id) { ranges = ranges.filter((x) => x.id !== id); pics.delete(id); refresh(); }
     function clear() { ranges = []; pics.clear(); refresh(); }
@@ -149,9 +163,10 @@
     function take(stay) {
       const range = picked && app().takeSelection(picked, { stay });
       hide();
-      if (range) add(range); else app().showToast(TEXT.unread);
+      if (range) add(range, null, { type: !stay }); else tell(TEXT.unread);
     }
-    addBtn.addEventListener('click', () => take(false));
+    // ボタンで加えた後は、続けて指示を打てるよう「指示内容」へ移る。指示欄が重なる狭い画面では開かないため、選んでいた欄に残す
+    addBtn.addEventListener('click', () => take(narrow()));
     // キーボードだけで加える。文字を選んでボタンが出ている時だけ使う
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.isComposing || composing) return;
@@ -203,22 +218,33 @@
       const b = e.target.closest && e.target.closest('[data-range-image]');
       if (b) openImage(b.dataset.rangeImage, Number(b.dataset.index));
     });
-    async function openImage(stepId, index) {
+    // 窓は、押した時に開く。画像の読み込みを待ってから開くと、その間に打っている字を奪うため
+    function openImage(stepId, index) {
       const c = app().currentChecklist();
       if (!c || app().overlayOpen()) return;
       app().settleFocus(); // 入力中の欄を先に保存する
-      const got = await app().takeImage(c.id, stepId, index);
-      if (!got || !got.url) { app().showToast(TEXT.noImage); return; }
-      if (app().overlayOpen()) return;
-      dialog(got, (rect, pic) => add(Object.assign(got.range, { rect }), pic),
-        () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); if (b) b.focus({ preventScroll: true }); });
+      tell('');
+      let range = null;
+      const image = Promise.resolve(app().takeImage(c.id, stepId, index)).then((got) => { range = got && got.range; return got && got.url; });
+      const back = () => { const b = document.querySelector(`[data-range-image="${CSS.escape(stepId)}"][data-index="${index}"]`); if (b) b.focus({ preventScroll: true }); };
+      dialog({ image, index }, (rect, pic) => {
+        add(Object.assign(range, { rect }), pic, { type: true });
+        if (narrow()) back();
+      }, back);
     }
-    function dialog(got, done, back) {
+    function dialog({ image, index }, done, back) {
       let rect = null;
       let from = null;
-      const img = el('img', { src: got.url, alt: `画像 ${got.range.index + 1}`, draggable: 'false' });
+      let ready = false; // 画像を表示しているか
+      const img = el('img', { alt: `画像 ${index + 1}`, draggable: 'false' });
       const mark = el('i', { hidden: true });
-      const stage = el('div', { class: 'crv-stage' }, el('span', null, img, mark));
+      const wait = el('p', { role: 'status', text: TEXT.loading });
+      const sheet = el('span', { hidden: true }, img, mark);
+      const stage = el('div', { class: 'crv-stage', tabindex: '0', role: 'group', 'aria-label': TEXT.stage }, wait, sheet);
+      const failed = () => { ready = false; sheet.hidden = true; wait.hidden = false; wait.textContent = TEXT.noImage; wait.classList.add('is-error'); };
+      img.addEventListener('load', () => { ready = true; wait.hidden = true; sheet.hidden = false; });
+      img.addEventListener('error', failed);
+      image.then((url) => { if (url) img.src = url; else failed(); }, failed);
       const ok = el('button', { class: 'btn primary', type: 'button', text: TEXT.ok, disabled: true });
       const shut = () => { document.removeEventListener('keydown', keys, true); overlay.remove(); };
       const close = () => { shut(); back(); };
@@ -227,14 +253,21 @@
         if (!overlay.isConnected) { shut(); return; }
         if (e.isComposing) return;
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+        const button = document.activeElement && document.activeElement.closest('button');
+        if (/^Arrow(Left|Right|Up|Down)$/.test(e.key) || (e.key === 'Enter' && !(button && modal.contains(button)))) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key !== 'Enter') nudge(e); else if (!e.repeat && !ok.disabled) decide();
+          return;
+        }
         if (e.key !== 'Tab') return;
         e.preventDefault();
         e.stopPropagation();
-        const list = [...modal.querySelectorAll('button:not(:disabled)')];
+        const list = [stage, ...modal.querySelectorAll('button:not(:disabled)')];
         const at = list.indexOf(document.activeElement);
         list[at < 0 ? (e.shiftKey ? list.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
       }
-      const modal = el('div', { class: 'modal crv-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), stage,
+      const modal = el('div', { class: 'modal crv-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'crv-title', tabindex: '-1' }, el('h2', { id: 'crv-title', text: TEXT.dialog }), el('p', { text: TEXT.help }), el('p', { class: 'cp-note', text: TEXT.keys }), stage,
         el('div', { class: 'modal-actions' }, el('button', { class: 'btn', type: 'button', text: TEXT.cancel, onclick: close }), ok));
       const overlay = el('div', { class: 'modal-overlay' }, modal);
       // 画像の幅・高さを 100 とした位置（画像の外は、端に寄せる）
@@ -243,9 +276,26 @@
         const pct = (v, lo, size) => Math.round(Math.max(0, Math.min(100, (v - lo) / size * 100)) * 10) / 10;
         return { x: pct(e.clientX, b.left, b.width), y: pct(e.clientY, b.top, b.height) };
       };
+      const r1 = (v) => Math.round(v * 10) / 10;
+      function draw() {
+        for (const [k, v] of [['left', rect.x], ['top', rect.y], ['width', rect.w], ['height', rect.h]]) mark.style[k] = `${v}%`;
+        mark.hidden = false;
+      }
+      // 矢印キー: 1% ずつ動かす。Shift を押している時は、右下の角を動かして大きさを変える。初めの 1 回は、中央に範囲を出す
+      function nudge(e) {
+        if (!ready || from) return;
+        const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        const clamp = (v, lo, hi) => r1(Math.max(lo, Math.min(hi, v)));
+        if (!rect) rect = Object.assign({}, START);
+        else if (e.shiftKey) rect = Object.assign({}, rect, { w: clamp(rect.w + dx, MIN, 100 - rect.x), h: clamp(rect.h + dy, MIN, 100 - rect.y) });
+        else rect = Object.assign({}, rect, { x: clamp(rect.x + dx, 0, 100 - rect.w), y: clamp(rect.y + dy, 0, 100 - rect.h) });
+        draw();
+        ok.disabled = false;
+      }
       stage.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || !ready) return;
         e.preventDefault();
+        stage.focus({ preventScroll: true });
         from = at(e);
         rect = null;
         mark.hidden = ok.disabled = true;
@@ -254,10 +304,8 @@
       stage.addEventListener('pointermove', (e) => {
         if (!from) return;
         const to = at(e);
-        const r1 = (v) => Math.round(v * 10) / 10;
         rect = { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y), w: r1(Math.abs(to.x - from.x)), h: r1(Math.abs(to.y - from.y)) };
-        for (const [k, v] of [['left', rect.x], ['top', rect.y], ['width', rect.w], ['height', rect.h]]) mark.style[k] = `${v}%`;
-        mark.hidden = false;
+        draw();
       });
       for (const type of ['pointerup', 'pointercancel']) {
         stage.addEventListener(type, () => {
@@ -267,10 +315,11 @@
           if (ok.disabled) { rect = null; mark.hidden = true; }
         });
       }
-      ok.addEventListener('click', () => { const r = rect; shut(); done(r, thumb(img, r)); });
+      const decide = () => { const r = rect; shut(); done(r, thumb(img, r)); };
+      ok.addEventListener('click', decide);
       document.addEventListener('keydown', keys, true);
       document.body.append(overlay);
-      modal.focus({ preventScroll: true });
+      stage.focus({ preventScroll: true });
     }
     // 一覧に出す小さい画像。囲んだ範囲を点線で示す
     function thumb(img, r) {
@@ -289,7 +338,6 @@
 
     // 描き直さずに切り替える（入力中の欄を作り直さないため）
     function setEnabled(on) {
-      writeHead(); // 指示欄を開いた時・処理が終わった時は、一覧の高さが決まる
       if (enabled === !!on) return;
       enabled = !!on;
       document.querySelectorAll('[data-range-image]').forEach((b) => { b.hidden = !enabled; });

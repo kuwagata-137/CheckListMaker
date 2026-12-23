@@ -39,6 +39,9 @@
     :root:not([data-theme]) .cmp-html { --text: #1c2430; --border-strong: #c4cbd3; color-scheme: light; background: #fff; color: var(--text); border-radius: 7px; padding: 6px 9px; }
   }
   .cmp-none { color: var(--muted); }
+  .cmp-notes { margin: 0; padding-left: 1.3em; }
+  .cmp-notes li, .cmp-dialog .cmp-msg { white-space: pre-line; }
+  body:has(.cmp-dialog) #toast-host { top: 16px; bottom: auto; } /* 通知を、窓のボタンに重ねない */
   .cmp-pics { display: grid; gap: 6px; }
   .cmp-pics img { display: block; width: 100%; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
   .cmp-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -55,6 +58,7 @@
     escAll: '案を選んで進むか、やめる時は［すべて反映しない］を押してください。',
     making: '別の案を作っています。前の案も選べます。',
     failed: '別の案を作れませんでした。前の案から選んでください。',
+    hidden: (n) => `範囲の外を変える案 ${n} 件は、表示していません。`,
     noImage: '画像を読み込めませんでした。',
     skipped: 'この場所は［反映しない］を選んでいます。案を選び直すこともできます。',
   };
@@ -85,6 +89,7 @@
 
     const lead = el('p', { id: `${id}-lead` });
     const rest = el('p');
+    const hidden = el('p', { class: 'cmp-hidden', hidden: true });
     const msg = el('p', { class: 'cmp-msg', role: 'status' });
     const cards = el('fieldset', { class: 'cmp-cards', 'aria-label': '編集案' });
     const scroll = el('div', { class: 'cmp-scroll' }, cards);
@@ -98,7 +103,7 @@
     const again = button('別の案を作る', makeMore);
     const go = el('button', { class: 'btn primary', type: 'submit' });
     const form = el('form', { class: 'modal cmp-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title`, 'aria-describedby': `${id}-lead` },
-      el('h2', { id: `${id}-title`, text: '編集案を比べる' }), lead, rest, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
+      el('h2', { id: `${id}-title`, text: '編集案を比べる' }), lead, rest, hidden, scroll, msg, el('div', { class: 'cmp-acts' }, quit, prev, el('span', { class: 'cmp-space' }), skip, more ? again : null, go));
     const overlay = el('div', { class: 'modal-overlay' }, form);
 
     const say = (text, isError = false) => { msg.textContent = text; msg.classList.toggle('is-error', isError); };
@@ -134,6 +139,8 @@
       const many = order.length > 1;
       lead.textContent = `${v.name}${many ? `（${at + 1} / ${order.length} か所目）` : ''}。${{ range: '囲んだ範囲の周りを拡大しています。', changed: '変えた所の周りを拡大しています。' }[v.zoom] || ''}選んだ案だけを手順書に反映します。`;
       rest.textContent = restText();
+      hidden.hidden = !v.hidden;
+      hidden.textContent = v.hidden ? TEXT.hidden(v.hidden) : '';
       const image = (alt) => (pic) => { const node = el('img', { alt }); jobs.push({ pic, node }); return node; };
       const cellsOf = (get, name) => v.rows.map((r) => el('div', { class: 'cmp-cell' }, v.rows.length > 1 ? el('span', { class: 'cmp-label', text: r.label }) : null, cellNode(get(r), image(`${name}の画像`))));
       const chosen = v.plans.some((p) => p.no === marked[order[at]]) ? marked[order[at]] : v.plans[0].no;
@@ -141,7 +148,7 @@
         const radio = el('input', { type: 'radio', name: `${id}-plan`, value: String(p.no), id: `${id}-p${p.no}`, 'aria-describedby': `${id}-c${p.no}`, onchange: () => { mark(); syncGo(); } });
         radio.checked = p.no === chosen;
         const cells = cellsOf((r) => p.cells[r.id], `案 ${p.no}`);
-        if (p.notes.length) cells[cells.length - 1].append(el('p', { class: 'cmp-none', text: `この案のうち、反映できない変更: ${p.notes.map(window.CLMResultText.rejection).join('、')}` }));
+        if (p.notes.length) cells[cells.length - 1].append(el('div', { class: 'cmp-none' }, 'この案のうち、反映できない変更:', el('ul', { class: 'cmp-notes' }, ...p.notes.map((x) => el('li', { text: window.CLMResultText.rejection(x) })))));
         const card = el('div', { class: 'cmp-card', 'data-no': String(p.no), id: `${id}-c${p.no}` }, el('div', { class: 'cmp-title' }, radio, el('label', { for: radio.id, text: `案 ${p.no}　${p.title}` })), ...cells);
         // 案のどこを押しても選べる。文字を選んでいる間は、選択を変えない
         card.addEventListener('click', (e) => {
