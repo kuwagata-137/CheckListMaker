@@ -396,7 +396,12 @@
   .detail-no { font-size: 1.1rem; font-weight: 700; white-space: nowrap; }
   .detail-phase { flex: 1; min-width: 60px; color: var(--muted); font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail-ops { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 5px; margin-left: auto; }
-  .detail-ops .btn { padding-left: 8px; padding-right: 8px; } /* 「フェーズへ移動（10件）」でも、幅 1000px で 1 段に収める */
+  .detail-ops .btn { padding-left: 8px; padding-right: 8px; }
+  /* 選択した手順が対象の間は、表示中の 1 件だけに働くボタンを隠す。件数や番号を付けても選択の前より幅が狭くなり、段が増えない（v1.3.0） */
+  .detail-ops.for-selection :is([data-action="move-item-up"], [data-action="move-item-down"], [data-action="merge-item-up"]) { display: none; }
+  /* 選択の前後で欄の位置が動かないように、番号と同じ段に置くか下の段に置くかを、ボタンの幅ではなく、手順詳細の幅で決める */
+  .item > .detail-bar { container-type: inline-size; }
+  @container (max-width: 800px) { .item > .detail-bar > .detail-ops { flex-basis: 100%; } }
   .detail-done { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; cursor: pointer; white-space: nowrap; }
   .detail-main { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 12px; align-items: start; }
   .is-todo .detail-main { grid-template-columns: minmax(0, 1fr); }
@@ -584,6 +589,12 @@
     color: var(--muted);
   }
   .ie-tool.active + .ie-toolname { color: var(--primary); }
+  /* 幅の狭い画面では間隔とスライダーを詰めて、道具と設定を 1 段ずつに収める（画像を表示する高さを減らさない） */
+  @media (max-width: 1160px) {
+    .ie-tools, .ie-controls { gap: 4px; }
+    .ie-toolitem { min-width: 46px; }
+    .ie-controls .ie-field input[type="range"] { width: 76px; }
+  }
   /* スライダー類も「名前が上・中身が下」に揃え、アイコンボタンと高さを合わせる。 */
   .ie-field { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
   .ie-field[hidden] { display: none; } /* display 指定が UA の [hidden] を上書きしてしまうため明示 */
@@ -626,7 +637,7 @@
     padding: 0;
   }
   .ie-tool:hover:not(:disabled) { background: var(--surface-2); }
-  .ie-tool.active { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+  .ie-tool.active, .ie-tool.active:hover:not(:disabled) { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
   .ie-tool:disabled { opacity: 0.45; cursor: default; }
   .ie-tool:disabled + .ie-toolname { opacity: 0.55; }
   /* アイコンは全て線画のインライン SVG（文字グリフは使わない）。currentColor で
@@ -649,7 +660,12 @@
   }
   /* 「線なし」「塗りつぶしなし」は赤い斜線ハッチで示す */
   .ie-color-chip.none { background: repeating-linear-gradient(45deg, #fff 0 3px, #e24b4a 3px 4px); }
+  .ie-color-chip.off { background: var(--border-strong); } /* 今は変えられない時。「色なし」の斜線と区別する */
   .ie-size input { vertical-align: middle; }
+  .ie-size input:disabled { opacity: 0.45; }
+  /* 太さと色を変えられない時の案内。その時は使わない「透過率」の場所に表示する（仕様 27.2） */
+  .ie-style-hint { align-self: center; min-width: 200px; font-size: 0.8rem; line-height: 1.4; color: var(--muted); }
+  .ie-style-hint[hidden] { display: none; }
   /* 線の太さ・透過率の数値入力（表示倍率 .ie-zoom-num と同じ見た目） */
   .ie-num {
     width: 52px;
@@ -722,6 +738,8 @@
     min-width: 40px;
     box-sizing: content-box;
   }
+  /* 番号の数の入力欄（丸の中央に重ねる） */
+  .ie-text-input.ie-number-input { min-width: 0; padding: 0; text-align: center; color: #202124; border-style: solid; background: #fff; white-space: nowrap; }
   /* 吹き出しの本文入力（透明背景で吹き出し本体の上に重ねる）。 */
   .ie-callout-input {
     position: absolute;
@@ -745,7 +763,16 @@
      これが無いとトリミング適用/取消ボタンが常時表示になる。 */
   .ie-crop-actions[hidden] { display: none; }
   .ie-crop-actions .btn { padding: 6px 10px; }
-  .ie-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .ie-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .ie-actions > .btn, .ie-nav > * { flex: 0 0 auto; }
+  /* 前後の画像への移動（v1.3.0。仕様 27.4）。手順の名前が長い時は、名前だけを「…」で省く */
+  .ie-nav { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0; }
+  .ie-nav > .ie-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; color: var(--muted); }
+  .ie-nav > .ie-notice { flex: 0 0 auto; max-width: calc(100% - 340px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85rem; font-weight: 600; color: var(--primary); }
+  .ie-nav > .btn:disabled, .ie-nav > .btn:disabled:hover { opacity: 0.4; background: var(--surface); box-shadow: none; cursor: default; }
+  .ie-count { min-width: 5em; text-align: center; font-size: 0.9rem; white-space: nowrap; }
+  .ie-overlay.is-busy { cursor: progress; }
+  .ie-overlay.is-busy .img-editor { pointer-events: none; }
   /* 使い方はツールバー右上の「ヘルプ」から開く読み物にする（画面下の長文は廃止）。 */
   .modal.ie-help-doc { max-width: 760px; max-height: 84vh; display: flex; flex-direction: column; }
   .ie-help-body { overflow: auto; margin: 0 -4px; padding: 0 4px; }
@@ -1013,6 +1040,9 @@
   .modal .rp-note.is-warn { color: var(--danger); }
   /* 画面の中の確認の窓（appAlert・appConfirm・appPrompt。v1.1.0） */
   .app-dialog-msg { white-space: normal; margin: 4px 0 10px; }
+  .modal.app-dialog-choices { max-width: 540px; } /* ボタンが 3 つでも 1 行に収める */
+  .app-dialog-choices .modal-actions { flex-wrap: wrap; }
+  .app-dialog-choices .btn { white-space: nowrap; }
   .app-dialog-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
   /* JSON 取り込みの3択ダイアログ */
   .modal-actions.import-modes { flex-wrap: wrap; }
@@ -1267,6 +1297,7 @@
     cursor: pointer;
   }
   .tsb-phase-head:hover { background: color-mix(in srgb, var(--primary) 12%, var(--surface-2)); }
+  .tsb-phase-head.is-current:hover { background: color-mix(in srgb, var(--primary) 28%, var(--surface-2)); }
   .tsb-phase-head .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tsb-phase-head .ct { white-space: nowrap; color: var(--muted); font-weight: 600; font-size: 0.72rem; font-variant-numeric: tabular-nums; }
   .tsb-body {
@@ -1286,6 +1317,7 @@
     cursor: pointer;
   }
   .tsb-card:hover { background: var(--surface-2); box-shadow: var(--shadow-item); }
+  .tsb-card.is-current:hover { background: color-mix(in srgb, var(--primary) 22%, transparent); box-shadow: inset 3px 0 0 var(--primary), var(--shadow-item); } /* 表示中の印は、マウスを載せても残す（v1.3.0） */
   /* 行の表示では、所要時間を隠すので置かない（削除は手順詳細の［削除］か Delete キー）。画像の表示では画像の右上に置く */
   #thumbs.with-images .tsb-card:hover .tsb-ops { display: flex; }
   /* 複数選択（仕様 docs/spec-thumbnail-multiselect.md・モック screenshots/mock-thumbs-multiselect.png）。
@@ -1777,6 +1809,8 @@
     display: flex; flex-direction: column; gap: 8px;
     max-width: min(420px, calc(100vw - 32px));
   }
+  /* 画像編集を開いている間は、下端の［保存］や前後の画像のボタンに重ならない高さに表示する */
+  html.ie-open #toast-host { bottom: 72px; }
   .toast {
     background: var(--surface); color: var(--text);
     border: 1px solid var(--border); border-left: 4px solid var(--accent);
@@ -2729,9 +2763,15 @@
       notify() {
         this.listeners.forEach((fn) => fn(this.state));
       }
+      // onPush は、変更する前の画面の状態を覚えるため（元に戻した時に使う）
+      pushHistory() {
+        const entry = clone(this.state);
+        this.undoStack.push(entry);
+        if (this.onPush) this.onPush(entry);
+      }
       commit(mutator, { history = true } = {}) {
         if (history) {
-          this.undoStack.push(clone(this.state));
+          this.pushHistory();
           if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
           this.redoStack = [];
           this.version += 1;
@@ -2743,7 +2783,7 @@
       }
       replaceState(newState, { history = true } = {}) {
         if (history) {
-          this.undoStack.push(clone(this.state));
+          this.pushHistory();
           this.redoStack = [];
         }
         this.state = tidyFolded(newState);
@@ -4060,7 +4100,7 @@
           b.title = !to ? `いちばん${dir < 0 ? '上' : '下'}にあるため、移動できません` : to.crosses ? `${side}の${unit}の${dir < 0 ? '末尾' : '先頭'}へ移動します` : '';
         }
         const move = open && open.querySelector('[data-action="menu-move-to"]');
-        if (move) { move.disabled = c.sections.length < 2; move.title = moveToTitle(c); }
+        if (move) move.disabled = c.sections.length < 2;
         syncDetailOps();
       }
       const nav = app.querySelector('.detail-nav');
@@ -4082,61 +4122,185 @@
       if (cur && cur.closest('.tsb-phase.is-folded')) cur = cur.closest('.tsb-phase').querySelector('.tsb-phase-row');
       if (cur && typeof cur.scrollIntoView === 'function') cur.scrollIntoView({ block: 'nearest' });
     }
+    // 内容が変わった・増えた手順とフェーズの id。並び順だけの変化は含めない
+    // 中身が同じか。画像を含むデータを文字列に直して比べると、大きい手順書で元に戻すのが遅くなるため、値のまま比べる
+    function sameData(a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameData(a[k], b[k]));
+    }
+    function changedContent(before, after) {
+      const itemsOf = (c) => ((c && c.sections) || []).flatMap((s) => s.items || []);
+      const old = new Map(itemsOf(before).map((x) => [x.id, x]));
+      const titles = new Map(((before && before.sections) || []).map((s) => [s.id, s.title]));
+      return {
+        items: itemsOf(after).filter((x) => !sameData(old.get(x.id), x)).map((x) => x.id),
+        sections: ((after && after.sections) || []).filter((s) => titles.get(s.id) !== s.title).map((s) => s.id),
+      };
+    }
+    // 並び順が変わった範囲にある手順の id。どの手順を動かしたかの記録がない時（Claude による並べ替えなど）に使う
+    function reorderedItems(before, after) {
+      const flat = (c) => c.sections.flatMap((s) => s.items.map((x) => `${s.id} ${x.id}`));
+      const a = flat(before), b = flat(after);
+      let i = 0, k = 0;
+      while (i < b.length && a[i] === b[i]) i += 1;
+      while (k < b.length - i && a[a.length - 1 - k] === b[b.length - 1 - k]) k += 1;
+      return b.slice(i, b.length - k).map((x) => x.split(' ')[1]);
+    }
     // 2 つの時点の手順書を比べ、内容が変わった手順（なければフェーズ）を返す。表示中の物が変わった時はそれを返す
     // -- 純関数（テスト対象。window.__test__ に公開） --
     function changedPlace(before, after, shown = {}) {
-      const itemsOf = (c) => ((c && c.sections) || []).flatMap((s) => s.items || []);
-      const old = new Map(itemsOf(before).map((x) => [x.id, JSON.stringify(x)]));
-      const items = itemsOf(after).filter((x) => old.get(x.id) !== JSON.stringify(x)).map((x) => x.id);
+      const { items, sections: secs } = changedContent(before, after);
       if (items.length) return { item: items.includes(shown.item) ? shown.item : items[0] };
-      const titles = new Map(((before && before.sections) || []).map((s) => [s.id, s.title]));
-      const secs = ((after && after.sections) || []).filter((s) => titles.get(s.id) !== s.title).map((s) => s.id);
       if (secs.length) return { section: secs.includes(shown.section) && !shown.item ? shown.section : secs[0] };
       return null;
     }
-    // 元に戻す・やり直す。1 件だけを表示しているので、変わった手順を表示して、何が戻ったかを確認できるようにする
-    // 選択した手順をまとめて変える操作（移動・複製・削除）。元に戻した時に、選択と表示中の手順も戻す（v1.3.0）
-    const selectionBefore = new WeakMap(); // 履歴に積んだ状態 → { list, ids, shown }
-    function commitWithSelection(c, mutator) {
-      const keep = { list: c.id, ids: [...thumbSel], shown: detailTarget(c) };
-      store.commit(mutator);
-      selectionBefore.set(store.undoStack[store.undoStack.length - 1], keep);
+    // 元に戻した後に表示する物。何もしなくてよい時は null（v1.3.0。docs/spec-split-view.md 2.2）
+    // was は変更する前に表示していた物、now は元に戻した直後に表示している物
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    function undonePlace(before, after, was, now = {}) {
+      const has = (c, p) => (p.cover ? hasCover(c) : c.sections.some((s) => (p.item ? s.items.some((x) => x.id === p.item) : s.id === p.section)));
+      const order = (c) => c.sections.map((s) => [s.id, ...s.items.map((x) => x.id)].join()).join('|');
+      const back = was && has(after, was) ? was : null;
+      if (back && !has(before, back)) return back; // 変更で消えた物を表示していた時（統合・削除など）
+      const changed = changedPlace(before, after, now);
+      if (changed || !back || order(before) === order(after)) return changed;
+      // 内容は変わらず、追加した物が消えた時と、並び順だけが戻った時
+      return back.item === now.item && (back.item || back.section === now.section) ? null : back;
     }
-    function restoreSelection() {
-      const keep = selectionBefore.get(store.state);
+    // 変更する前の画面の状態。履歴に積んだ状態 → { list, ids（選択）, shown（表示中の物）, pick（［複数選択］の間か）, select（選択も戻すか）,
+    // moved（動かした物 { items, sections }）}（v1.3.0）
+    const viewBefore = new WeakMap();
+    function rememberView(entry) {
       const c = currentChecklist();
-      if (!keep || !c || c.id !== keep.list || thumbsCollapsed()) return false; // 一覧を閉じている時は、見えない手順を選択しない
-      setThumbSelection(keep.ids, keep.ids[0] || null);
-      setDetail(keep.shown);
-      scrollToSteps(keep.ids);
-      return true;
+      if (c) viewBefore.set(entry, { list: c.id, ids: [...thumbSel], shown: detailTarget(c), pick: picking() });
     }
+    const lastView = () => viewBefore.get(store.undoStack[store.undoStack.length - 1]) || {};
+    // 選択した手順をまとめて変える操作（移動・複製・削除）。元に戻した時に、選択も戻す（v1.3.0）
+    function commitWithSelection(mutator) {
+      store.commit(mutator);
+      lastView().select = true;
+    }
+    // 並べ替え。動かした物を覚え、手順一覧の位置を、動かした物が見えるように保つ（v1.3.0）
+    function commitMove(moved, commit) {
+      const top = listScroll();
+      commit();
+      lastView().moved = moved;
+      keepListAt(top, moved);
+    }
+    const listScroll = () => { const box = thumbsEl && thumbsEl.querySelector('.tsb-scroll'); return box ? box.scrollTop : 0; };
+    // 手順一覧の位置を top に戻し、places（{ items, sections, cover }）が見えない時だけ、見える所まで送る。
+    // 全部を一度に表示できない時は、1 つでも見えていれば送らず、どれも見えなければ最初の物を表示する
+    function keepListAt(top, places) {
+      const box = thumbsEl && thumbsEl.querySelector('.tsb-scroll');
+      if (!box || !box.clientHeight) return;
+      box.scrollTop = top;
+      const view = box.getBoundingClientRect();
+      const items = new Set(places.items), sections = new Set(places.sections);
+      const spots = [];
+      const cover = places.cover && box.querySelector('.tsb-cover');
+      if (cover) { const r = cover.getBoundingClientRect(); spots.push({ top: r.top, bottom: r.bottom, seen: r.top >= view.top - 1 }); }
+      box.querySelectorAll('.tsb-phase').forEach((phase) => {
+        const cards = [...phase.querySelectorAll('.tsb-card')].filter((x) => items.has(x.dataset.item));
+        const head = phase.querySelector('.tsb-phase-row');
+        const h = head.getBoundingClientRect(); // 上に固定されて見えている時も、見えていると数える
+        const folded = phase.classList.contains('is-folded'); // たたんだフェーズの手順は、フェーズ名で示す
+        if (sections.has(phase.dataset.section) || (folded && cards.length)) {
+          const at = phase.getBoundingClientRect().top;
+          spots.push({ top: at, bottom: at + h.height + 14, seen: h.top >= view.top - 1 && h.bottom <= view.bottom + 1 });
+        }
+        if (!folded) for (const x of cards) {
+          const r = x.getBoundingClientRect();
+          spots.push({ top: r.top - h.height, bottom: r.bottom, seen: r.top >= view.top + h.height - 1 && r.bottom <= view.bottom + 1 });
+        }
+      });
+      if (!spots.length || spots.every((x) => x.seen)) return;
+      let last = spots[spots.length - 1];
+      if (last.bottom - spots[0].top > view.height) {
+        if (spots.some((x) => x.seen)) return;
+        last = spots[0];
+      }
+      box.scrollTop += spots[0].top < view.top ? spots[0].top - view.top : Math.max(0, last.bottom + 12 - view.bottom);
+    }
+    // 元に戻す・やり直す。1 件だけを表示しているので、変わった手順を表示して、何が戻ったかを確認できるようにする
     function travelHistory(kind) {
       const before = currentChecklist();
-      const keep = selectionBefore.get(store.state);
+      const shown = detailTarget(before);
+      const top = listScroll();
+      const from = store.state;
+      const left = viewBefore.get(from);
+      const stack = kind === 'undo' ? store.redoStack : store.undoStack;
+      const depth = stack.length;
       store[kind]();
-      if (kind === 'redo' && keep) selectionBefore.set(store.undoStack[store.undoStack.length - 1], keep); // もう一度元に戻す時のため
+      if (left && stack.length > depth) viewBefore.set(stack[stack.length - 1], left); // やり直してから、もう一度元に戻す時のため
       const after = currentChecklist();
+      notifyHiddenChange(kind, from, after);
+      const seen = viewBefore.get(store.state);
+      if (kind === 'undo' && seen && (!after || after.id !== seen.list)) detailTargets.set(seen.list, seen.shown); // 別の画面で戻した時は、次に開いた時に表示する
       if (!before || !after || before.id !== after.id) return;
-      if (kind === 'undo' && restoreSelection()) return;
-      const want = changedPlace(before, after, detailTarget(after));
+      const was = kind === 'undo' && seen && seen.list === after.id ? seen : null;
+      // 変わった手順が、手順一覧で見えるようにする（v1.3.0。docs/spec-split-view.md 2.2）
+      const op = was || (kind === 'redo' && left && left.list === after.id ? left : {});
+      const changed = changedContent(before, after);
+      const moved = op.moved || (changed.items.length || changed.sections.length ? changed : { items: reorderedItems(before, after) });
+      openChangedPhases(after, moved, !!(op.moved || op.select));
+      showAfterHistory(kind, before, after, was);
+      const now = detailTarget(after);
+      const same = now.item === shown.item && now.section === shown.section && !now.cover === !shown.cover;
+      if (moved.items && moved.items.length || moved.sections && moved.sections.length) keepListAt(top, moved);
+      else if (was && was.select && was.ids.length) keepListAt(top, { items: was.ids });
+      else keepListAt(top, same ? {} : now.item ? { items: [now.item] } : now.cover ? { cover: true } : { sections: [now.section] });
+    }
+    // 変わった手順があるフェーズを開く。移動・複製・削除（all）は、対象のフェーズをすべて開く。置換やリセットのように、
+    // 内容だけが変わった時は、変わった手順が 1 つも見えない時に、最初の手順のフェーズだけを開く（たたんだ状態をなるべく変えない）。
+    // フェーズそのものが戻った時は、たたんだ状態も戻るため、開かない
+    function openChangedPhases(c, { items = [], sections = [] }, all) {
+      const hit = c.sections.filter((s) => !sections.includes(s.id) && s.items.some((x) => items.includes(x.id)));
+      const folded = hit.filter((s) => isFolded(s.id));
+      if (all) setFolded(folded.map((s) => s.id), false);
+      else if (folded.length && folded.length === hit.length) setFolded([folded[0].id], false);
+    }
+    // 元に戻す・やり直すで、表示していない手順書が変わった時に知らせる（v1.3.0。5 章）
+    function notifyHiddenChange(kind, from, shown) {
+      const of = (s) => new Map(s.checklists.map((c) => [c.id, c]));
+      const a = of(from), b = of(store.state);
+      const names = [...new Set([...b.keys(), ...a.keys()])]
+        .filter((id) => !(shown && id === shown.id) && !sameData(a.get(id), b.get(id)))
+        .map((id) => (b.get(id) || a.get(id)).title.trim() || '無題');
+      if (!names.length) return;
+      const name = names.length > 1 ? `${names.length}件のチェックリスト` : `『${names[0].length > 24 ? names[0].slice(0, 24) + '…' : names[0]}』`;
+      showToast(`${name}の変更を${kind === 'undo' ? '元に戻しました' : 'やり直しました'}`);
+    }
+    function showAfterHistory(kind, before, after, was) {
+      if (was && was.select && !thumbsCollapsed()) { // 一覧を閉じている時は、見えない手順を選択しない
+        const auto = picking() && !was.pick && was.ids.length < 2; // 表示中の 1 件が選択されていただけの時は、［複数選択］の選択に入れない
+        if (!auto) {
+          was.ids.forEach((id) => revealStep(id)); // たたんだフェーズの手順は選択できないため、先に開く
+          setThumbSelection(was.ids, was.ids[0] || null);
+        }
+        setDetail(was.shown);
+        return;
+      }
+      const now = detailTarget(after);
+      const want = kind === 'undo' ? undonePlace(before, after, was && was.shown, now) : changedPlace(before, after, now);
       if (!want) return;
-      if (want.item) selectThumb(want.item, {}); else setThumbSelection([], null);
+      // ［複数選択］の間は、表示だけを変え、選んだ手順はそのまま残す
+      if (!picking()) { if (want.item) selectThumb(want.item, {}); else setThumbSelection([], null); }
       setDetail(want);
     }
-    // 削除の後の通知。後に別の変更があった時は［元に戻す］を押せなくする（別の変更が戻るのを防ぐ。5 章）
-    function notifyDeleted(message, back = null) {
+    // 変更の後の、［元に戻す］付きの通知。後に別の変更があった時は［元に戻す］を押せなくする（別の変更が戻るのを防ぐ。5 章）。
+    // メニューバーや Ctrl+Z で、その変更を元に戻した時は消す（v1.3.0）
+    function notifyDeleted(message) {
       const version = store.version;
-      const from = currentChecklist();
+      const entry = store.undoStack[store.undoStack.length - 1]; // 変更する前の状態。元に戻すと、これが今の状態になる
       const el = showToast(message, { action: { label: '元に戻す', run: () => {
-        if (store.version !== version) return;
-        if (from && back) detailTargets.set(from.id, back);
-        store.undo();
-        restoreSelection();
+        if (store.version === version) travelHistory('undo');
       } } });
       const off = store.subscribe(() => {
         if (store.version === version) return;
-        off();
+        if (store.state === entry) el.remove();
+        if (!el.isConnected) { off(); return; }
         const btn = el.querySelector('.toast-action');
         if (btn) { btn.disabled = true; btn.title = 'この後に別の変更があったため、ここからは戻せません。メニューバーの「元に戻す」を使ってください'; }
       });
@@ -4266,7 +4430,8 @@
       const all = thumbsEl.querySelector('.tsb-foldall');
       if (all) all.innerHTML = foldAllHtml(c);
       markThumbSelection(); // 隠した手順を選択から外す（見えない手順を、まとめて削除・移動しないため）
-      if (!on && !thumbSel.size && currentItemId && thumbOrder().includes(currentItemId)) setThumbSelection([currentItemId], currentItemId);
+      // 表示中の 1 件の選択に戻す。［複数選択］の間は、選んでいない手順を対象に入れない
+      if (!on && !picking() && !thumbSel.size && currentItemId && thumbOrder().includes(currentItemId)) setThumbSelection([currentItemId], currentItemId);
     }
     // 手順へ移る前に、その手順があるフェーズを開く
     function revealStep(itemId, c = currentChecklist()) {
@@ -4567,23 +4732,25 @@
       notifyView();
     }
     // 手順詳細の［フェーズへ移動］［複製］［削除］の対象（v1.3.0）。手順一覧で選択した手順にし、選択がない時だけ表示中の手順にする。
-    // 選択した手順が表示中の手順と違う時に、選んでいない手順を変えないため。表示中の 1 件だけの時のほかは、ボタンに件数を表示する
+    // 選択した手順が表示中の手順と違う時に、選んでいない手順を変えないため。表示中の 1 件だけの時のほかは、ボタンに件数（1 件の時は番号）を表示する
     const detailTargetIds = (itemId) => (thumbSel.size ? thumbOrder().filter((id) => thumbSel.has(id)) : [itemId]);
     function syncDetailOps() {
       const open = app.querySelector('.item.is-open');
       const c = currentChecklist();
       if (!open || !c) return;
       const ids = detailTargetIds(open.dataset.item);
-      const count = ids.length > 1 || ids[0] !== open.dataset.item ? `（${ids.length}件）` : '';
-      const del = open.querySelector('[data-action="delete-item"]');
-      if (del) del.textContent = `削除${count}`;
-      const move = open.querySelector('[data-action="menu-move-to"]');
-      const dup = open.querySelector('[data-action="duplicate-item"]');
-      if (move) move.textContent = `${thumbUnit(c)}へ移動${count || ' '}▾`;
-      if (dup) {
-        dup.textContent = `複製${count}`;
-        dup.title = `${count ? '選んだ' : 'この'}${stepWordOf(c)}と同じ内容の${stepWordOf(c)}を、すぐ下に作ります`;
-      }
+      const step = stepWordOf(c);
+      const other = ids[0] !== open.dataset.item && stepsName(c, ids); // 表示中と違う 1 件の時の「手順 6「…」」
+      const mark = ids.length > 1 ? `（${ids.length}件）` : other ? `（${other.slice(0, other.indexOf('「'))}）` : '';
+      const who = ids.length > 1 ? `選んだ${ids.length}件の${step}` : other || `この${step}`;
+      open.querySelector('.detail-ops').classList.toggle('for-selection', !!mark);
+      const put = (action, label, title) => {
+        const btn = open.querySelector(`[data-action="${action}"]`);
+        if (btn) { btn.textContent = label; btn.title = title; }
+      };
+      put('menu-move-to', `${thumbUnit(c)}へ移動${mark || ' '}▾`, c.sections.length < 2 ? moveToTitle(c) : `${who}を、${moveToTitle(c)}`);
+      put('duplicate-item', `複製${mark}`, `${who}と同じ内容の${step}を、すぐ下に作ります`);
+      put('delete-item', `削除${mark}`, `${who}を削除します`);
     }
     function selectThumb(itemId, mods) {
       if (!mods.ctrl && !mods.shift) pickFor = null; // 検索結果などから 1 件を表示する時は、［複数選択］を終える
@@ -4633,9 +4800,10 @@
         : `${noun} ${one.no}「${text}」を削除しますか？`;
       return withConfirm(msg, () => {
         const idList = targets.map((it) => it.id);
-        commitWithSelection(c, (s) => M.removeItems(M.findChecklist(s, c.id), idList));
+        const name = stepsName(c, idList);
+        commitWithSelection((s) => M.removeItems(M.findChecklist(s, c.id), idList));
         setThumbSelection([], null);
-        notifyDeleted(`${targets.length}件の${noun}を削除しました`, { item: one.id });
+        notifyDeleted(`${name}を削除しました`);
       });
     }
     // ---- 選んだ手順を、別のフェーズへまとめて移す・複製する（v1.3.0。docs/spec-split-view.md 2.4）----
@@ -4658,7 +4826,8 @@
       const shown = detailTarget(currentChecklist()).item;
       const first = ids.includes(shown) ? shown : ids[0];
       ids.forEach((id) => revealStep(id));
-      setThumbSelection(ids, first);
+      // ［複数選択］で 0 件のまま、表示中の手順を移動・複製した時は、選択に入れない
+      if (!picking() || thumbSel.size) setThumbSelection(ids, first);
       setDetail({ item: first });
       scrollToSteps([first, ...ids.slice(1)]);
     }
@@ -4679,8 +4848,7 @@
       const to = c && thumbStepModel(c).find((p) => p.id === sectionId);
       if (!to || !ids.length) return;
       const name = stepsName(c, ids);
-      const back = detailTarget(c);
-      if (moveSteps(c, ids, sectionId, to.count)) notifyDeleted(`${name}を${quoteName(to.title)}の末尾へ移動しました`, back);
+      if (moveSteps(c, ids, sectionId, to.count)) notifyDeleted(`${name}を${quoteName(to.title)}の末尾へ移動しました`);
       showSteps(ids);
       if (thumbsEl) thumbsEl.focus({ preventScroll: true });
     }
@@ -4689,14 +4857,13 @@
       const c = currentChecklist();
       if (!c || !ids.length) return;
       const name = stepsName(c, ids);
-      const back = detailTarget(c);
       let made = [];
-      commitWithSelection(c, (s) => { made = M.duplicateItems(M.findChecklist(s, c.id), ids); });
+      commitWithSelection((s) => { made = M.duplicateItems(M.findChecklist(s, c.id), ids); });
       if (!made.length) return;
       showSteps(made);
-      notifyDeleted(`${name}を複製しました`, back);
+      notifyDeleted(`${name}を複製しました`);
       // 1 件の時は、続けて内容を書き換えられるようにする
-      const field = made.length === 1 && app.querySelector('.item.is-open .item-text');
+      const field = made.length === 1 && !picking() && app.querySelector('.item.is-open .item-text'); // ［複数選択］は、欄に移ると終わるため
       if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
       else if (thumbsEl) thumbsEl.focus({ preventScroll: true });
     }
@@ -5658,7 +5825,8 @@
       place(insCol, nearTop && atColEdge, insColX - W / 2, colY);
       place(delCol, nearTop && !atColEdge, c.left + c.width / 2 - W / 2, colY);
       place(insRow, nearSide && atRowEdge, rowX, insRowY - H / 2);
-      place(delRow, nearSide && !atRowEdge, rowX, c.top + c.height / 2 - H / 2);
+      const atHeadTop = inHead && e.clientY - c.top <= c.height / 3; // 見出しの上には行を挿入できないため、何も表示しない
+      place(delRow, nearSide && !atRowEdge && !atHeadTop, rowX, c.top + c.height / 2 - H / 2);
       rbTctlEl.hidden = !(nearTop || nearSide);
     }
     function rbHandleTctl(action) {
@@ -6514,6 +6682,7 @@
       }
     }
     const store = await createAppStore();
+    store.onPush = rememberView;
     // 窓を閉じる前・再読み込みの前に、編集中の欄（手順名・メモ・本文など）を確定し、ファイルへの書き込みが
     // 終わるのを待つ（v1.0.14・計画外。docs/spec-file-storage-migration.md「閉じる前と再読み込みの前の保存」）。欄の保存は change・focusout
     //（欄を離れた時）に行うので、フォーカスを外して確定させる。main プロセスの save-before-close.js が呼ぶ。
@@ -7824,7 +7993,7 @@
       const trial = JSON.parse(JSON.stringify({ sections: c.sections.map((s) => ({ id: s.id, items: s.items.map((i) => ({ id: i.id })) })) }));
       M.moveItems(trial, ids, toSection, toIndex);
       if (orderKey(trial) === orderKey(c)) return false;
-      commitWithSelection(c, (s) => M.moveItems(M.findChecklist(s, c.id), ids, toSection, toIndex));
+      commitMove({ items: ids }, () => commitWithSelection((s) => M.moveItems(M.findChecklist(s, c.id), ids, toSection, toIndex)));
       return true;
     }
     function handleMove(move) {
@@ -7834,11 +8003,10 @@
         const ids = move.itemIds && move.itemIds.length ? move.itemIds : [move.itemId];
         const name = stepsName(c, ids);
         const to = c.sections.find((s) => s.id === move.toSection);
-        const back = detailTarget(c);
         // 折りたたんだフェーズに入れた手順は一覧で見えないので、どこへ移したかを通知する（v1.3.0）
         if (moveSteps(c, ids, move.toSection, move.toIndex) && to && isFolded(to.id)) {
           const title = thumbStepModel(c).find((p) => p.id === to.id).title;
-          notifyDeleted(`${name}を${quoteName(title)}の末尾へ移動しました`, back);
+          notifyDeleted(`${name}を${quoteName(title)}の末尾へ移動しました`);
         }
       } else if (move.kind === 'section') {
         // toIndex は動かす前の並びでの位置。M.moveSection は取り除いた後の位置を受け取るので、下へ動かす時は 1 つ詰める
@@ -7846,10 +8014,10 @@
         const from = c.sections.findIndex((s) => s.id === move.sectionId);
         const at = move.toIndex > from ? move.toIndex - 1 : move.toIndex;
         if (from < 0 || at === from) return;
-        store.commit((s) => {
+        commitMove({ sections: [move.sectionId] }, () => store.commit((s) => {
           const cc = M.findChecklist(s, c.id);
           M.moveSection(cc, move.sectionId, at);
-        });
+        }));
       }
     }
 
@@ -8825,30 +8993,41 @@
     // デスクトップ版と素のブラウザは、alert・confirm を今までどおり使う。prompt は Electron で動かないため、
     // どの版でも画面の中の窓にする。どれも Promise を返す。
     const IS_ARTIFACT = !!window.__CLM_ARTIFACT__;
-    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null }) {
+    // danger は、ok を押すと入力した内容などが失われる時に付ける。ok を赤い字にし、最初に選ばれているボタンを cancel にする
+    // （Enter の連打で失わないように。v1.3.0）。
+    // 3 つ以上から選ぶ時は、ok・cancel の代わりに buttons を渡す（v1.3.0）: [{ value, label, cls, dismiss }]。押したボタンの value を返す。
+    // 最初に選ばれているのは先頭のボタンで、Esc と背景は dismiss のボタンを押したのと同じにする。
+    function appDialog({ title = '', message = '', ok = 'OK', cancel = null, input = null, danger = false, buttons = null }) {
       return new Promise((resolve) => {
         const overlay = buildModal(`
           ${title ? `<h3>${escapeHtml(title)}</h3>` : ''}
           <p class="app-dialog-msg">${htmlWithBreaks(message)}</p>
           ${input ? `<input class="app-dialog-input" type="text" value="${escapeHtml(input.value || '')}" aria-label="${escapeHtml(message)}" />` : ''}
           <div class="modal-actions">
-            <button class="btn primary" data-dlg="ok">${escapeHtml(ok)}</button>
-            ${cancel ? `<button class="btn" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}
+            ${buttons ? buttons.map((b, i) => `<button class="btn ${b.cls || ''}" data-dlg="${b.dismiss ? 'cancel' : `b${i}`}">${escapeHtml(b.label)}</button>`).join('') : `
+            <button class="btn ${danger ? 'danger' : 'primary'}" data-dlg="ok">${escapeHtml(ok)}</button>
+            ${cancel ? `<button class="btn${danger ? ' primary' : ''}" data-dlg="cancel">${escapeHtml(cancel)}</button>` : ''}`}
           </div>`);
+        if (buttons) overlay.querySelector('.modal').classList.add('app-dialog-choices');
         let done = false;
         const field = overlay.querySelector('.app-dialog-input');
         const finish = (v) => { if (done) return; done = true; obs.disconnect(); if (overlay.isConnected) closeModal(overlay); resolve(v); };
-        overlay.querySelector('[data-dlg="ok"]').addEventListener('click', () => finish(field ? field.value : true));
-        const cb = overlay.querySelector('[data-dlg="cancel"]');
-        if (cb) cb.addEventListener('click', () => finish(field ? null : false));
+        const dismissed = buttons ? (buttons.find((b) => b.dismiss) || {}).value : (field ? null : !cancel); // Esc・背景で閉じた時の値
+        if (buttons) {
+          overlay.querySelectorAll('[data-dlg]').forEach((el, i) => el.addEventListener('click', () => finish(buttons[i].value)));
+        } else {
+          overlay.querySelector('[data-dlg="ok"]').addEventListener('click', () => finish(field ? field.value : true));
+          const cb = overlay.querySelector('[data-dlg="cancel"]');
+          if (cb) cb.addEventListener('click', () => finish(field ? null : false));
+        }
         overlay.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') { e.preventDefault(); finish(field ? null : (cancel ? false : true)); }
+          if (e.key === 'Escape') { e.preventDefault(); finish(dismissed); }
           else if (e.key === 'Enter' && field && e.target === field && !e.isComposing) { e.preventDefault(); finish(field.value); }
         });
         // 背景のクリックで閉じた時（buildModal が閉じる）
-        const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(field ? null : (cancel ? false : true)); });
+        const obs = new MutationObserver(() => { if (!overlay.isConnected) finish(dismissed); });
         obs.observe(document.body, { childList: true });
-        (field || overlay.querySelector('[data-dlg="ok"]')).focus();
+        (field || overlay.querySelector(buttons ? '[data-dlg]' : danger && cancel ? '[data-dlg="cancel"]' : '[data-dlg="ok"]')).focus();
         if (field) field.select();
       });
     }
@@ -9213,11 +9392,12 @@
       return sec ? sec.items.find((x) => x.id === itemId) : null;
     }
     // 保存に失敗（localStorage 上限）したら取り消して false を返す。
-    function commitImage(mutator) {
+    // message は、取り消した後の状態に合わせた説明（画像編集では、描いた内容が画面に残る）。
+    function commitImage(mutator, message = '保存容量の上限に達したため、この画像は保存できませんでした（変更は取り消しました）。') {
       store.commit(mutator);
       if (store.lastSaveOk === false) {
         store.undo();
-        notifySaveError('保存容量の上限に達したため、この画像は保存できませんでした（変更は取り消しました）。\n不要な画像やリストを減らすか、JSON エクスポートで退避してください。', { force: true });
+        notifySaveError(message + '\n不要な画像やリストを減らすか、JSON エクスポートで退避してください。', { force: true });
         return false;
       }
       return true;
@@ -9548,6 +9728,150 @@
       });
       return objects;
     }
+    // ── 番号（図形の種類 number。仕様 27.3）──
+    // データは { type: 'number', n（1〜999）, x, y, w, h（丸の外接正方形。w === h）, color（丸の色）, … }。
+    // 数字の大きさは丸の直径から決まる（別に持つと、丸と数字の大きさが食い違うことがあるため）。
+    const NUMBER_MAX = 999;
+    const NUMBER_RATIO = 1.8; // 丸の直径 ÷ 文字の大きさ
+    const NUMBER_MIN_D = 10;  // 丸の直径の最小（画像の画素）
+    const numberFs = (o) => (Number(o.w) || 0) / NUMBER_RATIO;
+    // 文字の大きさ（画像の画素）から丸の大きさを決める。中心は動かさない
+    function setNumberFs(o, fs) {
+      const cx = o.x + (o.w || 0) / 2, cy = o.y + (o.h || 0) / 2;
+      const d = Math.max(NUMBER_MIN_D, Math.round(fs * NUMBER_RATIO * 100) / 100);
+      o.w = d; o.h = d; o.x = cx - d / 2; o.y = cy - d / 2;
+      return o;
+    }
+    // 次に置く番号＝その画像にある番号の最大値＋1。999 まで使っている時は null（置けない）
+    function nextNumber(objects) {
+      const used = (Array.isArray(objects) ? objects : []).filter((o) => o && o.type === 'number').map((o) => Number(o.n) || 0);
+      const n = Math.max(0, ...used) + 1;
+      return n > NUMBER_MAX ? null : n;
+    }
+    // 入力した文字を番号にする（全角の数字と ①〜⑳ も受け付ける）。番号にできない時は null
+    function parseNumberText(v) {
+      const t = String(v == null ? '' : v).normalize('NFKC').trim();
+      return /^\d{1,3}$/.test(t) && Number(t) >= 1 ? Number(t) : null;
+    }
+    // 数字の色。基本は白。明るい色の丸では、白が読めないため黒にする
+    function numberTextColor(color) {
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color || '');
+      if (!m) return '#ffffff';
+      const [r, g, b] = m.slice(1).map((h) => parseInt(h, 16));
+      return 0.299 * r + 0.587 * g + 0.114 * b > 160 ? '#202124' : '#ffffff';
+    }
+    // 四隅のハンドルで大きさを変える。丸のまま（w === h）で、反対側の角は動かさない
+    function resizeNumber(o, s, mode, dx, dy) {
+      const gx = mode.includes('e') ? dx : -dx, gy = mode.includes('s') ? dy : -dy;
+      const d = Math.max(NUMBER_MIN_D, s.w + (Math.abs(gx) > Math.abs(gy) ? gx : gy));
+      o.w = d; o.h = d;
+      o.x = mode.includes('w') ? s.x + s.w - d : s.x;
+      o.y = mode.includes('n') ? s.y + s.h - d : s.y;
+    }
+    // ── 描画設定の記憶（仕様 27.2）──
+    // 線の太さ・線色・塗り・文字の大きさ・文字色を、ツールごとに記憶する（ほかのツールへは持ち越さない。要望31）。
+    // 図形の種類は、それを描くツールの名前と同じ。color・fill の null は「なし」。
+    const IE_STYLE_KEYS = (() => {
+      const line = ['width', 'color'], area = [...line, 'fill'], text = [...area, 'fontSize', 'textColor'];
+      return {
+        pen: line, marker: line, arrow: line, line, cross: line, rect: area, ellipse: area, freeform: area, text, callout: text,
+        number: ['color', 'fontSize'], // 色は丸の色。線はない
+        eraser: ['width'], mosaic: ['width'], // 消しゴムの太さと、モザイクの粗さ
+      };
+    })();
+    const IE_DEFAULT_COLOR = '#ff3b30';
+    // 初めて使うツールの設定。テキストは枠線なし、吹き出しは白地で始める（仕様 24章）
+    function ieDefaultStyle(tool) {
+      const all = { width: 2, color: tool === 'text' ? null : IE_DEFAULT_COLOR, fill: tool === 'callout' ? '#ffffff' : null, fontSize: 14, textColor: IE_DEFAULT_COLOR };
+      return Object.fromEntries((IE_STYLE_KEYS[tool] || []).map((k) => [k, all[k]]));
+    }
+    // 「なし」を記憶できるか。線だけのツールと番号の色は、「なし」では何も見えないため記憶しない
+    const ieCanBeNone = (tool, key) => key === 'fill' || (key === 'color' && IE_STYLE_KEYS[tool].includes('fill'));
+    // その値を、そのツールの設定として使えるか
+    function ieStyleValueOk(tool, key, v) {
+      if (key === 'width') return Number.isInteger(v) && v >= 1 && v <= 40;
+      if (key === 'fontSize') return Number.isInteger(v) && v >= 8 && v <= 200;
+      return v === null ? ieCanBeNone(tool, key) : typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+    }
+    // 保存した値（{ ツール: 設定 }）を確かめる。使ったことのあるツールだけを返し、壊れている項目は既定に戻す
+    function normalizeIeStyles(v) {
+      const src = v && typeof v === 'object' ? v : {};
+      const out = {};
+      for (const tool of Object.keys(IE_STYLE_KEYS)) {
+        const m = Object.prototype.hasOwnProperty.call(src, tool) ? src[tool] : null;
+        if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+        out[tool] = ieDefaultStyle(tool);
+        for (const k of IE_STYLE_KEYS[tool]) if (ieStyleValueOk(tool, k, m[k])) out[tool][k] = typeof m[k] === 'string' ? m[k].toLowerCase() : m[k];
+      }
+      return out;
+    }
+    // tools のそれぞれに changes を記憶した、新しい { ツール: 設定 } を返す。そのツールにない項目は無視する
+    function ieStylesWith(styles, tools, changes) {
+      const out = { ...styles };
+      for (const tool of new Set(tools)) {
+        if (!IE_STYLE_KEYS[tool]) continue;
+        const keys = IE_STYLE_KEYS[tool].filter((k) => k in changes && ieStyleValueOk(tool, k, changes[k]));
+        if (keys.length) out[tool] = { ...ieDefaultStyle(tool), ...out[tool], ...Object.fromEntries(keys.map((k) => [k, changes[k]])) };
+      }
+      return out;
+    }
+    // 描く図形に付ける線と塗り。線も塗りもない四角・丸・多角形は見えないため、線を付ける（closed=false は開いた多角形）
+    function ieDrawStyle(tool, m, closed = true) {
+      const st = { color: m.color || null, fill: (closed && m.fill) || null };
+      if (!st.color && !st.fill && tool !== 'text' && tool !== 'callout') st.color = IE_DEFAULT_COLOR;
+      return st;
+    }
+    // ── 変更の有無（仕様 27.1）──
+    // 図形の並びを比べるための文字列。描くたびに計算し直す大きさ（文字で決まる幅と高さ）と、角度 0 は除く。
+    // 矢印キーで動かして戻した時の小数の誤差は、丸めて同じとみなす。
+    function ieObjectsKey(objects) {
+      const auto = (o, k) => k === 'hidden' || o[k] === undefined || (k === 'rot' && !o.rot)
+        || ((o.type === 'text' || o.type === 'callout') && (k === 'h' || (k === 'w' && !o.wFixed)));
+      const list = (Array.isArray(objects) ? objects : []).map((o) => Object.keys(o).filter((k) => !auto(o, k)).sort().map((k) => [k, o[k]]));
+      return JSON.stringify(list, (_, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 + 0 : v));
+    }
+    // ── 前後の画像（仕様 27.4）──
+    // 手順書のすべての画像を、表示する順（フェーズ → 手順 → 画像）に並べる
+    function checklistImages(checklist) {
+      return thumbStepModel(checklist).flatMap((sec, si) => sec.items.flatMap((it, ii) => {
+        const imgs = checklist.sections[si].items[ii].images;
+        const n = Array.isArray(imgs) ? imgs.length : 0;
+        return Array.from({ length: n }, (_, index) => ({ sectionId: sec.id, itemId: it.id, index, of: n, no: it.no, text: it.text, phase: sec.title }));
+      }));
+    }
+    // 「手順 2「申請書を開く」（準備）」。1 件に画像が 2 枚以上ある時は、何枚目かも書く
+    function imagePlaceText(checklist, im) {
+      const nth = im.of > 1 ? `の画像 ${im.index + 1}` : '';
+      return `${stepWordOf(checklist)} ${im.no}${im.text ? `「${im.text.replace(/\s+/g, ' ')}」` : '（未入力）'}${nth}（${im.phase}）`;
+    }
+    // 自動保存の知らせ。「手順 1 の画像を保存しました」「手順 3 の 2 枚目の画像を保存しました」
+    const imageSavedText = (checklist, im) => `${stepWordOf(checklist)} ${im.no} の${im.of > 1 ? ` ${im.index + 1} 枚目の` : ''}画像を保存しました`;
+    // ── 画像ごとの［元に戻す］の履歴（仕様 27.5）──
+    // 画像編集を閉じるまで残す。上限は、画像データの文字数（1 文字 = 1 バイト）の合計で決める
+    const IE_HISTORY_BYTES = 200 * 1024 * 1024;
+    // 保存されている画像が、履歴を取った時と同じかを見分ける値
+    function ieImageSig(item, index) {
+      const edit = (item.imageEdits || [])[index] || {};
+      return [item.images[index], (item.imagesFull || [])[index] || '', edit.base || '', edit.strokes || '', ieObjectsKey(edit.objects)];
+    }
+    // 中身が同じ層（番号 baseRev・annoRev が同じ）は、履歴の中で 1 つのデータを共有しているので、1 回だけ数える
+    function ieHistoryBytes(h) {
+      const layers = new Map();
+      for (const s of [...h.undo, ...h.redo]) { layers.set(`b${s.baseRev}`, s.base.length); layers.set(`a${s.annoRev}`, s.anno.length); }
+      return [...layers.values()].reduce((a, n) => a + n, 0);
+    }
+    // 上限を超えた分を、最後に開いたのが古い画像の、古い操作から捨てる。今の画像（末尾）の履歴は捨てない
+    function trimIeHistories(histories, limit = IE_HISTORY_BYTES) {
+      let total = 0;
+      for (const h of histories.values()) total += ieHistoryBytes(h);
+      while (total > limit && histories.size > 1) {
+        const [key, h] = histories.entries().next().value;
+        const before = ieHistoryBytes(h);
+        (h.undo.length ? h.undo : h.redo).shift();
+        total -= before - ieHistoryBytes(h);
+        if (!h.undo.length && !h.redo.length) histories.delete(key);
+      }
+    }
     // 選択オブジェクトの操作ハンドル一覧（kind はドラッグ時の役割）。
     // ── テキストの自動折り返し（仕様は docs/spec-image-editor-enhancements.md 14章）──
     // 既定の折り返し幅は全角12文字ぶん（fs × 12。全角1字 ≒ 1em）。
@@ -9759,6 +10083,7 @@
       else if (o.type === 'freeform') drawFreeformObj(g, o);
       else if (o.type === 'text') drawTextObj(g, o);
       else if (o.type === 'callout') drawCalloutObj(g, o, true);
+      else if (o.type === 'number') drawNumberObj(g, o);
       if (rot) g.restore();
     }
     function calloutBox(text, fs, style) {
@@ -9824,16 +10149,38 @@
       }
       g.restore();
     }
+    // 番号: 塗りつぶした丸と、中央の数字。3 桁などで丸からはみ出す時は、数字を小さくする
+    function drawNumberObj(g, o) {
+      const d = Number(o.w) || 0, cx = o.x + d / 2, cy = o.y + d / 2;
+      const color = o.color || '#ff3b30', text = String(o.n);
+      g.save();
+      g.globalAlpha = o.opacity;
+      g.fillStyle = color;
+      g.beginPath(); g.arc(cx, cy, d / 2, 0, Math.PI * 2); g.fill();
+      let fs = numberFs(o);
+      g.font = `bold ${fs}px sans-serif`;
+      let m = g.measureText(text);
+      if (m.width > d * 0.78) {
+        fs *= d * 0.78 / m.width;
+        g.font = `bold ${fs}px sans-serif`;
+        m = g.measureText(text);
+      }
+      g.fillStyle = numberTextColor(color);
+      g.textAlign = 'center';
+      g.textBaseline = 'alphabetic';
+      g.fillText(text, cx, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+      g.restore();
+    }
       return { hasStroke, hasFill, objUnit, textBoxPad, objFont, setupObjStroke, paintPath, drawArrowObj, drawLineObj, drawRectObj,
         drawEllipseObj, drawCrossObj, drawFreeformObj, textLayout, drawTextObj, calloutBox, calloutPath, drawCalloutObj, drawObject };
     }
     // モザイク：g（元画像の層）の範囲を、block px 四方の平均の色で塗る（画像編集画面と Claude の画像の編集で共用。v1.1.0）。
-    // W・H は層の大きさ（範囲がはみ出した分は切り詰める）。
+    // W・H は層の大きさ（範囲がはみ出した分は切り詰める）。塗った時は true を返す。
     function mosaicRegion(g, rx, ry, rw, rh, block, W, H) {
       rx = Math.max(0, Math.round(rx)); ry = Math.max(0, Math.round(ry));
       rw = Math.min(W - rx, Math.round(rw));
       rh = Math.min(H - ry, Math.round(rh));
-      if (rw <= 0 || rh <= 0) return;
+      if (rw <= 0 || rh <= 0) return false;
       const data = g.getImageData(rx, ry, rw, rh).data;
       g.globalAlpha = 1;
       for (let by = 0; by < rh; by += block) {
@@ -9848,6 +10195,7 @@
           g.fillRect(rx + bx, ry + by, xmax - bx, ymax - by);
         }
       }
+      return true;
     }
     // 矩形の四つ角＋各辺の中点の8か所（四角・丸・×印・吹き出し）。n/s/e/w は縦のみ／横のみのリサイズ
     function boxHandles(o) {
@@ -9863,6 +10211,7 @@
         return [{ kind: 'p1', x: o.x1, y: o.y1 }, { kind: 'p2', x: o.x2, y: o.y2 }];
       }
       if (o.type === 'rect' || o.type === 'ellipse' || o.type === 'cross') return boxHandles(o);
+      if (o.type === 'number') return boxHandles(o).filter((h) => h.kind.length === 2); // 丸のまま大きさを変えるため、四隅だけ
       if (o.type === 'freeform') {
         return (Array.isArray(o.pts) ? o.pts : []).map((p, i) => ({ kind: `pt${i}`, x: p.x, y: p.y }));
       }
@@ -9958,6 +10307,7 @@
           dx = v.x; dy = v.y;
         }
         if (o.type === 'callout') { resizeCallout(d, o, s, rot, dx, dy); return; }
+        if (o.type === 'number') { resizeNumber(o, s, d.mode, dx, dy); return; }
         let x1 = s.x, y1 = s.y, x2 = s.x + s.w, y2 = s.y + s.h;
         if (d.mode.includes('w')) x1 = Math.min(x2 - 4, x1 + dx);
         if (d.mode.includes('e')) x2 = Math.max(x1 + 4, x2 + dx);
@@ -10110,9 +10460,20 @@
       return '';
     }
 
-    async function openImageEditor(c, sectionId, itemId, index) {
+    // 描画設定（仕様 27.2）を保存する。［元に戻す］の対象にしないため、履歴の中の設定も同じ値にする
+    // （履歴は設定も含めて控えているので、そのままでは手順書を元に戻した時に古い設定へ戻る）。
+    function saveIeStyles(styles) {
+      const next = normalizeIeStyles(styles);
+      if (JSON.stringify((store.state.settings || {}).imageEditStyle || {}) === JSON.stringify(next)) return;
+      saveDisplaySetting('imageEditStyle', next);
+    }
+    // from は、前後の画像から移ってきた時に渡す（仕様 27.4）: { tool, lastDefaultTool, toolOpacity, bold, italic, notice, close, run }。
+    // run は、画像編集を開いてから閉じるまで引き継ぐ: { histories: 画像ごとの履歴, saved: 自動で保存した画像 }（キーは「手順の id:何枚目」）。
+    // 開けた時は true を返す。
+    async function openImageEditor(c, sectionId, itemId, index, from = null) {
       const item = findItemLive(c.id, sectionId, itemId);
-      if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return;
+      if (!item || !Array.isArray(item.images) || item.images[index] === undefined) return false;
+      let openedSig = ieImageSig(item, index);
       // 参照化されている場合は実データ（dataURL）に解決してから編集を開く
       const srcUrl = await resolveImageAsync(item.images[index]);
       // 原寸（3-B）: 原寸があれば編集も原寸解像度で行い、印刷まで鮮明に保つ。
@@ -10128,9 +10489,55 @@
         : (fullUrl || srcUrl);
       const strokesSrc = (isV1 && savedEdit.strokes) ? await resolveImageAsync(savedEdit.strokes) : '';
 
+      // 手順書の中での位置（仕様 27.4）。画像を読み込む間に手順書が変わり、画像がなくなった時は開かない
+      const liveImages = () => checklistImages(M.findChecklist(store.state, c.id));
+      const hereIn = (list) => list.findIndex((im) => im.sectionId === sectionId && im.itemId === itemId && im.index === index);
+      const images = liveImages();
+      const at = hereIn(images);
+      if (at < 0) return false;
+      const run = from ? from.run : { histories: new Map(), saved: new Set() };
+      const imageKey = () => `${itemId}:${index}`;
+      // 編集中に手順や画像が動いた時は、今の場所に追従する（保存先を間違えないように。仕様 27.6）。消されていた時は false。
+      // 別の画像を上書きしないことを優先し、どれか決められない時も false にする（同じ画像が何枚もあることがある）。
+      function refOf(im) { return findItemLive(c.id, im.sectionId, im.itemId).images[im.index]; }
+      let unsure = false; // locate() が false の時に、同じ画像が残っているか（消されたと言い切れない）
+      let place; // 開いた時（と保存した時）の、すべての画像の並び
+      function rememberPlace() {
+        const list = liveImages();
+        const same = list.filter((im) => refOf(im) === openedSig[0]);
+        const mine = same.filter((im) => im.itemId === itemId);
+        place = { of: list[hereIn(list)].of, refs: new Set(list.map(refOf)), total: same.length, mine: mine.length, nth: mine.findIndex((im) => im.index === index) };
+      }
+      rememberPlace();
+      function locate() {
+        const list = liveImages();
+        const same = list.filter((im) => refOf(im) === openedSig[0]);
+        const mine = same.filter((im) => im.itemId === itemId);
+        const here = list.find((im) => im.itemId === itemId && im.index === index);
+        // Claude が図形などを変えた画像。並べ替えや追加で来た、ほかの画像と区別する
+        const redrawn = (im) => !place.refs.has(refOf(im)) && (((findItemLive(c.id, im.sectionId, im.itemId).imageEdits || [])[im.index] || {}).v === 1);
+        const kept = !!here && here.of === place.of; // 手順の画像の枚数が変わっていない
+        const redrawnMine = list.filter((im) => im.itemId === itemId && redrawn(im)).length;
+        let im = null;
+        if (mine.length >= place.mine) im = mine.length > place.mine && mine.includes(here) ? here : mine[place.nth]; // 手順の中に残っている
+        else if (kept && mine.includes(here)) im = redrawnMine >= place.mine - mine.length ? here : null; // 変わったのは、同じ画像のもう 1 枚
+        else if (kept && redrawn(here)) im = same.length < place.total ? here : null; // 編集している画像の中身が変わった。元の画像がほかの手順にもある時は、移した後の別の画像かもしれない
+        else if (place.total === 1 && same.length === 1) im = same[0]; // ほかの手順へ移った
+        unsure = !im && same.length > 0;
+        if (!im) return false;
+        ({ sectionId, itemId, index } = im);
+        return true;
+      }
+      // 前に開いた時の履歴。画像編集を離れた後に、Claude などが画像を変えていた時は使わない
+      const kept = run.histories.get(imageKey());
+      const history = kept && kept.sig.every((v, i) => v === openedSig[i]) ? kept
+        : { sig: openedSig, undo: [], redo: [], layerSeq: 0, baseRev: 0, annoRev: 0 };
+      run.histories.delete(imageKey());
+      run.histories.set(imageKey(), history); // 末尾 = 今の画像
+      trimIeHistories(run.histories);
+
       const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay ie-overlay';
-      document.documentElement.classList.add('ie-open'); // 背面のスクロールを止める（close で戻す）
+      overlay.className = 'modal-overlay ie-overlay'; // 開いている間は html.ie-open で背面のスクロールを止める（close で戻す）
       overlay.innerHTML = `
         <div class="modal img-editor" role="dialog" aria-modal="true">
           <div class="ie-toolbar">
@@ -10148,6 +10555,7 @@
               <span class="ie-toolitem"><button class="ie-tool" data-tool="marker" title="ハイライト"><svg class="ie-ic" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button><span class="ie-toolname">マーカー</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="eraser" title="消しゴム（描いた注釈だけ消す）"><svg class="ie-ic" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg></button><span class="ie-toolname">消しゴム</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="text" title="テキスト"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M4.5 6.5h15"/><path d="M4.5 12h15"/><path d="M4.5 17.5h9"/></svg></button><span class="ie-toolname">テキスト</span></span>
+              <span class="ie-toolitem"><button class="ie-tool" data-tool="number" title="番号（画像を押すたびに、1・2・3 と増える番号を置く。ダブルクリックで数を直す）"><svg class="ie-ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.6 12.4 7.8V16.4"/></svg></button><span class="ie-toolname">番号</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="mosaic" title="モザイク/ぼかし"><svg class="ie-ic" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg></button><span class="ie-toolname">モザイク</span></span>
               <span class="ie-toolitem"><button class="ie-tool" data-tool="crop" title="トリミング（もう一度押すと適用）"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M6.5 2v15.5H22"/><path d="M2 6.5h15.5V22"/></svg></button><span class="ie-toolname">トリミング</span></span>
             </div>
@@ -10155,7 +10563,6 @@
             <div class="ie-controls">
               <span class="ie-toolitem ie-color">
                 <button type="button" class="ie-tool ie-color-btn" title="線の色（Excel風パレットから選択）"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M3.5 17.5 20.5 6.5" stroke-width="3"/></svg><span class="ie-color-chip"></span></button>
-                <input type="color" value="#ff3b30" hidden />
                 <span class="ie-toolname">線色</span>
               </span>
               <span class="ie-toolitem ie-fill">
@@ -10184,6 +10591,7 @@
                   <button type="button" class="ie-fmt ie-fmt-italic" title="斜体"><i>I</i></button>
                 </span>
               </span>
+              <span class="ie-style-hint" hidden>図形か描画ツールを選ぶと、<br>太さと色を変えられます</span>
               <label class="ie-opacity ie-field" title="透過率（0%=不透明）">
                 <span class="ie-fieldname">透過率</span>
                 <span class="ie-fieldbody"><input type="range" min="0" max="90" step="10" value="0" /><input type="number" class="ie-num ie-opacity-num" min="0" max="90" step="10" value="0" aria-label="透過率（％）" />%</span>
@@ -10208,6 +10616,7 @@
               <span class="ie-toolitem"><button class="ie-tool ie-undo" title="元に戻す (Ctrl+Z)"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M4 9.5h11a5 5 0 0 1 0 10h-5"/><path d="M4 9.5 8 5.5"/><path d="m4 9.5 4 4"/></svg></button><span class="ie-toolname">元に戻す</span></span>
               <span class="ie-toolitem"><button class="ie-tool ie-redo" title="やり直す (Ctrl+Y)"><svg class="ie-ic" viewBox="0 0 24 24"><path d="M20 9.5H9a5 5 0 0 0 0 10h5"/><path d="m20 9.5-4-4"/><path d="m20 9.5-4 4"/></svg></button><span class="ie-toolname">やり直す</span></span>
               <span class="ie-crop-actions" hidden>
+                <button type="button" class="btn primary ie-crop-apply" title="選んだ範囲で画像を切り取る">適用</button>
                 <button type="button" class="btn ie-crop-cancel" title="トリミングをやめる（適用しない）">取消</button>
               </span>
             </div>
@@ -10216,8 +10625,17 @@
           <div class="ie-actions">
             <button class="btn primary ie-save">保存</button>
             <button class="btn ie-cancel">キャンセル</button>
+            <div class="ie-nav" role="group" aria-label="前後の画像">
+              <span class="ie-where"></span>
+              <span class="ie-notice" role="status"></span>
+              <button type="button" class="btn ie-prev" title="前の画像を編集します。変更は自動で保存します">← 前の画像</button>
+              <span class="ie-count"></span>
+              <button type="button" class="btn ie-next" title="次の画像を編集します。変更は自動で保存します">次の画像 →</button>
+            </div>
           </div>
         </div>`;
+      if (from) from.close(); // 前の画像の画面は、次の画像の用意ができてから閉じる（一覧が一瞬見えるのを防ぐ）
+      document.documentElement.classList.add('ie-open');
       document.body.appendChild(overlay);
       // 背面の入力欄にフォーカスが残っていると、Delete キーが「入力中」扱いで図形削除に
       // 効かない（キー入力も背面の欄へ流れる）。開いた時点で外しておく。
@@ -10229,7 +10647,6 @@
       const canvas = overlay.querySelector('.ie-canvas');
       const canvasWrap = overlay.querySelector('.ie-canvas-wrap');
       const ctx = canvas.getContext('2d');
-      const colorInput = overlay.querySelector('.ie-color input');
       const sizeInput = overlay.querySelector('.ie-size input');
       const toolBtns = overlay.querySelectorAll('.ie-tool[data-tool]');
       // 既定モードは2つ（選択・ハンド）。'select' は描かずに選択・移動・範囲選択だけを行う。
@@ -10237,8 +10654,8 @@
       const DEFAULT_TOOLS = ['select', 'hand'];
       let tool = 'select';
       let lastDefaultTool = 'select'; // 描画ツール中に右クリックしたときの戻り先
-      const undoStack = [];
-      const redoStack = []; // やり直し（Redo）。新規操作で空になる
+      const undoStack = history.undo;
+      const redoStack = history.redo; // やり直し（Redo）。新規操作で空になる
       // 続けた操作を元に戻す1回にまとめる印。色（colorGestureFor）・文字の書式（fmtGestureFor）・
       // 矢印キーでの移動（nudgeGestureFor）は、同じ印のあいだは pushUndo しない。どの印も pushUndo と
       // 元に戻す・やり直すのたびに空へ戻すので、ほかの操作が挟まると次の操作は別の1回になる（仕様 23章。
@@ -10274,8 +10691,23 @@
       const clearSelection = () => { selectedIds = []; };
       const deselect = (id) => { const i = selectedIds.indexOf(id); if (i >= 0) selectedIds.splice(i, 1); };
 
+      // ---- 描画設定の記憶（仕様 27.2）----
+      let styles = normalizeIeStyles((store.state.settings || {}).imageEditStyle);
+      let styleTimer = 0;
+      const styleOf = (t) => styles[t] || ieDefaultStyle(t);
+      // 太さや色を変える相手: 選んでいる図形の種類。選んでいない時は今のツール
+      const styleTools = () => { const sels = selectedObjs(); return sels.length ? sels.map((o) => o.type) : [tool]; };
+      const canStyle = (key) => styleTools().some((t) => (IE_STYLE_KEYS[t] || []).includes(key));
+      const flushStyle = () => { clearTimeout(styleTimer); styleTimer = 0; saveIeStyles(styles); };
+      function rememberStyle(changes, tools = styleTools()) {
+        styles = ieStylesWith(styles, tools, changes);
+        clearTimeout(styleTimer);
+        styleTimer = setTimeout(flushStyle, 300); // つまみを動かしている間、1px ごとに保存しない
+      }
+
       // ---- ツール別の透過率（%）。スライダーはツール切替でそのツールの値に同期 ----
-      const toolOpacity = { pen: 0, marker: 60, arrow: 0, line: 0, rect: 0, ellipse: 0, cross: 0, freeform: 0, text: 0, callout: 0 };
+      const toolOpacity = { pen: 0, marker: 60, arrow: 0, line: 0, rect: 0, ellipse: 0, cross: 0, freeform: 0, text: 0, number: 0, callout: 0,
+        ...(from && from.toolOpacity) };
       const opacityWrap = overlay.querySelector('.ie-opacity');
       const opacityInput = overlay.querySelector('.ie-opacity input[type="range"]');
       const opacityNum = overlay.querySelector('.ie-opacity-num');
@@ -10310,14 +10742,13 @@
       // ---- 線の太さ ----
       // 透過率と同じく、選択中の図形があればその太さを即時に変える（テキストの枠線・吹き出し・
       // 矩形などすべて。要望 2026-09-11: テキストの枠線の太さが作成時の値で固定だった）。
-      // 選択が無いときに動かした値だけを「次に描く太さ」nextSize として覚える。
-      // 既定の太さはプレビュー px（仕様 21章。v1.0.8 の単位変更で 6 のままだと一覧で太すぎたため 2 に）。
-      const DEFAULT_SIZE = 2;
-      let nextSize = DEFAULT_SIZE;
+      // 「次に描く太さ」は、今のツールの設定の width（プレビュー px。既定は 2＝仕様 21章）。
       const sizeNum = overlay.querySelector('.ie-size-num');
+      // 図形を選んでいない［選択］など、変える相手がない時は、押しても何も変わらないため押せないようにする
+      const NO_STYLE_TITLE = 'この設定を使う図形か描画ツールを選ぶと、変えられます';
       // スライダーと数値入力の両方から呼ぶ。1〜40 に丸めて両方の欄へ映し、
       // 選択中の図形があれば即時反映する。丸めた値を返す。
-      // 「次に描く太さ」nextSize は選択の有無によらず常に更新する。描いた直後の図形は
+      // 図形を選んでいる時は、その種類のツールの「次に描く太さ」も更新する。描いた直後の図形は
       // 自動選択されるため、そこで調整した太さが次の図形へ引き継がれず「配置するたびに
       // リセットされる」ように見えていた（要望 2026-09-14。色・透過率と同じ扱いに揃える）。
       // 欄の値はプレビュー px（手順一覧で見える太さ。仕様 20章）。図形の o.size はキャンバス px
@@ -10326,7 +10757,7 @@
         const v = Math.max(1, Math.min(40, Math.round(Number(raw) || 1)));
         sizeInput.value = v;
         if (document.activeElement !== sizeNum) sizeNum.value = v;
-        nextSize = v;
+        rememberStyle({ width: v });
         const sels = selectedObjs();
         if (sels.length) {
           const cv = sizeToCanvas(v), k = fsScale();
@@ -10347,7 +10778,10 @@
         const sel = selectedObj();
         let v = null;
         if (sel && Number.isFinite(sel.size)) v = Math.max(1, Math.min(40, Math.round(sizeToPrev(sel.size))));
-        else if (!selectedIds.length) v = nextSize;
+        else if (!selectedIds.length) v = styleOf(tool).width || null;
+        const usable = canStyle('width');
+        sizeInput.disabled = sizeNum.disabled = !usable;
+        overlay.querySelector('.ie-size').title = usable ? '線の太さ' : NO_STYLE_TITLE;
         if (v === null) return;
         sizeInput.value = v;
         if (document.activeElement !== sizeNum) sizeNum.value = v;
@@ -10399,12 +10833,7 @@
       //  color … 線（枠線）の色。null = 線なし
       //  fill  … 塗りつぶしの色。null = 塗りなし
       //  textColor … 文字の色（テキスト・吹き出しだけ）
-      const DEFAULT_LINE_COLOR = '#ff3b30'; // 線色・文字色の既定（ツールバーの color input の初期値と同じ）
-      let fillValue = null;              // 次に描く図形の塗り（既定は塗りなし＝従来どおり）
-      let textColorValue = DEFAULT_LINE_COLOR; // 次に描くテキスト・吹き出しの文字色
-      let lineNone = false;              // 線なしを選んでいるか（colorInput は最後に選んだ実色を保つ）
-      // 次に描く図形の線の色。ペン・ハイライトは「線なし」があり得ないので colorInput を直に使う。
-      const lineColor = () => (lineNone ? null : colorInput.value);
+      // 次に描く図形の色は、今のツールの設定（styleOf）から ieDrawStyle で決める。
       const fillBtn = overlay.querySelector('.ie-fill .ie-color-btn');
       const fillChip = overlay.querySelector('.ie-fill .ie-color-chip');
       const textColorWrap = overlay.querySelector('.ie-textcolor');
@@ -10412,30 +10841,46 @@
       const textColorChip = overlay.querySelector('.ie-textcolor .ie-color-chip');
       const colorBtn = overlay.querySelector('.ie-color .ie-color-btn');
       const colorChip = overlay.querySelector('.ie-color .ie-color-chip');
+      const styleHint = overlay.querySelector('.ie-style-hint');
       // 「なし」は色ではないので、チップは赤い斜線ハッチ（.none）で示す。
-      function paintChip(chip, col) {
-        chip.classList.toggle('none', !col || col === 'none');
-        chip.style.background = !col || col === 'none' ? '' : col;
+      // 今は変えられない色は、「なし」と見分けられるように灰色（.off）にする。
+      function paintChip(chip, col, usable = true) {
+        const none = !col || col === 'none';
+        chip.classList.toggle('off', !usable);
+        chip.classList.toggle('none', usable && none);
+        chip.style.background = !usable || none ? '' : col;
       }
       // 選択中があればその図形の色を、無ければ「次に描く色」をチップに映す。
       // 文字色は書式コントロールと同じ条件（テキスト・吹き出しのとき）だけ出す。
       function syncColorUI() {
         const sel = selectedObj();
-        paintChip(colorChip, sel ? sel.color : lineColor());
-        paintChip(fillChip, sel ? sel.fill : fillValue);
+        const next = styleOf(tool);
+        const isNumber = styleTools().every((t) => t === 'number'); // 番号の色は線でなく丸の色
+        colorBtn.nextElementSibling.textContent = isNumber ? '色' : '線色';
+        for (const [btn, chip, key, title] of [
+          [colorBtn, colorChip, 'color', isNumber ? '番号の丸の色（Excel風パレットから選択）' : '線の色（Excel風パレットから選択）'],
+          [fillBtn, fillChip, 'fill', '塗りつぶしの色（Excel風パレットから選択）'],
+        ]) {
+          btn.disabled = !canStyle(key);
+          btn.title = btn.disabled ? NO_STYLE_TITLE : title;
+          paintChip(chip, sel ? sel[key] : next[key], !btn.disabled);
+        }
+        // 太さも色も変えられない時（図形を選んでいない［選択］など）は、その理由を案内する
+        const idle = !selectedIds.length && tool !== 'crop' && !canStyle('width') && !canStyle('color');
+        styleHint.hidden = !idle;
+        opacityWrap.hidden = idle;
         const showText = isTextObj(sel) || (!sel && (tool === 'text' || tool === 'callout'));
         textColorWrap.hidden = !showText;
-        paintChip(textColorChip, isTextObj(sel) ? sel.textColor : textColorValue);
+        paintChip(textColorChip, isTextObj(sel) ? sel.textColor : next.textColor);
       }
       // 選択中オブジェクトへ色を反映する（連続操作を1回の undo にまとめる）。
       // 対象外の図形（例: 直線に塗り）には効かせない。
       function applyColor(key, col) {
         const value = col === 'none' ? null : col;
-        if (key === 'color') { lineNone = !value; if (value) colorInput.value = value; }
-        else if (key === 'fill') fillValue = value;
-        else textColorValue = value || textColorValue; // 文字色に「なし」は無い
-        // 選択中のうち、その色を持てる図形だけに効かせる（直線に塗りは無い等）。
-        const targets = selectedObjs().filter((o) => colorTargets(o).includes(key));
+        const sels = selectedObjs();
+        rememberStyle({ [key]: value });
+        // 選択中のうち、その色を持てる図形だけに効かせる（直線に塗りは無い・番号の丸に「なし」は無い等）。
+        const targets = sels.filter((o) => colorTargets(o).includes(key) && !(o.type === 'number' && !value));
         if (!selectedIds.length) colorGestureFor = null;
         if (targets.length) {
           const gesture = selectedIds.join(',') + key;
@@ -10450,17 +10895,14 @@
         if (!o) return [];
         if (o.type === 'text' || o.type === 'callout') return ['color', 'fill', 'textColor'];
         if (o.type === 'rect' || o.type === 'ellipse' || o.type === 'freeform') return ['color', 'fill'];
-        return ['color']; // arrow / line / cross
+        return ['color']; // arrow / line / cross / number（丸の色。数字の色は numberTextColor が決める）
       }
-      // 塗れる面を持つ描画ツールか（矢印・直線・×印は線だけなので塗らない）
-      const canFillShape = (t) => t === 'rect' || t === 'ellipse';
       // 「色の設定」画面の「現在」の見本に表示する色（v1.0.14）。ボタンの色見本（syncColorUI）と同じ決め方で、
       // 図形を選んでいれば図形の色、選んでいなければ次に描く色。「なし」は null（画面では白）。
       function currentColorFor(key) {
         const sel = selectedObj();
-        if (key === 'color') return sel ? sel.color : lineColor();
-        if (key === 'fill') return sel ? sel.fill : fillValue;
-        return isTextObj(sel) ? sel.textColor : textColorValue;
+        if (key === 'color' || key === 'fill') return sel ? sel[key] : styleOf(tool)[key];
+        return isTextObj(sel) ? sel.textColor : styleOf(tool).textColor;
       }
       // 色ボタン: Excel風パレットを開く。開いた状態でもう一度押したら閉じる
       //（document の mousedown が先に閉じるため、mousedown 時点で開いていたかを覚えておく）。
@@ -10490,7 +10932,7 @@
       // ---- 文字サイズの単位は「アプリで表示される大きさ（px）」（仕様 16章）----
       // 編集キャンバスは原寸（サムネより大きい）ため、入力された数字（表示px）を
       // そのまま fs にすると本文一覧では小さく見える。UI（入力欄・一覧・A˄A˅）と
-      // textFmt は表示px、オブジェクトの o.fs はキャンバスpx で持ち、applyTextFmt と
+      // ツールの設定は表示px、オブジェクトの o.fs はキャンバスpx で持ち、applyTextFmt と
       // syncTextFmtUI の2か所だけで換算する。
       // 基準の幅は、一覧でこの手順の画像が表示されている欄の実測幅（手順は字下げされるため
       // 本文幅 848px より狭い。枠線 1px×2 を除く）。高さは一覧と同じく画面の 70% まで（仕様 20章）。
@@ -10506,38 +10948,43 @@
       // 線の太さも同じ基準（仕様 20章）。UI の値（プレビュー px）⇔ 図形の値（キャンバス px）。
       const sizeToCanvas = (v) => prevToCanvasPx(v, fsScale());
       const sizeToPrev = (v) => canvasToPrevPx(v, fsScale());
-      const curSize = () => sizeToCanvas(Number(sizeInput.value)); // 次に描く太さ（キャンバス px）
-      // 新規作成の既定書式（fs は表示px）。一覧の本文 16px より少し小さい 14（仕様 21章）。
-      const textFmt = { fs: 14, bold: true, italic: false };
-      let fmtTarget = null; // その場編集中の入力欄が登録するフック { get(), set(changes) }
+      const curSize = (t = tool) => sizeToCanvas(styleOf(t).width || 2); // 次に描く太さ（キャンバス px）
+      // 新規作成の書式。文字の大きさ（表示px）はツールの設定から（既定は一覧の本文 16px より少し小さい 14。仕様 21章）。
+      const textFmt = { bold: from ? from.bold : true, italic: from ? from.italic : false };
+      let fmtTarget = null; // その場編集中の入力欄が登録するフック { type, get(), set(changes) }
       const isTextObj = (o) => !!o && (o.type === 'text' || o.type === 'callout');
+      const isNumberObj = (o) => !!o && o.type === 'number';
       function syncTextFmtUI() {
         const sel = selectedObj();
         const src = fmtTarget ? fmtTarget.get()
           : isTextObj(sel) ? sel
-          : (tool === 'text' || tool === 'callout') ? textFmt : null;
+          : isNumberObj(sel) ? { fs: numberFs(sel) }
+          : (tool === 'text' || tool === 'callout' || tool === 'number') ? textFmt : null;
         textFmtWrap.hidden = !src;
         if (!src) return;
+        // 番号は文字の大きさだけを変えられる（丸も一緒に大きくなる。数字はいつも太字）
+        boldBtn.hidden = italicBtn.hidden = !fmtTarget && (sel ? isNumberObj(sel) : tool === 'number');
         // 入力中のカーソルを飛ばさないよう、フォーカス中は値を書き戻さない。
-        // textFmt（新規の既定）は表示px、それ以外（オブジェクト・編集中フック）は
+        // ツールの設定（次に作る文字）は表示px、それ以外（オブジェクト・編集中フック）は
         // キャンバスpx なので表示px へ換算して映す。
         if (document.activeElement !== fontSizeInput) {
-          fontSizeInput.value = src === textFmt ? Math.round(Number(src.fs) || 16) : fsToDisp(src.fs);
+          fontSizeInput.value = src === textFmt ? styleOf(tool).fontSize : fsToDisp(src.fs);
         }
         boldBtn.classList.toggle('active', src.bold !== false);
         italicBtn.classList.toggle('active', !!src.italic);
       }
       // changes.fs は表示px で受け取る（UI から呼ばれるため）。オブジェクト・編集中
-      // フックへはキャンバスpx へ換算して渡し、textFmt には表示px のまま引き継ぐ。
+      // フックへはキャンバスpx へ換算して渡し、ツールの設定には表示px のまま記憶する。
       function applyTextFmt(changes) {
-        Object.assign(textFmt, changes); // 次回の新規作成にも引き継ぐ
+        if ('fs' in changes) rememberStyle({ fontSize: changes.fs }, fmtTarget ? [fmtTarget.type] : styleTools());
+        else Object.assign(textFmt, changes); // 太字・斜体は、次回の新規作成にも引き継ぐ
         const conv = ('fs' in changes) ? { ...changes, fs: fsToCanvas(changes.fs) } : changes;
         if (fmtTarget) { fmtTarget.set(conv); syncTextFmtUI(); return; }
-        const targets = selectedObjs().filter(isTextObj);
+        const targets = selectedObjs().filter((o) => isTextObj(o) || (isNumberObj(o) && 'fs' in conv));
         if (targets.length) {
           const gesture = targets.map((o) => o.id).join(',');
           if (fmtGestureFor !== gesture) { pushUndo(); fmtGestureFor = gesture; }
-          targets.forEach((o) => Object.assign(o, conv));
+          targets.forEach((o) => { if (isNumberObj(o)) setNumberFs(o, conv.fs); else Object.assign(o, conv); });
           recomposite();
         }
         syncTextFmtUI();
@@ -10548,7 +10995,7 @@
         if (v >= 8 && v <= 200) applyTextFmt({ fs: Math.round(v) });
       });
       fontSizeInput.addEventListener('change', () => {
-        const v = clampFs(fontSizeInput.value) || textFmt.fs;
+        const v = clampFs(fontSizeInput.value) || 14;
         fontSizeInput.value = v;
         applyTextFmt({ fs: v });
       });
@@ -10573,7 +11020,7 @@
       const growBtn = overlay.querySelector('.ie-fmt-grow');
       const shrinkBtn = overlay.querySelector('.ie-fmt-shrink');
       const stepFontSize = (dir) => {
-        const cur = Number(fontSizeInput.value) || textFmt.fs || 24;
+        const cur = Number(fontSizeInput.value) || 24;
         const v = dir > 0 ? nextFontSize(IE_FONT_SIZES_PX, cur) : prevFontSize(IE_FONT_SIZES_PX, cur);
         const fs = clampFs(v);
         fontSizeInput.value = fs;
@@ -10700,6 +11147,7 @@
         annoCtx.globalAlpha = liveStroke.alpha;
         annoCtx.drawImage(strokeCanvas, 0, 0);
         annoCtx.restore();
+        touchAnno();
         liveStroke = null;
         strokeCtx.clearRect(0, 0, strokeCanvas.width, strokeCanvas.height);
       }
@@ -10732,7 +11180,6 @@
         finishFreeformIfAny(); // 描きかけのフリーフォームも確定（頂点不足なら破棄）
         lineAnchor = null; // 始点スナップ待ちはツール切替で破棄
         if (t !== 'crop') exitCropMode(); // crop 以外へ移ると選択枠を破棄
-        resetDrawStyleIfToolChanged(t);
         tool = t;
         if (DEFAULT_TOOLS.includes(t)) lastDefaultTool = t;
         clearSelection(); // ツール切替で選択解除
@@ -10745,38 +11192,49 @@
         if (t === 'crop') enterCropMode();
         recomposite();
       }
-      // 別の描画コマンドへ移ったら「次に描く」線色・塗り・文字色・太さを既定に戻す
-      //（要望 2026-09-11: 丸を青・塗りありで描いた後に四角へ移ると、その設定が持ち越されて
-      // いた）。同じコマンドに戻る（四角 → 選択 → 四角）ときは保持する。透過率はツール別
-      //（toolOpacity）なので対象外。
-      const DRAW_TOOLS = ['pen', 'marker', 'arrow', 'line', 'rect', 'ellipse', 'cross', 'freeform', 'text', 'callout'];
-      let lastDrawTool = null;
-      function resetDrawStyleIfToolChanged(t) {
-        if (!DRAW_TOOLS.includes(t)) return;
-        if (t === lastDrawTool) return;
-        lastDrawTool = t;
-        // テキストは枠線なしで始める（線色を選んだときだけ枠線が付く。仕様 24章）。
-        // colorInput には既定の赤を残す（線色を選び直すときの元の色）。
-        lineNone = t === 'text';
-        colorInput.value = DEFAULT_LINE_COLOR;
-        // 吹き出しは白地で始める。「塗りつぶしなし」を選んだときだけ透明にする（仕様 24章）。
-        fillValue = t === 'callout' ? '#ffffff' : null;
-        textColorValue = DEFAULT_LINE_COLOR;
-        nextSize = DEFAULT_SIZE;
-        sizeInput.value = DEFAULT_SIZE;
-        sizeNum.value = DEFAULT_SIZE;
-      }
       // 選択とハンドを行き来する（左クリック押下中の右クリック。仕様12章）
       function toggleDefaultTool() {
         selectTool(tool === 'hand' ? 'select' : 'hand');
       }
-      // 同じツールを再クリックしたら既定モード（選択）へ戻す。
+      // 同じツールをもう一度押しても、そのツールのままにする（前後の画像へツールを引き継ぐため。仕様 27.4）。
+      // ［選択］へ戻るのは、［選択］ボタンか、何も無い所の右クリック。
       // トリミングだけは、もう一度押したら「適用」（Office 製品と同じ挙動。仕様 16章）。
       toolBtns.forEach((b) => b.addEventListener('click', () => {
         const t = b.dataset.tool;
         if (t === 'crop' && tool === 'crop') { applyCrop(); return; }
-        selectTool(t === tool ? 'select' : t);
+        selectTool(t);
       }));
+
+      // ---- 変更の有無（仕様 27.1）----
+      // 元画像の層と手描き線の層には、中身を変えるたびに新しい番号を付け、元に戻すとその時の番号に戻す。
+      let loaded = false;      // 画像を読み込み終えたか。終えるまでは、保存しない（空の画像で上書きするのを防ぐ）
+      let { layerSeq, baseRev, annoRev } = history; // 前に開いた時の履歴がある時は、その続きの番号にする
+      const openedBaseRev = baseRev, openedAnnoRev = annoRev;
+      const openedKey = ieObjectsKey(objects); // 開いた時の図形
+      let openedStrokes = null; // 開いた時の手描き線（画像。無ければ null）
+      const touchBase = () => { baseRev = ++layerSeq; };
+      const touchAnno = () => { annoRev = ++layerSeq; };
+      function markOpened(strokesImg) {
+        openedStrokes = strokesImg;
+        loaded = true;
+        if (tool === 'crop') enterCropMode(); // 読み込む前に［トリミング］を押していた時は、ここで始める
+      }
+      // 手描き線が開いた時と同じか。何もない所を消しゴムでなぞった時や、描いた線をすべて消した時は、同じとみなす
+      function annoAsOpened() {
+        if (annoRev === openedAnnoRev) return true;
+        const t = document.createElement('canvas');
+        t.width = annoCanvas.width; t.height = annoCanvas.height;
+        const g = t.getContext('2d');
+        if (openedStrokes) g.drawImage(openedStrokes, 0, 0);
+        try {
+          const a = g.getImageData(0, 0, t.width, t.height).data;
+          const b = annoCtx.getImageData(0, 0, t.width, t.height).data;
+          for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+          return true;
+        } catch (_) { return false; }
+      }
+      const cropPending = () => cropMode && !!cropRect && !cropIsWhole(cropRect, canvas.width, canvas.height); // 範囲を変えて、まだ適用していない
+      const isChanged = () => loaded && (freeformPoints().length >= 2 || cropPending() || baseRev !== openedBaseRev || ieObjectsKey(objects) !== openedKey || !annoAsOpened());
 
       const baseImg = new Image();
       baseImg.onload = () => {
@@ -10785,10 +11243,10 @@
         // 分離保存された手描き線（ペン・ハイライト）のラスター層を復元
         if (strokesSrc) {
           const si = new Image();
-          si.onload = () => { annoCtx.drawImage(si, 0, 0); recomposite(); };
-          si.onerror = () => recomposite();
+          si.onload = () => { annoCtx.drawImage(si, 0, 0); markOpened(si); recomposite(); };
+          si.onerror = () => { markOpened(null); recomposite(); };
           si.src = strokesSrc;
-        }
+        } else markOpened(null);
         recomposite();
         // 開いたときは編集画面の枠いっぱい（仕様 22章）。枠のレイアウトが決まってから測る。
         // 以後ユーザーが自由に拡大縮小できる。
@@ -10799,11 +11257,15 @@
       // ---- Undo / Redo（base+anno のスナップショット＋オブジェクト一覧の複製） ----
       const IE_HISTORY_MAX = 20;
       function snapshotEdit() {
+        // 中身が同じ層は、前に控えたデータを使い回す（図形だけの変更で、大きな画像を何度も持たないように）
+        const past = [...undoStack, ...redoStack];
+        const sameBase = past.find((s) => s.baseRev === baseRev), sameAnno = past.find((s) => s.annoRev === annoRev);
         return {
           w: canvas.width, h: canvas.height,
-          base: baseCanvas.toDataURL('image/png'),
-          anno: annoCanvas.toDataURL('image/png'),
+          base: sameBase ? sameBase.base : baseCanvas.toDataURL('image/png'),
+          anno: sameAnno ? sameAnno.anno : annoCanvas.toDataURL('image/png'),
           objects: JSON.parse(JSON.stringify(objects)),
+          baseRev, annoRev,
         };
       }
       function pushUndo() {
@@ -10811,13 +11273,17 @@
         try { undoStack.push(snapshotEdit()); } catch (_) {}
         if (undoStack.length > IE_HISTORY_MAX) undoStack.shift();
         redoStack.length = 0; // 新規操作でやり直し履歴は消える（一般的な履歴規約）
+        trimIeHistories(run.histories);
         syncHistoryButtons();
       }
+      let restoring = Promise.resolve(); // 元に戻した絵を読み込み終えるまで。保存はこれを待つ
       function restore(snap) {
         objects = JSON.parse(JSON.stringify(snap.objects || []));
+        baseRev = snap.baseRev; annoRev = snap.annoRev;
         clearSelection();
-        let pending = 2;
-        const done = () => { if (--pending === 0) { refreshZoom(); recomposite(); } };
+        let pending = 2, finished;
+        restoring = new Promise((resolve) => { finished = resolve; });
+        const done = () => { if (--pending === 0) { refreshZoom(); recomposite(); finished(); } };
         setLayerSize(snap.w, snap.h);
         const bi = new Image();
         bi.onload = () => { baseCtx.clearRect(0, 0, snap.w, snap.h); baseCtx.drawImage(bi, 0, 0); done(); };
@@ -10829,7 +11295,7 @@
         ai.src = snap.anno;
       }
       function undoEdit() {
-        if (!undoStack.length) return;
+        if (!undoStack.length || !loaded) return; // 読み込む前は、控えるべき今の絵がまだない
         endUndoGestures();
         // トリミング中なら終えて［選択］に戻る（Esc・［取消］と同じ。質問 Q6 の回答 2026-11-17）。
         // 範囲だけを消すと［トリミング］が選ばれたまま残り、Esc で画像編集画面が閉じていた（v1.0.14・計画外）
@@ -10840,7 +11306,7 @@
         syncHistoryButtons();
       }
       function redoEdit() {
-        if (!redoStack.length) return;
+        if (!redoStack.length || !loaded) return;
         endUndoGestures();
         if (tool === 'crop') selectTool('select'); // トリミング中なら終えて［選択］に戻る（undoEdit と同じ）
         try { undoStack.push(snapshotEdit()); } catch (_) {}
@@ -10867,8 +11333,8 @@
       }
       // 指定 ctx（プレビュー時は表示 ctx、確定時は annoCtx）へ描く。
       function setupStroke(g, alpha) {
-        g.strokeStyle = colorInput.value;
-        g.fillStyle = colorInput.value;
+        g.strokeStyle = styleOf(tool).color;
+        g.fillStyle = styleOf(tool).color;
         g.lineWidth = curSize();
         g.lineCap = 'round';
         g.lineJoin = 'round';
@@ -10877,7 +11343,7 @@
       function drawObjects(g) { objects.forEach((o) => drawObject(g, o)); }
       // ドラッグ中の始点・終点から図形オブジェクトを組み立てる（プレビューと確定で共用）。
       function shapeFromDrag(t, a, b, shift) {
-        const common = { color: lineColor(), fill: canFillShape(t) ? fillValue : null, size: curSize(), u: fsScale(), opacity: toolAlpha(t) };
+        const common = { ...ieDrawStyle(t, styleOf(t)), size: curSize(t), u: fsScale(), opacity: toolAlpha(t) };
         let bb = b;
         if (t === 'line' && shift) { // Shift で 45° 刻みにスナップ
           const d = Math.hypot(b.x - a.x, b.y - a.y);
@@ -10897,7 +11363,7 @@
         if (o.type === 'arrow' || o.type === 'line') {
           return { x: Math.min(o.x1, o.x2), y: Math.min(o.y1, o.y2), w: Math.abs(o.x2 - o.x1), h: Math.abs(o.y2 - o.y1) };
         }
-        if (o.type === 'rect' || o.type === 'ellipse' || o.type === 'cross') return { x: o.x, y: o.y, w: o.w, h: o.h };
+        if (['rect', 'ellipse', 'cross', 'number'].includes(o.type)) return { x: o.x, y: o.y, w: o.w, h: o.h };
         if (o.type === 'freeform') return freeformBounds(o.pts);
         if (o.type === 'text') {
           const lay = textLayout(o);
@@ -10949,7 +11415,7 @@
           g.strokeStyle = '#1a73e8';
           g.lineWidth = 2 * s;
           objHandles(sole).forEach((h) => {
-            const wp = toWorldPoint(sole, h); // 回転している図形はハンドルも回転後の位置へ
+            const wp = handlePoint(sole, h);
             g.beginPath();
             g.arc(wp.x, wp.y, hr, 0, Math.PI * 2);
             g.fill();
@@ -11034,6 +11500,7 @@
           if (hasFill(o)) return nd <= 1 + tol / Math.min(rx, ry);
           return Math.abs(nd - 1) * Math.min(rx, ry) <= tol;
         }
+        if (o.type === 'number') return Math.hypot(p.x - (o.x + o.w / 2), p.y - (o.y + o.h / 2)) <= o.w / 2 + (pad || 0);
         // text / callout はバウンディングボックス（callout は尻尾先端も）
         const b = objBounds(o);
         if (p.x >= b.x - tol && p.x <= b.x + b.w + tol && p.y >= b.y - tol && p.y <= b.y + b.h + tol) return true;
@@ -11048,8 +11515,16 @@
         }
         return null;
       }
+      // ハンドルを置く位置。回転している図形は回転後の位置、番号は小さくても数字が隠れないよう丸の外側へ離す
+      function handlePoint(o, h) {
+        if (!isNumberObj(o)) return toWorldPoint(o, h);
+        const out = 6 * dispScale();
+        return { x: h.x + (h.kind.includes('e') ? out : -out), y: h.y + (h.kind.includes('s') ? out : -out) };
+      }
       function hitObjHandle(o, p) {
         const tol = 11 * dispScale();
+        // 小さい番号は、丸の内側まで四隅のハンドルの当たり判定に入る。丸の内側では、動かす方を優先する
+        if (isNumberObj(o) && Math.hypot(p.x - (o.x + o.w / 2), p.y - (o.y + o.h / 2)) < o.w * 0.45) return null;
         if (canRotate(o)) { // 回転ハンドル（枠の上に浮かぶ丸）
           const rp = rotateHandleWorldPos(o);
           if (Math.abs(p.x - rp.x) <= tol && Math.abs(p.y - rp.y) <= tol) return 'rotate';
@@ -11057,7 +11532,7 @@
         // 吹き出しの尻尾は本体のハンドル 8 個より先に見る（重なっても、上に描いた尻尾を掴める。仕様 26章）
         const hs = objHandles(o);
         for (const h of hs.filter((x) => x.kind === 'tip').concat(hs.filter((x) => x.kind !== 'tip'))) {
-          const wp = toWorldPoint(o, h); // 回転している図形はハンドルもワールドへ写して判定
+          const wp = handlePoint(o, h);
           if (Math.abs(p.x - wp.x) <= tol && Math.abs(p.y - wp.y) <= tol) return h.kind;
         }
         return null;
@@ -11111,22 +11586,25 @@
         pts.push(p);
         renderFreeformPreview();
       }
-      function commitFreeform(closed) {
-        const ff = activeFreeform;
-        activeFreeform = null;
-        if (!ff) { return; }
-        // ダブルクリック確定などで重なった連続頂点は間引く
+      // 描きかけの多角形の頂点。ダブルクリック確定などで重なった連続頂点は間引く。2 個以上で図形になる
+      function freeformPoints() {
         const pts = [];
-        for (const pt of ff.pts) {
+        for (const pt of activeFreeform ? activeFreeform.pts : []) {
           const prev = pts[pts.length - 1];
           if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 2) pts.push(pt);
         }
+        return pts;
+      }
+      function commitFreeform(closed) {
+        if (!activeFreeform) { return; }
+        const pts = freeformPoints();
+        activeFreeform = null;
         if (pts.length < 2) { recomposite(); return; } // 頂点1つ以下は破棄
         pushUndo();
         const o = {
           id: newObjId(), type: 'freeform', pts, closed: !!closed,
-          color: lineColor(), fill: closed ? fillValue : null,
-          size: curSize(), u: fsScale(), opacity: toolAlpha('freeform'),
+          ...ieDrawStyle('freeform', styleOf('freeform'), closed),
+          size: curSize('freeform'), u: fsScale(), opacity: toolAlpha('freeform'),
         };
         objects.push(o);
         setSelection([o.id]); // 描いた直後は選択状態（すぐ動かせる）
@@ -11150,14 +11628,14 @@
         if (ff.pts.length >= 2) {
           drawFreeformObj(g, {
             pts: ff.pts, closed: false, fill: null,
-            color: lineColor() || colorInput.value, size: curSize(), opacity: toolAlpha('freeform'),
+            color: ieDrawStyle('freeform', styleOf('freeform'), false).color, size: curSize('freeform'), opacity: toolAlpha('freeform'),
           });
         }
         // カーソルまでの次の辺（点線プレビュー）
         const last = ff.pts[ff.pts.length - 1];
         if (ff.cursor) {
           g.globalAlpha = 0.7;
-          g.strokeStyle = colorInput.value;
+          g.strokeStyle = ieDrawStyle('freeform', styleOf('freeform'), false).color;
           g.lineWidth = Math.max(1, curSize() / 2);
           g.setLineDash([6 * s, 5 * s]);
           g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(ff.cursor.x, ff.cursor.y); g.stroke();
@@ -11196,7 +11674,7 @@
       function applyMosaic(g, rx, ry, rw, rh) {
         // ブロックの大きさも太さと同じくプレビュー px 基準（一覧で見たときの粗さをそろえる）
         const block = Math.max(1, Math.round(Math.max(8 * fsScale(), curSize() * 2)));
-        mosaicRegion(g, rx, ry, rw, rh, block, canvas.width, canvas.height);
+        if (mosaicRegion(g, rx, ry, rw, rh, block, canvas.width, canvas.height)) touchBase();
       }
 
       // ---- テキスト（Electron の prompt 不可対策：その場編集の入力欄を出す）----
@@ -11211,13 +11689,14 @@
       function beginText(p, existing) {
         const scale = canvas.offsetWidth ? canvas.offsetWidth / canvas.width : 1;
         // 書式（サイズ・太字・斜体）: 既存の再編集はその値、新規はツールバーの既定値
-        //（textFmt.fs は表示px なのでキャンバスpx へ換算する）
+        //（文字の大きさの設定は表示px なのでキャンバスpx へ換算する）
         const fmt = existing
           ? { fs: existing.fs, bold: existing.bold !== false, italic: !!existing.italic }
-          : { fs: fsToCanvas(textFmt.fs), bold: textFmt.bold, italic: textFmt.italic };
+          : { fs: fsToCanvas(styleOf('text').fontSize), bold: textFmt.bold, italic: textFmt.italic };
         const pos = existing ? { x: existing.x, y: existing.y } : p;
         // 入力欄に映すのは文字色（枠線色 color とは別。旧データは textColor へ移行済み）
-        const textCol = existing ? existing.textColor : textColorValue;
+        const textCol = existing ? existing.textColor : styleOf('text').textColor;
+        const next = ieDrawStyle('text', styleOf('text')); // 新しいテキストの枠線と塗り（仕様 24章・27.2）
         const ta = document.createElement('textarea');
         ta.className = 'ie-text-input';
         ta.rows = 1;
@@ -11226,8 +11705,8 @@
         ta.style.color = textCol;
         // 入力中の欄にも、できあがりの塗りと枠線の色を映す（仕様 24章）。
         // どちらも無いときは CSS の既定（白92%の背景・青い破線）のまま。
-        const boxFill = existing ? existing.fill : fillValue;
-        const boxLine = existing ? existing.color : lineColor();
+        const boxFill = existing ? existing.fill : next.fill;
+        const boxLine = existing ? existing.color : next.color;
         if (boxFill) ta.style.background = boxFill;
         if (boxLine) { ta.style.borderColor = boxLine; ta.style.borderStyle = 'solid'; }
         const applyTaStyle = () => { ta.style.font = objFont(fmt, scale); };
@@ -11244,6 +11723,7 @@
         };
         // 編集中はツールバーの書式変更を入力欄へ即時反映させる
         fmtTarget = {
+          type: 'text',
           get: () => fmt,
           set: (changes) => { Object.assign(fmt, changes); applyTaStyle(); fit(); },
         };
@@ -11279,8 +11759,8 @@
           const obj = {
             id: newObjId(), type: 'text', x: pos.x, y: pos.y, text,
             fs: fmt.fs, bold: fmt.bold, italic: fmt.italic,
-            textColor: textCol, color: lineColor(), fill: fillValue, // そのときの線色・塗りを反映（仕様 24章）
-            size: curSize(), u: fsScale(), opacity: toolAlpha('text'),
+            textColor: textCol, ...ieDrawStyle('text', styleOf('text')), // そのときの線色・塗りを反映（仕様 24章）
+            size: curSize('text'), u: fsScale(), opacity: toolAlpha('text'),
           };
           objects.push(obj);
           setSelection([obj.id]); // 確定直後も選択状態にして、書式変更を続けられるように
@@ -11304,6 +11784,61 @@
         ta.addEventListener('input', fit);
       }
 
+      // ---- 番号（押した所に置く。数はダブルクリックで直す。仕様 27.3）----
+      function placeNumber(p) {
+        const n = nextNumber(objects);
+        if (n === null) { showNotice(`番号は ${NUMBER_MAX} までです`); return; }
+        pushUndo();
+        const o = setNumberFs({
+          id: newObjId(), type: 'number', n, x: p.x, y: p.y, w: 0, h: 0,
+          ...ieDrawStyle('number', styleOf('number')), size: curSize('number'), u: fsScale(), opacity: toolAlpha('number'),
+        }, fsToCanvas(styleOf('number').fontSize));
+        objects.push(o);
+        setSelection([o.id]); // 置いた直後は選択状態（色や大きさをすぐ変えられる）。続けて別の所を押すと次の番号を置く
+        recomposite();
+      }
+      function editNumber(o) {
+        const scale = canvas.offsetWidth ? canvas.offsetWidth / canvas.width : 1;
+        const d = Math.max(o.w * scale, 44); // 小さい丸でも 3 桁まで読める幅にする
+        const fs = Math.max(numberFs(o) * scale, 14);
+        const h = Math.round(fs * 1.3);
+        const ta = document.createElement('textarea');
+        ta.className = 'ie-text-input ie-number-input';
+        ta.rows = 1;
+        ta.maxLength = 10; // 3 で切ると、「1000」が 100 になる
+        ta.setAttribute('inputmode', 'numeric');
+        ta.setAttribute('aria-label', '番号（1〜999）');
+        ta.title = '1〜999 の数を入力します。Enter で確定、Esc で取りやめ';
+        ta.style.font = `bold ${fs}px sans-serif`;
+        ta.style.lineHeight = h + 'px';
+        ta.style.width = d + 'px';
+        ta.style.height = h + 'px';
+        ta.style.left = (canvas.offsetLeft + (o.x + o.w / 2) * scale - d / 2 - 1) + 'px';
+        ta.style.top = (canvas.offsetTop + (o.y + o.h / 2) * scale - h / 2 - 1) + 'px';
+        ta.value = String(o.n);
+        canvasWrap.appendChild(ta);
+        editingText = true;
+        ta.focus();
+        ta.select();
+        let done = false;
+        const finishEdit = (ok) => {
+          if (done) return; done = true;
+          editingText = false;
+          const n = ok ? parseNumberText(ta.value) : null; // 1〜999 の数でない時は、元の番号のまま
+          if (ok && n === null) showNotice(`番号は 1〜${NUMBER_MAX} の数にしてください。${o.n} のままにしました`);
+          ta.remove();
+          if (n !== null && n !== o.n) { pushUndo(); o.n = n; }
+          recomposite();
+        };
+        ta.addEventListener('keydown', (ev) => {
+          ev.stopPropagation();
+          if (ev.isComposing) return;
+          if (ev.key === 'Enter') { ev.preventDefault(); finishEdit(true); }
+          else if (ev.key === 'Escape') { ev.preventDefault(); finishEdit(false); }
+        });
+        ta.addEventListener('blur', () => finishEdit(true));
+      }
+
       // ---- 吹き出し（クリックで挿入 → その場編集。未確定の間だけ尻尾の向きを調整）----
       // activeCallout がある間、canvas のポインタ操作は「尻尾先端ハンドル」に使う。
       // ハンドルは通常非表示で、先端付近にカーソルを近づけた時だけ表示する。
@@ -11320,7 +11855,7 @@
         // 書式: 既存の再編集はその値、新規はツールバーの既定値（表示px → キャンバスpx）
         const fmt0 = existing
           ? { fs: existing.fs, bold: existing.bold !== false, italic: !!existing.italic }
-          : { fs: fsToCanvas(textFmt.fs), bold: textFmt.bold, italic: textFmt.italic };
+          : { fs: fsToCanvas(styleOf('callout').fontSize), bold: textFmt.bold, italic: textFmt.italic };
         const ta = document.createElement('textarea');
         ta.className = 'ie-callout-input';
         ta.value = existing ? existing.text : 'ここをクリック';
@@ -11350,10 +11885,9 @@
         ac.render = () => {
           if (activeCallout !== ac) return;
           // 編集中の見た目は本体だけ描き、文字は textarea 側に出す。
-          const color = existing ? existing.color : lineColor();
-          const fill = existing ? existing.fill : fillValue; // 吹き出しへ切り替えた直後は白（仕様 24章）
-          const textCol = existing ? existing.textColor : textColorValue;
-          const size = existing ? existing.size : curSize();
+          const { color, fill } = existing || ieDrawStyle('callout', styleOf('callout')); // 塗りの色を選んでいない時は白（仕様 24章）
+          const textCol = existing ? existing.textColor : styleOf('callout').textColor;
+          const size = existing ? existing.size : curSize('callout');
           const u = existing ? existing.u : fsScale();
           const opacity = existing ? existing.opacity : toolAlpha('callout');
           if (ac.tipAuto) {
@@ -11390,6 +11924,7 @@
         };
         // 編集中はツールバーの書式変更を吹き出しへ即時反映させる
         fmtTarget = {
+          type: 'callout',
           get: () => ac,
           set: (changes) => { Object.assign(ac, changes); ac.render(); },
         };
@@ -11443,8 +11978,8 @@
           id: newObjId(), type: 'callout', x: ac.x, y: ac.y, text,
           fs: ac.fs, bold: ac.bold, italic: ac.italic,
           tip: { x: ac.tip.x, y: ac.tip.y },
-          color: lineColor(), fill: fillValue, textColor: textColorValue, // 塗りなしも選べる（仕様 24章）
-          size: curSize(), u: fsScale(), opacity: toolAlpha('callout'),
+          ...ieDrawStyle('callout', styleOf('callout')), textColor: styleOf('callout').textColor, // 塗りなしも選べる（仕様 24章）
+          size: curSize('callout'), u: fsScale(), opacity: toolAlpha('callout'),
         };
         objects.push(obj);
         setSelection([obj.id]); // 確定直後も選択状態にして、書式変更を続けられるように
@@ -11489,6 +12024,7 @@
       const cropLinePad = () => 6 * dispScale();
       const cropModeAt = (p) => cropDragMode(cropRect, canvas.width, canvas.height, p, cropIconSize(), cropIconPad(), cropLinePad());
       function enterCropMode() {
+        if (!loaded) return; // 読み込む前は画像の大きさが分からない。読み込み終えた時に始める（markOpened）
         if (canvas.width < 10 || canvas.height < 10) return;
         cropMode = true;
         // 最初のトリミング範囲は画像全体（＝トリミングなし）。ドラッグで新しい範囲を描くか、
@@ -11556,6 +12092,7 @@
         setLayerSize(rw, rh);
         baseCtx.drawImage(tb, 0, 0);
         annoCtx.drawImage(tak, 0, 0);
+        touchBase(); touchAnno();
         // オブジェクトは切り出し位置に合わせて平行移動する（範囲外に出たものも
         // 消さずに残す＝描画時にクリップされるだけで、移動で戻せる）。
         objects.forEach((o) => translateObj(o, o, -rx, -ry));
@@ -11569,6 +12106,7 @@
         recomposite();
       }
       if (cropActions) {
+        overlay.querySelector('.ie-crop-apply').addEventListener('click', applyCrop);
         overlay.querySelector('.ie-crop-cancel').addEventListener('click', () => selectTool('select'));
       }
       selectTool('select'); // 初期は選択モード（crop 系関数の定義後に呼ぶ）
@@ -11591,7 +12129,9 @@
       // オブジェクトを配置する系のツール＋ハンドでは、既存オブジェクトのクリックを
       // 「選択・移動」として扱う（Excel と同じ感覚）。ペン・ハイライト・消しゴム・
       // モザイク・トリミングは描く／消すが優先なので選択しない。
-      const OBJECT_TOOLS = ['hand', 'arrow', 'line', 'rect', 'ellipse', 'cross', 'freeform', 'text', 'callout'];
+      const OBJECT_TOOLS = ['hand', 'arrow', 'line', 'rect', 'ellipse', 'cross', 'freeform', 'text', 'callout', 'number'];
+      // 番号ツールで掴めるのは番号だけ。塗った四角などの上にも、押すたびに番号を置けるようにする（仕様 27.3）。
+      const grabbable = (p) => { const h = hitObject(p); return tool === 'number' && !isNumberObj(h) ? null : h; };
       // ドラッグ（押して離す）で1つの図形を配置するツール群
       const SHAPE_DRAG_TOOLS = ['arrow', 'line', 'rect', 'ellipse', 'cross'];
       // テキスト・吹き出しの「配置待ち」。押した位置を覚えておき、離した時に配置する
@@ -11605,7 +12145,7 @@
       // 直後の contextmenu は「吹き出し入力中は無視」に当たって切替が起きなかった
       //（不具合報告 2026-09-11）。右ボタンを押した瞬間（pointermove の button===2）に切り替え、
       // そのジェスチャの残り（pointermove / pointerup / 直後の contextmenu）は捨てる。
-      const chord = { active: false, at: 0 };
+      const chord = { active: false, at: -Infinity };
       function chordToggle() {
         discardDrawing();
         toggleDefaultTool();
@@ -11687,6 +12227,7 @@
         // （左を押したままの右押下は通常 pointermove で届くが、別ポインタとして来た場合の保険）
         if (e.button === 2 && (drawing || pendingPlace)) { chordToggle(); return; }
         if (e.button !== 0) return;
+        if (!loaded) return; // 画像を読み込み終える前に描くと、［元に戻す］で空の画像に戻ってしまう
         if (chord.active) return; // 右クリックで切り替えた直後のジェスチャの残りは無視
         // テキスト編集中に枠外を左クリック → 確定（空なら破棄）のみ。新規テキストは作らない。
         if (editingText) {
@@ -11739,7 +12280,7 @@
             canvas.setPointerCapture(e.pointerId);
             return;
           }
-          const hit = hitObject(p);
+          const hit = grabbable(p);
           if (hit) {
             // Ctrl＋クリックは選択の足し引き。ただし Ctrl＋ドラッグはコピーなので、
             // 選択済みを外すのは「動かさずに離した」ときだけ（pointerup で判定）。
@@ -11768,8 +12309,8 @@
             return;
           }
           // 描画ツール中の空白クリックは選択解除のみ（新しい図形は配置しない。
-          // もう一度クリックで描画開始）
-          if (selectedIds.length) { clearSelection(); recomposite(); return; }
+          // もう一度クリックで描画開始）。番号は、押すたびに続けて置くので対象外。
+          if (selectedIds.length && tool !== 'number') { clearSelection(); recomposite(); return; }
         }
         if (tool === 'select') return; // 選択モードは描画・パンへ進まない（選択・移動のみ）
         if (tool === 'hand') { startPan(e); return; }
@@ -11785,7 +12326,7 @@
         }
         // テキスト・吹き出しは押した瞬間ではなく離した時に配置する（配置座標は押下位置）。
         // 押している間に右クリックすればハンドツールへ逃げられる（仕様6章）。
-        if (tool === 'text' || tool === 'callout') {
+        if (tool === 'text' || tool === 'callout' || tool === 'number') {
           pendingPlace = { tool, p };
           canvas.setPointerCapture(e.pointerId);
           return;
@@ -11796,6 +12337,7 @@
         if (tool === 'pen' || tool === 'marker' || tool === 'eraser') {
           pushUndo();
           if (tool === 'eraser') {
+            touchAnno();
             annoCtx.save();
             annoCtx.globalCompositeOperation = 'destination-out';
             annoCtx.globalAlpha = 1;
@@ -11809,7 +12351,7 @@
             //（annoCtx へ直描きすると move ごとの重ね塗りで透過色が濃くなる）。
             liveStroke = {
               pts: [p],
-              color: colorInput.value,
+              color: styleOf(tool).color,
               width: curSize() * (tool === 'marker' ? 3 : 1), // プレビュー px 基準の太さ（仕様 20章）
               alpha: toolAlpha(tool),
             };
@@ -11840,7 +12382,9 @@
         if (objDrag) {
           const p = xy(e);
           if (!objDrag.moved) {
-            if (Math.hypot(p.x - objDrag.sx, p.y - objDrag.sy) < 2 * dispScale()) return; // クリックの揺れは無視
+            // クリックの揺れは無視。番号ツールの四隅では、押すと次の番号を置くので、揺れを広めに取る
+            const slip = tool === 'number' && objDrag.mode !== 'move' ? 4 : 2;
+            if (Math.hypot(p.x - objDrag.sx, p.y - objDrag.sy) < slip * dispScale()) return;
             // 履歴はここで1回だけ積む。以後の複製の作成・破棄は積まない
             //（objects 丸ごとのスナップショットなので Ctrl+Z 一回で全部戻る）。
             pushUndo();
@@ -11884,7 +12428,7 @@
             // 辺の中点ハンドルは縦のみ／横のみのリサイズなので専用カーソルを出す
             canvas.style.cursor = hk
               ? (hk === 'n' || hk === 's' ? 'ns-resize' : hk === 'e' || hk === 'w' ? 'ew-resize' : 'grab')
-              : (hitObject(p2) ? 'move' : '');
+              : (grabbable(p2) ? 'move' : '');
           }
           return;
         }
@@ -11922,7 +12466,7 @@
         if (pendingPlace) {
           const { tool: pt, p: pp } = pendingPlace;
           pendingPlace = null;
-          if (pt === 'text') beginText(pp); else beginCallout(pp);
+          if (pt === 'text') beginText(pp); else if (pt === 'number') placeNumber(pp); else beginCallout(pp);
           return;
         }
         // 吹き出しの尻尾ドラッグ終了（編集は継続。本文入力へ戻せるよう再フォーカス）。
@@ -11944,12 +12488,23 @@
           return;
         }
         if (objDrag) {
+          // 番号ツールで四隅のハンドルを動かさずに離した時は、大きさを変えるのでなく、そこに次の番号を置く
+          //（番号のすぐ隣は四隅の当たり判定に入り、続けて置けないため。仕様 27.3）
+          if (tool === 'number' && !objDrag.moved && objDrag.mode !== 'move' && e.type === 'pointerup' && e.button === 0) {
+            const at = { x: objDrag.sx, y: objDrag.sy };
+            objDrag = null; canvas.style.cursor = '';
+            placeNumber(at);
+            return;
+          }
           // 動かさずに離したクリックの後始末。Ctrl＋クリックは選択済みを外し、
           // 素のクリックは掴んだ1つだけの選択に畳む（Office と同じ）。
           if (!objDrag.moved && objDrag.mode === 'move' && objDrag.clickId) {
             if (objDrag.additive) { if (objDrag.wasSelected) deselect(objDrag.clickId); }
             else setSelection([objDrag.clickId]);
           }
+          // 番号の大きさをハンドルで変えた時も、文字の大きさとして記憶する（次の番号も同じ大きさになる）
+          const sized = objDrag.moved && objDrag.mode !== 'move' && objDrag.items[0].obj;
+          if (isNumberObj(sized)) rememberStyle({ fontSize: clampFs(fsToDisp(numberFs(sized))) }, ['number']);
           objDrag = null; canvas.style.cursor = ''; recomposite(); return;
         }
         if (tool === 'hand') { endPan(); return; }
@@ -12007,12 +12562,13 @@
         if (activeCallout || cropMode) return;
         if (!(tool === 'select' || OBJECT_TOOLS.includes(tool))) return; // 選択モードでも再編集可
         const p = xy(e);
-        const hit = hitObject(p);
-        if (hit && (hit.type === 'text' || hit.type === 'callout')) {
+        const hit = grabbable(p);
+        if (isTextObj(hit) || isNumberObj(hit)) {
           e.preventDefault();
           setSelection([hit.id]);
           objDrag = null;
-          if (hit.type === 'text') beginText(p, hit);
+          if (isNumberObj(hit)) editNumber(hit);
+          else if (hit.type === 'text') beginText(p, hit);
           else beginCallout(p, hit);
           return;
         }
@@ -12100,6 +12656,7 @@
           '「選択」モードで何も無い所からドラッグすると範囲選択になります。<strong>枠に丸ごと入った図形だけ</strong>が選ばれます（<kbd>Ctrl</kbd> か <kbd>Shift</kbd> を押しながらだと今の選択に足します）。',
           '選んだ図形はドラッグで移動できます。複数選んでいればまとめて動きます。',
           '白丸のハンドルで変形できるのは、1つだけ選んでいるときです（辺の中央は縦だけ・横だけ）。',
+          '番号は、四隅の白丸をドラッグすると、丸のまま大きさが変わります。',
           '四角・丸・×印・テキスト・多角形・吹き出しは、選択したときに枠の上へ出る丸いハンドルをドラッグすると回転できます（<kbd>Shift</kbd> で15°刻み）。角度はツールバーの「回転」欄でも指定できます（▾に90°刻みの候補、直接入力も可）。',
           '直線・矢印は端点を動かして向きを変えてください（回転ハンドルは出ません）。',
           '図形の外をクリックすると選択が外れます。',
@@ -12112,20 +12669,25 @@
           '多角形はクリックで頂点を足し、始点をクリックで閉じて確定します（ダブルクリックで開いたまま確定、<kbd>Esc</kbd>で中止）。',
           '直線は <kbd>Shift</kbd> を押しながらで45°刻みになります。',
           '矢印・直線モードでは、既存の線の端点や図形の頂点の近くでダブルクリックすると、その点を始点に描き始められます（カーソルに線が付いてくるので、クリックで終点を決めます。<kbd>Esc</kbd> か右クリックで中止）。',
+          '「番号」は、画像を押すたびに 1・2・3 と増える番号を置きます。次の番号は、その画像にある番号の最大値＋1 です。番号をダブルクリックすると数を直せます（1〜999）。',
+          '番号の丸の色は「色」、大きさは「文字の書式」の数字で変えられます。数字は白で、明るい色の丸では黒になります。',
           'テキストと吹き出しは、ダブルクリックで文字を編集し直せます。<kbd>Enter</kbd> で確定、<kbd>Shift</kbd>+<kbd>Enter</kbd> か <kbd>Alt</kbd>+<kbd>Enter</kbd> で改行します。',
           'テキストと吹き出しの文字は全角12字で自動的に折り返します。テキストボックスは左右の白丸ハンドルで幅を変えられ、変えた後はその幅で折り返して高さだけが文字量に合わせて変わります。',
           '吹き出しは、1つだけ選ぶと四角と同じく四隅と各辺の中央に白丸のハンドルが表示され、ドラッグで幅と高さを変えられます。幅を変えた後はその幅で折り返します。高さは文字が入る高さより小さくできません。大きさを変えても、尻尾の先は動きません。',
           '消しゴムで消えるのは描いた注釈だけです（スクリーンショット本体は残ります）。',
         ]],
         ['モードの切り替え', [
-          '「選択」と「ハンド」が既定のモードです。',
-          '何も無い所を右クリックすると、この2つが入れ替わります。',
-          '描画ツールを使っている最中に右クリックすると、直前の既定モードへ戻ります（描きかけは取りやめ）。',
+          '描画ツールは、もう一度押しても、そのツールのままです。続けて描けます。前後の画像へ移っても、同じツールで描けます。',
+          '「選択」に戻るときは、「選択」ボタンを押すか、画像の何も無い所を右クリックします。',
+          '「選択」と「ハンド」が既定のモードです。どちらかのときに何も無い所を右クリックすると、この2つが入れ替わります。',
+          '描画ツールを使っている最中に右クリックすると、直前の既定モードへ戻ります（描きかけは取りやめ）。最初は「選択」に戻ります。',
           '左ボタンを押したまま右クリックすると、その場で「選択」と「ハンド」が入れ替わります（どちらのボタンを先に離しても同じです）。',
-          '別の描画ツールに切り替えると、線色・塗りつぶし・文字色・線の太さは既定に戻ります（同じツールに戻ったときはそのままです）。テキストは「線なし」、吹き出しは白の塗りから始まります。',
-          '同じツールで描き続けている間は、これらの設定は図形を置いても保持されます。選択中の図形に加えた変更（太さ・色・透過率）も、次に描く図形へそのまま引き継がれます。',
         ]],
         ['色と書式', [
+          '線の太さと色は、図形か描画ツールを選ぶと変えられます（「選択」や「ハンド」で図形を選んでいないときは変えられません）。',
+          '線の太さ・線色・塗りつぶし・文字の大きさ・文字色は、ツールごとに最後に使った値を記憶します。次に開いた画像でも、アプリを開き直した後でも、同じ値で描けます。別のツールに切り替えると、そのツールで前に使った値になります（前のツールの設定は持ち越しません）。',
+          '選択中の図形を変えると、その種類の図形を描くツールの値として記憶します。',
+          'テキストは、線色を選ぶまで枠線が付きません。吹き出しは、白の塗りつぶしから始まります。',
           '色は「線色」「塗りつぶし」「文字色」の3つに分かれています。図形を選んでから変えると、その図形に反映されます（複数選んでいればまとめて）。',
           '色パレットで「🎨 その他の色…」を押すと、Office と同じ「色の設定」画面が開きます。タブ「標準」では六角形の色見本から、タブ「ユーザー設定」では色の面・明るさのバー・数値（RGB・HSL・16 進）で色を決めます。「OK」を押すと、色パレットの色見本を押した時と同じように色が変わります。六角形をダブルクリックしても同じです。「OK」で決めた色は、色パレットの「最近使用した色」に、新しい順で 10 色まで表示されます。',
           '「線の太さ」も同じで、図形を選んでから動かすとその図形の線（テキストボックスの枠線・吹き出しの枠も）が太くなったり細くなったりします。',
@@ -12133,8 +12695,8 @@
           '四角・丸・多角形（閉じたもの）・テキストボックス・吹き出しは塗りつぶせます。「塗りつぶしなし」で透明に戻せます。',
           'テキストボックスは「線色」で枠線を付けられます。文字の色は「文字色」で別に決めます。',
           '矢印・直線・×印は線だけの図形なので、塗りつぶしはありません。',
-          '文字サイズ・太字・斜体は、テキストか吹き出しを使っているときだけ出ます。',
-          '文字サイズと線の太さの数字は、編集画面で表示される大きさ（px）です。大きなスクリーンショットでも、文字 14 なら編集画面でおよそ14pxの文字、太さ 2 ならおよそ2pxの線になります（新しく描くときの既定は文字 14・太さ 2）。トリミングしたあとも、切り出した画像が編集画面で見える大きさを基準に入ります。',
+          '文字サイズ・太字・斜体は、テキストか吹き出しを使っているときだけ出ます（番号では文字サイズだけが出ます）。',
+          '文字サイズと線の太さの数字は、編集画面で表示される大きさ（px）です。大きなスクリーンショットでも、文字 14 なら編集画面でおよそ14pxの文字、太さ 2 ならおよそ2pxの線になります（最初の値は文字 14・太さ 2）。トリミングしたあとも、切り出した画像が編集画面で見える大きさを基準に入ります。',
           '透過率はツールごとに覚えます（0%＝不透明）。',
         ]],
         ['位置の微調整', [
@@ -12143,13 +12705,18 @@
         ]],
         ['取り消し', [
           '元に戻す＝<kbd>Ctrl</kbd>+<kbd>Z</kbd>、やり直す＝<kbd>Ctrl</kbd>+<kbd>Y</kbd>（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>も同じ）。',
-          '直前の20操作までさかのぼれます。',
+          '画像ごとに、直前の20操作までさかのぼれます。前後の画像へ移ってから戻った後でも、画像編集を閉じるまでは、前の操作を元に戻せます（画像が大きく、履歴のデータが合計 200MB を超えたときは、前に編集した画像の古い操作から戻せなくなります）。',
+        ]],
+        ['保存と前後の画像', [
+          '「保存」で手順の画像に反映して閉じます。変更があるときに「キャンセル」か <kbd>Esc</kbd> を押すと、「保存して閉じる」「保存せずに閉じる」「編集に戻る」から選べます。',
+          '右下の「← 前の画像」「次の画像 →」で、手順書のすべての画像を順番に編集できます。変更は自動で保存し、ボタンの左に「手順 1 の画像を保存しました」のように表示します。',
+          '画像 1 枚を 1 回保存した分は、画像編集を閉じた後の「元に戻す」1 回で戻ります。',
         ]],
         ['トリミングと表示', [
           '「トリミング」ボタンを押すと、画像全体がトリミング範囲になります。画像の上をドラッグすると、押した所から離した所までの長方形が新しいトリミング範囲になります（範囲選択と同じ操作です）。',
           '範囲を決めた後も、範囲の外側（暗い所）からドラッグすると範囲を描き直せます。範囲を動かすときは、範囲の青い線（境界線）の □ 以外の所をドラッグします。範囲の内側をドラッグしても、何も起きません。',
           '範囲の四隅と各辺の中央にある □（境界アイコン）をドラッグすると、範囲の大きさを変えられます。',
-          '範囲を決めてから、もう一度「トリミング」ボタンを押すと適用されます（Office と同じ）。やめるときは「取消」か <kbd>Esc</kbd>、別のツールへの切り替えでも取り消せます。トリミング中に「元に戻す」「やり直す」を押した時も、トリミングを終えて「選択」に戻ります。',
+          '範囲を決めてから、「適用」を押すか、もう一度「トリミング」ボタンを押すと切り取ります（Office と同じ）。範囲を変えたまま保存するときや、前後の画像へ移るときは、適用するかを確認します。やめるときは「取消」か <kbd>Esc</kbd>、別のツールへの切り替えでも取り消せます。トリミング中に「元に戻す」「やり直す」を押した時も、トリミングを終えて「選択」に戻ります。',
           'ハンドで画像を動かせます。ホイールで拡大縮小（ハンド以外のツールは <kbd>Ctrl</kbd>＋ホイール）。',
           '表示倍率は編集中の見え方だけを変えるもので、保存される画像の仕上がりは変わりません。100% が編集画面で見える大きさです。開いたときとトリミングの後は、画像編集の枠いっぱい（フィット）で表示します。拡大縮小した後も「フィット」で枠いっぱいに戻せます。',
         ]],
@@ -12174,6 +12741,8 @@
       overlay.querySelector('.ie-help-btn').addEventListener('click', openImageEditorHelp);
 
       function close() {
+        flushStyle(); // 記憶した描画設定を保存する
+        clearTimeout(noticeTimer);
         closeHelp(); // ヘルプを開いたままエディタを閉じた場合の取り残し防止
         cancelCallout(); // 編集中の吹き出しは破棄
         cancelFreeform(); // 描きかけのフリーフォームも破棄（閉じる＝保存しない）
@@ -12191,6 +12760,13 @@
           if (ev.key === 'Escape') { ev.preventDefault(); closeHelp(); }
           return;
         }
+        // 確認の窓を開いている間も同じ。窓の外を押した後の Esc は窓に届かないので、ここで［編集に戻る］にする。
+        if (asking) {
+          if (ev.key === 'Escape' && !ev.defaultPrevented) { ev.preventDefault(); document.querySelector('[data-dlg="cancel"]')?.click(); }
+          return;
+        }
+        if (busy) { ev.preventDefault(); return; }
+        if (ev.key === 'Escape' && ev.defaultPrevented) return; // 確認の窓を閉じた Esc で、もう一度確認しない
         // テキスト・吹き出しの入力欄は自前の keydown で stopPropagation するため
         // ここへは届かない。他の入力要素上でも誤動作しないようガードする。
         const t = ev.target;
@@ -12207,7 +12783,8 @@
           if (cropMode) { selectTool('select'); return; } // トリミングは取消（エディタは閉じない）
           if (marquee) { marquee = null; recomposite(); return; } // 範囲選択の途中は取りやめ
           if (selectedIds.length) { clearSelection(); recomposite(); return; } // まず選択解除、もう一度で閉じる
-          close();
+          ev.preventDefault();
+          requestClose();
         } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedIds.length && !inField) {
           ev.preventDefault();
           deleteSelection();
@@ -12251,7 +12828,65 @@
       }
       document.addEventListener('keydown', onDragMod);
       document.addEventListener('keyup', onDragMod);
-      overlay.querySelector('.ie-cancel').addEventListener('click', close);
+      // ---- 閉じる前の確認（仕様 27.1）----
+      let asking = false; // 確認の窓を開いている間
+      let busy = false;   // 保存・前後の画像への移動の途中
+      // 入力欄に入力中の文字と番号は、欄の外を押した時と同じく確定する
+      function commitInputs() {
+        const ta = canvasWrap.querySelector('.ie-text-input');
+        if (ta) ta.blur();
+        commitCallout();
+      }
+      async function ask(message, buttons) {
+        rbClosePalette();
+        asking = true;
+        try { return await appDialog({ message, buttons }); } finally { asking = false; }
+      }
+      // トリミングの範囲を変えてある時は、保存や移動の前に、適用するかを聞く。［編集に戻る］の時は false
+      async function settleCrop() {
+        if (!cropPending()) return true;
+        const answer = await ask('トリミングを適用しますか？', [
+          { value: 'apply', label: '適用する', cls: 'primary' },
+          { value: 'skip', label: '適用しない' },
+          { value: 'back', label: '編集に戻る', dismiss: true },
+        ]);
+        if (answer === 'back') return false;
+        if (answer === 'apply') applyCrop(); else selectTool('select');
+        return true;
+      }
+      // 編集中に、手順や画像が別の操作（Claude など）で消されていた時。理由を示し、描いた内容をどうするかを選んでもらう
+      async function askRemoved(out) {
+        const answer = await ask(`${unsure ? '編集している間に手順書が変わり、この画像がどれか決められないため、保存できません。' : 'この画像は、編集している間に手順書から削除されたため、保存できません。'}\n描いた内容を残す時は、［画像をコピーして閉じる］を押し、残したい${stepWordOf(c)}に貼り付けてください（Ctrl＋V）。`, [
+          { value: 'back', label: '編集に戻る', cls: 'primary', dismiss: true },
+          { value: 'copy', label: '画像をコピーして閉じる' },
+          { value: 'discard', label: '保存せずに閉じる', cls: 'danger' },
+        ]);
+        if (answer === 'copy') {
+          try {
+            const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          } catch (e) { appAlert('画像をコピーできませんでした。描いた内容は、画像編集に残っています。'); return; }
+          showToast(`画像をコピーしました。残したい${stepWordOf(c)}を選び、Ctrl＋V で貼り付けてください`);
+        }
+        if (answer !== 'back') close();
+      }
+      async function requestClose() {
+        if (asking || busy) return;
+        commitInputs();
+        if (!isChanged()) { close(); return; }
+        const notes = [];
+        if ([...run.saved].some((k) => k !== imageKey())) notes.push('ほかの画像の変更は保存済みです。');
+        if (run.saved.has(imageKey())) notes.push('この画像の、前に自動で保存した変更は残ります。');
+        const answer = await ask(['この画像の変更を保存せずに閉じますか？', ...notes].join('\n'), [
+          { value: 'back', label: '編集に戻る', cls: 'primary', dismiss: true },
+          { value: 'save', label: '保存して閉じる' },
+          { value: 'discard', label: '保存せずに閉じる', cls: 'danger' },
+        ]);
+        if (answer === 'discard') close();
+        else if (answer === 'save') await saveAndClose();
+      }
+      overlay.querySelector('.ie-cancel').addEventListener('click', requestClose);
+      overlay.addEventListener('pointerdown', (e) => { if (e.target === overlay) requestClose(); }); // 背景
       // 注釈層（手描き線）が完全に透明かどうか（空なら strokes を保存しない容量対策）
       function isCanvasBlank(cv) {
         try {
@@ -12260,13 +12895,17 @@
           return true;
         } catch (_) { return false; }
       }
-      overlay.querySelector('.ie-save').addEventListener('click', async () => {
-        commitCallout(); // 未確定の吹き出しを確定してから書き出す
+      // 保存する。保存できた時は true（画面は閉じない）。［保存］と、前後の画像への移動で使う。
+      async function saveEdits() {
+        if (!loaded) return false; // 画像を読み込めていない
+        await restoring;
+        commitInputs(); // 入力中のテキスト・吹き出し・番号を確定してから書き出す
         finishFreeformIfAny(); // 描きかけのフリーフォームも確定してから書き出す
         // トリミング中なら終えて［選択］に戻る（保存に失敗して画像編集画面に残った時も、［トリミング］が
-        // 選ばれたまま残らないように。質問 Q6 の回答。v1.0.14・計画外）
+        // 選ばれたまま残らないように。質問 Q6 の回答。v1.0.14・計画外）。範囲を変えてある時は、先に settleCrop で聞いている
         if (tool === 'crop') selectTool('select');
         clearSelection();
+        flushStyle();
         // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
         // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
         const out = document.createElement('canvas');
@@ -12303,14 +12942,82 @@
             storedThumb = await storeImage(composite); // ブラウザは従来どおり単一
             storedFull = null;
           }
-          const ok = commitImage((s) =>
-            M.replaceItemImage(M.findChecklist(s, c.id), sectionId, itemId, index, storedThumb, edit, storedFull)
-          );
-          if (ok) close();
+          if (!locate()) { await askRemoved(out); return false; }
+          const saved = commitImage((s) =>
+            M.replaceItemImage(M.findChecklist(s, c.id), sectionId, itemId, index, storedThumb, edit, storedFull),
+          '保存容量の上限に達したため、この画像は保存できませんでした。描いた内容はこの画面に残っています。閉じると失われます。');
+          if (saved) { openedSig = ieImageSig(findItemLive(c.id, sectionId, itemId), index); rememberPlace(); }
+          return saved;
         } catch (e) {
           appAlert('画像の保存に失敗しました: ' + (e.message || e));
+          return false;
         }
-      });
+      }
+      // 保存・移動の途中は、ほかの操作を受け付けない
+      async function whileBusy(fn) {
+        if (busy || asking) return;
+        busy = true;
+        overlay.classList.add('is-busy');
+        try { await fn(); } finally { busy = false; overlay.classList.remove('is-busy'); }
+      }
+      async function saveAndClose() {
+        if (busy || asking || !(await settleCrop())) return;
+        await whileBusy(async () => { if (await saveEdits()) close(); });
+      }
+      overlay.querySelector('.ie-save').addEventListener('click', saveAndClose);
+
+      // ---- 前後の画像（仕様 27.4）----
+      const prevBtn = overlay.querySelector('.ie-prev');
+      const nextBtn = overlay.querySelector('.ie-next');
+      let noticeTimer = 0;
+      function showNotice(text) {
+        const el = overlay.querySelector('.ie-notice');
+        el.textContent = text;
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => { el.textContent = ''; }, 6000);
+      }
+      const where = overlay.querySelector('.ie-where');
+      where.textContent = where.title = imagePlaceText(c, images[at]);
+      overlay.querySelector('.ie-count').textContent = `${at + 1} / ${images.length}枚`;
+      if (at === 0) { prevBtn.disabled = true; prevBtn.title = '最初の画像です'; }
+      if (at === images.length - 1) { nextBtn.disabled = true; nextBtn.title = '最後の画像です'; }
+      // 変更がある時だけ自動で保存してから、dir（-1・1）の画像を開く
+      async function goImage(dir) {
+        if (busy || asking || !(await settleCrop())) return;
+        await whileBusy(() => moveImage(dir));
+      }
+      async function moveImage(dir) {
+        await restoring;
+        commitInputs();
+        const changed = isChanged();
+        if (changed && !(await saveEdits())) return;
+        // 開いた後に、Claude などが手順書を変えていることがある。画像が消されていた時は、元の位置の前後の画像へ移る
+        const found = locate();
+        const list = liveImages();
+        const now = found ? hereIn(list) : Math.min(at, list.length) - (dir > 0 ? 1 : 0);
+        const to = list[now + dir];
+        if (!to) { showNotice(`${dir > 0 ? '次' : '前'}の画像はありません${found || unsure ? '' : '。この画像は、手順書から削除されています'}`); return; }
+        const notice = changed ? imageSavedText(c, list[now]) : found ? '' : unsure ? '手順書が変わったため、元の位置の前後の画像を開きました' : '前の画像は、手順書から削除されていました';
+        if (changed) run.saved.add(imageKey());
+        // 戻ってきた時に続きから［元に戻す］を使えるよう、今の層の番号と、保存されている画像を控える
+        Object.assign(history, { layerSeq, baseRev, annoRev, sig: openedSig });
+        for (const [k, h] of run.histories) if (h === history) run.histories.delete(k);
+        if (found) run.histories.set(imageKey(), history);
+        // 手順詳細も、編集する画像の手順にする（閉じた時に、編集した手順が表示されるように）
+        if (to.itemId !== itemId) { selectThumb(to.itemId, {}); setDetail({ item: to.itemId }); }
+        const opened = await openImageEditor(c, to.sectionId, to.itemId, to.index, {
+          tool: tool === 'crop' ? 'select' : tool, lastDefaultTool, toolOpacity, bold: textFmt.bold, italic: textFmt.italic, notice, close, run,
+        });
+        if (!opened && notice) showNotice(notice);
+      }
+      prevBtn.addEventListener('click', () => goImage(-1));
+      nextBtn.addEventListener('click', () => goImage(1));
+      if (from) {
+        lastDefaultTool = from.lastDefaultTool;
+        selectTool(from.tool);
+        if (from.notice) showNotice(from.notice);
+      }
+      return true;
     }
 
     // ---- 入力欄の編集中でも確実に押せるボタン群（pointerdown 処理）----
@@ -12347,9 +13054,9 @@
         const to = M.nearPlace(c, itemId, action === 'move-item-up' ? -1 : 1);
         if (!to) return; // 文書の先頭・末尾
         // 動かした手順を画面上の同じ位置に残す（マウスを動かさずに続けて押せる。v1.0.12）
-        keepItemOnScreen(itemId, () => store.commit((s) =>
+        keepItemOnScreen(itemId, () => commitMove({ items: [itemId] }, () => store.commit((s) =>
           M.moveItem(M.findChecklist(s, c.id), to.from, itemId, to.section, to.index)
-        ));
+        )));
         if (to.crosses) revealStep(itemId); // 折りたたんだフェーズに入った時は開く（v1.3.0）
       } else if (action === 'merge-item-up') {
         // 直前の手順へ統合（同一セクション内のみ・先頭は無効）。1コミット＝Undo1回。
@@ -12358,13 +13065,15 @@
         if (i <= 0) return; // 先頭 or 見つからない → 何もしない
         // 統合先の手順を表示する。何もしないと、同じ位置に来た次の手順が表示され、続けて押した時に無関係な手順まで統合する
         const into = sec.items[i - 1].id;
+        const shown = detailTarget(c);
         detailTargets.set(c.id, { item: into });
         store.commit((s) =>
           M.mergeItemUp(M.findChecklist(s, c.id), sectionId, itemId)
         );
+        lastView().shown = shown; // 元に戻した時は、統合する前に表示していた手順へ戻る
         selectThumb(into, {});
         const word = c.type === MODES.TEMPLATE ? '手順' : '項目';
-        notifyDeleted(`選択した${word}を、上の${word}に統合しました`, { item: itemId });
+        notifyDeleted(`選択した${word}を、上の${word}に統合しました`);
       }
     });
 
@@ -12546,7 +13255,7 @@
         const caret = bodyCaretIn(t.item);
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
         blurActiveField();
-        store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index));
+        commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
         if (to.crosses) revealStep(t.item);
         if (keep) refocusField(t.item, keep);
         else if (caret != null) restoreBodyCaret(t.item, caret);
@@ -12875,7 +13584,7 @@
             const sec = c.sections.find((x) => x.id === sectionId);
             const unit = c.type === MODES.TEMPLATE ? 'フェーズ' : 'セクション';
             store.commit((s) => M.removeSection(M.findChecklist(s, c.id), sectionId));
-            notifyDeleted(`${unit}${quoteName(sec && sec.title, '名称なし')}を削除しました`, { section: sectionId });
+            notifyDeleted(`${unit}${quoteName(sec && sec.title, '名称なし')}を削除しました`);
           }
           return;
         case 'delete-item':
@@ -12888,11 +13597,9 @@
             if (ids.length > 1 || ids[0] !== itemId) return deleteThumbItems(ids);
           }
           {
-            const all = c.sections.flatMap((x) => x.items);
-            const no = all.findIndex((x) => x.id === itemId) + 1;
-            const text = no ? all[no - 1].text : '';
+            const name = stepsName(c, [itemId]);
             store.commit((s) => M.removeItem(M.findChecklist(s, c.id), sectionId, itemId));
-            notifyDeleted(`${c.type === MODES.TEMPLATE ? '手順' : '項目'} ${no}${quoteName(text, '未入力')}を削除しました`, { item: itemId });
+            notifyDeleted(`${name}を削除しました`);
           }
           return;
         case 'reset':
@@ -12992,6 +13699,7 @@
     let pendingFocusSection = null; // 「＋」で挿入したセクションの見出し（名前をすぐ打てるように）
     function restoreFocus() {
       if (pendingFocusSection) {
+        if (!picking()) setThumbSelection([], null); // フェーズ名を押した時と同じ。前の手順を、Delete キーなどの対象に残さない（v1.3.0）
         setDetail({ section: pendingFocusSection }); // 隠れている欄にはカーソルを移せないので、先に表示する
         const title = app.querySelector(`.section[data-section="${pendingFocusSection}"] .section-title`);
         pendingFocusSection = null;
@@ -13233,11 +13941,14 @@
       else if (o.type === 'freeform') Object.assign(sh, { points: (o.pts || []).map((q) => [px(q.x), py(q.y)]), closed: !!o.closed });
       else Object.assign(sh, { x: px(o.x), y: py(o.y) });
       if (['rect', 'ellipse', 'cross'].includes(o.type)) Object.assign(sh, { w: px(o.w), h: py(o.h) });
+      if (o.type === 'number') { // 位置は丸の中心（大きさは文字の大きさから決まるため、左上では狙った所に置けない）
+        return Object.assign(sh, { x: px(o.x + o.w / 2), y: py(o.y + o.h / 2), n: o.n, fontSize: Math.round(numberFs(o) / k), color: o.color || null });
+      }
       if (o.type === 'text' || o.type === 'callout') {
         sh.text = String(o.text || '');
         sh.fontSize = Math.round((Number(o.fs) || 16) / k);
         if (o.type === 'callout' && o.tip) Object.assign(sh, { tipX: px(o.tip.x), tipY: py(o.tip.y) });
-        sh.textColor = o.textColor || null;
+        sh.textColor = o.textColor || o.color || '#ff3b30'; // 「なし」は表示できないため、画面に出ている色を返す
       }
       sh.color = o.color || null;
       if (o.fill) sh.fill = o.fill;
@@ -13247,6 +13958,15 @@
     // Claude の書いた項目（割合・画面の px）を、図形 o（元画像の px）に書く。追加と変更で共用
     function applyAiShapeFields(o, sh, W, H, k) {
       const X = (v) => v / 100 * W, Y = (v) => v / 100 * H;
+      if (o.type === 'number') { // x・y は丸の中心
+        if (sh.fontSize !== undefined) setNumberFs(o, Math.max(1, Math.round(sh.fontSize * k)));
+        if (sh.x !== undefined) o.x = X(sh.x) - o.w / 2;
+        if (sh.y !== undefined) o.y = Y(sh.y) - o.h / 2;
+        if (sh.n !== undefined) o.n = sh.n;
+        if (sh.color) o.color = sh.color;
+        if (sh.opacity !== undefined) o.opacity = 1 - sh.opacity / 100;
+        return o;
+      }
       for (const [a, f] of [['x1', X], ['y1', Y], ['x2', X], ['y2', Y], ['x', X], ['y', Y], ['w', X], ['h', Y]]) if (sh[a] !== undefined) o[a] = f(sh[a]);
       if (sh.tipX !== undefined || sh.tipY !== undefined) {
         const t = o.tip || { x: o.x, y: o.y };
@@ -13265,11 +13985,13 @@
     }
     // 新しい図形。既定は画像編集画面で描き始めた時と同じ（線は赤・太さ 2・塗りなし。テキストは枠線なし、吹き出しは白地。文字 14）
     let aiObjSeq = 0;
-    function aiShapeToObj(sh, W, H, k) {
+    // objects は、その画像に今ある図形（番号 n を省いた時に、最大値＋1 を付ける）
+    function aiShapeToObj(sh, W, H, k, objects) {
       const type = sh.type === 'polygon' ? 'freeform' : sh.type;
       const o = { id: 'o' + Date.now().toString(36) + '-ai' + (aiObjSeq++), type, color: '#ff3b30', fill: null,
         size: prevToCanvasPx(2, k), u: k, opacity: 1 };
       if (type === 'freeform') o.closed = true;
+      if (type === 'number') setNumberFs(Object.assign(o, { n: nextNumber(objects) || NUMBER_MAX, x: 0, y: 0 }), Math.max(1, Math.round(14 * k)));
       if (type === 'text' || type === 'callout') {
         Object.assign(o, { fs: Math.max(1, Math.round(14 * k)), bold: true, italic: false, textColor: '#ff3b30' });
         if (type === 'text') o.color = null;
@@ -13334,7 +14056,7 @@
         const o = objects.find((x) => x.id === u.id);
         if (o) applyAiShapeFields(o, u, W, H, k);
       }
-      for (const a of edit.add) objects.push(aiShapeToObj(a, W, H, k));
+      for (const a of edit.add) objects.push(aiShapeToObj(a, W, H, k, objects));
       const block = Math.max(1, Math.round(Math.max(8 * k, prevToCanvasPx(2, k) * 2)));
       for (const m of edit.mosaic) mosaicRegion(base.ctx, m.x / 100 * W, m.y / 100 * H, m.w / 100 * W, m.h / 100 * H, block, W, H);
       if (edit.crop) {
@@ -13828,6 +14550,9 @@
         cropIconRects, hitCropIcon, cropIsWhole, cropDragMode, cropDragRect, cropDragEndRect, cropCursor,
         // 吹き出しの行組みと文字の位置（仕様 26章）
         calloutLayout, calloutTextOffset,
+        // 番号・描画設定の記憶・変更の有無・前後の画像（仕様 27章）
+        setNumberFs, numberFs, nextNumber, parseNumberText, numberTextColor, IE_STYLE_KEYS, ieDefaultStyle, normalizeIeStyles, ieStylesWith, ieDrawStyle,
+        saveIeStyles, ieObjectsKey, checklistImages, imagePlaceText, imageSavedText, ieHistoryBytes, trimIeHistories, appDialog, objToAiShape, aiShapeToObj, applyAiShapeFields,
         // 同時に開いた時の保存（docs/spec-claude-edition-mcp.md 6.3。操作マニュアルの画面）
         showSaveConflict,
         // PDF出力の倍率・用紙・向き
@@ -13844,7 +14569,7 @@
         // メニューバーの編集画面用ボタンと、手順／フェーズを追加する位置（v1.0.12）
         renderTopbarEditor, addHerePosition,
         // サムネイルサイドバー
-        addImageFromDataUrl, tidyChecklist, changedPlace, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
+        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
         clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）

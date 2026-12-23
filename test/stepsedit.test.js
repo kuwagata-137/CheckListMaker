@@ -415,7 +415,7 @@ test('手順詳細 — ［フェーズへ移動］［複製］［削除］は、
 
   // 1 件だけを選び、表示中の手順と違う時
   b.click(b.row('i5'));
-  assert.deepEqual(labels(), ['フェーズへ移動（1件）▾', '複製（1件）', '削除（1件）']);
+  assert.deepEqual(labels(), ['フェーズへ移動（手順 5）▾', '複製（手順 5）', '削除（手順 5）']);
   op('delete-item').click();
   assert.match(asked.pop(), /^手順 5「備考」を削除しますか？/);
   assert.deepEqual(b.ids(), [['i1', 'i2'], ['i3', 'i4'], []]);
@@ -427,7 +427,6 @@ test('手順詳細 — ［フェーズへ移動］［複製］［削除］は、
   // 表示中の手順 i1 を含まない 3 件
   b.click(b.row('i2')); b.click(b.row('i4'));
   assert.deepEqual(labels(), ['フェーズへ移動（3件）▾', '複製（3件）', '削除（3件）']);
-  assert.equal(op('move-item-down').textContent, '↓ 下へ移動', '1 件用のボタンには件数を付けない');
   op('menu-move-to').focus(); // マウスで押すと、先にフォーカスが移る
   assert.deepEqual(b.selected(), ['i2', 'i4', 'i5'], 'ボタンを押しても選択は変わらない');
   op('menu-move-to').click();
@@ -478,7 +477,7 @@ test('手順詳細 — ［複数選択］を使わず Ctrl で表示中の手順
   b.click(b.row('i1'), { ctrlKey: true });
   assert.deepEqual(b.selected(), ['i4']);
   const dup = b.$('#app .item.is-open [data-action="duplicate-item"]');
-  assert.equal(dup.textContent, '複製（1件）');
+  assert.equal(dup.textContent, '複製（手順 4）');
   dup.click();
   assert.deepEqual(b.ids().map((x) => x.length), [2, 4, 0]);
 });
@@ -622,4 +621,328 @@ test('手順一覧を閉じた時 — 選択を表示中の 1 件に戻し、見
   const all = b.ids().flat(), [shown] = b.open();
   del().click();
   assert.deepEqual(b.ids().flat(), all.filter((id) => id !== shown), '表示中の 1 件だけを削除する');
+});
+
+test('手順詳細のボタン — 説明に対象を書く。1 件の移動・複製・削除の通知は、番号と内容を書く', async (t) => {
+  const b = await boot(t);
+  const op = (a) => b.$(`#app .item.is-open [data-action="${a}"]`);
+  const titles = () => ['menu-move-to', 'duplicate-item', 'delete-item'].map((a) => op(a).title);
+  b.click(b.row('i1'));
+  assert.deepEqual(titles(), ['この手順を、一覧から選んだフェーズの末尾へ移動します', 'この手順と同じ内容の手順を、すぐ下に作ります', 'この手順を削除します']);
+  b.$('[data-action="toggle-pick"]').click();
+  b.click(b.row('i5'));
+  assert.deepEqual(titles(), ['手順 5「備考」を、一覧から選んだフェーズの末尾へ移動します', '手順 5「備考」と同じ内容の手順を、すぐ下に作ります', '手順 5「備考」を削除します']);
+  op('delete-item').click();
+  assert.match(b.toast().textContent, /^手順 5「備考」を削除しました/);
+  b.$('[data-action="undo"]').click();
+  op('menu-move-to').click();
+  b.$('#tb-menu [data-section="s3"]').click();
+  assert.match(b.toast().textContent, /^手順 5「備考」を「.+」の末尾へ移動しました/);
+  b.$('[data-action="undo"]').click();
+  op('duplicate-item').click();
+  assert.match(b.toast().textContent, /^手順 5「備考」を複製しました/);
+  b.$('[data-action="undo"]').click();
+  b.click(b.row('i4'), { ctrlKey: true }); // 1 件の複製の後は、内容の欄に移るため［複数選択］は終わっている
+  assert.deepEqual(titles(), ['選んだ2件の手順を、一覧から選んだフェーズの末尾へ移動します', '選んだ2件の手順と同じ内容の手順を、すぐ下に作ります', '選んだ2件の手順を削除します']);
+  op('delete-item').click();
+  assert.match(b.toast().textContent, /^2件の手順を削除しました/);
+
+  const lists = seed(); lists[0].type = 'todo';
+  const d = await boot(t, { lists });
+  d.click(d.row('i1'));
+  d.$('[data-action="toggle-pick"]').click();
+  d.click(d.row('i5'));
+  const label = (a) => d.$(`#app .item.is-open [data-action="${a}"]`).textContent;
+  assert.deepEqual(['menu-move-to', 'duplicate-item', 'delete-item'].map(label), ['セクションへ移動（項目 5）▾', '複製（項目 5）', '削除（項目 5）']);
+});
+
+test('元に戻す — 追加・統合・削除・並べ替えの前に表示していた物へ戻る', async (t) => {
+  const b = await boot(t);
+  const undo = () => b.$('[data-action="undo"]').click();
+  const press = (a) => b.$(`#app .item.is-open [data-action="${a}"]`).dispatchEvent(new b.win.Event('pointerdown', { bubbles: true, cancelable: true }));
+  const section = () => (b.$('#app .item.is-open') ? null : b.$('#app .section.is-open').dataset.section);
+  const start = b.ids();
+  b.click(b.row('i3'));
+  b.$('[data-action="add-step-here"]').click();
+  assert.notDeepEqual(b.open(), ['i3']);
+  undo();
+  assert.deepEqual([b.open(), b.selected(), b.ids()], [['i3'], ['i3'], start], '手順の追加');
+  b.$('[data-action="redo"]').click();
+  b.$('[data-action="redo"]').click();
+  undo();
+  assert.deepEqual(b.open(), ['i3'], 'やり直した後');
+
+  b.$('[data-action="add-step-here"]').click();
+  b.$('[data-action="add-step-here"]').click();
+  undo(); undo();
+  assert.deepEqual(b.open(), ['i3'], '続けて 2 回');
+
+  b.$('[data-action="add-step-here"]').click();
+  b.T.setDetail({ item: 'i1' });
+  undo();
+  assert.deepEqual(b.open(), ['i3'], '追加の後に別の手順を表示していた時');
+
+  b.$('[data-action="add-section-here"]').click();
+  undo();
+  assert.deepEqual(b.open(), ['i3'], 'フェーズの追加');
+
+  b.click(b.row('i4'));
+  press('merge-item-up');
+  assert.deepEqual(b.open(), ['i3']);
+  undo();
+  assert.deepEqual(b.open(), ['i4'], '統合');
+  press('merge-item-up');
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual([b.open(), b.ids()], [['i4'], start], '統合（通知の［元に戻す］）');
+
+  b.click(b.row('i1'));
+  press('move-item-down');
+  b.T.setDetail({ item: 'i5' });
+  undo();
+  assert.deepEqual([b.open(), b.ids()], [['i1'], start], '並べ替え');
+
+  b.T.setDetail({ section: 's2' });
+  b.$('#app .section.is-open [data-action="add-item-btn"]').click();
+  undo();
+  assert.equal(section(), 's2', 'フェーズの詳細で手順を追加');
+  b.$('#app .section.is-open [data-action="delete-section"]').click();
+  undo();
+  assert.equal(section(), 's2', 'フェーズの削除');
+
+  // 内容だけが変わった時は、変わった手順を表示する（今までの決まり）
+  b.click(b.row('i5'));
+  b.T.store.commit((s) => { s.checklists[0].sections[0].items[0].text = '変更'; });
+  undo();
+  assert.deepEqual(b.open(), ['i1']);
+});
+
+test('元に戻す — ホーム画面に移ってから戻した時は、次に開いた時に、操作の前の手順を表示する', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i4'));
+  b.$('#app .item.is-open [data-action="delete-item"]').click();
+  const btn = b.toast().querySelector('.toast-action');
+  b.win.location.hash = '#/';
+  await waitFor(() => b.$('.home'));
+  btn.click();
+  await b.show('c1');
+  assert.deepEqual(b.open(), ['i4']);
+});
+
+// 選んでいない手順が、削除・移動の対象に入るのを防ぐ。［複数選択］を続けている間は、選択が増えないことを操作ごとに確かめる
+test('［複数選択］の間 — ほかの操作で、選んでいない手順が選択に入らない', async (t) => {
+  const act = (b, a) => b.$(`#app .item.is-open [data-action="${a}"]`);
+  const down = (b, a) => act(b, a).dispatchEvent(new b.win.Event('pointerdown', { bubbles: true, cancelable: true }));
+  const btn = (b, a) => b.$(`[data-action="${a}"]`).click();
+  const edit = (b, fn) => b.T.store.commit((s) => fn(s.checklists[0]));
+  const ops = {
+    'フェーズをたたんで開く': (b) => { b.click(b.fold('s1')); b.click(b.fold('s1')); },
+    'すべてたたむ・すべて開く': (b) => { btn(b, 'fold-all'); btn(b, 'unfold-all'); },
+    '画像の表示の切り替え': (b) => { btn(b, 'toggle-thumb-images'); btn(b, 'toggle-thumb-images'); },
+    '再描画': (b) => { b.T.updateThumbSidebar(b.T.store.state.checklists[0]); },
+    '別の手順の内容の変更と、元に戻す・やり直す': (b) => { edit(b, (c) => { c.sections[1].items[0].text = 'x'; }); btn(b, 'undo'); btn(b, 'redo'); },
+    '手順が増える変更と、元に戻す・やり直す': (b) => { edit(b, (c) => { c.sections[0].items.push({ ...c.sections[0].items[0], id: 'n1' }); }); btn(b, 'undo'); btn(b, 'redo'); },
+    '表示中の手順がなくなる変更と、元に戻す': (b) => { edit(b, (c) => { c.sections[0].items.shift(); }); btn(b, 'undo'); },
+    'フェーズの表示': (b) => { b.click(b.phase('s2').querySelector('.tsb-phase-head')); },
+    '別の手順の表示': (b) => { b.T.setDetail({ item: 'i3' }); },
+    '↑・↓': (b) => { b.key('ArrowDown'); b.key('ArrowDown'); b.key('ArrowUp'); },
+    '下へ移動と、元に戻す': (b) => { down(b, 'move-item-down'); btn(b, 'undo'); },
+    'フェーズへ移動と、元に戻す・やり直す': (b) => { act(b, 'menu-move-to').click(); b.$('#tb-menu [data-section="s3"]').click(); btn(b, 'undo'); btn(b, 'redo'); btn(b, 'undo'); },
+    '表示中の手順の完了': (b) => { act(b, 'toggle').click(); },
+    '検索からの移動': (b) => { const q = b.$('#tb-search'); q.value = '備考'; q.dispatchEvent(new b.win.Event('input', { bubbles: true })); b.key('Enter', {}, q); },
+    '未入力件数': (b) => { b.$('.tsb-missing button:not([hidden])').click(); },
+    '手順を追加': (b) => btn(b, 'add-step-here'),
+    'フェーズを追加': (b) => btn(b, 'add-section-here'),
+    '手順一覧を閉じて開く': (b) => { btn(b, 'toggle-thumbs'); btn(b, 'toggle-thumbs'); },
+    '手順詳細の複製': (b) => { act(b, 'duplicate-item').click(); },
+  };
+  const ended = new Set();
+  for (const [name, run] of Object.entries(ops)) {
+    for (const chosen of [[], ['i5']]) {
+      const b = await boot(t);
+      b.click(b.row('i1'));
+      btn(b, 'toggle-pick');
+      chosen.forEach((id) => b.click(b.row(id)));
+      run(b);
+      if (b.$('[data-action="toggle-pick"]').textContent === '複数選択を終了') {
+        // 隠した手順は選択から外れる（2.1）。それ以外は、選んだ手順がそのまま残る
+        const made = b.ids().flat().filter((id) => !/^i\d$/.test(id)); // 選んだ手順の複製の後は、作った手順を選択する
+        const want = name === 'すべてたたむ・すべて開く' ? [] : name === '手順詳細の複製' && chosen.length ? made : chosen;
+        assert.deepEqual(b.selected(), want, `${name}（${chosen}）`);
+      } else { // 終わった時は、通常の状態（表示中の 1 件だけの選択）に戻る
+        ended.add(name);
+        assert.ok(b.selected().length <= 1 && b.selected().every((id) => id === b.open()[0]), `${name}（${chosen}）: ${b.selected()}`);
+      }
+    }
+  }
+  assert.deepEqual([...ended], ['検索からの移動', '未入力件数', '手順を追加', '手順一覧を閉じて開く'], '［複数選択］が終わる操作');
+});
+
+test('［複数選択］の間 — 始める前の操作を元に戻しても、その時に表示していた手順を選択しない', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i2'));
+  b.$('#app .item.is-open [data-action="menu-move-to"]').click();
+  b.$('#tb-menu [data-section="s3"]').click();
+  b.$('[data-action="toggle-pick"]').click();
+  b.click(b.row('i5'));
+  b.$('[data-action="undo"]').click();
+  assert.deepEqual([b.selected(), b.open(), b.ids()[0]], [['i5'], ['i2'], ['i1', 'i2']]);
+});
+
+test('元に戻す — 移動の後にフェーズをたたんでも、選択した全件が戻る', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i1'));
+  b.$('[data-action="toggle-pick"]').click();
+  ['i2', 'i3', 'i5'].forEach((id) => b.click(b.row(id)));
+  b.$('#app .item.is-open [data-action="menu-move-to"]').click();
+  b.$('#tb-menu [data-section="s3"]').click();
+  b.$('[data-action="fold-all"]').click();
+  b.$('[data-action="undo"]').click();
+  assert.deepEqual(b.selected(), ['i2', 'i3', 'i5']);
+  assert.ok(!b.folded().includes('s1') && !b.folded().includes('s2'));
+});
+
+test('元に戻す — 手順一覧を閉じて複製した時も、操作の前の手順へ戻る', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i3'));
+  b.$('[data-action="toggle-thumbs"]').click();
+  b.$('#app .item.is-open [data-action="duplicate-item"]').click();
+  assert.notDeepEqual(b.open(), ['i3']);
+  b.$('[data-action="undo"]').click();
+  assert.deepEqual(b.open(), ['i3']);
+  b.$('#app .item.is-open [data-action="duplicate-item"]').click();
+  b.toast().querySelector('.toast-action').click();
+  assert.deepEqual(b.open(), ['i3']);
+});
+
+test('手順詳細のボタン — 選択した手順が対象の間は、表示中の 1 件用のボタンを隠す', async (t) => {
+  const b = await boot(t);
+  b.click(b.row('i2'));
+  const shown = () => b.$$('#app .item.is-open .detail-ops .btn').filter((x) => b.win.getComputedStyle(x).display !== 'none').length;
+  assert.equal(shown(), 6);
+  b.click(b.row('i3'), { ctrlKey: true });
+  assert.equal(shown(), 3);
+  b.$('[data-action="toggle-pick"]').click();
+  b.key('Escape');
+  assert.equal(shown(), 6);
+});
+
+const texts = (b) => b.$$('#toast-host .toast').map((e) => e.querySelector('.toast-text')?.textContent || e.textContent);
+
+test('通知 — ［元に戻す］付きの通知は、その操作を元に戻した時に消える。ほかの通知は残る', async (t) => {
+  const b = await boot(t);
+  const undo = () => b.$('[data-action="undo"]').click();
+  const move = (id, to) => { b.click(b.row(id)); b.$('#app .item.is-open [data-action="menu-move-to"]').click(); b.$(`#tb-menu [data-section="${to}"]`).click(); };
+  move('i1', 's3');
+  move('i3', 's3');
+  assert.equal(texts(b).length, 2);
+  undo();
+  assert.equal(texts(b).length, 1);
+  assert.match(texts(b)[0], /^手順 1「領収書」を/, '元に戻していない操作の通知は残る');
+  b.key('z', { ctrlKey: true });
+  assert.deepEqual(texts(b), [], 'Ctrl+Z でも消える');
+
+  move('i1', 's3');
+  b.T.store.commit((s) => { s.checklists[0].title = '変更'; });
+  undo();
+  assert.equal(texts(b).length, 1, '後の別の変更だけを戻した時は残る');
+  assert.ok(b.toast().querySelector('.toast-action').disabled);
+  undo();
+  assert.deepEqual(texts(b), []);
+});
+
+test('通知 — 表示していない手順書が元に戻す・やり直すで変わった時に知らせる', async (t) => {
+  const b = await boot(t);
+  const undo = () => b.$('[data-action="undo"]').click();
+  b.T.store.commit((s) => { s.checklists[0].sections[0].items[0].text = 'x'; });
+  undo();
+  assert.deepEqual(texts(b), [], '表示している手順書の時は出さない');
+  b.$('[data-action="redo"]').click();
+  await b.show('c2');
+  undo();
+  assert.deepEqual(texts(b), ['『交通費』の変更を元に戻しました']);
+  b.$('[data-action="redo"]').click();
+  assert.deepEqual(texts(b)[1], '『交通費』の変更をやり直しました');
+  b.win.location.hash = '#/';
+  await waitFor(() => b.$('.home'));
+  undo();
+  assert.deepEqual(texts(b)[2], '『交通費』の変更を元に戻しました', '一覧の画面');
+  b.T.store.commit((s) => { s.checklists.forEach((c) => { c.title += '2'; }); });
+  undo();
+  assert.equal(texts(b).pop(), '2件のチェックリストの変更を元に戻しました');
+});
+
+test('元に戻す — 変わった手順がたたんだフェーズにある時は、そのフェーズを開く', async (t) => {
+  const undo = (b) => b.$('[data-action="undo"]').click();
+  // 別の手順を表示したまま i3 を s1 へドラッグし、s2 をたたむ
+  let b = await boot(t);
+  b.click(b.row('i1'));
+  drag(b, b.row('i3'), b.row('i2'));
+  assert.ok(b.ids()[0].includes('i3'));
+  b.click(b.fold('s2'));
+  undo(b);
+  assert.deepEqual([b.folded(), b.open()], [[], ['i1']]);
+
+  // 1 件だけを選んで削除し、たたみ、［複数選択］を押す
+  b = await boot(t);
+  b.win.confirm = () => true;
+  b.click(b.row('i1'));
+  b.click(b.row('i4'), { ctrlKey: true });
+  b.click(b.row('i1'), { ctrlKey: true });
+  b.key('Delete');
+  b.click(b.fold('s2'));
+  b.$('[data-action="toggle-pick"]').click();
+  undo(b);
+  assert.deepEqual([b.folded(), b.row('i4') != null], [[], true]);
+
+  // まとめて移動: 対象のフェーズをすべて開く。関係のないフェーズは開かない
+  b = await boot(t);
+  b.click(b.row('i1'));
+  b.click(b.row('i4'), { ctrlKey: true });
+  b.$('.tsb-selbar [data-action="menu-move-to"]').click();
+  b.$('#tb-menu [data-section="s3"]').click();
+  b.$('[data-action="fold-all"]').click();
+  undo(b);
+  assert.deepEqual(b.folded(), ['s3']);
+
+  // 内容だけが多くの手順で変わった時: 最初の手順のフェーズだけを開く。見えている手順があれば開かない
+  b = await boot(t);
+  const all = () => b.T.store.commit((s) => { s.checklists[0].sections.forEach((x) => x.items.forEach((i) => { i.note = 'x'; })); });
+  b.T.setDetail({ section: 's3' });
+  all();
+  b.$('[data-action="fold-all"]').click();
+  undo(b);
+  assert.deepEqual(b.folded(), ['s2', 's3']);
+
+  // フェーズの削除: たたんだ状態も戻る
+  b = await boot(t);
+  b.click(b.fold('s2'));
+  b.click(b.phase('s2').querySelector('.tsb-phase-head'));
+  b.$('#app .section.is-open [data-action="delete-section"]').click();
+  undo(b);
+  assert.deepEqual(b.folded(), ['s2']);
+});
+
+test('並べ替えの範囲 — 動かした記録がない時は、並び順が変わった範囲の手順を返す', async (t) => {
+  const b = await boot(t);
+  const c = (...ids) => ({ sections: ids.map((x, i) => ({ id: 's' + i, items: x.map((id) => ({ id })) })) });
+  const f = (x, y) => plain(b.T.reorderedItems(x, y));
+  assert.deepEqual(f(c(['a', 'b', 'c', 'd'], ['e']), c(['a', 'c', 'b', 'd'], ['e'])), ['c', 'b']);
+  assert.deepEqual(f(c(['a', 'b'], ['c']), c(['a'], ['b', 'c'])), ['b'], 'フェーズだけが変わった時');
+  assert.deepEqual(f(c(['a'], ['b']), c(['a'], ['b'])), []);
+});
+
+test('フェーズを追加 — 前の手順の選択を外す。［複数選択］の間は、選んだ手順を残す', async (t) => {
+  const b = await boot(t);
+  const asked = [];
+  b.win.confirm = (m) => { asked.push(m); return false; };
+  b.click(b.row('i2'));
+  b.$('[data-action="add-section-here"]').click();
+  assert.deepEqual(b.selected(), []);
+  b.key('Escape', {}, b.doc.activeElement);
+  b.key('Delete');
+  assert.deepEqual(asked, []);
+  b.$('[data-action="toggle-pick"]').click();
+  b.click(b.row('i3'));
+  b.$('[data-action="add-section-here"]').click();
+  assert.deepEqual(b.selected(), ['i3']);
 });

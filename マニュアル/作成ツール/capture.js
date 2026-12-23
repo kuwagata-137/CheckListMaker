@@ -766,11 +766,11 @@ CH.m04 = async () => {
   await page.keyboard.press('Enter');
   await sleep(200);
   await click('.ie-tool[data-tool="select"]');
-  await page.mouse.click(...at(0.2, 0.9));
+  await page.mouse.click(...at(0.765, 0.63)); // 四角を選ぶ（図形を選んでいないと、色と太さが押せない表示になる）
   await sleep(300);
   await shot('m04_ie', {
     anno: [
-      { box: '.ie-tools', n: 1, pad: 2, at: 'b' },
+      { box: '.ie-tools', n: 1, pad: 2, at: 'b', bdx: 480 },
       { box: '.ie-help', n: 2, pad: 2, at: 'l' },
       { box: ['.ie-color', '.ie-fill'], n: 3, pad: 2, at: 'b' },
       { box: '.ie-size', n: 4, pad: 2, at: 'b' },
@@ -778,8 +778,21 @@ CH.m04 = async () => {
       { box: ['.ie-undo', '.ie-redo'], n: 6, pad: 2, at: 'b' },
       { box: '.ie-canvas-wrap', n: 7, pad: -3, at: 'tl', bdx: 20, bdy: 20 },
       { box: ['.ie-save', '.ie-cancel'], n: 8, pad: 2, at: 'r' },
+      { box: ['.ie-prev', '.ie-next'], n: 9, pad: 2, at: 't' },
     ] });
   await shot('m04_ie_tools', { clip: '.ie-tools', pad: 6 });
+  // 番号を 3 つ置いて撮る。撮ったら元に戻す（保存する画像は前と同じにする）
+  await click('.ie-tool[data-tool="number"]');
+  await sleep(200);
+  for (const [fx, fy] of [[0.075, 0.315], [0.075, 0.465], [0.94, 0.634]]) {
+    const b = await box('.ie-canvas-wrap canvas');
+    await page.mouse.click(b.x + b.w * fx, b.y + b.h * fy);
+    await sleep(150);
+  }
+  await click('.ie-tool[data-tool="select"]'); // 図形の選択も外れる
+  await sleep(200);
+  await shot('m04_number', { clip: '.ie-canvas-wrap canvas', pad: 0 });
+  for (let i = 0; i < 3; i++) { await click('.ie-undo'); await sleep(150); }
 
   // ---- v1.0.14: 吹き出しの大きさ（4.3）・「色の設定」画面（4.4）・トリミング（4.5）----
   // 画像の上の点（画像の幅と高さに対する割合）を、今の画面の座標にする。ツールを切り替えるとツールバーの段が
@@ -834,6 +847,8 @@ CH.m04 = async () => {
   await sleep(200);
 
   // 「色の設定」画面: 線色の色パレットで「🎨 その他の色…」を押して開いた画面を撮る
+  await click('.ie-tool[data-tool="arrow"]'); // 色を変えられるように、描く道具を選んでおく
+  await sleep(200);
   await click('.ie-color .ie-color-btn');
   await sleep(300);
   await click('#rb-palette .op-more');
@@ -879,7 +894,8 @@ CH.m04 = async () => {
       { box: '.ie-tool[data-tool="crop"]', n: 1, pad: 2, at: 'r' }, // 下に置くとボタン名「トリミング」に重なる
       { box: { c: [cx0, cy0, cx1 - cx0, cy1 - cy0] }, n: 2, pad: 4, at: 'tr', dash: true },
       { box: { c: [cx1 - 16, cy1 - 16, 16, 16] }, n: 3, pad: 3, at: 'br' },
-      { box: '.ie-crop-cancel', n: 4, pad: 2, at: 'b' },
+      { box: '.ie-crop-apply', n: 4, pad: 2, at: 'b', bdy: 14 },
+      { box: '.ie-crop-cancel', n: 5, pad: 2, at: 'b', bdy: 14 },
     ] });
   await click('.ie-crop-cancel');
   await sleep(300);
@@ -890,7 +906,16 @@ CH.m04 = async () => {
   await page.keyboard.press('Escape');
   await click({ sel: '.ie-help-doc [data-close]' }).catch(() => {});
   await sleep(300);
-  await click('.ie-save');
+  // 前の画像へ移り、自動で保存した知らせを撮る
+  await click('.ie-prev');
+  await sleep(900);
+  await shot('m04_nav', { clip: '.ie-actions', pad: 14,
+    anno: [
+      { box: '.ie-where', n: 1, pad: 2, at: 't', bdy: -12 },
+      { box: '.ie-notice', n: 2, pad: 2, at: 't', bdy: -12 },
+      { box: ['.ie-prev', '.ie-next'], n: 3, pad: 2, at: 't' },
+    ] });
+  await click('.ie-cancel');
   await sleep(600);
   await scrollEl(step('m-i4'), 140);
   await shot('m04_after', { clip: `${step('m-i4')} .item-images`, pad: 6, maxH: 420 });
