@@ -231,9 +231,9 @@ test('置換の窓 — 全角・半角だけが違う文字列の数を、該当
   const width = () => (b.$('.rp-width').hidden ? '' : b.$('.rp-width').textContent);
   b.input('.rp-find', 'PC');
   assert.equal(b.rows().length, 1);
-  assert.equal(width(), '全角・半角が違う文字列が、ほかに 2箇所あります。');
+  assert.equal(width(), '全角・半角が違う文字列が、ほかに 2箇所あります。その文字列でもう一度検索してください。');
   b.input('.rp-find', 'データ');
-  assert.equal(width(), '全角・半角が違う文字列が、ほかに 1箇所あります。', '濁点の付いた半角カナ');
+  assert.equal(width(), '全角・半角が違う文字列が、ほかに 1箇所あります。その文字列でもう一度検索してください。', '濁点の付いた半角カナ');
   b.input('.rp-find', 'ﾃﾞｰﾀ');
   assert.equal(b.rows().length, 1);
   assert.match(width(), /1箇所/);
@@ -241,4 +241,20 @@ test('置換の窓 — 全角・半角だけが違う文字列の数を、該当
   assert.equal(width(), '', '「①」は、全角・半角の違いとして数えない（メモの 1行目 は i1 の該当箇所）');
   b.input('.rp-find', '');
   assert.equal(width(), '');
+});
+
+test('置換 — 改行しない空白（U+00A0）を、普通の空白として探す。置き換えない部分は元のまま残す', async (t) => {
+  const N = '\u00a0';
+  const lists = seed();
+  Object.assign(lists[0], { title: `A${N}B と C${N}D`, coverPage: { enabled: true, preset: 'centered', accent: '#3b6ea5', title: '', subtitle: '', author: `A${N}B${N}課`, version: '', docNumber: '', date: '', logo: '', revisions: [] } });
+  Object.assign(lists[0].sections[0], { title: `A${N}B${N}`, items: [item('i1', `${N}A${N}B`, { note: `A B と${N}E`, body: `<p>A${N}B${N}F</p>` })] });
+  const b = await boot(t, { lists });
+  const run = (find) => { const targets = b.T.replaceTargets(b.c()); return b.T.findReplacements(targets, find, true); };
+  assert.equal(run('A B').length, 6);
+  assert.equal(run(`A${N}B`).length, 6, '検索する文字列に入っていても同じ');
+  assert.equal(b.T.countWidthVariants(b.T.replaceTargets(b.c()), 'Ａ Ｂ', true, []), 6, '全角・半角の違いを数える時も同じ');
+  b.T.store.commit((s) => { const c = s.checklists[0]; b.T.applyReplacements(c, b.T.findReplacements(b.T.replaceTargets(c), 'A B', true), 'X'); });
+  const c = b.c(), it = c.sections[0].items[0];
+  assert.deepEqual([c.title, c.sections[0].title, it.text, it.note, it.body, c.coverPage.author],
+    [`X と C${N}D`, `X${N}`, `${N}X`, `X と${N}E`, '<p>X&nbsp;F</p>', 'X&nbsp;課']);
 });

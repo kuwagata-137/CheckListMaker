@@ -93,11 +93,13 @@
       say(bad ? bad.text : '');
       if (bad) { rows[bad.no - 1].main.focus(); return; }
       saveBtn.disabled = true;
+      saveBtn.setAttribute('aria-busy', 'true'); // 処理中のボタンは薄くしない（index.html の .btn[aria-busy]）
       try {
         await knowledge.saveEdited(kind, base, rows.map(toEntry));
         close();
       } catch (e) { say((e && e.text) || FAILED); }
       saveBtn.disabled = false;
+      saveBtn.removeAttribute('aria-busy');
     }
     function close() {
       overlay.remove();
