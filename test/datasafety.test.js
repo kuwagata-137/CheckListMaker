@@ -46,6 +46,9 @@ test('画像の削除（ファイル）: 確かめられない時は 1 枚も消
   fs.writeFileSync(state, '{ 壊れた');
   await left('手順書のファイルが壊れている時');
   fs.writeFileSync(state, stateOf(checklist('a', '一')));
+  fs.writeFileSync(`${state}.bak`, stateOf(checklist('a', '前', [`img:${imageId(1)}`])));
+  await left('1 つ前の内容（.bak）で使っている時');
+  fs.rmSync(`${state}.bak`);
   fs.mkdirSync(windows, { recursive: true });
   const w = path.join(windows, 'x.json');
   fs.writeFileSync(w, JSON.stringify({ at: 1, images: null }));
@@ -184,7 +187,7 @@ test('同時の保存（データベースの手順書）: 別々の手順書の
 
 test('データベースの手順書: 書いている途中で止まっても前の内容を読める。一部が欠けた手順書は飛ばして開き、消さない', async () => {
   const db = fakeDb();
-  const big = (t) => Object.assign(checklist('p', t), { note: t + 'あ'.repeat(200000) });
+  const big = (t) => Object.assign(checklist('p', t), { note: t + 'あ'.repeat(200000) + t });
   const open = async () => { const a = bootArtifact(fakeClaude({ db })); await a.api(); return { a, A: a.window.__clmApp, d: a.document }; };
   const x = await open();
   x.A.store.commit((s) => { s.checklists = [big('前の内容'), checklist('q', '短い')]; });
@@ -198,6 +201,7 @@ test('データベースの手順書: 書いている途中で止まっても前
   x.a.close();
   const y = await open();
   assert.equal(y.A.store.state.checklists[0].title, '前の内容');
+  assert.ok(y.A.store.state.checklists[0].note.endsWith('あ前の内容'), '2 件目以降も前の内容');
   y.a.close();
   for (const k of [...db.docs.keys()]) if (k.startsWith('chunks/p~')) db.docs.delete(k);
   const z = await open();
@@ -256,6 +260,14 @@ test('壊れたファイル: 本体だけが壊れている時は .bak に、本
   const busy = D.createFiles(Object.assign({}, fs.promises, { readFile: async (p, e) => { if (p === file) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); return fs.promises.readFile(p, e); } }), path.sep);
   await assert.rejects(busy.update(file, () => ({})));
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).claude_memory.entries.length, 3);
+  // 手順書: 開いた後に本体が壊れていた時の上書きでも、.bak は前の正しい内容のまま、壊れた物は残す
+  const state = files.createState(dir);
+  await state.save(stateOf(checklist('a', '1')));
+  await state.save(stateOf(checklist('a', '2')));
+  fs.writeFileSync(state.file, '{ 壊れた');
+  assert.deepEqual([(await state.save(stateOf(checklist('a', '3')))).conflict, (await state.save(stateOf(checklist('a', '3')), true)).ok], [true, true]);
+  assert.equal(JSON.parse(fs.readFileSync(`${state.file}.bak`, 'utf8')).checklists[0].title, '1');
+  assert.equal(names(dir).filter((n) => n.startsWith('checklists.json.broken-')).length, 1);
   fs.rmSync(dir, { recursive: true });
 });
 
@@ -281,6 +293,7 @@ test('見つからない画像: 画面と出力では「画像が見つかりま
   const img = await waitFor(() => app.document.querySelector(`img[data-img-ref="${gone}"]`), { label: '画像' });
   await waitFor(() => /画像が見つかりません/.test(words(img.src)), { label: '代わりの絵' });
   const c = A.store.state.checklists[0];
+  assert.match(words(t.resolveImageSync(gone)), /画像が見つかりません/, '描き直した時も、読み込み中の四角に戻さない');
   assert.match(words((await t.materializeChecklist(c)).sections[0].items[0].images[0]), /画像が見つかりません/);
   assert.equal((await t.materializeState(A.store.state)).checklists[0].sections[0].items[0].images[0], gone);
   assert.match((await A.aiBridge.exportPayload('a', 'json')).text, new RegExp(gone));
