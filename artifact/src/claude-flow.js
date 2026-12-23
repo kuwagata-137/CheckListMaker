@@ -714,11 +714,11 @@
       const redone = new Set(result.changes.filter((c) => c.kind === 'editImage').map((c) => c.stepId));
       outside.changes = outside.changes.filter((c) => c.op !== 'editImage' || !redone.has(c.stepId));
       if (outside.kind === 'outside' && outside.changes.length) result.outside = outside;
-    } else if (result.ended === 'nothing' && result.cannot.length) { // できない理由を答えた時は、その理由だけを表示する。対象を変えて依頼できるようにする
+    } else if (['nothing', 'discarded'].includes(result.ended) && result.cannot.length) { // できない理由を答えた時は、その理由だけを表示する。対象を変えて依頼できるようにする
       if (outside.kind === 'outside') result.cannot = result.cannot.map((x) => Object.assign({}, x, { outside: true }));
     } else if (result.ended === 'nothing') {
       Object.assign(result, { outside, summaries: [], reviseReport: null, rejected: [...new Set(F.refused.flatMap(restOf))].concat(result.rejected) });
-    } else if (result.ended === 'failed' || (result.ended === 'discarded' && F.blank)) result.outside = outside; // 書き直しの途中で終わった時
+    } else if (result.ended === 'failed' || (result.ended === 'discarded' && (F.blank || outside.kind === 'outside'))) result.outside = outside; // 書き直しの途中で終わった時と、確認で［反映しない］を選んだ時
   }
 
   const STAGES = [edit, verify, choose, approve, commit];

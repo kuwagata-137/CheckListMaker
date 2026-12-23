@@ -75,6 +75,9 @@ async function check(t, second, { loss = false, before, n = 1, place = PLACE, an
   } else if (second.end === 'ask' && answer === '反映しない') {
     assert.match(text, /反映しませんでした。手順書は、指示を送る前のままです。/);
     assert.equal(after, before);
+    // 断った場所と、対象を変えて依頼するボタンを残す。できない理由がある時は、その下に 1 つだけ出す
+    if (!loss) assert.equal(buttons.filter((x) => x === WIDER).length, 1, `${buttons}`);
+    if (loss || /対応できなかった要望/.test(text)) assert.ok(!text.includes(NEEDS)); else assert.ok(text.includes(place) && /範囲の外の変更(が必要な指示です|は、反映していません)。/.test(text), text);
   } else {
     assert.match(text, /Claude が 1 件を変更しました。/);
     if (loss) assert.doesNotMatch(text, /範囲の外の変更/); else { assert.ok(text.includes(LEFT) && text.includes(place), text); assert.ok(buttons.includes(WIDER)); }
@@ -391,6 +394,24 @@ browserTest('対象を変えて依頼: 選んだ文が変わった後は、手�
   assert.ok(prompt.includes(`- 手順 1 の本文（選んだ時の文:「${SENTENCE}」）`));
   assert.doesNotMatch(prompt, /変更できるのは、選んだ範囲の中だけ/);
   await shot(t, 'wider-place');
+  await t.page.close();
+  assert.deepEqual(s.errors, []);
+});
+
+browserTest('対象を変えて依頼: 確認のカードで［反映しない］を押した後も、残したボタンから同じ指示を送れる', async (s) => {
+  const t = await start(s);
+  await sentence(t);
+  await t.order('この文を、注意の欄に移して', MOVE, row(put(''), DONE));
+  await t.card('.cc-approval');
+  await t.press('反映しない', '.cc-approval');
+  await wait(t, 1);
+  await shot(t, 'after-discard');
+  await t.run((x) => { window.answers.push(x); }, row(put(''), caution(SENTENCE), DONE));
+  await t.press(WIDER, '.cp-entry');
+  await wait(t, 2);
+  assert.equal((await t.step('a')).caution, SENTENCE);
+  assert.equal(await t.run(() => document.getElementById('cp-instr').value), '');
+  assert.equal((await t.sent()).at(-1).prompt.match(/この文を、注意の欄に移して/g).length, 1);
   await t.page.close();
   assert.deepEqual(s.errors, []);
 });
