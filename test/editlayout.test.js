@@ -25,6 +25,10 @@ async function boot(t, { lists = [], id = null, ...opts } = {}) {
   await waitFor(() => $(id ? '.item.is-open' : '.home'), { label: '画面' });
   return { app, T, $, win: app.window, all: (s) => [...app.document.querySelectorAll(s)] };
 }
+// ページ全体の寸法を決める（jsdom は配置を計算しない）
+const onRoot = (w, name, get, set = () => {}) => Object.defineProperty(w.Element.prototype, name, {
+  configurable: true, get() { return this === w.document.documentElement ? get() : 0; }, set(v) { if (this === w.document.documentElement) set(v); },
+});
 const ways = (b) => b.all('.first-ways button').map((x) => x.querySelector('strong').textContent);
 const recorder = (log = {}) => ({
   onState: (fn) => { log.state = fn; }, onDone: () => {}, startRecording: (name) => { log.name = name; }, stopRecording: () => {}, listSessions: async () => [],
@@ -56,12 +60,13 @@ test('手順詳細 — 画像がない時だけ、画像を追加する欄の説
   assert.match(box('i2').querySelector('.img-hint').textContent, /ドラッグ.*Ctrl\+V/);
 });
 
-test('手順詳細 — 並べ方は、窓の幅ではなく手順詳細の幅（1100px 以上）で決める', () => {
+test('手順詳細 — 並べ方は、窓の幅ではなく手順詳細の幅（1080px 以上）で決める', () => {
   const css = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').split('</style>')[0];
   assert.match(css, /\.editor \{ container: detail \/ inline-size; \}/);
-  const wide = css.slice(css.indexOf('@container detail (min-width: 1100px)'));
+  const wide = css.slice(css.indexOf('@container detail (min-width: 1080px)'));
   assert.match(wide.slice(0, 700), /\.detail-cols \{ display: grid; grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1\.05fr\)/);
   assert.match(css, /\.item \.rb-body \{ overflow-x: auto; \}/, '収まらない表は、欄の中で送る');
+  assert.match(css, /html:not\(\.ie-open\):has\(> body\.has-thumbs\) \{ overflow-y: scroll; \}/, '縦のスクロールバーの有無で、手順詳細の幅を変えない');
 });
 
 test('手順詳細 — 幅が変わった時に描き直さず、入力中の欄を画面の同じ高さに残す', async (t) => {
@@ -70,7 +75,7 @@ test('手順詳細 — 幅が変わった時に描き直さず、入力中の欄
   const b = await boot(t, { lists: seed(), id: 'c1', setup(w) {
     w.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe(el) { if (el.closest('.editor')) { resize = this.fn; watched.push(el.className); } } disconnect() {} };
     w.requestAnimationFrame = (fn) => frames.push(fn);
-    w.scrollBy = (o) => moved.push(o.top);
+    onRoot(w, 'scrollTop', () => 500, (v) => moved.push(v - 500));
     w.scrollTo = () => {};
     Object.defineProperty(w.HTMLElement.prototype, 'offsetWidth', { get: () => width });
     Object.defineProperty(w.HTMLElement.prototype, 'offsetHeight', { get: () => 240 });
@@ -97,18 +102,19 @@ test('手順詳細 — 幅が変わった時に描き直さず、入力中の欄
   flush();
   width = 1200; top = 180; // 横に並び、欄が 120px 上へ動いた
   fire(b.$('.editor'));
-  assert.deepEqual(moved, [-120]);
+  assert.equal(moved[0], -120);
+  const count = moved.length;
   assert.equal(b.$('.item.is-open .step-note-input'), note, '同じ要素のまま');
   assert.deepEqual([b.app.document.activeElement === note, note.value, note.selectionStart, note.selectionEnd], [true, '入力の途中', 2, 4]);
 
   fire(b.$('.editor'));
-  assert.equal(moved.length, 1, '幅が同じ時は動かさない');
+  assert.equal(moved.length, count, '幅が同じ時は動かさない');
 
   Object.defineProperty(b.win, 'scrollY', { value: 0, configurable: true });
   flush(); b.app.document.dispatchEvent(new b.win.Event('selectionchange')); flush();
   width = 900; top = 320;
   fire(b.$('.editor'));
-  assert.equal(moved.length, 1, 'ページの先頭を表示していて、入力中の欄が見えている時は、先頭のままにする');
+  assert.equal(moved.length, count, 'ページの先頭を表示していて、入力中の欄が見えている時は、先頭のままにする');
 });
 
 test('本文の表 — 欄の中で横に送った表では、見えている範囲の端に操作ボタンを表示する', async (t) => {
@@ -126,7 +132,192 @@ test('本文の表 — 欄の中で横に送った表では、見えている範
   const btn = b.$('[data-rb-tctl="del-row"]');
   assert.equal(b.$('#rb-tctl').hidden, false);
   assert.notEqual(btn.style.display, 'none');
-  assert.equal(btn.style.left, '132px', '欄の左の端（210px）の外側');
+  assert.equal(btn.style.left, '166px', '欄の左の端（210px）の外側');
+  // 手順一覧の右の端（300px）には重ねない。収まらない時は、表の右の外側に表示する
+  b.$('#thumbs').getBoundingClientRect = rect(0, 100, 300, 600);
+  for (const [left, want] of [[336, '302px'], [330, '732px']]) {
+    body.getBoundingClientRect = rect(left, 100, 400, 120);
+    cell.dispatchEvent(new b.win.MouseEvent('mousemove', { bubbles: true, clientX: want === '302px' ? left + 12 : left + 395, clientY: 175 }));
+    assert.equal(btn.style.left, want);
+  }
+});
+
+// ---- 本文の書式ボタンの開閉（docs/spec-split-view.md 2.6）----
+// 配置の見本: 帯は 0〜100px。手順の内容・本文・メモが縦に並び、書式ボタン（50px）を開くと、本文とメモがその分だけ下へ動く
+async function bootTools(t, { y = 400, body = '<p>一行目</p><p>二行目</p>', max = 2000 } = {}) {
+  let scroll = y;
+  const lists = seed();
+  lists[0].sections[0].items[0].body = body;
+  const b = await boot(t, { lists, id: 'c1', setup(w) {
+    onRoot(w, 'scrollTop', () => scroll, (v) => { scroll = Math.max(0, Math.min(v, w.document.documentElement.scrollHeight - 700)); });
+    onRoot(w, 'clientHeight', () => 700);
+    onRoot(w, 'scrollHeight', () => Math.max(700, max, parseFloat(w.document.body.style.minHeight) || 0));
+    Object.defineProperty(w, 'scrollY', { get: () => scroll });
+    w.Element.prototype.getClientRects = function () { return [this.getBoundingClientRect()]; };
+    w.Element.prototype.getBoundingClientRect = function () {
+      const box = (top, height) => ({ top, bottom: top + height, left: 0, right: 500, width: 500, height });
+      if (this.id === 'topbar') return box(0, 100);
+      const open = this.closest('.item') && this.closest('.item').querySelector('.is-tools') ? 50 : 0;
+      if (this.matches('.item-text')) return box(500 - scroll, 30);
+      if (this.matches('.rb-toolbar')) return open ? box(Math.max(100, 600 - scroll), 50) : box(0, 0);
+      if (this.matches('.rb-body')) return box(600 + open - scroll, 300);
+      if (this.closest('.rb-body')) return box(610 + open - scroll + 100 * [...this.closest('.rb-body').children].indexOf(this), 20);
+      if (this.matches('.step-note-input')) return box(950 + open - scroll, 30);
+      return box(0, 0);
+    };
+  } });
+  const el = (s) => b.$(`.item.is-open ${s}`);
+  const fire = (target, type, more = {}) => target.dispatchEvent(Object.assign(new b.win.MouseEvent(type, { bubbles: true, buttons: 1 }), more));
+  const tick = () => new Promise((res) => setTimeout(res, 5));
+  return { ...b, el, fire, tick, open: () => b.all('.is-tools').length, top: (s) => el(s).getBoundingClientRect().top, y: (v) => { if (v !== undefined) scroll = v; return scroll; },
+    press: async (s) => { fire(el(s), 'pointerdown'); el(s).focus(); }, release: async (s) => { fire(el(s), 'pointerup'); await tick(); } };
+}
+
+test('書式ボタン — マウスのボタンを押している間は開かず、離した後に開く。押した行は同じ高さに残る', async (t) => {
+  const b = await bootTools(t);
+  const at = b.top('.rb-body p');
+  await b.press('.rb-body');
+  await b.tick();
+  assert.deepEqual([b.open(), b.top('.rb-body p')], [0, at], '押している間');
+  await b.release('.rb-body');
+  assert.deepEqual([b.open(), b.top('.rb-body p'), b.y()], [1, at, 450], '離した後');
+  // 2 回目に押した時（ダブルクリック）も動かない
+  await b.press('.rb-body'); await b.release('.rb-body');
+  assert.deepEqual([b.open(), b.top('.rb-body p')], [1, at]);
+
+  const note = b.top('.step-note-input');
+  await b.press('.step-note-input');
+  assert.deepEqual([b.open(), b.top('.step-note-input')], [1, note], '別の欄を押している間は閉じない');
+  await b.release('.step-note-input');
+  assert.deepEqual([b.open(), b.top('.step-note-input'), b.y()], [0, note, 400]);
+});
+
+test('書式ボタン — 送る余地がない短い手順でも、押した行を同じ高さに残す', async (t) => {
+  const b = await bootTools(t, { y: 0, max: 700 });
+  const at = b.top('.rb-body');
+  await b.press('.rb-body'); await b.release('.rb-body');
+  assert.deepEqual([b.open(), b.top('.rb-body'), b.app.document.body.style.minHeight], [1, at, '750px']);
+  await b.press('.step-note-input'); await b.release('.step-note-input');
+  assert.deepEqual([b.open(), b.y(), b.app.document.body.style.minHeight], [0, 0, ''], '閉じたら、足した高さも消す');
+});
+
+test('書式ボタン — ページの先頭で閉じると押した欄が動く時は、開いたままにする', async (t) => {
+  const b = await bootTools(t);
+  await b.press('.rb-body'); await b.release('.rb-body');
+  b.y(0);
+  const note = b.top('.step-note-input');
+  await b.press('.step-note-input'); await b.release('.step-note-input');
+  assert.deepEqual([b.open(), b.top('.step-note-input')], [1, note]);
+  await b.press('.item-text'); await b.release('.item-text');
+  assert.equal(b.open(), 0, '上の欄は動かないので閉じる');
+});
+
+test('書式ボタン — 帯のすぐ下の行を押した時は、行に重ねず、見えている範囲の下端に置く', async (t) => {
+  const b = await bootTools(t, { y: 500 }); // 1 行目が 110px
+  await b.press('.rb-body');
+  b.win.getSelection().collapse(b.el('.rb-body p').firstChild, 0);
+  await b.release('.rb-body');
+  assert.ok(b.$('.rb.is-tools').classList.contains('is-low'));
+  assert.equal(b.top('.rb-body p'), 110);
+});
+
+test('書式ボタン — キーボードで移った時はすぐに開き、画面の下の行は見える所まで送る', async (t) => {
+  const b = await bootTools(t, { y: 0 });
+  Object.defineProperty(b.win, 'innerHeight', { value: 620, configurable: true });
+  b.el('.rb-body').focus();
+  assert.equal(b.open(), 1);
+  assert.ok(b.top('.rb-body') + 40 <= 620, `本文の上端 ${b.top('.rb-body')}`);
+});
+
+test('書式ボタン — 描き直しの後も、入力中の行の高さを変えない', async (t) => {
+  const b = await bootTools(t);
+  await b.press('.rb-body'); await b.release('.rb-body');
+  const at = b.top('.rb-body p');
+  b.T.store.commit((s) => { s.checklists[0].sections[0].items[1].text = '別の手順を変えた'; });
+  assert.deepEqual([b.open(), b.top('.rb-body p')], [1, at]);
+  await b.tick();
+  assert.equal(b.open(), 0, 'フォーカスが戻らなければ閉じる');
+  assert.equal(b.top('.rb-body p'), at);
+});
+
+test('書式ボタン — 表紙の編集画面でも同じように開閉する', async (t) => {
+  const b = await boot(t, { lists: seed(), id: 'c1' });
+  b.$('[data-action="cover"]').click();
+  await waitFor(() => b.$('.rb-cover'), { label: '表紙の編集画面' });
+  const body = b.$('.rb-cover .rb-body');
+  body.dispatchEvent(new b.win.MouseEvent('pointerdown', { bubbles: true, buttons: 1 }));
+  body.focus();
+  assert.equal(b.$('.is-tools'), null);
+  body.dispatchEvent(new b.win.MouseEvent('pointerup', { bubbles: true }));
+  await waitFor(() => b.$('.rb-cover.is-tools'), { label: '書式ボタン' });
+});
+
+// ---- 幅が変わった時の基準の行（docs/spec-split-view.md 2.5）----
+for (const [name, body, pick] of [
+  ['文字のある行', '<p>一行目</p><p>二行目</p>', (el) => [el.querySelectorAll('p')[1].firstChild, 1]],
+  ['空の行', '<p>一行目</p><p><br></p>', (el) => [el.querySelectorAll('p')[1], 0]],
+]) {
+  test(`幅の変更 — 本文の${name}から指示欄などへ移った後も、同じ行を同じ高さに残す`, async (t) => {
+    let resize = null, width = 900, extra = 0;
+    const frames = [];
+    const b = await bootTools(t, { body });
+    b.win.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe(el) { if (el.classList.contains('editor')) resize = this.fn; } disconnect() {} };
+    b.win.requestAnimationFrame = (fn) => frames.push(fn);
+    const flush = () => { while (frames.length) frames.shift()(); };
+    Object.defineProperty(b.win.HTMLElement.prototype, 'offsetWidth', { get: () => width });
+    const rects = b.win.Element.prototype.getBoundingClientRect;
+    // 幅が変わると、1 行目の折り返しが増え、2 行目が下へ動く（欄の上端は動かない）
+    b.win.Element.prototype.getBoundingClientRect = function () {
+      if (this.tagName === 'BR') return this.parentElement.getBoundingClientRect();
+      const r = rects.call(this);
+      const down = this.matches('.rb-body > p + p') ? extra : 0;
+      return { ...r, top: r.top + down, bottom: r.bottom + down };
+    };
+    b.win.Range.prototype.getClientRects = function () {
+      const p = this.startContainer.nodeType === 3 && this.startContainer.parentElement;
+      return p ? [p.getBoundingClientRect()] : [];
+    };
+    b.T.store.commit((s) => { s.settings.x = 1; }); // 描き直して、上の見本で測り始める
+    const line = () => b.el('.rb-body p + p').getBoundingClientRect().top;
+    resize([{ target: b.$('.editor') }]);
+    b.el('.rb-body').focus();
+    b.win.getSelection().collapse(...pick(b.el('.rb-body')));
+    b.app.document.dispatchEvent(new b.win.Event('selectionchange'));
+    flush();
+    const at = line();
+    b.el('.rb-body').blur();
+    const panel = b.app.document.body.appendChild(b.app.document.createElement('textarea'));
+    panel.focus();
+    b.win.getSelection().removeAllRanges();
+    await b.tick();
+    assert.equal(line(), at);
+    width = 500; extra = 300;
+    resize([{ target: b.$('.editor') }]);
+    assert.equal(line(), at, '狭くなった後');
+    flush();
+    width = 900; extra = 0;
+    resize([{ target: b.$('.editor') }]);
+    assert.equal(line(), at, '元の幅に戻した後');
+  });
+}
+
+test('手順一覧 — 閉じれば画像が右に並ぶ幅の時だけ、［閉じる］の説明で伝える', async (t) => {
+  let width = 1000;
+  const b = await boot(t, { lists: seed(), id: 'c1', setup: (w) => Object.defineProperty(w.HTMLElement.prototype, 'offsetWidth', { get: () => width }) });
+  const hint = (w) => { width = w; b.T.store.commit((s) => { s.settings.x = w; }); const f = b.$('.tsb-fold'); return [f.title, f.getAttribute('aria-label')]; };
+  assert.deepEqual(hint(1000), ['一覧を閉じる。閉じると、画像が文章の右に並びます', '閉じる。閉じると、画像が文章の右に並びます']);
+  assert.deepEqual(hint(1080), ['一覧を閉じる', null], 'すでに横に並んでいる');
+  assert.deepEqual(hint(700), ['一覧を閉じる', null], '閉じても足りない');
+});
+
+test('窓の大きさ — 初めて開く時は 1440×900。画面の作業領域に収める', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const size = new Function(`${/function firstWindowSize[^]*?\n}\n/.exec(src)[0]}; return firstWindowSize;`)();
+  for (const [w, h, want] of [[1366, 728, [1366, 728]], [1536, 816, [1440, 816]], [1920, 1032, [1440, 900]]]) {
+    const { defaultWidth, defaultHeight } = size({ x: 0, y: 0, width: w, height: h });
+    assert.deepEqual([defaultWidth, defaultHeight], want, `${w}×${h}`);
+  }
+  assert.match(src, /windowStateKeeper\(firstWindowSize\(/);
 });
 
 // ---- 4-7 手順書が 0 冊の時の案内 ----
@@ -183,10 +374,13 @@ test('最初の画面 — キャプチャ撮影から作成は録画ガジェッ
   const off = () => b.all('.first-ways button').map((x) => x.disabled);
   assert.deepEqual(off(), [true, true, false]);
   assert.match(b.$('[data-action="first-record"]').title, /撮影を終えると使えます/);
+  const wait = b.$('.first-wait');
+  assert.deepEqual([wait.hidden, wait.textContent], [false, 'キャプチャ撮影の途中です。撮影を終えると使えます。']);
   b.T.store.commit((s) => { s.settings.x = 1; }); // 描き直しの後も同じ
   assert.deepEqual(off(), [true, true, false]);
   log.state({ active: false, recording: false });
   assert.deepEqual(off(), [false, false, false]);
+  assert.equal(b.$('.first-wait').hidden, true);
 });
 
 test('最初の画面 — 画像から作成は、画像を選ぶ窓を直接開き、新しい手順書に取り込む', async (t) => {
@@ -208,6 +402,7 @@ test('最初の画面 — 画像から作成は、画像を選ぶ窓を直接開
 test('最初の画面 — 空の手順書を作成は、題名と種類を決める窓を開く', async (t) => {
   const b = await boot(t);
   b.$('.first-ways [data-action="new"]').click();
+  assert.match(b.$('.mode-card[data-mode="template"]').textContent, /手順書は、こちらを選びます。/);
   b.$('.new-title').value = '備品の購入';
   b.$('.mode-card[data-mode="template"]').click();
   await waitFor(() => b.$('.editor'), { label: '編集画面' });

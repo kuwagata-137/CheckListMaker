@@ -164,7 +164,7 @@ test('本文の表の操作ボタンは、セルに重ならない位置に表�
     assert.equal(btn.closest('#rb-tctl').hidden, false, act);
     assert.notEqual(btn.style.display, 'none', act);
     const left = parseFloat(btn.style.left), top = parseFloat(btn.style.top);
-    assert.ok(left + 76 <= 200 || top + 20 <= 200, `${act} はセルに重ならない（${left}, ${top}）`);
+    assert.ok(left + (/row/.test(act) ? 42 : 76) <= 200 || top + 20 <= 200, `${act} はセルに重ならない（${left}, ${top}）`);
     btn.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
   };
   assert.deepEqual(size(), [4, 3]);
