@@ -362,7 +362,7 @@ claude.ai の CSP で動かない場合
 | B | 新 `claude-cards.js` | 質問・承認・対応できない・上限のカード |
 | B | 新 `claude-records.js`・`claude-requests.js` | 記録の共用処理、要望の一覧 |
 | B | `claude-job.js`・`claude-panel.js`・`claude-panel-view.js`・`claude-images.js` | 2.2 の接続、`settle` の変更 |
-| B | `claude-step-edit.js` | 6-11。ボタンを［本文作成］にし、説明を「手順の内容・メモ・画像から、本文を作成します」とする。指示文に「注意は変えない」を加える。用語集・操作マニュアル・仕様書も直す |
+| B | `claude-step-edit.js` | 6-11。ボタンを［本文作成］にし、説明を「手順の内容・注意・メモ・画像から、本文を作成します」とする。指示文に「注意は変えない」を加える。用語集・操作マニュアル・仕様書も直す |
 
 1. 初めに、`openDraft` の戻り値・`commands.handle` の戻り値・`o.ui` の形を決め、B は偽の下書きで進める（1 人で先に決める）。
 2. A と B を並行する。`index.html` は A だけ、`claude-panel.js` は B だけが変える。
@@ -546,7 +546,8 @@ CLMFlow.run({
   images,                      // CLMImages（prepare・pixels・encodeSheet）
   caps,                        // 14.8
   ui, ready, signal, onProgress,
-  common,                      // ops・attachmentSection・maxPromptBytes・today など、CLMJob にそのまま渡す物
+  errorText,                   // 誤り → 表示文。省略時は誤りの message
+  common,                      // ops・attachmentSection・maxPromptBytes・today・mark（データを囲む区切り記号）など、CLMJob にそのまま渡す物
   clock: { now(), delay(ms, signal) },   // 試験では偽の時計を渡す。省略時は実際の時計
   limits,                      // 省略時は CLMFlow.LIMITS
 }) → Promise<FlowResult>       // 中止・失敗でも投げず、ended で返す
@@ -558,11 +559,12 @@ type FlowResult = {
   noDuplicates; dedupeOnly;
   error;                       // 失敗・中止の誤り。［できた所までを反映する］を選んだ時も、理由を入れる
   partial: boolean;            // できた所までを反映したか
-  verify: { fixes: number; images: number; unsure: string[] };   // 直した回数、確かめた枚数、位置が合わなかった画像の ID
+  verify: { fixes: number; images: number; unsure: string[]; noun: string };   // 直した回数、確かめた枚数、位置が合わなかった画像の ID、付けた物の呼び方（枠・番号など）
   cannot: { request; reason; alternative }[];
   question: { question; answer } | null;              // answer が null の時は「おまかせ」
   excluded: { deletes: number; changes: number } | null;         // ［削除以外を反映する］で外した件数
   waitedMs: number;            // 利用者を待った時間。処理時間から引く
+  notices: string[];           // 使えなかった働きの、理由と次にすること（6-9）
 };
 ```
 
@@ -674,7 +676,7 @@ onProgress({ phase: 'edit'|'look'|'verify'|'choose'|'approve'|'commit',
 
 - `CLMJob` の呼び出しは、`phase` がないまま `CLMFlow` が受け取り、`edit` を付けて渡す。`edit` 以外では、`CLMFlow` が `label` を作る。
 - `progressText` の「件を変更」は「件を編集」に変える。まだ反映していないためである。
-- 質問・承認・上限を待つ間は、処理の状況の文を隠し、［止める］は残す。
+- 質問・承認・上限を待つ間は、処理の状況に「回答を待っています」「確認を待っています」「選択を待っています」を表示し、［止める］は残す（15 章の画面案に合わせた）。
 
 ### 14.6 `CLMApproval` と `CLMChanges`
 

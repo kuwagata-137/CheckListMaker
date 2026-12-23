@@ -152,7 +152,7 @@ test('指示欄: 変更した手順ごとに、変更箇所を表示し、個別
   t.app.close();
 });
 
-test('指示欄: 処理中に編集した手順には適用せず、ほかの手順には適用する。処理中も次の指示を入力できる', async () => {
+test('指示欄: 処理中に編集した手順には適用せず、ほかの手順には適用する。処理中に入力した指示を消さない', async () => {
   const t = await start({ steps: TWO });
   t.$('cp-dedupe').checked = false;
   let release;
