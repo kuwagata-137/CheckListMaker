@@ -6,6 +6,7 @@ const path = require('path');
 const { ROOT } = require('./harness');
 const src = (name) => require(path.join(ROOT, 'artifact', 'src', name));
 const Ops = require('../checklist-ops.js');
+const ResultText = src('claude-result-text.js');
 const Changes = src('claude-changes.js');
 const Job = src('claude-job.js');
 const Flow = src('claude-flow.js');
@@ -179,13 +180,14 @@ test('進行: 枠を付けた画像を見せて確かめ、違う時は 2 回ま
   const ok = (id) => lines({ image: id, ok: true }, { done: true });
   const good = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), fix('p1#0'), ok('p1#0')] });
   assert.equal(good.result.ended, 'applied');
-  assert.deepEqual(good.result.verify, { ok: 1, unsure: [], fixes: 1, noun: '付けた枠' });
+  assert.deepEqual(good.result.verify, { ok: 1, unsure: [], fixes: 1, tried: 0, noun: '付けた枠' });
   assert.deepEqual(good.log.blobs, [0, 2, 2], '全体と拡大の 2 枚を見せる');
   assert.match(good.log.prompts[1], /画像 p1#0 の一部を拡大した物（横 10〜30、縦 10〜30/);
   assert.equal(good.log.commits.length, 1);
   const never = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), fix('p1#0'), fix('p1#0'), lines({ image: 'p1#0', ok: false }, { done: true })] });
   assert.equal(never.result.ended, 'applied');
-  assert.deepEqual(never.result.verify, { ok: 0, unsure: ['p1'], fixes: 0, noun: '付けた枠' });
+  assert.deepEqual(never.result.verify, { ok: 0, unsure: ['p1'], fixes: 0, tried: 2, noun: '付けた枠' });
+  assert.match(ResultText.notes(never.result, () => 1).join(), /付けた枠の位置を 2 回直しましたが、合っていることを確かめられませんでした。/);
   // 確認の返事に、画像の編集のほかの操作があっても使わない
   const evil = await run({ items: pics(2), images: IMAGES, answers: [lines(frame('p1#0'), DONE), lines({ op: 'deleteStep', stepId: 'p2' }, { image: 'p1#0', ok: true }, { done: true })] });
   assert.equal(itemsOf(evil.store).length, 2);
@@ -193,7 +195,7 @@ test('進行: 枠を付けた画像を見せて確かめ、違う時は 2 回ま
 
 test('進行: 画像を見ていない確認の返事は使わず、位置を確かめられなかった画像として返す', async () => {
   const at = async (...answers) => (await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), ...answers] })).result;
-  const unsure = { ok: 0, unsure: ['p1'], fixes: 0, noun: '付けた枠' };
+  const unsure = { ok: 0, unsure: ['p1'], fixes: 0, tried: 0, noun: '付けた枠' };
   for (const code of ['image_rejected', 'images_unavailable']) {
     const r = await at(err(code)); // 画像を外して送り直さない
     assert.deepEqual([r.ended, r.verify, r.notices], ['applied', unsure, []], code);
@@ -202,7 +204,7 @@ test('進行: 画像を見ていない確認の返事は使わず、位置を確
   assert.deepEqual((await at(lines({ image: 'p1#0', ok: false }, { done: true }))).verify, unsure);
   // 図形を消しただけの画像と、反映しなかった画像は、数えない
   const no = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), { op: 'deleteStep', stepId: 'p1' }, DONE)], ui: { approve: 'all' } });
-  assert.deepEqual(no.result.verify, { ok: 0, unsure: [], fixes: 0, noun: '付けた図形' });
+  assert.deepEqual(no.result.verify, { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '付けた図形' });
   const off = await run({ items: pics(2), images: IMAGES, answers: [lines(frame('p1#0'), { op: 'deleteStep', stepId: 'p2' }, DONE), lines({ image: 'p1#0', ok: true }, { done: true })], ui: { approve: 'discard' } });
   assert.deepEqual([off.result.ended, off.result.verify.ok, off.result.verify.unsure], ['discarded', 0, []]);
 });

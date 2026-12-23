@@ -88,7 +88,7 @@
     const signal = o.signal || null;
     const draft = o.bridge.openDraft({ lists: o.lists === undefined ? null : o.lists });
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      dedupe: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
+      dedupe: null, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [] };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
@@ -411,7 +411,9 @@
   function verified(F) {
     const list = [...F.drawn].filter(([ref]) => F.reflected.has(ref)).map(([, x]) => x);
     const ok = list.filter((x) => x.ok);
-    return { ok: ok.length, unsure: [...new Set(list.filter((x) => !x.ok).map((x) => x.stepId))], fixes: Math.max(0, ...ok.map((x) => x.fixes)), noun: nounOf(list) };
+    const unsure = list.filter((x) => !x.ok);
+    const tried = new Set(unsure.map((x) => x.fixes)); // 回数が画像ごとに違う時は、書かない（0）
+    return { ok: ok.length, unsure: [...new Set(unsure.map((x) => x.stepId))], fixes: Math.max(0, ...ok.map((x) => x.fixes)), tried: tried.size === 1 ? [...tried][0] : 0, noun: nounOf(list) };
   }
   // 画像を見せて、合っている画像に印（ok）を付ける。戻り値は、直す操作
   async function showAll(F, items, last) {

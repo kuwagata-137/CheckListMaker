@@ -48,7 +48,7 @@
     const out = r.notices.slice();
     if (!shown(r)) return out;
     const nos = [...new Set(r.verify.unsure.map(noOf).filter(Boolean))].sort((a, b) => a - b);
-    if (nos.length) out.push(`手順 ${nos.join('・')} の画像は、${r.verify.noun}の位置が合っていることを確かめられませんでした。位置を確かめてください。`);
+    if (nos.length) out.push(`手順 ${nos.join('・')} の画像は、${r.verify.noun}の位置${r.verify.tried ? `を ${r.verify.tried} 回直しましたが、` : 'が'}合っていることを確かめられませんでした。位置を確かめてください。`);
     if (r.excluded) {
       const same = '削除しなかった手順と、同じ内容が重なっていないかを確かめてください。';
       out.push(`削除 ${r.excluded.deletes} 件は反映していません。${r.excluded.changes ? `削除に関わる変更 ${r.excluded.changes} 件も反映していません。` : ''}${same}`);
