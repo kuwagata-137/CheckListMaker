@@ -6,6 +6,7 @@
 //
 // 関数一覧
 //   measure(preview)                 件数を数える。preview は draft.preview() の戻り値。戻り値の形は 14.6 と、下の measure のとおり
+//   total(m)                         変更と削除を合わせた件数。m は measure の戻り値
 //   withoutDeletion(request, m)      ［削除以外を反映する］の unit { unitIds, excluded: { deletes, changes } }。m は measure の戻り値
 //   allUnits(request)                ［すべて反映する］の unit の ID
 (function (root, factory) {
@@ -27,6 +28,10 @@
   const sectionsOf = (c) => (Array.isArray(c.sections) ? c.sections : []);
   // 統合で消えた手順を、削除に数えるか（それ以外の方法で消えた手順は、文字がなくても数える）
   const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => text(it[k]).trim()) || !!ops().htmlToText(it.body || '').trim();
+
+  // 削除する手順の中身。統合の時は、画像と注意は統合先へ移るため、含めない
+  const contentOf = (it, merged) => ({ images: merged ? 0 : (it.images || []).length, texts: STEP_FIELDS.filter(([k]) => k !== 'text' && !(merged && k === 'caution'))
+    .filter(([k]) => (k === 'body' ? ops().htmlToText(it.body || '') : text(it[k])).trim()).map(([, label]) => label) });
 
   // 手順とフェーズの場所。no は、手順書の先頭から数えた番号
   function indexOf(lists) {
@@ -69,7 +74,10 @@
     };
 
     // 手順書
-    for (const [id, c] of a.lists) if (!b.lists.has(id)) m.deletedLists.push({ unitId: unitOf('list', id), id, title: text(c.title) });
+    for (const [id, c] of a.lists) if (!b.lists.has(id)) {
+      const items = sectionsOf(c).flatMap(itemsOf);
+      m.deletedLists.push({ unitId: unitOf('list', id), id, title: text(c.title), steps: items.length, images: items.reduce((n, it) => n + (it.images || []).length, 0) });
+    }
     for (const [id, c] of b.lists) {
       const old = a.lists.get(id);
       if (!old) { count(unitOf('list', id), [FIELD.create]); continue; }
@@ -101,7 +109,7 @@
       const merged = !!to && b.steps.has(to); // 統合先も消えた時は、移した画像も失われるため、削除とする
       if (merged && !hasText(x.it)) { count(unitId, [FIELD.emptyMerge]); continue; }
       const target = merged ? a.steps.get(to) : null;
-      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listTitle: text(x.c.title), merged, into: target ? { no: target.no, text: text(target.it.text) } : null });
+      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listTitle: text(x.c.title), merged, into: target ? { no: target.no, text: text(target.it.text) } : null, lost: contentOf(x.it, merged) });
     }
 
     // 残った手順と、追加した手順
@@ -129,6 +137,8 @@
     return m;
   }
 
+  // 確認のカード・結果・上限のカードに書く件数。手順 1 件の変更は、何か所変えても 1 件と数える
+  const total = (m) => m.changed + m.deletes.length + m.deletedLists.length;
   const allUnits = (request) => request.units.filter((u) => u.keys.length).map((u) => u.id);
   // 削除を含む unit を、丸ごと除く。unit は、分けると内容が失われる物を 1 件にまとめてある（claude-changes.js）
   function withoutDeletion(request, m) {
@@ -137,5 +147,5 @@
       excluded: { deletes: m.deletes.length, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) } };
   }
 
-  return { measure, withoutDeletion, allUnits, MANY };
+  return { measure, total, withoutDeletion, allUnits, MANY };
 });

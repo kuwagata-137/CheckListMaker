@@ -29,10 +29,11 @@
   }
   const escapeAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   // 手順詳細に入れる HTML（index.html の renderDetailItem から呼ぶ）。文章は入力中に変わるため、画像がない時だけ押せなくする
+  // busy は、Claude の処理中に押せない理由（押せる時は空）
   function html(item, isTemplate, busy) {
     const buttons = TOOLS.filter((t) => isTemplate || !t.templateOnly).map((t) => {
       const why = t.needs === 'image' ? unusable(t, item) : '';
-      return `<button type="button" class="btn cp-tool" data-claude-tool="${t.id}"${why ? ' data-off' : ''}${why || busy ? ' disabled' : ''} title="${escapeAttr(why || t.tip)}">${t.label}</button>`;
+      return `<button type="button" class="btn cp-tool" data-claude-tool="${t.id}"${why ? ' data-off' : ''}${why || busy ? ' disabled' : ''} data-title="${escapeAttr(why || t.tip)}" title="${escapeAttr(busy || why || t.tip)}">${t.label}</button>`;
     }).join('');
     return `<div class="cp-tools" role="group" aria-label="Claudeで編集"><span class="cp-tools-label">Claudeで編集</span>${buttons}</div>`;
   }

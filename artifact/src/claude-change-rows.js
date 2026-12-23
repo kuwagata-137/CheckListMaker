@@ -3,8 +3,8 @@
 // 仕様: docs/spec-ai-panel.md 3.2。比較はアプリが行い、Claude には送らない。
 //
 // 関数一覧
-//   describe(request, id)   変更箇所 [{ title, field, before, after } | { title, field, images: { before, after } } | { title, field, note }]
-//                           request は CLMChanges.build の戻り値、id は unit の ID
+//   describe(request, id)   変更箇所 [{ title, field, before, after } | { title, field, images: { before, after }, full: { before, after } } | { title, field, note }]
+//                           手順の番号は、変更の一覧の文と同じにする。request は CLMChanges.build の戻り値、id は unit の ID
 //   diffText(a, b)          違う語に印を付けた文字 { before: [{ text, hit }], after: [...] }
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -23,10 +23,13 @@
   const COVER_FIELDS = [['enabled', '表紙の使用'], ['includeToc', '目次'], ['title', '表紙の題'], ['subtitle', '副題'], ['author', '作成者'], ['date', '日付'],
     ['version', '版数'], ['docNumber', '文書番号'], ['preset', 'デザイン'], ['accent', '色']];
   const show = (v) => (v === true ? 'あり' : v === false ? 'なし' : v == null ? '' : String(v));
-  function stepRows(e) {
+  // 大きく表示する時の画像。原寸の画像がない時は、縮小した画像
+  const fullOf = (it) => ((it && it.images) || []).map((src, i) => (it.imagesFull && it.imagesFull[i]) || src);
+  function stepRows(e, numbers) {
     const a = e.before && e.before.value;
     const b = e.after && e.after.value;
-    const title = `「${String((b || a).text || '').trim() || '（未入力）'}」`;
+    const no = numbers && numbers[b ? 'after' : 'before'].concat(numbers[b ? 'before' : 'after']).find((m) => m.has((b || a).id));
+    const title = `手順${no ? ` ${no.get((b || a).id)}` : ''}「${String((b || a).text || '').trim() || '（未入力）'}」`;
     const value = (it, k) => (!it ? '' : k === 'body' ? ops().htmlToText(it.body) : show(it[k]));
     const state = !a ? '（追加）' : !b ? '（削除）' : '';
     const rows = STEP_FIELDS.map(([k, field]) => ({ title: title + state, field, before: value(a, k), after: value(b, k) })).filter((r) => r.before !== r.after);
@@ -34,7 +37,7 @@
       rows.push({ title, field: '本文', note: '文字の書式を変更しました。' });
     }
     const images = [a, b].map((it) => (it && Array.isArray(it.images) ? it.images : []));
-    if (!same(...images)) rows.push({ title: title + state, field: '画像', images: { before: images[0], after: images[1] } });
+    if (!same(...images)) rows.push({ title: title + state, field: '画像', images: { before: images[0], after: images[1] }, full: { before: fullOf(a), after: fullOf(b) } });
     if (a && b && e.moved) rows.push({ title, field: '位置', note: '手順の位置を変更しました。' });
     if (a && b && doneOf(e.before) !== doneOf(e.after)) rows.push({ title, field: 'チェック', before: doneOf(e.before) ? 'あり' : 'なし', after: doneOf(e.after) ? 'あり' : 'なし' });
     return rows;
@@ -52,8 +55,8 @@
     return rows.filter((r) => r.before !== r.after);
   }
   const listText = (e) => (!e ? '' : [e.value.title].concat(sectionsOf(e.value).flatMap((s) => [`■ ${s.title || ''}`].concat(itemsOf(s).map((it, i) => `${i + 1}. ${it.text || ''}`)))).join('\n'));
-  function rowsOf(e) {
-    if (e.type === 'step') return stepRows(e);
+  function rowsOf(e, numbers) {
+    if (e.type === 'step') return stepRows(e, numbers);
     if (e.type === 'meta') return metaRows(e);
     if (e.type === 'list') return [{ title: '手順書', field: '手順の一覧', before: listText(e.before), after: listText(e.after) }];
     const rows = [{ title: 'フェーズ', field: 'フェーズ名', before: e.before ? show(e.before.value.title) : '', after: e.after ? show(e.after.value.title) : '' }];
@@ -66,7 +69,7 @@
     return u.keys.flatMap((key) => {
       const hits = request.layers.filter((l) => l.touch.has(key)).map((l) => l.touch.get(key));
       const e = { type: hits[0].type, before: hits[0].before, after: hits[hits.length - 1].after, moved: hits.some((h) => h.moved) };
-      return e.before || e.after ? rowsOf(e) : []; // 同じ回の中で追加して削除した物は表示しない
+      return e.before || e.after ? rowsOf(e, u.numbers) : []; // 同じ回の中で追加して削除した物は表示しない
     });
   }
 

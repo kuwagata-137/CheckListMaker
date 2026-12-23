@@ -61,3 +61,61 @@ browserTest('対応できなかった要望の窓: 幅は 680px まで（1366 �
   }
   await t.page.close();
 });
+
+const size = (t, width, height) => (t.page.setViewportSize || t.page.setViewport).call(t.page, { width, height });
+// ボタンの全体が、指示欄の履歴の見えている範囲にあるか
+const visible = (t, sel) => t.run((x) => {
+  const box = document.querySelector('.cp-log').getBoundingClientRect();
+  return [...document.querySelectorAll(`${x} > .cp-acts button`)].map((b) => { const r = b.getBoundingClientRect(); return r.top >= box.top && r.bottom <= box.bottom && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b; });
+}, sel);
+
+browserTest('確認のカード: 変更箇所の見出しに手順の番号を書き、画像を押すと大きく表示する。Esc では処理を止めない', async (s) => {
+  const t = await open(s);
+  await size(t, 1366, 768);
+  const frame = { op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 49, y: 49, w: 12, h: 12 }] };
+  await t.send('枠を付け、手順を消して', row(frame, note('b', 'メモ'), { op: 'deleteStep', stepId: 'c' }, note('d', '後'), DONE), row({ image: 'a#0', ok: true }, { done: true }));
+  await t.card('.cc-approval');
+  await t.press('3 件の変更を表示', '.cc-approval');
+  assert.deepEqual(await t.run(() => [...document.querySelectorAll('.cc-approval .cp-diff-head')].map((x) => x.textContent)),
+    ['手順 1「申請する」の画像', '手順 2「確認する」のメモ', '手順 3「旧システムで印刷する」のメモ']);
+  assert.deepEqual(await visible(t, '.cc-approval'), [true, true, true], '長いカードでも、答えるボタンが見える');
+  const zoom = async (root) => {
+    await t.run((r) => { [...document.querySelectorAll(`${r} .cp-pic`)].pop().click(); }, root);
+    await t.page.waitForSelector('.img-zoom');
+    await t.page.waitForFunction(() => document.querySelector('.iz-img').naturalWidth === 1200); // 原寸の画像
+    assert.equal(await t.run(() => document.querySelector('.iz-img').alt), '変更後の画像 1');
+  };
+  await zoom('.cc-approval');
+  await t.page.keyboard.press('Escape');
+  assert.deepEqual(await t.run(() => [document.querySelector('.img-zoom'), !!document.querySelector('.cc-approval'), document.querySelector('.cp-status').hidden, document.activeElement.className]), [null, true, false, 'cp-pic']);
+  await zoom('.cc-approval');
+  await t.run(() => document.querySelector('.img-zoom [data-iz="close"]').click());
+  await t.press('すべて反映する', '.cc-approval');
+  await t.idle();
+  for (let i = 0; i < 4; i++) await t.press('変更箇所を表示');
+  assert.ok((await t.run(() => [...document.querySelectorAll('.cp-changes .cp-diff-head')].map((x) => x.textContent))).includes('手順 1「申請する」の画像'));
+  await zoom('.cp-changes > li:first-child');
+  await t.page.keyboard.press('Escape');
+  assert.equal(await t.run(() => document.querySelector('.img-zoom')), null);
+  await t.page.close();
+});
+
+browserTest('質問のカード: 1366×768 で、上の案内の帯と、説明付きの 4 つの選択肢があっても、答えるボタンが見える', async (s) => {
+  const t = await open(s);
+  await size(t, 1366, 768);
+  await t.run(() => { // 保存先の案内と同じ場所に、同じ形の帯を出す
+    const bar = document.querySelector('.app-notice-bar') || document.body.insertBefore(Object.assign(document.createElement('div'), { className: 'app-notice-bar' }), document.getElementById('topbar').nextSibling);
+    bar.hidden = false;
+    bar.style.minHeight = '56px';
+    bar.textContent = '保存先の案内';
+    window.dispatchEvent(new Event('resize'));
+  });
+  const detail = 'この選択肢を選んだ時に、どの手順をどのように変えるかを書いた説明の文です。長い時は、指示欄の幅で折り返して表示します。';
+  await t.send('古い手順を消して', row({ op: 'ask', question: '古い手順が 4 か所にあります。どの手順を消しますか。', options: [1, 2, 3, 4].map((n) => ({ label: `手順 ${n} だけを消す`, detail })) }), row(note('a', 'メモ'), DONE));
+  await t.card('.cc-question');
+  assert.deepEqual(await visible(t, '.cc-question'), [true, true]);
+  // 一番下まで送った時は、入力欄がボタンに隠れない
+  await t.page.focus('.cc-question input[type="text"]');
+  assert.equal(await t.run(() => { const f = document.querySelector('.cc-question input[type="text"]').getBoundingClientRect(); return f.bottom <= document.querySelector('.cc-question > .cp-acts').getBoundingClientRect().top; }), true);
+  await t.page.close();
+});

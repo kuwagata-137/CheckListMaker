@@ -34,8 +34,8 @@ test('件数: 削除は、番号・内容・手順書の題を返し、1 件で�
   assert.equal(m.needs, true);
   assert.equal(m.changed, 1);
   assert.deepEqual(m.deletes.map(({ unitId, ...d }) => d), [
-    { stepId: 'c', no: 3, text: '', listTitle: '経費精算', merged: false, into: null },
-    { stepId: 'e', no: 5, text: '申請する', listTitle: '経費精算', merged: false, into: null },
+    { stepId: 'c', no: 3, text: '', listTitle: '経費精算', merged: false, into: null, lost: { images: 1, texts: [] } },
+    { stepId: 'e', no: 5, text: '申請する', listTitle: '経費精算', merged: false, into: null, lost: { images: 0, texts: ['本文'] } },
   ]);
   assert.equal(m.deletingUnitIds.length, 2);
 });

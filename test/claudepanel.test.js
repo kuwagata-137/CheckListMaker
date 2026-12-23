@@ -285,7 +285,7 @@ test('指示欄: 長い手順書は分けて送る。途中で止めた時は、
   assert.match(fake.prompts[0].prompt, /# 分けて送っていること\n手順書が長いため、依頼を \d+ 回に分けて送っています。これは 1 回目です。/);
   assert.match(fake.prompts[1].prompt, /# 前の返事で適用した変更/);
   assert.match(fake.prompts[2].prompt, /これは 2 回目です。/);
-  assert.match(status, /Claude が手順書を編集しています…（1\/\d+ 回目。ここまでに 1 件を編集）/);
+  assert.match(status, /手順書を \d+ 回に分けて処理しています（1 回目。ここまでに 1 件を編集）/);
   assert.equal(e.querySelector('.cp-notice'), null);
   assert.equal(e.querySelector('.cp-msg').textContent, '止めました。手順書は変更していません。');
   assert.equal(all(), before);

@@ -66,7 +66,29 @@
     });
     return parts.length ? `${parts.join('・')}します。` : '';
   }
-  const stepText = (d) => `手順 ${d.no}　${d.text || '（未入力）'}${d.merged ? (d.into ? `（手順 ${d.into.no} へ統合）` : '（新しい手順へ統合）') : ''}`;
+  // 消える中身。統合の時は、統合先へ移らない物を書く
+  const lostText = (d) => (d.merged ? (d.lost.texts.length ? `。${d.lost.texts.join('・')}は残りません` : '')
+    : [d.lost.images ? `画像 ${d.lost.images} 枚` : '', d.lost.texts.length ? `${d.lost.texts.join('・')}あり` : ''].filter(Boolean).join('・'));
+  function stepText(d) {
+    const note = `${d.merged ? (d.into ? `手順 ${d.into.no} へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
+    return `手順 ${d.no}　${d.text || '（未入力）'}${note ? `（${note}）` : ''}`;
+  }
+  const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
+  // 削除の一覧。長い時は、続きの件数をボタンに書く
+  const LIST_MAX = 6;
+  function longList(texts) {
+    const list = el('ul', { class: 'cc-list' }, ...texts.map((t) => el('li', { text: t })));
+    if (texts.length <= LIST_MAX) return [list];
+    const rest = [...list.children].slice(LIST_MAX - 1);
+    rest.forEach((li) => { li.hidden = true; });
+    const more = button(`ほか ${rest.length} 件も表示`, () => {
+      const open = rest[0].hidden;
+      rest.forEach((li) => { li.hidden = !open; });
+      more.textContent = open ? '一覧を短くする' : `ほか ${rest.length} 件も表示`;
+      more.setAttribute('aria-expanded', String(open));
+    }, { class: 'btn cc-rest', 'aria-expanded': 'false' });
+    return [list, more];
+  }
   function approval({ measure, request, canExclude }, diff, onDone) {
     const done = once(onDone);
     const { deletes, deletedLists } = measure;
@@ -89,8 +111,9 @@
       toggle.setAttribute('aria-expanded', String(!more.hidden));
     }, { 'aria-expanded': 'false' });
     const lists = [];
-    if (deletedLists.length) lists.push(el('b', { text: '削除する手順書' }), el('ul', { class: 'cc-list' }, ...deletedLists.map((x) => el('li', { text: x.title || '無題' }))));
-    if (deletes.length) lists.push(el('b', { text: '削除する手順' }), el('ul', { class: 'cc-list' }, ...deletes.map((d) => el('li', { text: `${stepText(d)}${many ? `（${d.listTitle || '無題'}）` : ''}` }))));
+    if (deletedLists.length) lists.push(el('b', { text: '削除する手順書' }), ...longList(deletedLists.map(listText)));
+    if (deletes.length) lists.push(el('b', { text: '削除する手順' }), ...longList(deletes.map((d) => `${stepText(d)}${many ? `（${d.listTitle || '無題'}）` : ''}`)));
+    if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
     const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
     if (removed) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
     acts.push(button('反映しない', () => done('discard')));

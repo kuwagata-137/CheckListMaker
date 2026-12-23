@@ -125,13 +125,81 @@ test('確認のカード: 指示欄を閉じている時は通知し、［表示
   const t = await open();
   t.go('旧システムの手順を消して', async () => { click(buttonOf(t.panel, '閉じる')); return row({ op: 'deleteStep', stepId: t.ids[2] }, DONE); });
   await t.card('.cc-approval');
-  const toast = await waitFor(() => [...t.d.querySelectorAll('.toast')].find((x) => /確認が必要です。/.test(x.textContent)), { label: '通知' });
+  const toast = await waitFor(() => [...t.d.querySelectorAll('.toast')].find((x) => /Claude の編集を反映する前に、確認が必要です。/.test(x.textContent)), { label: '通知' });
+  // 通知が消えた後も、答えるまで［Claudeに指示する］に印を残し、「Claudeで編集」のボタンの説明に理由を書く
+  const mark = () => { const b = t.d.getElementById('tb-claude'); return [b.querySelector('.tb-wait') && b.querySelector('.tb-wait').textContent, b.getAttribute('aria-label')]; };
+  const tools = () => [...t.d.querySelectorAll('[data-claude-tool]')];
+  assert.deepEqual(mark(), ['確認待ち', 'Claudeに指示する（確認待ち）']);
+  assert.ok(tools().length && tools().every((b) => b.disabled && b.title === '指示欄で反映の前の確認に答え、処理が終わるまで使えません。'), tools().map((b) => b.title).join());
   click(buttonOf(toast, '表示'));
   assert.equal(t.panel.hidden, false);
   assert.equal(t.d.activeElement.classList.contains('cc-approval'), true);
   await t.press('.cc-approval', 'すべて反映する');
   await t.idle(1);
   assert.equal(t.items().length, 2);
+  assert.deepEqual(mark(), [null, 'Claudeに指示する']);
+  assert.match(tools()[0].title, /誤字脱字/);
+  // 質問の時の印。止めると消える
+  t.go('消して', row(ASK));
+  await t.card('.cc-question');
+  assert.equal(mark()[0], '回答待ち');
+  click(buttonOf(t.panel, '止める'));
+  await t.idle(2);
+  assert.equal(mark()[0], null);
+  t.app.close();
+});
+
+test('処理の状況: 経過した時間と動く印を表示し、回答を待つ間は止める', async () => {
+  const t = await open();
+  let seen = '';
+  t.go('消して', async () => { await new Promise((r) => setTimeout(r, 1200)); seen = t.status(); return row(ASK); });
+  await t.card('.cc-question');
+  assert.match(seen, /^Claude が手順書を編集しています…1 秒止める$/);
+  assert.ok(t.panel.querySelector('.cp-status .cp-spin'));
+  assert.equal(t.panel.querySelector('.cp-status').classList.contains('is-waiting'), true);
+  assert.equal(t.panel.querySelector('.cp-time').textContent, '');
+  click(buttonOf(t.panel, '止める'));
+  await t.idle(1);
+  t.app.close();
+});
+
+test('確認のカード: 消える中身と、元に戻せることを書く。長い一覧は、続きの件数をボタンに書く。手順書ごと削除した時も［元に戻す］で戻る', async () => {
+  const t = await open({ steps: Array.from({ length: 9 }, (_, i) => ({ text: `作業 ${i + 1}`, note: i ? '' : 'メモあり', body: i ? '' : '<p>本文</p>' })), images: true });
+  t.go('消して', row(...t.ids.slice(0, 8).map((stepId) => ({ op: 'deleteStep', stepId })), DONE));
+  const c = await t.card('.cc-approval');
+  const shown = () => [...c.querySelectorAll('.cc-list li')].filter((x) => !x.hidden).map((x) => x.textContent);
+  assert.equal(shown()[0], '手順 1　作業 1（画像 1 枚・メモ・本文あり）');
+  assert.equal(shown()[1], '手順 2　作業 2（画像 1 枚）');
+  assert.equal(shown().length, 5);
+  click(buttonOf(c, 'ほか 3 件も表示'));
+  assert.equal(shown().length, 8);
+  assert.match(c.textContent, /反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。/);
+  await t.press('.cc-approval', '反映しない');
+  await t.idle(1);
+  const r = await t.A.aiBridge.apply([{ op: 'createChecklist', title: '別の手順書', sections: [{ title: '準備', steps: [{ text: 'い' }, { text: 'ろ' }] }] }]);
+  const before = t.json();
+  t.$('cp-target').value = 'all';
+  t.go('別の手順書を消して', row({ op: 'deleteChecklist', checklistId: r.created[0] }, DONE));
+  const d = await t.card('.cc-approval');
+  assert.match(d.textContent, /手順書を 1 冊削除[^]*別の手順書（手順 2 件）/);
+  await t.press('.cc-approval', 'すべて反映する');
+  const e = await t.idle(2);
+  assert.notEqual(t.json(), before);
+  click(buttonOf(e, '元に戻す'));
+  assert.equal(t.json(), before);
+  t.app.close();
+});
+
+test('結果: 待つ間に利用者が変えた手順を反映しなかったことを、結果の上に書く', async () => {
+  const t = await open();
+  t.go('消して', row({ op: 'deleteStep', stepId: t.ids[2] }, note(t.ids[0]), note(t.ids[1]), DONE));
+  await t.card('.cc-approval');
+  t.A.store.commit((s) => { s.checklists.find((x) => x.id === t.A.currentChecklist().id).sections[0].items[0].note = '利用者'; });
+  await t.press('.cc-approval', 'すべて反映する');
+  const e = await t.idle(1);
+  assert.equal(e.querySelector('.cp-skipped').textContent, 'Claude に送った後に手順書が編集されたため、変更 1 件は反映していません。手順と理由は、下の「受け付けなかった操作」に表示しています。');
+  assert.ok(e.querySelector('.cp-skipped').compareDocumentPosition(e.querySelector('.cp-changes')) & t.w.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.match(e.querySelector('.cp-notice').textContent, /2 件を変更/);
   t.app.close();
 });
 
