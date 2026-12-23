@@ -14,7 +14,7 @@ const RUNNER = path.join(__dirname, 'fixtures', 'capture-host-runner.js');
 const INPUT = { type: 'input', x: 5, y: 5 };
 
 async function startHost(t) {
-  const child = fork(RUNNER, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const child = fork(RUNNER, [], { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   t.after(() => child.kill());
   const got = new Map(); // 返事（id → { reply, waited }）
   const asked = new Map(); // 頼んだ時刻（id → 時刻）
@@ -147,9 +147,9 @@ test('capture-host — 入力の画像の時機（模した画面）', { timeout
 });
 
 test('capture-host の試験の台 — 親が強制終了されても、残らずに自分で終わる', { timeout: 60000 }, async (t) => {
-  const code = `const c = require('child_process').fork(${JSON.stringify(RUNNER)}, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const code = `const c = require('child_process').fork(${JSON.stringify(RUNNER)}, [], { windowsHide: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     c.on('message', (m) => { if (m.ready) console.log(c.pid); });`;
-  const parent = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const parent = spawn(process.execPath, ['-e', code], { windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] });
   let pid = 0;
   let closed = false;
   t.after(() => { parent.kill('SIGKILL'); if (pid && !closed) try { process.kill(pid, 'SIGKILL'); } catch (_) { /* もう終わっている */ } });

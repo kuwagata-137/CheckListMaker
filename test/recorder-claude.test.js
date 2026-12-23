@@ -448,7 +448,7 @@ test('録画中にプログラムが終わった時は、セッションを確�
   assert.equal(done[0].import, false);
   assert.equal(done[0].shots, 1);
   assert.match(notices[0], /^録画ガジェットが終了しました。撮った画像（1枚）は保存しました。/);
-  assert.equal(desktop.calls.show, 1);
+  assert.equal(desktop.calls.show, 0, '利用者の操作でない時は、画面を手前に出さない（ほかの窓で打っている文字を奪わない）');
 });
 
 test('起動部: Recorder.cs をコンパイルして動かし、失敗は fatal の行で返す', () => {
@@ -522,6 +522,69 @@ test('Recorder.cs: 入力の画像の時機の判定（キーの分類・選び�
     assert.equal(kind, KIND[p.kind], JSON.stringify(c));
     if (p.kind === 'after') assert.equal(Number(at), p.at, JSON.stringify(c));
   });
+});
+
+// 本物の監視はせず、Windows の関数を偽物（HookFake.c）に替えて、監視の付け外しだけを確かめる。csSource を書き換えて、壊した版も動かせる
+function driveHooks(csSource) {
+  const exe = compileSelfTest();
+  if (!exe || spawnSync('gcc', ['--version']).error) return null;
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-hook-'));
+  const fx = path.join(ROOT, 'test', 'fixtures', 'recorder');
+  const at = (f) => path.join(work, f);
+  fs.copyFileSync(path.join(path.dirname(exe), 'UIAutomationClient.dll'), at('UIAutomationClient.dll'));
+  fs.writeFileSync(at('Recorder.cs'), csSource);
+  execFileSync('gcc', ['-shared', '-fPIC', '-pthread', '-w', '-o', at('libfake.so'), path.join(fx, 'HookFake.c')]);
+  execFileSync('mcs', ['-langversion:5', '-nowarn:618', '-out:' + at('drive.exe'), '-main:HookDrive', '-r:System.Windows.Forms', '-r:System.Drawing',
+    '-r:System.Web.Extensions', '-r:WindowsBase', '-r:' + at('UIAutomationClient.dll'), at('Recorder.cs'), path.join(fx, 'HookDrive.cs')]);
+  fs.writeFileSync(at('drive.exe.config'), `<configuration>${['user32.dll', 'kernel32.dll', 'fake'].map((d) => `<dllmap dll="${d}" target="${at('libfake.so')}"/>`).join('')}</configuration>`);
+  const out = execFileSync('mono', [at('drive.exe')], { encoding: 'utf8', timeout: 60000 });
+  fs.rmSync(work, { recursive: true, force: true });
+  return out;
+}
+const RECORDER_CS = path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs');
+
+test('Recorder.cs: キーの監視は録画している間だけで、F9 はホットキーで受け取る。ページの合図が 3 分途切れたら、監視も F9 も手放す（Mono と gcc がある時だけ）', (t) => {
+  const src = fs.readFileSync(RECORDER_CS, 'utf8');
+  const out = driveHooks(src);
+  if (out == null) { t.skip('mcs か gcc がない'); return; }
+  const said = Object.fromEntries([...out.matchAll(/^# (\w+) A=(-?\d+) F9=(-?\d+)/gm)].map((m) => [m[1], `${m[2]},${m[3]}`]));
+  // -1: 監視していない、77: 監視しているが、キーはそのまま次のアプリへ渡す
+  assert.deepEqual(said, { open: '-1,-1', recording: '77,77', quiet170: '77,77', quiet190: '-1,-1', heard: '77,77', paused: '-1,-1', gone: '-1,-1' });
+  assert.equal(out.match(/"id":"snap"/g).length, 2, 'F9 は、録画していない間も録画している間も 1 枚撮影になる');
+  assert.equal(out.match(/HOTKEY\+/g).length, out.match(/HOTKEY-/g).length, 'F9 の登録を残さない');
+  assert.equal(out.match(/HOOK\+ key/g).length, out.match(/HOOK- key/g).length, 'キーの監視を残さない');
+  assert.doesNotMatch(out, /"ev":"key"[^\n]*"vk":120/, 'F9 を記録しない');
+  // 壊した版（一時停止しても監視を外さない）は、同じ確認で見つかる
+  const broken = src.replace('if (!recording) Unhook(); continue;', 'continue;');
+  assert.notEqual(broken, src);
+  assert.match(driveHooks(broken), /^# paused A=77/m);
+});
+
+test('録画ガジェットは、利用者の操作でない時に、ほかの窓から入力先を奪わない', async () => {
+  const src = fs.readFileSync(RECORDER_CS, 'utf8');
+  assert.match(src, /override bool ShowWithoutActivation \{ get \{ return true; \} \}/);
+  assert.equal(src.match(/\.Activate\(\)/g).length, 1, '手前に出すのは、もう一度［録画］を押した時（focus の指示）だけ');
+  // 準備の間に、利用者が会話欄やほかのアプリへ移った時は、画面を最小化しない
+  const run = async (focused) => {
+    const { host, api, desktop, root } = setup();
+    global.document = { hasFocus: () => focused };
+    try { await api.startRecording('手順'); host.ready(); await tick(); } finally { delete global.document; }
+    fs.rmSync(root, { recursive: true, force: true });
+    return desktop.calls.hide;
+  };
+  assert.equal(await run(true), 1);
+  assert.equal(await run(false), 0);
+});
+
+test('録画ガジェットが開いている間は 30 秒ごとに合図を送り、F9 を登録できない時は知らせる', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { host, api } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  t.mock.timers.tick(90000);
+  assert.equal(host.sent.filter((m) => m.cmd === 'alive').length, 3);
+  host.emit({ ev: 'hookError', kind: 'hotkey', code: 1409 });
+  assert.match(host.sent.filter((m) => m.cmd === 'warn').pop().message, /^F9 キーを使えません/);
 });
 
 test('Recorder.cs: C# 5 の文法で通り、赤枠の描き込み・拡大の切り出し・PNG の保存ができる（Mono がある時だけ）', (t) => {

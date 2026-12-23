@@ -63,6 +63,7 @@ const LABELS = {
 const WARN_SAVE = 'スクリーンショットを保存できません。保存先を確認してください。';
 const WARN_SHOOT = 'スクリーンショットを撮影できません。';
 const WARN_HOOK = '入力監視を開始できません。録画ガジェットを閉じて、開き直してください。';
+const WARN_HOTKEY = `${SNAP_KEY.label} キーを使えません（ほかのアプリが使っています）。「1枚撮影」ボタンで撮ってください。`;
 const WARN_FOLDER = '保存フォルダを作成できません。保存先を確認してください。';
 const START_FAILED = 'キャプチャ撮影を始められませんでした。会社の設定で Windows PowerShell が使えないことがあります。';
 const ENDED_TEXT = (n) => `録画ガジェットが終了しました。撮った画像（${n}枚）は保存しました。「画像インポート」から取り込めます。`;
@@ -404,7 +405,7 @@ function createRecorder(opts) {
         onConfirmAnswer(msg.answer);
         break;
       case 'hookError':
-        warnGadget(WARN_HOOK);
+        warnGadget(msg.kind === 'hotkey' ? WARN_HOTKEY : WARN_HOOK);
         break;
       case 'log':
         console.warn('[recorder]', msg.msg);
@@ -429,6 +430,17 @@ function createRecorder(opts) {
     // 想定外の終了（main.js の closed ハンドラと同じ）: セッションを確定して本体を戻す
     finishSession({ importNow: false, unexpected: true });
   }
+  // 画面が閉じた時は、録画ガジェットも終える（キーとマウスの監視と F9 キーの登録を残さないため）。終えられなかった時に備えて、
+  // 開いている間は 30 秒ごとに合図を送る。合図が 3 分届かないと、録画ガジェットは監視と登録を外す（Recorder.cs の CheckSilence）
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pagehide', () => { if (host) host.kill(); });
+  let aliveTimer = null;
+  function keepAlive(h) {
+    clearInterval(aliveTimer);
+    aliveTimer = setInterval(() => { if (host === h) h.send({ cmd: 'alive' }); else clearInterval(aliveTimer); }, 30000);
+    if (aliveTimer.unref) aliveTimer.unref();
+  }
+  // 準備の間（1〜3 秒ほど）に、利用者がこの画面の外（会話欄や、ほかのアプリ）へ移っていないか。移っていたら、窓を隠さない・手前に出さない
+  const inFront = () => typeof document === 'undefined' || document.hasFocus();
 
   function failStart(detail) {
     if (!gadgetOpen) return;
@@ -436,7 +448,6 @@ function createRecorder(opts) {
     hostReady = false;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
     if (host) { host.kill(); host = null; }
-    restoreMainWindow();
     notifyState();
     const d = String(detail || '').trim().split('\n').slice(0, 6).join(' ').slice(0, 400);
     notify(START_FAILED + (d ? `（詳細: ${d}）` : ''));
@@ -446,10 +457,11 @@ function createRecorder(opts) {
     hostReady = true;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
     if (msg.pictures && /^([A-Za-z]:\\|\\\\)/.test(msg.pictures)) picturesDir = String(msg.pictures).replace(/[\\]+$/, '');
+    keepAlive(host);
     send({ cmd: 'init', labels: LABELS, name: recordName, markerOn: clickMarkerOn, dragOn: dragRecordOn, onTop: gadgetOnTop, count: sessionShots });
     sendGadgetState();
     // 準備段階から本体を最小化して撮影対象から退ける（main.js の openGadget と同じ）
-    try { desktop.window.hide().catch(() => {}); } catch (_) { /* noop */ }
+    if (inFront()) try { desktop.window.hide().catch(() => {}); } catch (_) { /* noop */ }
     notifyState();
   }
 
@@ -740,7 +752,7 @@ function createRecorder(opts) {
     pauseRecording();
     gadgetOpen = false;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
-    restoreMainWindow();
+    if (!unexpected) restoreMainWindow(); // 録画ガジェットが勝手に終わった時は、ほかの窓で打っている文字を奪わないよう、窓を出さずに通知だけにする
     notifyState();
     const h = host;
     persistChain.then(async () => {

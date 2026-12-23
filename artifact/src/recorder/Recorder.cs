@@ -258,6 +258,12 @@ namespace ClmRecorder
         public static extern int SetWindowLong(IntPtr hwnd, int index, int value);
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
+        [DllImport("user32.dll")]
+        public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 
         public static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
@@ -733,8 +739,7 @@ namespace ClmRecorder
             s = scale <= 0 ? 1 : scale;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            TopMost = true;
-            StartPosition = FormStartPosition.Manual;
+            StartPosition = FormStartPosition.Manual; // in front: see CreateParams (setting TopMost would take the keyboard focus)
             DoubleBuffered = true;
             BackColor = Bg;
             KeyPreview = false;
@@ -771,12 +776,14 @@ namespace ClmRecorder
             {
                 CreateParams cp = base.CreateParams;
                 // in front: WS_EX_TOOLWINDOW (no taskbar button, no Alt+Tab). Not in front: WS_EX_APPWINDOW, so a hidden gadget can be brought back
-                cp.ExStyle |= OnTop ? 0x80 : 0x40000;
+                cp.ExStyle |= OnTop ? 0x80 | 0x8 /* WS_EX_TOPMOST */ : 0x40000;
                 return cp;
             }
         }
 
-        protected override bool ShowWithoutActivation { get { return false; } }
+        // It appears a few seconds after the button was pressed (the compile). By then the user may be typing
+        // in another window, so it never takes the keyboard focus on its own.
+        protected override bool ShowWithoutActivation { get { return true; } }
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -817,16 +824,20 @@ namespace ClmRecorder
         {
             OnTop = on;
             Text = T("title", "");
-            TopMost = on;
             if (!IsHandleCreated) return;
             int ex = Native.GetWindowLong(Handle, -20 /* GWL_EXSTYLE */);
             int next = on ? (ex | 0x80) & ~0x40000 : (ex & ~0x80) | 0x40000;
-            if (next == ex) return;
+            if (next == ex) { PutInFront(on); return; }
             bool shown = Visible;
             if (shown) Native.ShowWindow(Handle, 0 /* SW_HIDE */);
             Native.SetWindowLong(Handle, -20, next);
-            if (shown) Native.ShowWindow(Handle, 5 /* SW_SHOW */);
-            TopMost = on;
+            if (shown) Native.ShowWindow(Handle, 8 /* SW_SHOWNA */);
+            PutInFront(on);
+        }
+
+        void PutInFront(bool on)
+        {
+            Native.SetWindowPos(Handle, new IntPtr(on ? -1 : -2), 0, 0, 0, 0, 0x13 /* SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE */);
         }
 
         public void SetWarn(string text)
@@ -1406,10 +1417,14 @@ namespace ClmRecorder
                 catch (Exception) { line = null; }
                 if (line == null)
                 {
-                    // the page is gone: close
+                    // the page is gone: stop watching the input first, then close
+                    StopInput();
                     Post(delegate { Exit(); });
+                    Thread.Sleep(5000);
+                    Process.GetCurrentProcess().Kill(); // the window did not close
                     return;
                 }
+                Heard();
                 if (line.Trim().Length == 0) continue;
                 Dictionary<string, object> cmd;
                 try { cmd = Json.Parse(line); }
@@ -1421,6 +1436,26 @@ namespace ClmRecorder
                 else if (name == "drop") worker.Drop((int)Json.GetNum(cmd, "frame", -1));
                 else Post(delegate { Handle(cmd, name); });
             }
+        }
+
+        // The page sends a line at least every 30 seconds ("alive"). When nothing comes for 3 minutes, the page is
+        // gone without closing the pipe: let go of the keyboard and the mouse until it speaks again.
+        static int lastHeard = Environment.TickCount;
+        static volatile bool resting;
+
+        static void Heard()
+        {
+            lastHeard = Environment.TickCount;
+            if (!resting) return;
+            resting = false;
+            Native.PostThreadMessage(hookThreadId, WM_APP_WAKE, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        static void CheckSilence(int now)
+        {
+            if (resting || hookThreadId == 0 || unchecked(now - lastHeard) < SilenceMs) return;
+            resting = true;
+            Native.PostThreadMessage(hookThreadId, WM_APP_REST, IntPtr.Zero, IntPtr.Zero);
         }
 
         static void Post(Action a)
@@ -1583,9 +1618,11 @@ namespace ClmRecorder
         // thread does the rest, and the screen is taken by the ring thread every 0.1 s beforehand
         // (as the desktop edition does). The hooks live on their own thread with its own message loop,
         // so that the gadget's drawing and the confirm dialog cannot delay them.
+        // A low-level hook stands in the way of every key and click of every app. So the hooks exist only
+        // while recording; F9 is a hot key (as in the desktop edition), which costs the other apps nothing.
         class InputEvent
         {
-            public bool Mouse, Reset;
+            public bool Mouse, Reset, Snap;
             public int Msg, X, Y, Tick;
             public IntPtr Fg;
             public uint Vk, Scan, Flags;
@@ -1617,7 +1654,9 @@ namespace ClmRecorder
         static readonly List<InputWaiter> inputWaiters = new List<InputWaiter>(); // under ringGate
         static int lastTyped;
         static bool typedEver;
-        const int WM_QUIT = 0x12, WM_APP_REHOOK = 0x8001;
+        const int WM_QUIT = 0x12, WM_HOTKEY = 0x312, WM_APP_REHOOK = 0x8001, WM_APP_HOOK = 0x8002, WM_APP_UNHOOK = 0x8003, WM_APP_REST = 0x8004, WM_APP_WAKE = 0x8005;
+        const int SilenceMs = 180000;
+        const int SnapHotKey = 1;
         static uint hookThreadId;
         static volatile int lastMouseHookTick, lastKeyHookTick;
         static IntPtr gadgetHandle, confirmHandle;
@@ -1629,6 +1668,7 @@ namespace ClmRecorder
             Thread h = new Thread(HookLoop);
             h.IsBackground = true;
             h.Name = "clm-hooks";
+            h.Priority = ThreadPriority.Highest; // the user's typing waits for the hooks
             h.Start();
             Thread i = new Thread(InputLoop);
             i.IsBackground = true;
@@ -1650,20 +1690,53 @@ namespace ClmRecorder
         static void HookLoop()
         {
             hookThreadId = Native.GetCurrentThreadId();
-            InstallHooks();
+            // F9 alone takes one picture while the gadget is open; other apps do not get it
+            hotKey = TakeHotKey();
+            if (!hotKey) Out.Line("{\"ev\":\"hookError\",\"kind\":\"hotkey\",\"code\":" + Marshal.GetLastWin32Error() + "}");
+            if (recording) InstallHooks(); // recording began before this thread was ready
             Native.MSG msg;
             while (!exiting && Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
             {
                 if (msg.hwnd == IntPtr.Zero && msg.message == WM_APP_REHOOK)
                 {
                     Unhook();
-                    InstallHooks();
+                    if (recording && !resting) InstallHooks();
+                    continue;
+                }
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_APP_HOOK) { if (recording && keyHook == IntPtr.Zero) InstallHooks(); continue; }
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_APP_UNHOOK) { if (!recording) Unhook(); continue; }
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_APP_REST) { if (resting) { Unhook(); DropHotKey(); } continue; }
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_APP_WAKE)
+                {
+                    if (!hotKey) hotKey = TakeHotKey();
+                    if (recording && keyHook == IntPtr.Zero) InstallHooks();
+                    continue;
+                }
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_HOTKEY)
+                {
+                    InputEvent snap = new InputEvent();
+                    snap.Snap = true;
+                    try { inputs.Add(snap); } catch (Exception) { }
                     continue;
                 }
                 Native.TranslateMessage(ref msg);
                 Native.DispatchMessage(ref msg);
             }
             Unhook();
+            DropHotKey();
+        }
+
+        static bool hotKey;
+
+        static bool TakeHotKey()
+        {
+            return Native.RegisterHotKey(IntPtr.Zero, SnapHotKey, 0x4000 /* MOD_NOREPEAT */, 0x78);
+        }
+
+        static void DropHotKey()
+        {
+            if (hotKey) Native.UnregisterHotKey(IntPtr.Zero, SnapHotKey);
+            hotKey = false;
         }
 
         static void InstallHooks()
@@ -1689,6 +1762,7 @@ namespace ClmRecorder
         static void SetRecording(bool on)
         {
             recording = on;
+            if (hookThreadId != 0) Native.PostThreadMessage(hookThreadId, on ? WM_APP_HOOK : WM_APP_UNHOOK, IntPtr.Zero, IntPtr.Zero);
             if (!on)
             {
                 // the page ends its input without a picture; the waiting ones get the picture before
@@ -1759,10 +1833,9 @@ namespace ClmRecorder
                         e.Alt = Native.Down(0x12) || (k.flags & 0x20) != 0;
                         e.Shift = Native.Down(0x10);
                         e.Win = Native.Down(0x5B) || Native.Down(0x5C);
-                        // F9 alone takes one picture while the gadget is open; other apps do not get it
-                        // (the desktop edition registers F9 as a global shortcut).
+                        // F9 alone is the hot key (see HookLoop)
                         bool snap = k.vkCode == 0x78 && !e.Ctrl && !e.Alt && !e.Shift && !e.Win;
-                        if (snap || recording)
+                        if (!snap && recording)
                         {
                             Native.POINT p;
                             Native.GetCursorPos(out p);
@@ -1772,7 +1845,6 @@ namespace ClmRecorder
                             e.Fg = Native.GetForegroundWindow();
                             inputs.Add(e);
                         }
-                        if (snap) return new IntPtr(1);
                     }
                 }
                 catch (Exception) { }
@@ -1787,6 +1859,7 @@ namespace ClmRecorder
                 try
                 {
                     if (e.Reset) pressedKeys.Clear();
+                    else if (e.Snap) OnSnapKey();
                     else if (e.Mouse) OnMouse(e);
                     else OnKey(e);
                 }
@@ -1865,21 +1938,16 @@ namespace ClmRecorder
                 vk == 0xA4 || vk == 0xA5 || vk == 0x5B || vk == 0x5C;
         }
 
+        static void OnSnapKey()
+        {
+            lock (ringGate) burst = null; // the page ends the input without a picture
+            Out.Line("{\"ev\":\"button\",\"id\":\"snap\",\"on\":false,\"key\":true}");
+        }
+
         static void OnKey(InputEvent e)
         {
             bool down = e.Msg == Native.WM_KEYDOWN;
             uint vk = e.Vk;
-            if (vk == 0x78 && !e.Ctrl && !e.Alt && !e.Shift && !e.Win)
-            {
-                if (down && !pressedKeys.Contains(vk))
-                {
-                    pressedKeys.Add(vk);
-                    lock (ringGate) burst = null; // the page ends the input without a picture
-                    Out.Line("{\"ev\":\"button\",\"id\":\"snap\",\"on\":false,\"key\":true}");
-                }
-                if (!down) pressedKeys.Remove(vk);
-                return;
-            }
             if (!down) { pressedKeys.Remove(vk); return; }
             if (!recording || pressedKeys.Contains(vk)) return;
             pressedKeys.Add(vk); // key repeat is ignored
@@ -2078,7 +2146,8 @@ namespace ClmRecorder
             while (!exiting)
             {
                 int start = Environment.TickCount;
-                if (unchecked(start - lastWatch) >= 500)
+                CheckSilence(start);
+                if (recording && !resting && unchecked(start - lastWatch) >= 500)
                 {
                     lastWatch = start;
                     lastRehook = WatchHooks(lastRehook);
