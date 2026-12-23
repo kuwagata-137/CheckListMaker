@@ -680,7 +680,7 @@
     return { target: 'range', checklistId: checklistIds.length === 1 ? checklistIds[0] : null, checklistIds, selectedStepIds: stepIds, shownStepId: null, label: TARGET_LABEL.range, count: ranges.length };
   }
   function currentScope(target, ranges) {
-    if (target === 'range') return rangeScope(ranges);
+    if (target === 'range') return Object.assign(rangeScope(ranges), { seenStepId: pointed().shown }); // 送った時に表示していた手順。対象を変えて送る時に、「この手順」の場所として渡す
     const { selected, shown } = pointed();
     const here = target === 'current';
     return { target, checklistId: here ? st.listId : null, checklistIds: here ? [st.listId] : target === 'new' ? [] : undefined,
@@ -812,7 +812,8 @@
     const ranges = window.CLMRange.check(now, lists()).filter((x) => x.ok).map((x) => x.range);
     const ids = widerIds(from);
     const all = ids.length > 1;
-    const scope = { target: all ? 'all' : 'current', checklistId: all ? null : ids[0], checklistIds: all ? undefined : ids, selectedStepIds: [], shownStepId: null, label: TARGET_LABEL[all ? 'all' : 'current'] };
+    const seen = !all && window.CLMRange.stepIn(lists(), from.scope.seenStepId);
+    const scope = { target: all ? 'all' : 'current', checklistId: all ? null : ids[0], checklistIds: all ? undefined : ids, selectedStepIds: [], shownStepId: seen && seen.checklist.id === ids[0] ? seen.item.id : null, label: TARGET_LABEL[all ? 'all' : 'current'] };
     return { scope, ranges, target: `${titleOf(scope)}（「選んだ範囲」から変更）`, listIds: all ? lists().map((c) => c.id) : ids };
   }
   // 同じ指示を、対象を変えて送る
