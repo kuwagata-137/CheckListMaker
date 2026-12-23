@@ -159,6 +159,7 @@ homeTest('左の欄は、一覧の先頭を表示している時も画面に収�
   await press('.home-type[data-category=""]');
   await (page.setViewportSize ? page.setViewportSize({ width: 1366, height: 600 }) : page.setViewport({ width: 1366, height: 600 }));
   await page.waitForFunction(() => document.querySelector('.home-types').getBoundingClientRect().bottom <= innerHeight);
+  for (const end = Date.now() + 5000; !(await nav()).seen && Date.now() < end;) await new Promise((done) => setTimeout(done, 40)); // 分類の欄は、窓の大きさが変わった知らせの後に送るため、少し待つ
   assert.ok((await nav()).seen);
   await press('.card .card-open');
   await page.waitForFunction(() => document.querySelector('.title-input'));

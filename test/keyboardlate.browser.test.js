@@ -93,6 +93,28 @@ lateTest('画像の取り込み: 取り込みの画面の欄で打つ間は、�
   }
   assert.ok(ids.length);
 });
+lateTest('画像の取り込み: 枠の外の会話欄で打っている間に終わった時は、画面を移さず、「○ 枚を取り込みました。」の［開く］だけを出す', { framed: true, edit: withTest() }, async ({ app, page }) => {
+  for (const ms of DELAYS) {
+    await page.evaluate(() => { document.getElementById('chat').value = ''; });
+    const was = await app.evaluate(() => window.__clmApp.currentChecklist().id);
+    await wizard(app, 4, ms / 4);
+    await app.waitForSelector('[data-iw-import]');
+    await app.evaluate(() => { const e = [...document.querySelectorAll('.modal-overlay select')].find((x) => [...x.options].some((o) => o.value === '__new__')); e.value = '__new__'; e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await app.click('[data-iw-import]');
+    await page.click('#chat');
+    await type(page, TEXT);
+    await until(async () => !(await modals(app)), '取り込み');
+    await type(page, 'xyz');
+    assert.equal(await page.evaluate(() => document.getElementById('chat').value), `${TEXT}xyz`);
+    const now = () => app.evaluate(() => window.__clmApp.currentChecklist().id);
+    if (ms === 1500) {
+      assert.equal(await now(), was, '画面を移さない');
+      await app.click('#toast-host .toast:has-text("4 枚を取り込みました。") .toast-action:has-text("開く")');
+      await until(async () => (await now()) !== was, '開く');
+    }
+    await app.evaluate((c) => { document.querySelectorAll('.toast').forEach((x) => x.remove()); window.__clmApp.goEditor(c); }, was);
+  }
+});
 
 // ---- 画面が移る・閉じる前の保存 ----
 const FIELDS = { メモ: ['[data-action="edit-note"]', 'note', 'abcdef'], 手順の文: ['[data-action="edit-item"]', 'text', 'abcdef'], 本文: ['.rb-body', 'body', 'abcdef'], 所要時間: ['[data-action="edit-time"]', 'time', '45'] };
