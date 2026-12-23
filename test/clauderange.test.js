@@ -37,6 +37,11 @@ test('範囲の表示名: 手順の番号・欄・文、画像の番号、ほか
   assert.deepEqual(Range.check(r, lists, 'c1').map((x) => x.label), ['手順 2 の注意「税込み」', '手順 3 の画像 2 で囲んだ範囲', '「別の手順書」の項目 1 の内容「電話」']);
   assert.equal(Range.label({ kind: 'text', field: 'body', quote: `${'あ'.repeat(40)}\nい` }, { no: 4 }), `手順 4 の本文「${'あ'.repeat(34)}…」`);
   assert.deepEqual(Range.scope(r, lists), { checklistIds: ['c1', 'c2'], stepIds: ['b', 'c', 't'], imageIds: ['c#1'] });
+  // 利用者が手順を別の手順書へ移した時は、移った先の題と番号で書く。内容が同じなら、範囲は使える
+  lists[1].sections[0].items.push(lists[0].sections[0].items.pop());
+  assert.deepEqual(Range.check(r.slice(0, 1), lists, 'c1').map((x) => [x.ok, x.label]), [[true, '「別の手順書」の項目 2 の注意「税込み」']]);
+  assert.deepEqual(Range.check(r.slice(0, 1), lists, 'c2').map((x) => x.label), ['項目 2 の注意「税込み」']);
+  assert.deepEqual([Range.scope(r.slice(0, 1), lists).checklistIds, Range.listOf(r[0], lists)], [['c2'], 'c2']);
 });
 
 test('元の内容が変わった範囲は無効にし、似た文字列や画像を探し直さない（7-3）', () => {

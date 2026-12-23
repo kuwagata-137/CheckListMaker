@@ -158,9 +158,10 @@ test('確認のカード: 指示欄を閉じている時は通知し、［表示
 test('処理の状況: 経過した時間と動く印を表示し、回答を待つ間は止める', async () => {
   const t = await open();
   let seen = '';
-  t.go('消して', async () => { await new Promise((r) => setTimeout(r, 1200)); seen = t.status(); return row(ASK); });
-  await t.card('.cc-question');
-  assert.match(seen, /^Claude が手順書を編集しています…1 秒止める$/);
+  // 遅い計算機でも同じ結果になるように、決めた時間で確かめず、秒数が増えるまで待つ
+  t.go('消して', async () => { seen = await waitFor(() => /[1-9]\d* 秒/.test(t.status()) && t.status(), { timeout: 15000, label: '経過の秒数' }); return row(ASK); });
+  await waitFor(() => t.panel.querySelector('.cp-log .cc-question'), { timeout: 20000, label: '質問のカード' });
+  assert.match(seen, /^Claude が手順書を編集しています…[1-9]\d* 秒止める$/);
   assert.ok(t.panel.querySelector('.cp-status .cp-spin'));
   assert.equal(t.panel.querySelector('.cp-status').classList.contains('is-waiting'), true);
   assert.equal(t.panel.querySelector('.cp-time').textContent, '');
@@ -217,7 +218,14 @@ async function twoLists() {
   t.other = r.created[0];
   t.otherIds = t.A.store.state.checklists.find((c) => c.id === t.other).sections[0].items.map((x) => x.id);
   t.firstTitle = t.A.store.state.checklists.find((c) => c.id === t.first).title;
-  t.show = async (id) => { t.w.__clmApp.goEditor(id); await new Promise((done) => setTimeout(done, 60)); }; // 指示欄は、画面の切り替えの後に合わせる
+  t.show = async (id) => { // 指示欄は、画面の切り替えの後の知らせ（clm:view）で合わせるため、それを待つ
+    let shown = false;
+    const see = () => { shown = ((t.A.currentChecklist() || {}).id || null) === id; };
+    t.d.addEventListener('clm:view', see);
+    t.w.__clmApp.goEditor(id);
+    await waitFor(() => shown, { label: '画面の切り替え' });
+    t.d.removeEventListener('clm:view', see);
+  };
   t.toasts = () => [...t.d.querySelectorAll('.toast')].map((x) => x.textContent).join('/');
   return t;
 }
@@ -282,6 +290,31 @@ test('手順書の題: 1 冊を対象にした時は、別の手順書を開い�
   t.app.close();
 });
 
+test('手順書の題: 利用者が別の手順書へ移した手順には、移った先の題を付ける（確認のカード・変更の一覧・変更箇所・受け付けなかった操作）', async () => {
+  const t = await twoLists();
+  const move = (id) => { t.A.store.commit((s) => { const [from, to] = [t.first, t.other].map((x) => s.checklists.find((c) => c.id === x).sections[0].items); to.push(from.splice(from.findIndex((x) => x.id === id), 1)[0]); }); t.d.dispatchEvent(new t.w.CustomEvent('clm:view')); };
+  const at = (id) => { const { items } = t.A.store.state.checklists.find((c) => c.id === t.other).sections[0]; return `「${t.A.store.state.checklists.find((c) => c.id === t.other).title}」の手順 ${items.findIndex((x) => x.id === id) + 1}`; };
+  t.go('直して', row(note(t.ids[0]), note(t.ids[1]), { op: 'deleteStep', stepId: t.ids[2] }, DONE));
+  const c = await t.card('.cc-approval');
+  move(t.ids[2]);
+  assert.equal(c.querySelector('.cc-list').textContent, `${at(t.ids[2])}　旧システムを開く`, '確認のカード');
+  click(buttonOf(c, '2 件の変更を表示'));
+  move(t.ids[1]);
+  assert.deepEqual(heads(c), ['手順 1「請求書を集める」のメモ', `${at(t.ids[1])}「金額を確かめる」のメモ`]);
+  t.A.store.commit((s) => { s.checklists.find((x) => x.id === t.other).sections[0].items.find((x) => x.id === t.ids[1]).note = '利用者'; });
+  await t.press('.cc-approval', 'すべて反映する');
+  await t.idle(1);
+  assert.match(t.panel.querySelector('.cp-rejected').textContent, new RegExp(`${at(t.ids[1])}「金額を確かめる」のメモを変更: Claude に送った後に編集された`));
+  move(t.ids[0]);
+  const rows = () => [...t.panel.querySelectorAll('.cp-label-line')].map((x) => x.textContent);
+  assert.ok(rows().includes(`${at(t.ids[0])}「請求書を集める」のメモを変更`), rows().join(' / '));
+  click([...t.panel.querySelectorAll('.cp-changes > li')].find((x) => /請求書を集める/.test(x.textContent)).querySelector('button'));
+  assert.ok(heads(t.panel).includes(`${at(t.ids[0])}「請求書を集める」のメモ`), heads(t.panel).join(' / '));
+  await t.show(t.other);
+  assert.ok(rows().some((x) => /^手順 \d+「請求書を集める」のメモを変更$/.test(x)), '移った先の手順書を開いている間は、題を書かない');
+  t.app.close();
+});
+
 test('結果: 待つ間に利用者が変えた手順を反映しなかったことを、結果の上に書く', async () => {
   const t = await open();
   t.go('消して', row({ op: 'deleteStep', stepId: t.ids[2] }, note(t.ids[0]), note(t.ids[1]), DONE));
@@ -305,7 +338,7 @@ test('手順書の題: 1 冊を対象にした時は、「受け付けなかっ�
   await t.idle(1);
   const rows = () => [...t.panel.querySelectorAll('.cp-rejected li')].map((x) => x.textContent);
   const why = 'のメモを変更: Claude に送った後に編集されたため、反映しませんでした。';
-  const same = '3 件目（mergeSteps）: 同じ手順どうしは統合できません';
+  const same = '手順の統合: 同じ手順どうしは統合できません';
   assert.deepEqual(rows(), [same, `「${t.firstTitle}」の手順 2「金額を確かめる」${why}`]);
   await t.show(t.first);
   assert.deepEqual(rows(), [same, `手順 2「金額を確かめる」${why}`], '元の手順書に戻ると、題を消す');
@@ -439,7 +472,7 @@ test('確認のカード: どの手順も、今の手順一覧の番号で書く
   const list = () => [...c.querySelectorAll('.cc-list li')].map((x) => x.textContent);
   assert.deepEqual(list(), ['手順 2　金額を確かめる']);
   click([...c.querySelectorAll('button')].find((x) => /件の変更を表示/.test(x.textContent)));
-  assert.deepEqual(heads(c), ['手順 5「保管する」のメモ', '手順 4「印刷する」の手順の内容', '新しい手順「確認印をもらう」の手順の内容', '新しいフェーズ「後片付け」のフェーズ名', '手順 3「旧システムを開く」の位置']);
+  assert.deepEqual(heads(c), ['手順 5「保管する」のメモ', '手順 4「印刷する」の手順の内容', '新しい手順「確認印をもらう」の手順の内容', 'フェーズ「後片付け」を追加', '手順 3「旧システムを開く」の位置']);
   assert.match(c.textContent, /手順の位置を変更します。/);
   // 待つ間に、利用者が手順 1 を削除した
   const cid = t.A.currentChecklist().id;
@@ -481,6 +514,34 @@ test('確認のカード: 統合先も今の番号で書く。手順書の題は
   t.go('消して', row({ op: 'deleteChecklist', checklistId: r.created[0] }, note(t.ids[1]), DONE));
   await t.press('.cc-approval', '削除以外を反映する');
   assert.deepEqual([...(await t.idle(2)).querySelectorAll('.cp-extra')].map((x) => x.textContent), ['削除 1 冊は反映していません。']);
+  t.app.close();
+});
+
+test('確認のカード: フェーズごと削除する時は、フェーズも削除の一覧に入れる。フェーズの追加・名前の変更・移動は、変更として書く', async () => {
+  const t = await open();
+  const cid = t.A.currentChecklist().id;
+  t.A.store.commit((s) => { const x = s.checklists.find((y) => y.id === cid); x.sections.push({ id: 'old', title: '④ 旧システム', items: [{ id: 'z1', text: '旧画面を開く', images: [] }, { id: 'z2', text: '印刷する', images: [] }] }, { id: 'last', title: '保管', items: [{ id: 'z3', text: 'しまう', images: [] }] }, { id: 'empty', title: '空', items: [] }); });
+  const del = [{ op: 'deleteStep', stepId: 'z1' }, { op: 'deleteStep', stepId: 'z2' }, { op: 'deleteSection', sectionId: 'old' }];
+  t.go('④のフェーズを丸ごと消して', row(...del, note(t.ids[0]), { op: 'addSection', title: '後片付け' }, { op: 'renameSection', sectionId: 'last', title: '保管する' }, { op: 'moveSection', sectionId: 'last' }, { op: 'deleteSection', sectionId: 'empty' }, DONE));
+  const c = await t.card('.cc-approval');
+  assert.match(c.textContent, /手順を 2 件削除・フェーズを 1 件削除・メモを 1 件変更・フェーズ名を 1 件変更・フェーズを 1 件追加・フェーズを 1 件移動・フェーズを 1 件削除します。/);
+  assert.equal(c.querySelector('.cc-delete').textContent, '手順を 2 件削除・フェーズを 1 件削除');
+  assert.ok([...c.querySelectorAll('b')].some((x) => x.textContent === '削除する手順とフェーズ'));
+  assert.deepEqual([...c.querySelectorAll('.cc-list li')].map((x) => x.textContent), ['フェーズ「④ 旧システム」', '手順 4　旧画面を開く', '手順 5　印刷する']);
+  click(buttonOf(c, '4 件の変更を表示'));
+  const units = [...c.querySelectorAll('.cc-unit')].map((x) => x.textContent);
+  assert.equal(units.length, 4, units.join('／'));
+  assert.ok(units.includes('フェーズ「後片付け」を追加') && units.includes('フェーズ「空」を削除'), units.join('／'));
+  assert.ok(units.some((x) => /^フェーズ「保管」のフェーズ名変更前保管変更後保管する/.test(x) && /の位置先頭へ移動します。/.test(x)), units.join('／'));
+  assert.doesNotMatch(units.join(), /旧システム/, '削除の一覧に出したフェーズは、もう一度書かない');
+  await t.press('.cc-approval', 'すべて反映する');
+  const e = await t.idle(1);
+  assert.match(e.querySelector('.cp-notice').textContent, /7 件を変更/, '削除 3 件と変更 4 件');
+  const li = [...e.querySelectorAll('.cp-changes > li')].find((x) => /旧システム/.test(x.textContent));
+  click(buttonOf(li, '変更箇所を表示'));
+  const open2 = [...t.panel.querySelectorAll('.cp-changes > li')].find((x) => /旧システム/.test(x.textContent));
+  assert.ok(heads(open2).includes('フェーズ「④ 旧システム」を削除'), heads(open2).join('／'));
+  assert.doesNotMatch(open2.textContent, /（削除）のフェーズ名/);
   t.app.close();
 });
 

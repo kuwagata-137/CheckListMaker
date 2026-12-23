@@ -50,6 +50,14 @@ const chips = (page) => page.locator('.cr-list > li .cr-text').allTextContents()
 const target = (page) => page.evaluate(() => { const s = document.getElementById('cp-target'); return [s.value, [...s.options].map((o) => o.textContent)]; });
 const ranges = (page) => page.evaluate(() => window.rv.list().map(({ field, quote, value, start, end }) => ({ field, quote, same: (field === 'body' ? window.__clmApp.rangeTools.text(value) : value).slice(start, end) === quote })));
 
+// 画面が後に回した処理が終わるまで、描き直しを何回か待つ
+const frames = (page) => page.evaluate(async () => { for (let i = 0; i < 12; i++) { await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => setTimeout(r, 25)); } });
+// 範囲の一覧が want になるまで待つ
+const chipsAre = async (page, want) => {
+  for (let i = 0; i < 100 && JSON.stringify(await chips(page)) !== JSON.stringify(want); i++) await frames(page);
+  assert.deepEqual(await chips(page), want);
+};
+
 browserTest('範囲を選ぶ: 本文・手順の内容・注意・メモで選ぶと、ボタンを文字の下に出し、対象に加えて［✕ 外す］で外せる（7-1）', async (s) => {
   const page = await open(s);
   assert.equal(await drag(page, '.rb-body', '金額', '払った'), 0, 'マウスを押している間は、ボタンを出さない');
@@ -311,7 +319,7 @@ browserTest('キーボードだけで加える: 選んで Ctrl+Shift+Enter を�
   // 変換中
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: 'にほんご', selectionStart: 0, selectionEnd: 4 });
-  await page.waitForTimeout(150);
+  await frames(page); // 表示しないことの確かめなので、待つ物がない
   assert.equal(await page.locator('.cr-add').count(), 0, '変換中は表示しない');
   await page.keyboard.press('Control+Shift+Enter');
   assert.equal((await chips(page)).length, 3);
@@ -326,18 +334,17 @@ browserTest('別の手順書を開くと、表示名に手順書の題が付き�
   await drag(page, '.rb-body', '片道', '片道');
   await page.click('.cr-add');
   await page.evaluate(() => { window.__clmApp.goEditor('c2'); window.__clmApp.showStep('c2', 'z'); });
-  await page.waitForTimeout(100);
-  assert.deepEqual(await chips(page), ['「交通費」の手順 1 の本文「片道」']);
+  await chipsAre(page, ['「交通費」の手順 1 の本文「片道」']);
   assert.equal((await target(page))[0], 'range', '指示欄が選択肢を作り直しても、制限のある対象のまま');
   await page.evaluate(() => window.show('a'));
-  await page.waitForTimeout(100);
-  assert.deepEqual([await chips(page), (await target(page))[0]], [['手順 1 の本文「片道」'], 'range']);
+  await chipsAre(page, ['手順 1 の本文「片道」']);
+  assert.equal((await target(page))[0], 'range');
   await page.click('#topbar button:has-text("一覧")');
-  await page.waitForTimeout(200);
-  assert.deepEqual(await chips(page), ['「交通費」の手順 1 の本文「片道」'], '一覧の画面でも、どの手順書か分かる');
+  await chipsAre(page, ['「交通費」の手順 1 の本文「片道」']); // 一覧の画面でも、どの手順書か分かる
   await page.selectOption('#cp-target', 'all');
   await page.evaluate(() => { window.__clmApp.goEditor('c2'); });
-  await page.waitForTimeout(100);
+  await chipsAre(page, ['「交通費」の手順 1 の本文「片道」']);
+  await frames(page);
   assert.notEqual((await target(page))[0], 'range', '利用者がほかの対象を選んだ時は、変えない');
   await page.close();
 });
@@ -377,7 +384,7 @@ browserTest('表示を拡大・縮小した時も、選んだ文字のすぐ下�
   const page = await open(s);
   for (const zoom of ['1.5', '0.7']) {
     await page.evaluate((z) => document.documentElement.style.setProperty('--editor-zoom', z), zoom);
-    await page.waitForTimeout(400); // 大きさが変わった後の、位置の合わせ直しを待つ
+    await frames(page); // 大きさが変わった後の、位置の合わせ直しを待つ
     await drag(page, '.rb-body', '片道', '片道');
     const near = await page.evaluate(() => { const [b, r] = [document.querySelector('.cr-add').getBoundingClientRect(), getSelection().getRangeAt(0).getBoundingClientRect()]; return [b.top - r.bottom, b.left - r.left]; });
     assert.ok(near[0] >= 0 && near[0] < 12 && Math.abs(near[1]) < 2, `本文 ${zoom}: ${near}`);

@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { ROOT, PX_JPEG, bootApp, waitFor } = require('./harness');
+const { ROOT, PX_JPEG, bootApp, waitFor, settle } = require('./harness');
 const { fakeClaude, bootArtifact } = require('./artifact-harness');
 
 const KEY = 'checklistmaker.v1';
@@ -169,7 +169,7 @@ async function bootTools(t, { y = 400, body = '<p>一行目</p><p>二行目</p>'
   } });
   const el = (s) => b.$(`.item.is-open ${s}`);
   const fire = (target, type, more = {}) => target.dispatchEvent(Object.assign(new b.win.MouseEvent(type, { bubbles: true, buttons: 1 }), more));
-  const tick = () => new Promise((res) => setTimeout(res, 5));
+  const tick = () => settle();
   return { ...b, el, fire, tick, open: () => b.all('.is-tools').length, top: (s) => el(s).getBoundingClientRect().top, y: (v) => { if (v !== undefined) scroll = v; return scroll; },
     press: async (s) => { fire(el(s), 'pointerdown'); el(s).focus(); }, release: async (s) => { fire(el(s), 'pointerup'); await tick(); } };
 }

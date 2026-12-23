@@ -27,8 +27,8 @@
     function lostText(x, lists) {
       const r = x.range;
       const step = Range.stepIn(lists, r.stepId, r.checklistId);
-      const c = lists.find((y) => y.id === r.checklistId);
-      const list = { list: r.checklistId, title: c ? c.title : '', text: '' };
+      const c = step ? step.checklist : lists.find((y) => y.id === r.checklistId);
+      const list = { list: c ? c.id : r.checklistId, title: c ? c.title : '', text: '' };
       const where = r.kind === 'image' ? `の画像 ${r.index + 1} で囲んだ範囲` : `の${Range.FIELD_LABEL[r.field]}「${Range.quoteText(r)}」`;
       const say = { labels: [step ? [list, { id: r.stepId, text: ops.short(step.item.text), at: 'after' }, where] : [list, `削除された手順${where}`]], tail: `: ${Range.TEXT.changed}`, numbers: { before: [], after: [ops.stepNumbers(lists)] } };
       const text = ops.reasonText(say, {});

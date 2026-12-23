@@ -81,7 +81,7 @@ browserTest('指示欄と本物の下書き: 途中で失敗した時の、続�
   await t.press('できた所までを反映する', '.cc-limit');
   const half = await t.idle();
   assert.match(half, /できた所までを反映しました。/);
-  assert.match(half, /手順 1 の画像は、付けた枠の位置が合っていることを確かめられませんでした。/);
+  assert.match(half, /手順 1「[^」]+」の画像は、付けた枠の位置が合っていることを確かめられませんでした。/);
   assert.equal((await t.state()).depth, before.depth + 1);
   await t.undo();
   await start();

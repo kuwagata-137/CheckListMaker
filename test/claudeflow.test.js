@@ -139,6 +139,8 @@ test('進行: 確認している画像の手順は、下書きではなく今の
   assert.equal(p.label, '画像を確認しています（手順 2・4）', '手順 1 を下書きで削除しても、手順一覧の番号のまま');
   current = [{ id: 'c1', sections: [{ items: [{ id: 'p4' }, { id: 'p1' }] }] }];
   assert.equal(p.write(), '画像を確認しています（手順 1）', '並びが変わった時は今の番号にし、削除された手順は書かない');
+  current = [{ id: 'c1', title: '一つ目', sections: [{ items: [{ id: 'p4' }] }] }, { id: 'c9', title: '移した先', sections: [{ items: [{ id: 'z' }, { id: 'p2' }] }] }];
+  assert.equal(p.write(), '画像を確認しています（手順 1、「移した先」の手順 2）', '待つ間に別の手順書へ移した手順には、題を付ける');
 });
 
 test('進行: 画像を求める回数には上限がある。範囲の誤りは、理由を付けて直させる', async () => {
@@ -197,10 +199,10 @@ test('進行: 枠を付けた画像を見せて確かめ、違う時は 2 回ま
   const never = await run({ items: pics(1), images: IMAGES, answers: [lines(frame('p1#0'), DONE), fix('p1#0'), fix('p1#0'), lines({ image: 'p1#0', ok: false }, { done: true })] });
   assert.equal(never.result.ended, 'applied');
   assert.deepEqual(never.result.verify, { ok: 0, unsure: ['p1'], fixes: 0, tried: 2, noun: '付けた枠' });
-  assert.match(ResultText.notes(never.result, () => ({ no: 1, where: '' })).join(), /付けた枠の位置を 2 回直しましたが、合っていることを確かめられませんでした。/);
+  assert.match(ResultText.notes(never.result, () => ({ no: 1, text: '申請する', where: '' })).join(), /^手順 1「申請する」の画像は、付けた枠の位置を 2 回直しましたが、合っていることを確かめられませんでした。/);
   const two = Object.assign({}, never.result, { verify: { ok: 0, unsure: ['x', 'y', 'z'], fixes: 0, tried: 0, noun: '付けた枠' } });
-  const at = { x: { no: 3, where: '「A」の' }, y: { no: 2, where: '「B」の' }, z: { no: 1, where: '「A」の' } };
-  assert.match(ResultText.notes(two, (id) => at[id]).join(), /^「A」の手順 1・3、「B」の手順 2 の画像は、付けた枠の位置が/);
+  const at = { x: { no: 3, text: '印刷する', where: '「A」の' }, y: { no: 2, text: '', where: '「B」の' }, z: { no: 1, text: 'あ'.repeat(40), where: '「A」の' } };
+  assert.match(ResultText.notes(two, (id) => at[id]).join(), /^「A」の手順 1「あ{30}…」・手順 3「印刷する」、「B」の手順 2「（未入力）」の画像は、付けた枠の位置が/);
   // 確認の返事に、画像の編集のほかの操作があっても使わない
   const evil = await run({ items: pics(2), images: IMAGES, answers: [lines(frame('p1#0'), DONE), lines({ op: 'deleteStep', stepId: 'p2' }, { image: 'p1#0', ok: true }, { done: true })] });
   assert.equal(itemsOf(evil.store).length, 2);

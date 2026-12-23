@@ -117,7 +117,7 @@ browserTest('案の比較: 指示欄を閉じている時は、窓を急に出�
   await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
   assert.equal(await t.run(() => document.querySelector('.tb-wait').textContent), '選択待ち');
   assert.match(await t.run(() => document.body.textContent), /Claude の編集案ができました。案を選ぶと、手順書に反映します。/);
-  await new Promise((r) => setTimeout(r, 1500));
+  await t.run(async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 75)); }); // 窓を出さないことの確かめなので、待つ物がない
   assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false);
   await t.run(() => window.__test__.store.commit((x) => { x.checklists[0].sections[0].items[2].note = '利用者のメモ'; }));
   await t.open();
@@ -147,6 +147,20 @@ browserTest('案の比較: 待つ間に別の手順書を開いた時は、場�
   await t.compare('直して', row(...TWO, done()));
   await t.window();
   assert.match(await lead(), /^手順 3 のメモ。/, '開いている手順書だけの時は、題を付けない');
+  await t.push('反映しない');
+  await t.gone();
+  await t.idle();
+  // 待つ間に利用者が別の手順書へ移した手順には、移った先の手順書の題を付ける
+  await t.compare('直して', { code: 'upstream_error' }, row(...TWO, done()));
+  await t.page.waitForFunction(() => window.sent.length > 0); // 送った後に移す
+  await t.run(() => { window.__clmClaudePanel.setOpen(false); window.__test__.store.commit((x) => { const from = x.checklists[0].sections[0].items; x.checklists.find((c) => c.id === 'c2').sections[0].items.push(from.splice(from.findIndex((it) => it.id === 'c'), 1)[0]); }); });
+  await t.page.waitForFunction(() => document.querySelector('.tb-wait'));
+  await t.open();
+  await t.window();
+  assert.match(await lead(), /^「出張の手配」の手順 2 のメモ。/);
+  await t.go();
+  await t.gone();
+  assert.match(await t.idle(), /「出張の手配」の手順 2「[^」]*」のメモを変更/);
   await t.page.close();
 });
 

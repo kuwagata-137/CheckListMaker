@@ -9,6 +9,7 @@
 //   label(range, place)              表示名「手順 4 の本文「…」」「手順 4 の画像 1 で囲んだ範囲」
 //   check(ranges, checklists)        元の内容が選んだ時と同じかを調べる [{ range, ok, label, reason, no, index, imageId }]
 //   addTo(ranges, range, checklists) 範囲を加えた配列を返す（重なる範囲は 1 つにまとめ、選び直した範囲は無効な範囲と入れ替える）
+//   listOf(range, checklists)        範囲の手順が今ある手順書の ID
 //   scope(ranges, checklists)        範囲のある手順書・手順・画像の ID { checklistIds, stepIds, imageIds }
 //   limits(target, ranges)           対象が「選んだ範囲」（'range'）の時は、範囲の配列。範囲がない時は例外。ほかの対象の時は null。openDraft の ranges に渡す
 //   assertRanges(ranges)             範囲の配列でない時は例外（渡し忘れた時に、制限なしで動かないようにする）
@@ -43,20 +44,27 @@
   const editKey = (v) => JSON.stringify(v == null ? null : v);
 
   // ---- 手順を探す ----------------------------------------------------------------------
+  // checklistId は、範囲を選んだ時の手順書。その中にない時は、利用者が別の手順書へ移した手順として、ほかの手順書を探す
   function stepIn(checklists, stepId, checklistId) {
+    let other = null;
     for (const c of checklists || []) {
-      if (checklistId && c.id !== checklistId) continue;
       let no = 0;
-      for (const s of c.sections || []) for (const it of s.items || []) { no += 1; if (it.id === stepId) return { checklist: c, item: it, no }; }
+      for (const s of c.sections || []) for (const it of s.items || []) {
+        no += 1;
+        if (it.id !== stepId) continue;
+        if (!checklistId || c.id === checklistId) return { checklist: c, item: it, no };
+        other = other || { checklist: c, item: it, no };
+      }
     }
-    return null;
+    return other;
   }
+  const listOf = (range, checklists) => (stepIn(checklists, range.stepId, range.checklistId) || { checklist: { id: range.checklistId } }).checklist.id; // 範囲の手順がある、今の手順書
   const wordOf = (checklist) => (checklist && checklist.type === 'todo' ? '項目' : '手順');
   const quoteText = (range) => clip(range.quote, QUOTE);
   // place: { no, checklist, index }。別の手順書の範囲には、手順書の題を付ける（here は、開いている手順書の ID。一覧の画面では ''、題が要らない時は null）
   function label(range, place = {}, here = null) {
     const { no, checklist } = place;
-    const list = here !== null && range.checklistId !== here && checklist ? `「${clip(checklist.title, 20) || '無題'}」の` : '';
+    const list = here !== null && checklist && checklist.id !== here ? `「${clip(checklist.title, 20) || '無題'}」の` : '';
     const at = `${list}${no ? `${wordOf(checklist)} ${no} ` : `削除された${wordOf(checklist)}`}`;
     if (range.kind === 'image') return `${at}の画像 ${(place.index == null ? range.index : place.index) + 1} で囲んだ範囲`;
     return `${at}の${FIELD_LABEL[range.field]}「${quoteText(range)}」`;
@@ -114,7 +122,7 @@
   // ---- 依頼文 -------------------------------------------------------------------------
   function scope(ranges, checklists) {
     const uniq = (list) => [...new Set(list)];
-    return { checklistIds: uniq(ranges.map((r) => r.checklistId)), stepIds: uniq(ranges.map((r) => r.stepId)), imageIds: uniq(check(ranges, checklists).map((x) => x.imageId).filter(Boolean)) };
+    return { checklistIds: uniq(ranges.map((r) => listOf(r, checklists))), stepIds: uniq(ranges.map((r) => r.stepId)), imageIds: uniq(check(ranges, checklists).map((x) => x.imageId).filter(Boolean)) };
   }
   // textOf: 欄の値 → 文字（本文は HTML のため、rangeTools.text を渡す）
   function prompt(ranges, checklists, { only = true, fence, textOf } = {}) {
@@ -418,5 +426,5 @@
     return { ranges: ranges.map((r) => out.get(r.id)).filter(Boolean), failed: ranges.filter((r) => !out.has(r.id)).length };
   }
 
-  return { TEXT, FIELD_LABEL, MARGIN, label, quoteText, check, addTo, scope, limits, assertRanges, prompt, guard, keepUnits, follow, trimmed, stepIn };
+  return { TEXT, FIELD_LABEL, MARGIN, label, listOf, quoteText, check, addTo, scope, limits, assertRanges, prompt, guard, keepUnits, follow, trimmed, stepIn };
 });

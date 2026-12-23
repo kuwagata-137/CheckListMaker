@@ -457,20 +457,35 @@
     const { ops } = F.o.common;
     const want = new Set(imageIds.map((id) => String(id).replace(/#\d+$/, '')));
     const full = await F.draft.getMany(sc.target === 'all' ? undefined : sc.checklistIds || [], { stepIds: [] });
-    const lists = ((full && full.checklists) || []).map((c) => ({ title: c.title, steps: (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)) }));
+    const lists = ((full && full.checklists) || []).map((c) => ({ id: c.id, title: c.title, steps: (c.sections || []).flatMap((s) => s.steps || []).filter((st) => want.has(st.id)) }));
     return () => {
-      const numbers = F.o.now ? ops.stepNumbers(F.o.now()) : null;
+      const today = F.o.now ? F.o.now() : null;
+      const numbers = today && ops.stepNumbers(today);
       let left = 5; // 長くならないよう、5 件まで書く
-      const texts = lists.map((c) => {
+      const texts = placesOf(lists, today || []).map((c) => {
         const nos = c.steps.map((st) => (!numbers ? st.no : numbers.get(st.id))).filter(Boolean).sort((x, y) => x - y);
         const added = numbers && c.steps.some((st) => !numbers.has(st.id) && !F.known.has(st.id));
         const shown = nos.slice(0, Math.max(0, left));
         const names = [shown.length ? `手順 ${shown.join('・')}` : '', added && left > nos.length ? '新しい手順' : ''].filter(Boolean).join('・');
         left -= nos.length + (added ? 1 : 0);
-        return names ? `${sc.target === 'all' || (sc.target === 'range' && lists.length > 1) ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
+        return names ? `${sc.target === 'all' || (sc.target === 'range' && lists.length > 1) || !lists.some((x) => x.id === c.id) ? `「${ops.shortTitle(c.title, lists.map((x) => x.title)) || '無題'}」の` : ''}${names}` : '';
       });
       return texts.filter(Boolean).join('、') + (left < 0 ? ' ほか' : '');
     };
+  }
+
+  // 手順を、今ある手順書ごとに分ける（待つ間に、利用者が別の手順書へ移した手順がある）。今の手順書にない手順は、元の手順書に入れる
+  function placesOf(lists, today) {
+    const home = new Map(today.flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it) => [it.id, c])));
+    const out = new Map(lists.map((c) => [c.id, { id: c.id, title: c.title, steps: [] }]));
+    for (const c of lists) {
+      for (const st of c.steps) {
+        const at = home.get(st.id) || c;
+        if (!out.has(at.id)) out.set(at.id, { id: at.id, title: at.title, steps: [] });
+        out.get(at.id).steps.push(st);
+      }
+    }
+    return [...out.values()];
   }
 
   // 結果の確認（結果を見て直す。基準 6-3）。pick: 確かめる画像を限る時の条件

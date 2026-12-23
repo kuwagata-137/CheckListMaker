@@ -260,6 +260,9 @@
     const title = (e.before || e.after).value.title;
     const list = e.type === 'list' ? '' : where((e.before || e.after).cid);
     const top = e.type === 'section' ? `${list}${e.before ? '' : '新しい'}フェーズ「${clip(title, 20)}」` : e.type === 'meta' ? `${list || '手順書の'}題と表紙` : e.before ? `手順書「${clip(title, 20)}」` : '新しい手順書';
+    // フェーズの追加と削除は、手順の追加と削除と同じ形で見せる
+    if (e.type === 'section' && !e.after) return [{ id: 'gone', field: '削除', top: `${top}の削除`, label: top, now: textCell(title), then: { note: 'このフェーズを削除' } }];
+    if (e.type === 'section' && !e.before) return [{ id: 'new', field: '追加', top, label: top, now: { note: NONE }, then: { note: 'このフェーズを追加' } }];
     return lib().rows.describe({ layers, units: [{ id: key, keys: [key], numbers: EARLY }] }, key).map((d) => ({ id: d.field, field: d.field, top, label: d.field,
       now: d.note ? KEEP : textCell(d.before), then: d.note ? { note: d.note } : e.after ? textCell(d.after) : { note: '削除' } }));
   }

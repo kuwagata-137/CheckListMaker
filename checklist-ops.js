@@ -442,17 +442,19 @@
   // 変更には、文の材料 parts（文字と、手順 { id, text, at } と、どの手順書か { list, title, text } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
   // 'after' の手順（追加・変更・移動）は変更の後の番号で書く。どちらにもない手順（同じ指示の中で追加して削除した手順）は、番号を書かない
   const stepNumbers = (checklists) => new Map((Array.isArray(checklists) ? checklists : []).flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it, i) => [it.id, i + 1])));
-  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）。say(部品) は、手順と手順書の書き方を変える時に使う（null の時は、ここの書き方）
+  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）。say(部品, 手順の ID, 番号) は、手順と手順書の書き方を変える時に使う（null の時は、ここの書き方。
+  // どの手順書かの部品には、すぐ後ろの手順の ID と、その番号を取った stepNumbers の戻り値も渡す）
   function labelText(parts, { before = [], after = [], say = null }) {
     const steps = parts.filter((p) => isObj(p) && p.id);
     const maps = steps.length && steps[0].at === 'before' ? [...before, ...after] : [...after, ...before];
     const both = maps.find((m) => steps.every((p) => m.has(p.id))); // 1 つの文の中の番号は、できるだけ同じ時点の物にする
-    return parts.map((p) => {
+    return parts.map((p, i) => {
       if (!isObj(p)) return p;
-      const own = say ? say(p) : null;
+      const { id } = p.id ? p : parts[i + 1] || {};
+      const from = id && (both || maps.find((m) => m.has(id)));
+      const own = say ? say(p, id, from) : null;
       if (own != null) return own;
       if (!p.id) return p.text;
-      const from = both || maps.find((m) => m.has(p.id));
       return `手順${from ? ` ${from.get(p.id)}` : ''}「${p.text}」`;
     }).join('');
   }

@@ -5,12 +5,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bootApp, waitFor } = require('./harness');
+const { bootApp, waitFor, settle } = require('./harness');
 
 const STORAGE_KEY = 'checklistmaker.v1';
 const PIC = (n) => `data:image/jpeg;base64,PIC${n}`;
 const item = (id, text, images = []) => ({ id, text, done: false, note: '', time: '', body: '', images });
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const wait = settle;
 
 // 層の中身を文字で持つ canvas のスタブ。画像を描くとその画像の中身になり、トリミングの切り出しは「>crop」、
 // モザイクは「>mosaic」を足す。画素は比べられないが、どの層の中身を保存したかを確かめられる。

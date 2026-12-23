@@ -37,7 +37,7 @@
       const target = view.target.value;
       const c = app().currentChecklist();
       if (target === 'new') return [];
-      return rv.list().filter((r) => target !== 'current' || (c && r.checklistId === c.id));
+      return rv.list().filter((r) => target !== 'current' || (c && window.CLMRange.listOf(r, app().store.state.checklists) === c.id));
     }
     return {
       options: () => rv.syncTarget(view.target),

@@ -74,6 +74,16 @@ test('場所の名前と行: 追加・削除・複数の手順・フェーズ・
   assert.deepEqual(add.plans.map((p) => p.cells[add.rows[0].id]), [{ text: '新しい手順' }, { text: '別の手順' }]);
   assert.deepEqual([gone.rows[0].now, gone.plans[0].cells[gone.rows[0].id]], [{ text: '印刷する' }, { note: 'この手順を削除' }]);
   s.dispose();
+  // フェーズの追加と削除は、手順の追加と削除と同じ形で見せる
+  const f = setOf(w);
+  await f.add([plan('1', 1, 'まとめる', { op: 'moveStep', stepId: 'c', sectionId: 's1' }, { op: 'moveStep', stepId: 'd', sectionId: 's1' }, { op: 'deleteSection', sectionId: 's2' }), plan('2', 1, '分ける', { op: 'addSection', checklistId: 'c1', title: '確認' })]);
+  const [cut, made] = f.places().map((p) => f.view(p.id));
+  const row = (v, label) => { const r = v.rows.find((x) => x.label === label); assert.ok(r, `${label}: ${JSON.stringify(v.rows)}`); return [r.now, v.plans[0].cells[r.id]]; };
+  assert.match(cut.name, /フェーズ「申請」の削除/);
+  assert.deepEqual(row(cut, 'フェーズ「申請」'), [{ text: '申請' }, { note: 'このフェーズを削除' }]);
+  assert.equal(made.name, '新しいフェーズ「確認」');
+  assert.deepEqual(row(made, '新しいフェーズ「確認」'), [{ note: '（なし）' }, { note: 'このフェーズを追加' }]);
+  f.dispose();
   const t = setOf(w);
   await t.add([plan('1', 1, '全体', ...['a', 'b', 'c', 'd'].map((x) => text(x, `${x} を直す`)))]);
   assert.equal(t.places()[0].name, '手順 1・2・3・4');

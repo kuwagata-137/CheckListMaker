@@ -13,8 +13,7 @@
   const EDIT_IMAGE_EDGE = 1024; // Claude に見せる画像の長辺（位置を細かく見られるように）
   const WIDTH = { max: 400, min: 320, detail: 480 }; // 指示欄の幅と、手順詳細に残す幅（docs/spec-ai-panel.md 2.1）
   const QUIET_MS = 1000; // 入力がこの時間止まるまで、変更の適用を待つ（4 章）
-  // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。2.2）
-  const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|番号を(?:付|つけ|振|ふ|入れ|置)|[①-⑳]|注釈|マーク|強調/;
+  // 表示中の手順の画像だけを見せる指示（画像のことを書いた指示か（CLMProtocol.aboutImages）を先に確かめる。2.2）
   const THIS_WORDS = /この(手順|画像|写真)|表示中/;
   // 修正指示の時、最後の行に入れる対応結果（DX-TaskManager の claudeRevise と同じ決まりを、1 行に 1 件の形に合わせた）
   const REPORT_RULE = '修正指示の依頼なので、最後の行には reviseReport も入れる: {"done":true,"summary":"要約","reviseReport":[{"request":"指示の要約","result":"done","detail":"どの項目をどう変更したか"}]}。'
@@ -333,7 +332,7 @@
     if (entry.request) window.CLMChanges.renumber(entry.request, lists(), (cid, title) => whereText(entry, cid, title));
     if (!entry.result) return;
     entry.notes = notesOf(entry, entry.result);
-    entry.rejected = rejectedOf(entry, entry.result);
+    entry.rejected = rejectedOf(entry, entry.result).map(window.CLMResultText.rejection);
   }
   // 会話の履歴のボタンの処理（claude-panel-view.js から呼ぶ）
   const act = {
@@ -505,8 +504,11 @@
       see();
       const { el, diffNode } = window.CLMPanelView;
       const card = window.CLMCards.approval(Object.assign({ live, toTop,
-        where: (cid, title) => live(el('span', { class: 'cp-where' }), () => (whereText(entry, cid, title) ? `「${(act.lists([cid])[0] || {}).title || title || '無題'}」の` : '')),
-        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim() }; } }, info),
+        where: (cid, title, stepId) => live(el('span', { class: 'cp-where' }), () => {
+          const id = act.listIdOf(stepId) || cid; // 待つ間に、利用者が別の手順書へ移した手順がある
+          return whereText(entry, id, title) ? `「${(act.lists([id])[0] || {}).title || title || '無題'}」の` : '';
+        }),
+        now: (id) => { const f = findStep(id); return f && { no: f.no, text: String(f.item.text || '').trim(), listId: f.c.id, listTitle: f.c.title }; } }, info),
       (request, unit, gone) => diffNode(Object.assign({}, entry, { request }), unit, act, gone), done);
       const { renew } = card;
       card.renew = () => { see(); renew(); };
@@ -588,18 +590,19 @@
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
-  const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, where: whereText(entry, f.c.id) }; });
-  // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く
+  const notesOf = (entry, r) => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; });
+  // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時は、この文のまま使う
   function rejectedOf(entry, { rejected, reasons, request }) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
-    const now = { before, after: [window.CLMOps.stepNumbers(lists()), ...after], say: (p) => (p.id ? null : whereText(entry, p.list, p.title)) };
+    const numbers = window.CLMOps.stepNumbers(lists());
+    const now = { before, after: [numbers, ...after], say: window.CLMChanges.sayNow(numbers, lists(), (cid, title) => whereText(entry, cid, title)) };
     return rejected.map((text) => (reasons && reasons.has(text) ? window.CLMOps.reasonText(reasons.get(text), now) : text));
   }
   // 結果を entry に入れる。手順書を変更していない時（失敗・中止・反映しない・すべての操作を受け付けなかった時）は、false を返す（もう一度依頼できるようにする）
   function settle(entry, r) {
     entry.waitedMs = r.waitedMs;
     if (r.noDuplicates && r.ended === 'nothing') { entry.message = window.CLMJob.TEXT.noDuplicates; return true; }
-    entry.rejected = rejectedOf(entry, r);
+    entry.rejected = rejectedOf(entry, r).map(window.CLMResultText.rejection);
     if (r.ended !== 'cancelled') entry.cannot = r.cannot.map((x) => Object.assign({ asked: false }, x));
     entry.result = r;
     entry.notes = notesOf(entry, r);
@@ -663,10 +666,10 @@
   }
   // Claude に中身を見せる画像（2.2）
   function imagesFor(scope, text, ranges = []) {
-    const wants = scope.target !== 'new' && IMAGE_WORDS.test(text);
+    const wants = scope.target !== 'new' && window.CLMProtocol.aboutImages(text);
     const circled = window.CLMRange.scope(ranges, lists()).imageIds; // 囲んだ画像は、指示の言葉に関係なく見せる
     if (scope.target === 'range') { // 変更できない画像まで集めない
-      const near = wants ? ranges.flatMap((r) => imageIdsOf(r.checklistId, [r.stepId])) : [];
+      const near = wants ? ranges.flatMap((r) => imageIdsOf(window.CLMRange.listOf(r, lists()), [r.stepId])) : [];
       return { wantsImages: false, imageIds: [...new Set(circled.concat(near))] };
     }
     if (circled.length) return { wantsImages: wants, imageIds: [...new Set(circled.concat(scope.selectedStepIds.length ? imageIdsOf(scope.checklistId, scope.selectedStepIds) : []))] };
@@ -753,7 +756,7 @@
       '前回の利用者の指示:', last.instruction,
       '前回の依頼で適用した変更（下の「手順書」は、適用した後の内容です）:', fence(mark, '前回の変更', labelsOf(false, 8) || '（なし）'),
       ...(unitsOf(last, true).length ? ['前回の依頼で適用した後に、利用者が元に戻した変更（修正指示にない限り、もう一度適用しないでください）:', fence(mark, '元に戻した変更', labelsOf(true, 16))] : []),
-      ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(last.rejected, Math.floor(maxPromptBytes / 16)))] : []),
+      ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(rejectedOf(last, last.result), Math.floor(maxPromptBytes / 16)))] : []),
     ].join('\n');
     const entry = addEntry({ title: text, target: targetAfter(last, scope), step: last.step, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, ranges, attachments: files, listIds: last.listIds });
     return submit(entry, async () => {

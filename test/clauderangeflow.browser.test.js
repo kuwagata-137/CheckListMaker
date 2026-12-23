@@ -169,6 +169,7 @@ browserTest('範囲の指示: 待つ間に、範囲の中・同じ手順の外�
     ['同じ手順の、範囲の外', async () => t.set('a', { note: '利用者のメモ' }), false, 1],
     ['別の手順', async () => t.set('b', { note: '利用者のメモ' }), false, 0],
     ['範囲の手順を削除', async () => t.run(() => { window.__test__.store.commit((x) => { x.checklists[0].sections[0].items.shift(); }); }), true, 1],
+    ['別の手順書へ移動', async () => t.run(() => { window.__test__.store.commit((x) => { x.checklists.find((c) => c.id === 'c2').sections[0].items.push(x.checklists.find((c) => c.id === 'c1').sections[0].items.shift()); }); }), false, 0],
   ];
   const base = (await t.state()).json;
   // edit を、下書きに入れた後（反映の前の確かめより前）か、反映を始めた後に行う
@@ -197,10 +198,11 @@ browserTest('範囲の指示: 待つ間に、範囲の中・同じ手順の外�
     await t.page.waitForFunction((k) => document.querySelectorAll('.cp-entry').length === k && document.querySelector('.cp-status').hidden, n);
     const text = await t.last();
     const now = await t.step('a');
-    if (name === '別の手順') assert.match(now.body, /支払った/, name); else if (now) assert.doesNotMatch(now.body, /支払った/, name);
+    if (['別の手順', '別の手順書へ移動'].includes(name)) assert.match(now.body, /支払った/, name); else if (now) assert.doesNotMatch(now.body, /支払った/, name);
     assert.equal(text.includes(MOVED), lost, `${when} ${name}: ${text}`);
     assert.equal(/手順書が編集されたため、変更 1 件は反映していません/.test(text), !!skipped, `${when} ${name}: ${text}`);
     if (name === '範囲の中') assert.match(text, /手順 1「申請する」の本文「払った」: 元の内容が変わりました/);
+    if (name === '別の手順書へ移動') assert.match(text, /「出張の手配」の手順 2「申請する」の本文を変更/, '移った先の題と番号で書く');
     if (name === '範囲の手順を削除') assert.match(text, /削除された手順の本文「払った」: 元の内容が変わりました/);
     await t.run(() => { const v = window.CLMPanelRange.view; v.clear(); const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); document.getElementById('cp-instr').value = ''; });
   }
