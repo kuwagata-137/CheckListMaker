@@ -2090,13 +2090,15 @@
     //   1. 枠（iframe）の中に表示していて、枠の外（会話欄など）に入力先がある時は、入力先を移さない。枠に戻った時も、後から移さない
     //      （利用者が押した所を、いつも優先するため）。
     //   2. 同じ画面の中でも、利用者が使っている入力欄（owned）からは、利用者の操作（押す・Tab・ショートカットキーなど）なしに移さない。
-    //   3. 時間のかかる処理の後に欄を描き直す時は、quiet を待つ。日本語の変換中は描き直さず、確定した後にする（afterComposing）。
+    //   3. 窓は、利用者が使っている入力欄がある時（left・inField）は、自動で開かない。通知のボタンを押した時に開く。
+    //      手を止めた時間（quiet）は、窓を開いてよい理由にしない（続けて打った文字が、窓に入るため）。
+    //   4. 時間のかかる処理の後に欄を描き直す時は、quiet を待つ。日本語の変換中は描き直さず、確定した後にする（afterComposing）。
     //   利用者の操作は、イベントの isTrusted で見分ける。プログラムの click() などは、利用者の操作と数えない。
     // =========================================================================
     const CLMInput = window.CLMInput = (() => {
       let framed;
       try { framed = window.top !== window; } catch (_) { framed = true; }
-      const st = { field: null, at: 0, composing: null, later: new Set() };
+      const st = { field: null, at: 0, tab: false, composing: null, later: new Set() };
       const NOT_TEXT = 'input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="range"], [type="color"], [type="image"])';
       const fieldOf = (t) => {
         const el = t && t.closest ? t.closest('input, textarea, [contenteditable="true"]') : null;
@@ -2113,7 +2115,9 @@
         if (e.isComposing || e.keyCode === 229) { typed(e); return; }
         const leaves = e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || e.key === 'Escape' || /^F\d+$/.test(e.key) || (e.key === 'Enter' && e.target.tagName === 'INPUT');
         if (leaves) st.field = null; else typed(e);
+        if (e.key === 'Tab') { st.tab = true; setTimeout(() => { st.tab = false; }); }
       });
+      listen('focusin', (e) => { if (st.tab && fieldOf(e.target)) st.field = fieldOf(e.target); }); // Tab で移った欄は、まだ打っていなくても、使っている欄に数える
       listen('input', typed);
       listen('pointerdown', () => { st.field = null; });
       listen('click', (e) => { const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
@@ -2124,7 +2128,7 @@
         st.at = Date.now();
         setTimeout(() => { if (st.composing) return; const list = [...st.later]; st.later.clear(); list.forEach((fn) => fn()); });
       };
-      listen('compositionend', settle);
+      window.addEventListener('compositionend', settle, true); // 書式のある本文では、確定の合図の isTrusted が false になる（Chromium）
       window.addEventListener('focusout', (e) => { if (e.target === st.composing) settle(); }, true);
       window.addEventListener('blur', (e) => { if (e.target === window) settle(); });
 
@@ -2150,6 +2154,10 @@
       return {
         away, owned, byUser,
         own(el) { if (!away() && fieldOf(el) === document.activeElement) st.field = el; },
+        // 時間のかかる処理の間に、利用者が、枠の外か、画面の中の入力欄へ移ったか
+        left: () => away() || owned(),
+        // 文字を打てる所に入力先がある（選択欄も、文字のキーで選べるので含める）
+        inField() { const a = document.activeElement; return !!st.composing || !!fieldOf(a) || (!!a && a.tagName === 'SELECT'); },
         composing: (within) => !!st.composing && st.composing.isConnected && (!within || !!st.composing.closest(within)),
         afterComposing(fn) { st.later.add(fn); },
         // 打つのが ms の間止まるまで待つ。max を過ぎたら、打っていても進む（変換中だけは、進まない）。変換が giveUp の間終わらない時は、誤りにする
@@ -4553,11 +4561,8 @@
     function takeSelection(sel, { stay = false } = {}) {
       if (stay && sel.field === 'body') window.getSelection().collapseToEnd();
       else if (stay) sel.el.setSelectionRange(sel.el.selectionEnd, sel.el.selectionEnd);
-      const [keep, caret] = stay ? [focusedFieldIn(sel.stepId), bodyCaretIn(sel.stepId)] : [null, null];
-      blurActiveField();
-      window.getSelection().removeAllRanges();
-      if (keep) refocusField(sel.stepId, keep);
-      else if (caret != null) restoreBodyCaret(sel.stepId, caret);
+      if (stay) saveActiveField();
+      else { blurActiveField(); window.getSelection().removeAllRanges(); }
       const f = findStepById(sel.checklistId, sel.stepId);
       if (!f) return null;
       const value = String(f[sel.field] || '');
@@ -7085,11 +7090,14 @@
       if (!c) return;
       const sectionId = editor.dataset.section, itemId = editor.dataset.item;
       const clean = sanitizeBodyHtml(editor.innerHTML);
+      noteSaved(editor, drawnBody(clean));
       if (sanitizeBodyHtml(rbItemBody(c.id, sectionId, itemId)) === clean) return; // 変化なしなら何もしない
       // 編集中の contenteditable を DOM ごと作り直さないよう、再描画なしで保存する
       //（再描画すると書式ボタンを押すたびにフォーカスと編集セッションが失われる）
       commitInPlace((s) => M.setItemField(M.findChecklist(s, c.id), sectionId, itemId, 'body', clean));
     }
+    // 本文を描いた時の HTML（renderRichBody と同じ形）
+    const drawnBody = (html) => { const x = document.createElement('div'); x.innerHTML = sanitizeBodyHtml(html); return x.innerHTML; };
     function rbExec(cmd, editor, btn) {
       editor.focus();
       if (cmd === 'insertTable') return rbInsertTable(editor);
@@ -9590,7 +9598,6 @@
     }
 
     function render() {
-      const keep = keepField();
       const route = parseHash();
       document.body.classList.toggle('is-home', route.name !== 'editor');
       if (route.name === 'editor') {
@@ -9600,7 +9607,7 @@
         const y = window.scrollY;
         const was = lastDetailKey;
         const reopenTools = keepTools();
-        app.innerHTML = renderEditor(checklist);
+        swapHtml(app, renderEditor(checklist));
         attachImageDnD(app);
         updateThumbSidebar(checklist);
         applyDetail(checklist);
@@ -9617,7 +9624,6 @@
         updateThumbSidebar(null);
       }
       updateTopbar();
-      keep();
       notifyView();
     }
     function updateTopbar() {
@@ -9644,12 +9650,16 @@
         const parts = c ? renderTopbarEditor(c) : { main: '', add: '', title: '' };
         main.innerHTML = parts.main;
         add.innerHTML = parts.add;
-        if (title) title.innerHTML = parts.title;
+        if (title) swapHtml(title, parts.title);
       }
       const swap = document.querySelector('#topbar .tb-replace');
       if (swap) swap.hidden = !c;
       const input = title && title.querySelector('.title-input');
-      if (c && input && input !== document.activeElement && input.value !== c.title) input.value = c.title;
+      if (c && input && input.value !== c.title && !suppressRender) {
+        const saved = fieldSaved.get(input);
+        if (input !== document.activeElement) input.value = c.title;
+        else if (saved && saved.shown === input.value && saved.stored !== c.title) { setFieldText(input, c.title); noteSaved(input, c.title); }
+      }
       const run = main.querySelector('[data-action="menu-run"], [data-action="play"]');
       if (run) {
         run.disabled = !(c && progress(c).total);
@@ -10826,9 +10836,15 @@
       });
     }
     function appAlert(message) {
-      // 打っている間に OS の窓を開くと、続きの文字が窓に入る。画面の中の窓なら、入力先は移らない
-      if (!IS_ARTIFACT && !CLMInput.owned()) { alert(message); return Promise.resolve(true); }
+      // 処理の後に、打っている所へ窓を開くと、続きの文字が失われる。その時は、画面の下の通知で知らせる
+      if (CLMInput.left() && !CLMInput.byUser()) { showToast(String(message), { type: 'error', duration: 60000 }); return Promise.resolve(true); }
+      if (!IS_ARTIFACT) { alert(message); return Promise.resolve(true); }
       return appDialog({ message: String(message) });
+    }
+    // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ
+    function whenAsked(message, label) {
+      if (!CLMInput.left()) return Promise.resolve();
+      return new Promise((run) => { showToast(message, { duration: 600000, action: { label, run } }); });
     }
     function appConfirm(message) {
       if (!IS_ARTIFACT) return Promise.resolve(confirm(message));
@@ -11218,73 +11234,280 @@
     async function addImageFromBlob(c, sectionId, itemId, blob) {
       return addImageFromDataUrl(c, sectionId, itemId, await blobToDataUrl(blob));
     }
-    // 描き直しても同じ欄を探し、カーソルと選択の位置を戻せるように覚える。欄でない時は null
-    function rememberField(a) {
-      if (!a || !a.matches) return null;
-      const id = (v) => CSS.escape(v);
-      const row = a.closest('.item');
-      const { action, section } = a.dataset;
-      let path = null;
-      if (a.matches('.title-input')) path = '#topbar .title-input';
-      else if (a.matches('#app .rb-body') && row) path = `#app .item[data-item="${id(row.dataset.item)}"] .rb-body`;
-      else if (a.matches('#app :is(textarea, input)[data-action]')) path = row ? `#app .item[data-item="${id(row.dataset.item)}"] [data-action="${id(action)}"]` : `#app [data-action="${id(action)}"][data-section="${id(section || '')}"]`;
-      if (!path) return null;
-      const caret = a.matches('.rb-body') ? bodyCaret(a) : fieldCaret(a);
-      return { find: () => document.querySelector(path), caret };
-    }
-    function fieldCaret(a) {
-      let at = null;
-      try { at = [a.selectionStart, a.selectionEnd, a.selectionDirection]; } catch (_) {} // チェック欄は選択範囲を持たない
-      return (el) => { if (at && at[0] != null) try { el.setSelectionRange(...at); } catch (_) {} };
-    }
-    // 本文（書式付きの欄）のカーソル。空の行でも戻せるよう、部品の並びの中の位置で覚える。描き直して並びが変わった時は、先頭からの文字数で戻す
-    function bodyCaret(body) {
-      const sel = window.getSelection();
-      const lengthTo = (root, node, offset) => { const r = document.createRange(); r.setStart(root, 0); r.setEnd(node, offset); return r.toString().length; };
-      const note = (node, offset) => {
-        if (!node || !body.contains(node)) return null;
-        const steps = [];
-        for (let n = node; n !== body; n = n.parentNode) steps.unshift([...n.parentNode.childNodes].indexOf(n));
-        return { steps, offset, length: lengthTo(body, node, offset) };
-      };
-      const ends = sel.rangeCount ? [note(sel.anchorNode, sel.anchorOffset), note(sel.focusNode, sel.focusOffset)] : [];
-      if (!ends[0] || !ends[1]) return () => {};
-      const place = (el, p) => {
-        let node = el;
-        for (const n of p.steps) node = node && node.childNodes[n];
-        const size = node ? (node.nodeType === 3 ? node.data.length : node.childNodes.length) : -1;
-        if (p.offset <= size && lengthTo(el, node, p.offset) === p.length) return [node, p.offset];
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        let left = p.length;
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-          if (left <= n.data.length) return [n, left];
-          left -= n.data.length;
+    // =========================================================================
+    // 入力中の欄を守る描き直し（v1.3.0。docs/spec-v1.3.0.md の「入力中の欄の描き直し」）
+    //   画面を描き直しても、入力先のある欄は作り直さず、同じ要素を残す（swapHtml）。欄の外だけを新しい内容に替えるため、入力先は一度も外れない。
+    //   欄の内容が変わる時だけ、変わる前と後の文を比べて、カーソルと選択の両端を、元と同じ字の所へ移す（carryCaret）。
+    //   保存していない文字（描いた後に打った文字）がある欄は、利用者の内容を残す。
+    // =========================================================================
+    // -- 純関数（テスト対象。window.__test__ に公開） --
+    // 2 つの文字の並びで、同じ字の組を探す。続けて並ぶ組を優先する。戻り値は、a の位置 → b の位置（同じ字がない所は -1）
+    function sameChars(a, b) {
+      const map = new Int32Array(a.length).fill(-1);
+      let head = 0;
+      while (head < a.length && head < b.length && a[head] === b[head]) { map[head] = head; head += 1; }
+      let tail = 0;
+      while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) { map[a.length - 1 - tail] = b.length - 1 - tail; tail += 1; }
+      const n = a.length - head - tail;
+      const m = b.length - head - tail;
+      if (!n || !m || n * m > 4e6) return map; // 長すぎる時は、間のすべてを変わった所とみなす
+      const w = m + 1;
+      const best = new Int32Array((n + 1) * w); // a の i 字と b の j 字までの点
+      const run = new Int32Array((n + 1) * w); // そのうち、最後の字どうしを組にした時の点（0 は、組にできない）
+      for (let i = 1; i <= n; i += 1) {
+        for (let j = 1; j <= m; j += 1) {
+          const at = i * w + j;
+          if (a[head + i - 1] === b[head + j - 1]) run[at] = a[head + i - 1].length > 1 ? best[at - w - 1] + 1 : Math.max(best[at - w - 1] + 4, run[at - w - 1] ? run[at - w - 1] + 6 : 0); // 段落の区切り（2 字以上の印）は、字より軽くみる
+          best[at] = Math.max(best[at - w], best[at - 1], run[at]);
         }
-        return [el, el.childNodes.length];
-      };
-      return (el) => window.getSelection().setBaseAndExtent(...place(el, ends[0]), ...place(el, ends[1]));
+      }
+      for (let i = n, j = m, linked = false; i > 0 && j > 0;) {
+        const at = i * w + j;
+        if (linked || (run[at] && run[at] === best[at])) {
+          map[head + i - 1] = head + j - 1;
+          linked = a[head + i - 1].length === 1 && !!run[at - w - 1] && run[at] === run[at - w - 1] + 6;
+          i -= 1;
+          j -= 1;
+        } else if (best[at] === best[at - w]) i -= 1;
+        else j -= 1;
+      }
+      return map;
     }
-    // 利用者が使っている欄を、利用者の操作なしに描き直す時（保存・読み込みの後など）に、打った文字と入力の位置を引き継ぐ
-    function keepField() {
+    // 1 つの行・段落・セルの中で、カーソルの位置を移す。前の字が残っていればその後ろ、後ろの字が残っていればその前、どちらも変わった時は、変わった所の終わり
+    // near: 隣の字が残っている時だけ位置を返す（残っていなければ -1）
+    function carryOffset(a, b, at, { near = false } = {}) {
+      const map = sameChars(a, b);
+      if (at > 0 && map[at - 1] >= 0) return map[at - 1] + 1;
+      if (at === 0 && (!a.length || map[0] === 0)) return 0;
+      if (near) return at < a.length ? map[at] : -1;
+      for (let i = at; i < a.length; i += 1) if (map[i] >= 0) return map[i];
+      return b.length;
+    }
+    // 行・段落・セルどうしの似方（0〜1）。kind が違う物は、組にしない
+    function blockLikeness(a, b) {
+      if (a.kind !== b.kind) return 0;
+      if (a.text === b.text) return 1;
+      const pairs = (t) => { const out = new Map(); for (let i = 0; i < t.length - 1; i += 1) { const k = t.slice(i, i + 2); out.set(k, (out.get(k) || 0) + 1); } return out; };
+      const [x, y] = [pairs(a.text), pairs(b.text)];
+      let same = 0;
+      for (const [k, n] of x) same += Math.min(n, y.get(k) || 0);
+      const total = a.text.length + b.text.length - 2;
+      const v = total > 0 ? (2 * same) / total : 0;
+      return v >= 0.2 ? v * 0.99 : 0;
+    }
+    // from・to: [{ kind, text }] の並び。at: [何番目か, 何字目か]。戻り値も同じ形
+    function carryCaret(from, to, [block, offset]) {
+      if (!to.length) return [0, 0];
+      let head = 0;
+      while (head < from.length && head < to.length && blockLikeness(from[head], to[head]) === 1) head += 1;
+      let tail = 0;
+      while (tail < from.length - head && tail < to.length - head && blockLikeness(from[from.length - 1 - tail], to[to.length - 1 - tail]) === 1) tail += 1;
+      if (block < head) return [block, offset];
+      if (block >= from.length - tail) return [block + to.length - from.length, offset];
+      const n = from.length - head - tail;
+      const m = to.length - head - tail;
+      const pair = new Int32Array(n).fill(-1);
+      if (n * m && n * m <= 40000) {
+        const w = m + 1;
+        const best = new Float64Array((n + 1) * w);
+        const like = new Float64Array((n + 1) * w);
+        for (let i = 1; i <= n; i += 1) {
+          for (let j = 1; j <= m; j += 1) {
+            const at = i * w + j;
+            like[at] = blockLikeness(from[head + i - 1], to[head + j - 1]);
+            best[at] = Math.max(best[at - w], best[at - 1], like[at] ? best[at - w - 1] + like[at] : 0);
+          }
+        }
+        for (let i = n, j = m; i > 0 && j > 0;) {
+          const at = i * w + j;
+          if (like[at] && best[at] === best[at - w - 1] + like[at]) { pair[i - 1] = j - 1; i -= 1; j -= 1; } else if (best[at] === best[at - w]) i -= 1;
+          else j -= 1;
+        }
+      }
+      const at = block - head;
+      let to1 = pair[at];
+      if (to1 >= 0) {
+        const o = carryOffset(from[block].text, to[head + to1].text, offset, { near: true });
+        if (o >= 0) return [head + to1, o];
+      }
+      // 段落の分割と結合: 変わった段落をつなげた文で、隣の字を探す
+      const joined = (list, k) => { const text = []; const at0 = []; for (const x of list.slice(head, head + k)) { at0.push(text.length); text.push(...x.text.split(''), `/${x.kind}`); } return { text, at0 }; };
+      const [x, y] = [joined(from, n), joined(to, m)];
+      const map = sameChars(x.text, y.text);
+      const spot = x.at0[at] + offset;
+      const [left, right] = [offset > 0 ? map[spot - 1] : -1, offset < from[block].text.length ? map[spot] : -1];
+      if (left >= 0 || right >= 0) {
+        const pos = left >= 0 ? left + 1 : right;
+        let b = m - 1;
+        while (b > 0 && y.at0[b] > (left >= 0 ? left : right)) b -= 1;
+        return [head + b, pos - y.at0[b]];
+      }
+      if (to1 < 0) { // 似た物がない時: 間の数が同じなら、同じ順番の物。違う時は、変わった所の終わり
+        let up = at; while (up >= 0 && pair[up] < 0) up -= 1;
+        let down = at; while (down < n && pair[down] < 0) down += 1;
+        const first = up < 0 ? 0 : pair[up] + 1;
+        const end = down >= n ? m : pair[down];
+        const same = end - first === down - up - 1 ? first + at - up - 1 : -1;
+        if (same < 0 || from[block].kind !== to[head + same].kind) {
+          const last = head + end - 1;
+          if (last >= 0) return [last, to[last].text.length];
+          return [0, 0];
+        }
+        to1 = same;
+      }
+      return [head + to1, carryOffset(from[block].text, to[head + to1].text, offset)];
+    }
+    // -- 純関数ここまで --
+
+    // 入力欄の行、または本文の段落・セル。place(位置) は、画面の中の位置（本文は [node, offset]、入力欄は字数）。find は、その逆
+    function fieldBlocks(el) {
+      if (!el.matches('.rb-body')) {
+        const lines = el.value.split('\n').map((text) => ({ kind: 'line', text }));
+        return {
+          list: lines,
+          place: ([b, o]) => lines.slice(0, b).reduce((n, x) => n + x.text.length + 1, 0) + o,
+          find(at) { let b = 0; let left = at; while (b < lines.length - 1 && left > lines[b].text.length) { left -= lines[b].text.length + 1; b += 1; } return [b, left]; },
+        };
+      }
+      const list = [];
+      const boxOf = (n) => { let x = n.nodeType === 1 ? n : n.parentNode; while (x !== el && !RICH_BLOCKS.test(x.tagName)) x = x.parentNode; return x; };
+      const holds = (x) => [...x.children].some((k) => RICH_BLOCKS.test(k.tagName) || holds(k));
+      let open = null;
+      const block = (box) => { if (!open || open.box !== box) { open = { kind: box === el ? 'P' : box.tagName.replace('DIV', 'P').replace('TH', 'TD'), text: '', box, spots: [] }; list.push(open); } return open; };
+      (function walk(node) {
+        for (const x of node.childNodes) {
+          if (x.nodeType === 3) {
+            if (isTagGap(x)) continue;
+            const b = block(boxOf(x));
+            for (let i = 0; i < x.data.length; i += 1) b.spots.push([x, i]);
+            b.text += x.data.replace(/\u00a0/g, ' ');
+          } else if (x.tagName === 'BR') { const b = block(boxOf(x)); b.spots.push([x, 0]); b.text += '\n'; } else if (x.nodeType === 1) {
+            const box = RICH_BLOCKS.test(x.tagName);
+            if (box) { open = null; if (!holds(x)) block(x); }
+            walk(x);
+            if (box) open = null;
+          }
+        }
+      })(el);
+      const childAt = (x) => [...x.parentNode.childNodes].indexOf(x);
+      return {
+        list,
+        place([b, o]) {
+          const x = list[b];
+          if (!x) return [el, 0];
+          if (!x.spots.length) return [x.box, 0];
+          const [node, i] = o > 0 ? x.spots[Math.min(o, x.spots.length) - 1] : x.spots[0];
+          if (o === 0) return node.nodeType === 3 ? [node, 0] : [node.parentNode, childAt(node)];
+          if (node.nodeType === 3) return [node, i + 1];
+          const next = x.spots[o];
+          return next && next[0].nodeType === 3 ? [next[0], 0] : [node.parentNode, childAt(node) + 1];
+        },
+        find([node, offset]) {
+          const box = boxOf(node);
+          const point = document.createRange();
+          point.setStart(node, offset);
+          const before = ([x, i]) => (x === node ? i < offset : point.comparePoint(x.nodeType === 3 ? x : x.parentNode, x.nodeType === 3 ? i : childAt(x)) < 0);
+          let hit = null;
+          list.forEach((x, i) => { const n = x.spots.filter(before).length; if (x.box === box ? (!hit || hit[2] !== box || n) : n && (!hit || hit[2] !== box)) hit = [i, n, x.box]; });
+          return hit ? hit.slice(0, 2) : [0, 0];
+        },
+      };
+    }
+    // 欄の内容を next に替え、カーソルと選択の両端を、元と同じ字の所へ移す。next は、入力欄は文字、本文は HTML
+    function setFieldText(el, next) {
+      const rich = el.matches('.rb-body');
+      const was = fieldBlocks(el);
+      const sel = window.getSelection();
+      const inBody = rich && sel.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode);
+      const ends = rich ? (inBody ? [[sel.anchorNode, sel.anchorOffset], [sel.focusNode, sel.focusOffset]] : []) : el.selectionStart == null ? [] : [el.selectionStart, el.selectionEnd];
+      const spots = ends.map((x) => was.find(x));
+      const [dir, top] = [rich ? '' : el.selectionDirection, el.scrollTop];
+      if (rich) { el.innerHTML = next; el.classList.toggle('is-blank', rbIsBlank(el)); } else el.value = next;
+      const now = fieldBlocks(el);
+      const to = spots.map((x) => now.place(carryCaret(was.list, now.list, x)));
+      if (to.length && rich) sel.setBaseAndExtent(...to[0], ...to[1]);
+      else if (to.length) el.setSelectionRange(to[0], to[1], dir);
+      el.scrollTop = top;
+    }
+    const TEXT_FIELDS = '.title-input, .rb-body[data-item], .section-title, .item-text, .step-time-input, .step-caution-input, .step-note-input';
+    const fieldText = (el) => (el.matches('.rb-body') ? el.innerHTML : el.value);
+    // 欄ごとに、保存した時（なければ、描いた時）の画面の内容（shown）と、保存してある内容を描いた時の形（stored）を覚える
+    const fieldSaved = new WeakMap();
+    const fieldFirst = new WeakMap(); // 欄に入った時（その後に、画面のプログラムが内容を変えた時は、変えた後）の内容。利用者がこの欄で打ったかを調べるため
+    document.addEventListener('focusin', (e) => {
+      const el = e.target;
+      if (!el.matches || !el.matches(TEXT_FIELDS)) return;
+      if (!fieldSaved.has(el)) noteSaved(el, fieldText(el));
+      if (!CLMInput.composing()) fieldFirst.set(el, fieldText(el));
+    }, true);
+    function noteSaved(el, stored) { fieldSaved.set(el, { shown: fieldText(el), stored }); }
+    // 描き直しても同じ欄を探すための場所。文字を打つ欄でない時は null
+    function fieldPath(a) {
+      if (!a || !a.matches || !a.matches(TEXT_FIELDS)) return null;
+      if (a.matches('.title-input')) return '.title-input';
+      const at = (k) => `[data-${k}="${CSS.escape(a.dataset[k])}"]`;
+      const kind = a.matches('.rb-body') ? '.rb-body' : at('action');
+      return a.dataset.item ? `.item${at('item')} ${kind}` : `${kind}${at('section')}`;
+    }
+    // 入力中の欄の内容を保存する。欄から入力先を外さず、描き直しもしない
+    function saveActiveField() {
       const a = document.activeElement;
-      const was = CLMInput.owned() && !CLMInput.byUser() && a.closest('#app, #topbar') ? rememberField(a) : null;
-      if (!was) return () => {};
-      const rich = a.matches('.rb-body');
-      const text = rich ? a.innerHTML : a.value;
-      const dirty = rich || text !== a.defaultValue; // 描いた後に打った文字がある
-      return () => {
-        if (a.isConnected) return;
-        const el = was.find();
-        if (!el) return;
-        const lost = dirty && (rich ? el.innerHTML : el.value) !== text;
-        if (lost && rich) el.innerHTML = text;
-        else if (lost) el.value = text;
-        el.focus({ preventScroll: true });
-        was.caret(el);
-        CLMInput.own(el);
-        if (lost && !rich) setTimeout(() => { if (el.isConnected) el.dispatchEvent(new Event('change', { bubbles: true })); }); // プログラムで入れた文字は、欄を離れても change が起きないため
-      };
+      if (!fieldPath(a)) return;
+      if (a.matches('.rb-body')) { rbCommitEditor(a); return; }
+      if (fieldSaved.has(a) && fieldSaved.get(a).shown === a.value) return;
+      savingField = true;
+      try { a.dispatchEvent(new Event('change', { bubbles: true })); } finally { savingField = false; }
     }
+    // root の中を html に替える。入力先のある欄は、同じ要素を残す
+    function swapHtml(root, html) {
+      const a = document.activeElement;
+      const path = root.contains(a) ? fieldPath(a) : null;
+      const tpl = path && document.createElement('template');
+      if (tpl) tpl.innerHTML = html;
+      const b = tpl && tpl.content.querySelector(path);
+      if (!b) { root.innerHTML = html; return; }
+      const saved = fieldSaved.get(a) || { shown: fieldText(a), stored: fieldText(a) };
+      const next = fieldText(b);
+      // 保存してある内容が変わらない時と、保存していない文字がある時は、欄に触れない
+      const change = next !== saved.stored && fieldText(a) === saved.shown;
+      if (b.tagName === a.tagName && chain(a, root).join() === chain(b, tpl.content).join()) {
+        for (const { name, value } of b.attributes) if (/^(data-|aria-|placeholder)/.test(name)) a.setAttribute(name, value);
+        let [old, now] = [a, b];
+        while (old !== root) {
+          const [up, from] = [old.parentNode, now.parentNode];
+          for (const x of [...up.childNodes]) if (x !== old) x.remove();
+          const kids = [...from.childNodes];
+          const at = kids.indexOf(now);
+          old.before(...kids.slice(0, at));
+          old.after(...kids.slice(at + 1));
+          if (up !== root) {
+            for (const { name } of [...up.attributes]) if (!from.hasAttribute(name)) up.removeAttribute(name);
+            for (const { name, value } of from.attributes) if (up.getAttribute(name) !== value) up.setAttribute(name, value);
+          }
+          [old, now] = [up, from];
+        }
+        if (change) { setFieldText(a, next); noteSaved(a, fieldText(a)); fieldFirst.set(a, fieldText(a)); }
+        return;
+      }
+      // 欄の置き場所の形が違う時は、作り直した欄に、内容とカーソルを移す
+      const sel = window.getSelection();
+      const rich = a.matches('.rb-body');
+      const was = fieldBlocks(a);
+      const ends = rich ? (sel.rangeCount && a.contains(sel.anchorNode) && a.contains(sel.focusNode) ? [[sel.anchorNode, sel.anchorOffset], [sel.focusNode, sel.focusOffset]] : []) : [a.selectionStart, a.selectionEnd];
+      const spots = ends.map((x) => was.find(x));
+      const text = fieldText(a);
+      root.replaceChildren(tpl.content);
+      if (!change) { if (rich) b.innerHTML = text; else b.value = text; }
+      b.focus({ preventScroll: true });
+      const now = fieldBlocks(b);
+      const to = spots.map((x) => now.place(carryCaret(was.list, now.list, x)));
+      if (to.length) { if (rich) sel.setBaseAndExtent(...to[0], ...to[1]); else b.setSelectionRange(...to); }
+      fieldSaved.set(b, change ? { shown: fieldText(b), stored: next } : { shown: saved.shown, stored: next });
+      CLMInput.own(b);
+    }
+    // 要素から root までの、要素の種類の並び
+    function chain(el, root) { const out = []; for (let x = el; x !== root; x = x.parentNode) out.push(x.tagName); return out; }
+    let savingField = false;
     async function pickAndAddImage(c, sectionId, itemId) {
       // Electron: ネイティブダイアログで既定フォルダ（ピクチャ\CheckListMaker）を初期表示する。
       // 素のブラウザ・単体HTMLでは従来の <input type=file>（初期フォルダはブラウザ任せ）。
@@ -12490,7 +12713,16 @@
             </div>
           </div>
         </div>`;
-      if (!from && CLMInput.owned()) await CLMInput.quiet(); // 読み込みの間に、利用者が別の欄で打ち始めた時
+      if (!from && CLMInput.left()) { // 読み込みの間に、利用者が別の欄で打ち始めた時は、通知のボタンを押した時に開く
+        const ref = item.images[index];
+        whenAsked('画像の編集を開けます。', '開く').then(() => {
+          const now = findItemLive(c.id, sectionId, itemId);
+          const i = now && Array.isArray(now.images) ? now.images.indexOf(ref) : -1;
+          if (i < 0) showToast('画像が変わったため、開けませんでした。もう一度選んでください。', { type: 'error' });
+          else openImageEditor(c, sectionId, itemId, i);
+        });
+        return true;
+      }
       if (from) from.close(); // 前の画像の画面は、次の画像の用意ができてから閉じる（一覧が一瞬見えるのを防ぐ）
       document.documentElement.classList.add('ie-open');
       document.body.appendChild(overlay);
@@ -15077,15 +15309,11 @@
         e.preventDefault();
         const to = M.nearPlace(c, t.item, key === 'arrowup' ? -1 : 1);
         if (!to) return;
-        const at = document.activeElement;
-        const was = at && at.closest && at.closest(`#app .item[data-item="${CSS.escape(t.item)}"]`) ? rememberField(at) : null;
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
-        blurActiveField();
+        saveActiveField(); // 欄は、描き直しても残る
         commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
         if (to.crosses) revealStep(t.item);
-        const el = was && was.find();
-        if (el) { el.focus({ preventScroll: true }); was.caret(el); }
-        else if (inList) thumbsEl.focus({ preventScroll: true });
+        if (inList) thumbsEl.focus({ preventScroll: true });
       }
     });
 
@@ -15486,6 +15714,11 @@
       if (!c) return;
       // 入力欄の DOM は既に編集後の値なので、保存は commitInPlace（再描画なし）で行う。
       // ここで全再描画すると、次にクリックした入力欄が消えてフォーカスが失われる。
+      if (fieldPath(el)) {
+        const saved = fieldSaved.get(el);
+        noteSaved(el, el.value);
+        if (saved && saved.shown === el.value && (savingField || !el.value || el.value.trim())) return; // saveActiveField で、もう保存した
+      }
       if (el.matches('[data-action="edit-title"]')) {
         commitInPlace((s) => M.renameChecklist(M.findChecklist(s, c.id), el.value));
       } else if (el.matches('[data-action="edit-section"]')) {
@@ -15495,7 +15728,7 @@
           M.editItem(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.value)
         );
       } else if (el.matches('[data-action="edit-note"], [data-action="edit-caution"]')) {
-        if (!el.value.trim()) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
+        if (!el.value.trim() && !savingField) el.value = ''; // 空白と改行だけの時は、欄も空にする（入力ありの見た目を残さない）
         const item = c.sections.flatMap((s) => s.items).find((x) => x.id === el.dataset.item);
         if (item && (item[el.dataset.action.slice(5)] || '') === el.value) return; // 値が変わらない時は、元に戻すの履歴を増やさない
         commitInPlace((s) =>
@@ -15569,11 +15802,9 @@
           await absorbChecklistImages(checklist); // dataURL → 個別ファイル参照（Electronのみ）
           const existing = M.findChecklist(store.state, checklist.id);
           store.commit((s) => { M.mergeChecklistsInto(s, { checklists: [checklist] }); revealInHome([checklist]); });
-          appAlert(
-            existing
-              ? `「${checklist.title}」を更新しました。`
-              : `「${checklist.title}」を追加しました。`
-          );
+          const done = existing ? `「${checklist.title}」を更新しました。` : `「${checklist.title}」を追加しました。`;
+          if (CLMInput.left()) { showToast(done, { duration: 60000, action: { label: '開く', run: () => goEditor(checklist.id) } }); return; }
+          appAlert(done);
           goEditor(checklist.id);
           return;
         }
@@ -15585,6 +15816,7 @@
         }
         data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
         data.checklists.forEach(tidyChecklist);
+        await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ');
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
@@ -15599,7 +15831,7 @@
           store.commit((s) => { res = M.mergeChecklistsInto(s, data); revealInHome(data.checklists); });
           showToast(`${res.added}件を追加、${res.updated}件を更新しました。`);
         }
-        goHome();
+        if (!CLMInput.left()) goHome();
       } catch (err) {
         appAlert(err.message);
       }
@@ -16167,24 +16399,43 @@
       }
       return { pdf, grid };
     }
-    // Claude の変更を適用する時に、入力中の欄を確定し、描き直した後で入力位置を戻す。戻り値は、入力位置を戻す関数
+    // Claude の変更を適用する時に、入力中の欄を先に保存する。欄から入力先を外さない。
+    // 戻り値は、描き直しで入力先がなくなった時に戻す関数（チェック欄など。文字を打つ欄は、描き直しても残る）
     function settleFocus() {
       const a = document.activeElement;
-      if (!a || !a.closest || !a.closest('#app, #thumbs, #topbar .title-input')) return () => {};
-      const was = rememberField(a);
-      const mine = CLMInput.owned();
-      blurActiveField();
+      if (!a || !a.closest || !a.closest('#app, #topbar .title-input')) return () => {};
+      saveActiveField();
+      const row = a.closest('.item');
+      const path = fieldPath(a) || (row && a.dataset.action ? `.item[data-item="${CSS.escape(row.dataset.item)}"] ${a.tagName}[data-action="${CSS.escape(a.dataset.action)}"]` : null);
       return () => {
-        if (document.activeElement !== a && document.activeElement !== document.body && CLMInput.owned()) return; // 待つ間に、利用者が別の欄へ移った
-        const el = a.isConnected ? a : was && was.find();
-        if (!el) return;
-        el.focus({ preventScroll: true });
-        if (was) was.caret(el);
-        if (mine) CLMInput.own(el);
+        if (a.isConnected || document.activeElement !== document.body || !path) return; // 待つ間に、利用者が別の所へ移った時も動かさない
+        const el = app.querySelector(path);
+        if (el) el.focus({ preventScroll: true });
       };
     }
+    // AI エージェントの依頼は、Claude 版の下書きと違い、読んだ時の内容が分からない。利用者がこの画面で今打っている手順は、変えない（打った文字を消さないため）。
+    // 戻り値は、ops.editedSince と同じ形（なければ null）
+    function typingGuard() {
+      const a = document.activeElement;
+      if (!document.hasFocus() || !fieldPath(a) || !fieldFirst.has(a) || fieldFirst.get(a) === fieldText(a)) return null;
+      const id = (currentChecklist() || {}).id;
+      const of = (on, x) => new Set(on && x ? [x] : []);
+      const title = a.matches('.title-input');
+      return { steps: of(true, a.dataset.item), sections: of(!title && !a.dataset.item, a.dataset.section), metas: of(title, id), lists: of(true, id), moved: new Set(), checked: new Set() };
+    }
+    // 利用者が使っている欄が、変更の後の手順書（lists）になくなるか。なくなる時は、その欄を離れるまで、変更を待つ（打っている文字の行き先がなくなるため）
+    function losesField(lists) {
+      const a = document.activeElement;
+      if (!document.hasFocus() || !fieldPath(a) || !a.closest('#app, #topbar')) return false;
+      const c = lists.find((x) => x.id === (currentChecklist() || {}).id);
+      if (!c) return true;
+      if (a.matches('.title-input')) return false;
+      if (!a.dataset.item) return !c.sections.some((x) => x.id === a.dataset.section);
+      return !c.sections.some((x) => x.items.some((it) => it.id === a.dataset.item));
+    }
+    const WAIT_FIELD = {}; // 下書きの反映の 1 回分の戻り値: 利用者が欄を離れるのを待つ
     // aiBridge.apply の 1 回分。画像を編集している間に手順書が変わった時は、適用せずに null を返す
-    async function applyOnce(operations, { checklistId = null, expect = null, attachments = null, base = null, only = null, ready = null, record = false }) {
+    async function applyOnce(operations, { checklistId = null, expect = null, attachments = null, base = null, only = null, ready = null, record = false, until = Infinity }) {
       const ops = requireOps();
       const calm = ready || (() => CLMInput.quiet({ max: 10000 })); // 打っている間は待つ。長く続く時は、変換中でなければ進める（入力の位置は戻す）
       await calm();
@@ -16195,8 +16446,13 @@
       const beforeJson = JSON.stringify(store.state.checklists);
       const r = ops.applyOperations(store.state, operations, {
         sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId,
-        guard: base ? ops.editedSince(base, store.state) : null, only,
+        guard: base ? ops.editedSince(base, store.state) : typingGuard(), only,
       });
+      if (losesField(r.state.checklists)) { // 打っている手順がなくなる変更は、欄を離れるまで待つ
+        if (Date.now() > until) throw new Error('利用者がこの手順の欄を使っているため、変更しませんでした。欄を離れてから、もう一度お試しください。');
+        await new Promise((done) => setTimeout(done, 150));
+        return WAIT_FIELD;
+      }
       const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
       if (slow) restoreFocus(); // 絵を描いている間は、入力を続けられるようにする
       if (slow) await drawImages(liveCtx, r, attachments);
@@ -16471,6 +16727,7 @@
             if (!r.done.length || JSON.stringify(r.checklists) === beforeJson) {
               return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied.concat(keep.dropped), lost, lostIds };
             }
+            if (losesField(r.checklists)) return WAIT_FIELD;
             const reflected = [...draftRefsIn(r.checklists)]; // 反映する画像。どの画像の編集を反映したかを、進行（claude-flow.js）へ返す
             const refs = reflected.filter((ref) => !stored.has(ref));
             if (refs.length) {
@@ -16518,6 +16775,7 @@
         try {
           for (let left = DRAFT_COMMIT_TRIES; left > 0; left--) {
             const r = await attempt();
+            if (r === WAIT_FIELD) { left += 1; await new Promise((done) => setTimeout(done, 150)); continue; }
             if (!r) continue;
             const used = new Set();
             eachImageRef(r.record ? r.record.after : [], (ref) => { used.add(ref); });
@@ -16577,8 +16835,10 @@
       async apply(operations, opts = {}) {
         if (opts.ranges) throw new Error('範囲を選んだ指示は、下書き（openDraft）で適用してください。'); // 範囲の外を変えないようにするため
         const tries = opts.ready ? 3 : 1;
+        const until = opts.ready ? Infinity : Date.now() + 30000; // AI エージェントの依頼は、待ち続けずに理由を返す
         for (let left = tries - 1; ; left--) {
-          const r = await applyOnce(operations, opts);
+          const r = await applyOnce(operations, Object.assign({ until }, opts));
+          if (r === WAIT_FIELD) { left += 1; continue; }
           if (r) return r;
           if (!left) throw new Error('画像を編集している間に手順書が変更されたため、Claude の変更を適用しませんでした。もう一度お試しください。');
         }
@@ -16737,7 +16997,13 @@
         }
         case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
         case 'import_checklist': return aiBridge.importText(args.name, args.text);
-        case 'open_checklist': await CLMInput.quiet(); return aiBridge.open(args.checklistId); // 打っている欄を、途中で閉じない
+        case 'open_checklist': {
+          const { title } = checklistOrThrow(args.checklistId);
+          if (args.checklistId === aiBridge.currentChecklistId() || !document.hasFocus() || !CLMInput.inField()) return aiBridge.open(args.checklistId);
+          // 利用者がこの画面の欄で打っている時は、打っている欄を閉じない
+          showToast(`Claude が「${title || '無題'}」を開こうとしています。`, { duration: 60000, action: { label: '開く', run: () => aiBridge.open(args.checklistId) } });
+          return { ok: true, opened: false, note: '利用者が文字を入力しているため、画面は切り替えていません。画面の通知の［開く］を利用者が押すと開きます。' };
+        }
         case 'set_print_settings': return aiBridge.printSettings(args);
         case 'get_page_image': return aiBridge.pageImages(args.checklistId, args.pages, args.maxEdge);
         default: throw new Error(`ツール「${tool}」はありません。`);
@@ -16757,7 +17023,7 @@
     window.__clmApp = {
       aiBridge, store, M, CLMOps, goEditor, goHome, showToast, escapeHtml, sanitizeBodyHtml, todayIso,
       currentChecklist, resolveImageAsync, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
-      overlayOpen, settleFocus, openImageZoom,
+      overlayOpen, settleFocus, openImageZoom, whenAsked, inField: () => CLMInput.inField(),
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
       shownStepId: () => detailTarget(currentChecklist()).item || null,
       showStep(checklistId, stepId) {
@@ -16831,7 +17097,7 @@
         // メニューバーの編集画面用ボタンと、手順／フェーズを追加する位置（v1.0.12）
         renderTopbarEditor, addHerePosition,
         // サムネイルサイドバー
-        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, missingSteps, setDetail,
+        addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, sameChars, carryOffset, carryCaret, fieldBlocks, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
         clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）
