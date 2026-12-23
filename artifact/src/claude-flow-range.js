@@ -22,15 +22,16 @@
     const limit = (o.draft && o.draft.ranges) || null;
     const now = () => (o.now ? o.now() : F.draft.preview().before);
     const lost = new Set(); // 元の内容が変わった範囲の ID
+    const titles = new Map((o.now ? o.now() : F.draft.preview().before).map((c) => [c.id, c.title])); // 指示を送った時の手順書の題（待つ間に削除された手順書の表示に使う）
 
     // 反映しなかった範囲の文。手順の番号と手順書の題は、変更の一覧と同じ書き方にする
     function lostText(x, lists) {
       const r = x.range;
       const step = Range.stepIn(lists, r.stepId, r.checklistId);
       const c = step ? step.checklist : lists.find((y) => y.id === r.checklistId);
-      const list = { list: c ? c.id : r.checklistId, title: c ? c.title : '', text: '' };
-      const where = r.kind === 'image' ? `の画像 ${r.index + 1} で囲んだ範囲` : `の${Range.FIELD_LABEL[r.field]}「${Range.quoteText(r)}」`;
-      const say = { labels: [step ? [list, { id: r.stepId, text: ops.short(step.item.text), at: 'after' }, where] : [list, `削除された手順${where}`]], tail: `: ${Range.TEXT.changed}`, numbers: { before: [], after: [ops.stepNumbers(lists)] } };
+      const list = { list: c ? c.id : r.checklistId, title: c ? c.title : titles.get(r.checklistId) || '', text: '' };
+      const where = r.kind === 'image' ? `の画像 ${r.index + 1} で囲んだ範囲${Range.nthOf(r, ranges) ? ` ${Range.nthOf(r, ranges)}` : ''}` : `の${Range.FIELD_LABEL[r.field]}「${Range.quoteText(r)}」`;
+      const say = { labels: [step ? [list, { id: r.stepId, text: ops.short(step.item.text), at: 'after' }, where] : [list, `削除された手順${where}`]], tail: `: ${Range.check([r], lists)[0].reason || Range.TEXT.changed}`, numbers: { before: [], after: [ops.stepNumbers(lists)] } };
       const text = ops.reasonText(say, {});
       result.reasons.set(text, say);
       return text;

@@ -154,7 +154,7 @@ browserTest('件数と行: 選んだ範囲の中だけを変える時も、行�
       }
       if (!ranges.length) continue;
       const d = J.draft({ ranges });
-      await d.apply(ranges.filter(() => pick(4)).map((x) => ({ op: 'replaceRange', range: x.id, text: `新${pick(9)}` })).concat(window.R.randomOps(J.copy(J.now()), pick, 4)), { checklistId: 'c1' });
+      await d.apply(ranges.filter(() => pick(4)).map((x) => ({ op: 'replaceRange', range: x.id, text: `新${pick(9)}` })).concat(window.R.randomOps(J.copy(J.now()), pick, 4)), { checklistId: 'c1', partly: true }); // partly: 範囲の外の変更だけを外し、残りを入れる
       if (pick(2)) window.__test__.store.commit((x) => { window.R.userEdit(x.checklists, pick); });
       const p = d.preview();
       const keep = window.CLMRange.keepUnits(p.request, window.CLMApproval.allUnits(p.request), ranges, J.now());

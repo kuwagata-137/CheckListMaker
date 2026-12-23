@@ -42,6 +42,8 @@
     openingRequests: '記録を読み込んでいます…',
     requestsUnread: '対応できなかった要望の記録を読み込めませんでした。もう一度押してください。',
     undone: 'Claude の変更の前に戻しました。',
+    widerRest: '選んだ範囲の中の変更は済んでいます。範囲の外に必要な変更だけを行ってください。',
+    rangeOnly: (what) => `前回選んだ範囲（${what}）だけを直します。`,
     rangeMoved: '前回の指示で選んだ範囲が、その後に変わったため、続けて送れません。範囲をもう一度選んで、新しい指示として送ってください。',
     noImages: 'この画面では画像を Claude に送れないため、使えません。',
     noSteps: 'この手順書には、点検する手順がありません。',
@@ -57,7 +59,7 @@
   };
   // 指示の画面に加える働き。要素・送る時の内容・待つ画面を、それぞれの部品が持つ（docs/design-ai-editing.md 14.10）
   const FEATURES = ['CLMPanelPlans', 'CLMPanelRange'];
-  const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。' };
+  const EXAMPLE = { instr: '例: 重複している画像と説明を整理してください。', range: '例: ここを、1 文で短くまとめてください。', revise: '例: 手順 3 の本文は箇条書きにしてください。画像は削除しないでください。', reviseRange: '例: もう少し短くしてください。' };
 
   let sample = null;
   let limits = null; // 送れる画像の形式と枚数（送れない画面では null）
@@ -178,7 +180,10 @@
     view.root.classList.toggle('is-busy', st.busy);
     view.root.classList.toggle('is-empty', !st.entries.length);
     view.instrLabel.textContent = rv ? '修正指示' : '指示内容';
-    view.instr.placeholder = EXAMPLE[rv ? 'revise' : view.target.value === 'range' ? 'range' : 'instr'];
+    const only = rv && st.last.scope && st.last.scope.target === 'range'; // 修正指示も、前回選んだ範囲の中だけを直す
+    view.reviseNote.textContent = only ? lastRangeText(st.last) : '';
+    view.reviseNote.hidden = !only;
+    view.instr.placeholder = EXAMPLE[only ? 'reviseRange' : rv ? 'revise' : view.target.value === 'range' ? 'range' : 'instr'];
     view.sendBtn.textContent = rv ? '修正を指示する' : 'Claudeに送る';
     view.sendBtn.disabled = st.busy || st.reading;
     view.reviewBtn.disabled = st.busy || !app().currentChecklist();
@@ -190,6 +195,13 @@
     });
     view.reviewBtn.title = busyWhy() || view.reviewBtn.dataset.title;
     syncMark();
+  }
+  // 修正指示の対象「前回選んだ範囲（手順 4 の本文「…」 ほか 2 か所）だけを直します。」
+  function lastRangeText(last) {
+    const ranges = rangesAfter(last);
+    if (!ranges) return TEXT.rangeMoved;
+    const [first] = window.CLMRange.check(ranges, lists(), st.listId || '');
+    return TEXT.rangeOnly(`${first.label}${ranges.length > 1 ? ` ほか ${ranges.length - 1} か所` : ''}`);
   }
   function setLast(entry) {
     st.last = entry;
@@ -244,7 +256,7 @@
   function addEntry(props) {
     const entry = Object.assign({ title: '', target: '', files: [], state: 'busy', notice: '', summary: '', elapsed: '', message: '', isError: false, request: null,
       undone: new Set(), openUnits: new Set(), unitErrors: new Map(), rejected: [], report: null, created: [], findings: null, listIds: [], node: null,
-      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', skipped: '', notes: [], question: null, card: null, cannot: [], cannotNote: '' }, props);
+      titles: lists().map((c) => c.title), step: null, learned: [], fixes: [], rules: [], ruleRows: [], knowledgeNote: '', alert: '', skipped: '', notes: [], question: null, card: null, cannot: [], cannotNote: '', outside: null, sent: null }, props);
     if (!st.entries.length) view.log.replaceChildren();
     st.entries.push(entry);
     entry.node = nodeOf(entry);
@@ -370,6 +382,7 @@
     if (!entry.result) return;
     entry.notes = notesOf(entry, entry.result);
     entry.rejected = rejectedOf(entry, entry.result).map(window.CLMResultText.rejection);
+    if (entry.outside) Object.assign(entry.outside, outsideOf(entry, entry.result));
   }
   // 会話の履歴のボタンの処理（claude-panel-view.js から呼ぶ）
   const act = {
@@ -388,6 +401,12 @@
     undo: undoUnits,
     fix: (entry, findings) => sendFix(entry, findings),
     alternative: (entry, item) => sendAlternative(entry, item),
+    // 対象を変えて送るボタン { label, to, run }。範囲が理由でない時と、送れない時は null
+    wider(entry, item) {
+      if (!needsWider(entry, item)) return null;
+      const to = widerName(entry);
+      return { to, label: `対象を「${to}」に変えて依頼`, run: () => sendWider(entry, item) };
+    },
     knowledgeNodes: (entry) => knowledgeView.nodes(entry),
   };
 
@@ -640,7 +659,10 @@
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
-  const notesOf = (entry, r) => withSteps(() => window.CLMResultText.notes(r, (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; }));
+  const placeIn = (entry) => (id) => { const f = findStep(id); return f && { no: f.no, text: f.item.text, where: whereText(entry, f.c.id) }; };
+  const notesOf = (entry, r) => withSteps(() => window.CLMResultText.notes(r, placeIn(entry)));
+  // 範囲の外の変更を断った時に、結果の先頭に書く内容
+  const outsideOf = (entry, r) => withSteps(() => ({ text: window.CLMResultText.outsideText(r, widerName(entry)), places: window.CLMResultText.outsideChanges(r, placeIn(entry)) }));
   // 受け付けなかった理由。手順書の題と番号を、変更の一覧と同じに書く。Claude へ送る時（forClaude）は、この文のまま使う
   function rejectedOf(entry, { rejected, reasons, request }, forClaude = false) {
     const { before, after } = (request && request.numbers) || { before: [], after: [] };
@@ -655,6 +677,7 @@
     if (r.ended !== 'cancelled') entry.cannot = r.cannot.map((x) => Object.assign({ asked: false }, x));
     entry.result = r;
     entry.notes = notesOf(entry, r);
+    if (r.outside) entry.outside = Object.assign({ asked: false, outside: r.outside.kind === 'outside', first: r.ended === 'nothing' }, outsideOf(entry, r));
     if (r.ended === 'cancelled' || r.ended === 'failed') {
       entry.isError = true;
       entry.message = r.ended === 'cancelled' ? TEXT.cancelled : `${errorOf(r.error)}${TEXT.unchanged}`.replace(TEXT.unchanged + TEXT.unchanged, TEXT.unchanged);
@@ -662,11 +685,11 @@
     }
     if (r.ended === 'discarded') { entry.message = TEXT.discarded; return false; }
     const n = r.count; // 確認のカードと同じ数え方の件数
-    entry.notice = window.CLMResultText.notice(r);
+    entry.notice = r.outside && r.ended === 'nothing' ? TEXT.unchanged : window.CLMResultText.notice(r);
     entry.summary = window.CLMResultText.summary(r);
     entry.skipped = window.CLMResultText.skipped(r);
     if (r.partial) entry.alert = [r.error ? errorOf(r.error) : '', n ? TEXT.partial : ''].join('');
-    if (r.ended === 'nothing') return !r.rejected.length;
+    if (r.ended === 'nothing') return !r.rejected.length && !r.outside;
     entry.request = r.request;
     entry.created = r.created.slice();
     entry.listIds = [...new Set(entry.listIds.concat(r.created))];
@@ -708,7 +731,7 @@
     return { target: 'range', checklistId: checklistIds.length === 1 ? checklistIds[0] : null, checklistIds, selectedStepIds: stepIds, shownStepId: null, label: TARGET_LABEL.range, count: ranges.length };
   }
   function currentScope(target, ranges) {
-    if (target === 'range') return rangeScope(ranges);
+    if (target === 'range') return Object.assign(rangeScope(ranges), { seenStepId: pointed().shown }); // 送った時に表示していた手順。対象を変えて送る時に、「この手順」の場所として渡す
     const { selected, shown } = pointed();
     const here = target === 'current';
     return { target, checklistId: here ? st.listId : null, checklistIds: here ? [st.listId] : target === 'new' ? [] : undefined,
@@ -757,16 +780,16 @@
     const instruction = text || DEDUPE_ONLY;
     const scope = currentScope(target, ranges);
     const entry = addEntry({ title: text || '重複した画像と説明を整理する', target: titleOf(scope), files: files.map((a) => a.name), instruction, scope, ranges, attachments: files, listIds: scope.checklistIds || lists().map((c) => c.id) });
-    return submit(entry, async () => {
-      const r = await runJob(entry, Object.assign({ scope, instruction, attachments: files, dedupe, dedupeOnly: !text, learn: !!text, ranges, flow: Object.assign({}, ...extra.map((x) => x.flow)) }, imagesFor(scope, text, ranges)));
+    entry.sent = { text, files, req: Object.assign({ scope, instruction, attachments: files, dedupe, dedupeOnly: !text, learn: !!text, ranges, flow: Object.assign({}, ...extra.map((x) => x.flow)) }, imagesFor(scope, text, ranges)), done(r, to) {
       if (r.ended === 'applied') extra.forEach((x) => { if (x.applied) x.applied(); });
-      const ok = settle(entry, r);
+      const ok = settle(to, r);
       if (ok && !r.partial) {
         if (dedupe) view.dedupe.checked = false; // 整理は済んだため、次の指示では行わない
         features.forEach((x) => { if (x.done) x.done(); });
       }
       return ok;
-    }, { text, files }, (extra.find((x) => x.busy) || {}).busy);
+    } };
+    return submit(entry, async () => entry.sent.done(await runJob(entry, entry.sent.req), entry), { text, files }, (extra.find((x) => x.busy) || {}).busy);
   }
   // 続けて送る依頼の範囲。前の依頼で付けた図形は、直せるようにする
   const afterOnly = (only) => (only ? Object.assign({}, only, { own: false }) : only);
@@ -809,17 +832,60 @@
       ...(last.rejected.length ? ['前回の依頼で、アプリが受け付けなかった操作と理由:', fence(mark, '受け付けなかった操作', window.CLMJob.appliedText(rejectedOf(last, last.result, true), Math.floor(maxPromptBytes / 16)))] : []),
     ].join('\n');
     const entry = addEntry({ title: text, target: targetAfter(last, scope), step: last.step, files: more.map((a) => a.name), instruction: `${last.instruction}\n修正指示: ${text}`, scope, ranges, attachments: files, listIds: last.listIds });
-    return submit(entry, async () => {
-      const r = await runJob(entry, Object.assign({ scope, instruction: text, attachments: files, only: afterOnly(last.only), ranges, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`, ranges)));
+    const req = Object.assign({ scope, instruction: text, attachments: files, only: afterOnly(last.only), ranges, revise, reportRule: REPORT_RULE, learn: true }, imagesFor(scope, `${text}\n${last.instruction}`, ranges));
+    const done = (r, entry) => {
       const ok = settle(entry, r);
       const bad = entry.alert || (entry.isError || r.ended === 'discarded' ? entry.message : '');
-      if (r.ended !== 'cancelled') {
+      const refused = r.ended === 'nothing' && (r.outside || r.rejected.length) && !(r.reviseReport || []).length; // 理由は、結果の先頭か「受け付けなかった操作」に書いてある
+      if (r.ended !== 'cancelled' && !refused) {
         entry.report = D().claudeRevise.reportOf({ instruction: text, answer: { reviseReport: r.reviseReport || [] }, changed: r.changes.length > 0, error: bad || undefined, rejected: [] });
         if (bad) { entry.message = ''; entry.alert = ''; } else if ((r.excluded || r.skipped) && !entry.report.notice) entry.report.notice = TEXT.reportDraft;
       }
       entry.only = afterOnly(last.only);
       return ok;
-    }, { text, files: more });
+    };
+    entry.sent = { text, files: more, req, done };
+    return submit(entry, async () => done(await runJob(entry, req), entry), { text, files: more });
+  }
+  // ---- 選んだ範囲の外の変更が必要な指示を、対象を変えて送る（docs/design-ai-editing.md 6 章） ---------------------
+  // item: 範囲の外の変更を断った結果（entry.outside）か、対応できなかった要望。Claude が印（outside）を付けていない時は、理由の文で見分ける
+  const needsWider = (entry, item) => !!entry.scope && entry.scope.target === 'range' && (item.outside === true || /範囲/.test(item.reason || ''));
+  const widerIds = (from) => window.CLMRange.scope(from.ranges, lists()).checklistIds;
+  // 変えた後の対象の名前。範囲が 2 冊以上にある時は、すべての手順書にする
+  function widerName(from) {
+    const ids = from.scope && from.scope.target === 'range' ? widerIds(from) : [];
+    if (ids.length > 1) return 'すべての手順書';
+    return !ids.length || ids[0] === st.listId ? 'この手順書' : nameOfList(from, (act.lists(ids)[0] || {}).title);
+  }
+  // 変えた後の依頼。範囲は、変更できる所の制限ではなく、指示の「ここ」の場所として渡す
+  function widen(from) {
+    const now = from.rangesAfter || from.ranges;
+    const ranges = window.CLMRange.check(now, lists()).filter((x) => x.ok).map((x) => x.range);
+    const ids = widerIds(from);
+    const all = ids.length > 1;
+    const seen = !all && window.CLMRange.stepIn(lists(), from.scope.seenStepId);
+    const scope = { target: all ? 'all' : 'current', checklistId: all ? null : ids[0], checklistIds: all ? undefined : ids, selectedStepIds: [], shownStepId: seen && seen.checklist.id === ids[0] ? seen.item.id : null, label: TARGET_LABEL[all ? 'all' : 'current'] };
+    return { scope, ranges, target: `${titleOf(scope)}（「選んだ範囲」から変更）`, listIds: all ? lists().map((c) => c.id) : ids };
+  }
+  // 同じ指示を、対象を変えて送る
+  function sendWider(from, item) {
+    if (st.busy || item.asked) return undefined;
+    const { scope, ranges, target, listIds } = widen(from);
+    const { text, files, req, done } = from.sent;
+    const more = from.request && from.request.units.length ? `\n${TEXT.widerRest}` : '';
+    const entry = addEntry({ title: from.title, target, step: from.step, files: files.map((a) => a.name), instruction: from.instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds });
+    entry.sent = { text, files, done, req: Object.assign({}, req, { scope, ranges, instruction: `${req.instruction}${more}` }, imagesFor(scope, req.instruction, ranges)) };
+    item.asked = true;
+    redraw(from);
+    const work = async () => {
+      let ok = false;
+      try { ok = done(await runJob(entry, entry.sent.req), entry); } finally { if (!ok) { item.asked = false; redraw(from); } }
+      return ok;
+    };
+    // 断られた指示が入力欄に戻っている時は、送った物として空にする。別の文を入力している時は、触らない
+    if (text && view.instr.value.trim() === text) return submit(entry, work, { text, files });
+    markChanged(null);
+    return process(entry, TEXT.busy, work);
   }
   const send = () => { if (view.sendBtn.disabled) return undefined; return revising() ? sendRevise() : sendRequest(); };
 
@@ -839,18 +905,21 @@
   // 対応できなかった要望を、代わりの方法で依頼する（基準 6-7）。前の依頼と同じ対象で、新しい指示として送る。代わりの方法は Claude の書いた文のため、学習には使わない
   function sendAlternative(from, item) {
     if (st.busy || item.asked) return undefined;
-    const ranges = rangesAfter(from);
+    const wide = needsWider(from, item) ? widen(from) : null;
+    const ranges = wide ? wide.ranges : rangesAfter(from);
     if (!ranges) { showMsg(TEXT.rangeMoved, true); return undefined; }
-    const scope = scopeAfter(from, ranges);
+    const scope = wide ? wide.scope : scopeAfter(from, ranges);
     const instruction = ['前の指示のうち、対応できなかった要望の代わりに、次の方法で手順書を編集してください。', `代わりの方法: ${item.alternative}`, `対応できなかった要望: ${item.request}`,
       `前の指示（参考。済んでいる変更は繰り返さないでください）: ${from.instruction}`].join('\n');
-    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: targetAfter(from, scope), step: from.step, instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds: from.listIds });
+    const entry = addEntry({ title: `代わりの方法で依頼: ${item.alternative}`, target: wide ? wide.target : targetAfter(from, scope), step: from.step, instruction, scope, ranges, only: from.only, attachments: from.attachments || [], listIds: wide ? wide.listIds : from.listIds });
+    const req = Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only), ranges }, imagesFor(scope, item.alternative, ranges));
+    entry.sent = { text: '', files: [], req, done: (r, to) => settle(to, r) };
     item.asked = true;
     redraw(from);
     markChanged(null);
     return process(entry, TEXT.busy, async () => {
       let ok = false;
-      try { ok = settle(entry, await runJob(entry, Object.assign({ scope, instruction, attachments: entry.attachments, only: afterOnly(from.only), ranges }, imagesFor(scope, item.alternative, ranges)))); } finally {
+      try { ok = settle(entry, await runJob(entry, req)); } finally {
         if (!ok) { item.asked = false; redraw(from); }
       }
     });
@@ -963,7 +1032,7 @@
     knowledgeView.bar.append(requestsBtn);
     view = V.build(attach, knowledgeView.bar);
     view.dedupe.checked = true;
-    features = FEATURES.map((name) => window[name].create({ view, hold, sync: () => { if (features.length) syncView(); }, open: () => setOpen(true), narrow: () => st.over }));
+    features = FEATURES.map((name) => window[name].create({ view, hold, sync: () => { if (features.length) syncView(); }, open: (range, { type } = {}) => { setOpen(true); if (type) view.instr.focus({ preventScroll: true }); }, narrow: () => st.over }));
     view.log.append(V.emptyNote());
     document.body.appendChild(view.root);
     listenPanel();

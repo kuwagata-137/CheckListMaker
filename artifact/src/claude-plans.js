@@ -13,7 +13,7 @@
 //     戻り値の関数:
 //       add(commands, { round })      命令 plan を加え、案ごとの下書きを作る { places: 件数, plans: 件数, errors: [表示文], failed: [使える案が 1 つもない場所の理由] }
 //       places()                      [{ id, name, plans: [{ no, title, notes, lost, draft, drawn }] }]。lost は rebase で反映できなくなった変更。drawn は apply の drawn
-//       view(id)                      比べるための内容 { id, name, zoom, rows, plans }（下の「比べる内容」）
+//       view(id)                      比べるための内容 { id, name, zoom, hidden（範囲の外を変えるため、並べない案の数）, rows, plans }（下の「比べる内容」）
 //       rebase()                      今の手順書に合わせる。変える手順を利用者が直した案は除く（一部だけなら、反映できない変更を notes に加える）。戻り値は、案がなくなった場所の、反映できない変更
 //       redrawn(draft, drawn)         案の画像を描き直した時に、画像の記録を替える
 //       stepIds(id)                   その場所の手順の ID（［別の案を作る］で送る手順）
@@ -392,6 +392,7 @@
     async function fill(plan, place, good, spots) {
       const r = await apply(plan.draft, plan.operations);
       plan.drawn = r.drawn || [];
+      plan.outside = r.held === 'outside'; // 範囲の外の変更を含むため、何も入れていない
       plan.notes = r.rejected || [];
       plan.lost = [];
       plan.accepted = plan.operations.filter((o) => !(r.refused || []).includes(o));
@@ -405,13 +406,14 @@
     }
     // groups: [{ keys, plans: [{ title, operations }] }]。下書きは、同じ内容の手順書から分かれるよう、初めにまとめて開く
     async function build(groups, errors, openOne, spots = null) {
-      const made = groups.map((g) => ({ keys: g.keys, past: [], base: openOne(g.plans.flatMap((p) => p.operations)), plans: g.plans.map((p) => ({ title: p.title, operations: p.operations, draft: openOne(p.operations) })) }));
+      const made = groups.map((g) => ({ keys: g.keys, past: [], hidden: g.hidden || 0, base: openOne(g.plans.flatMap((p) => p.operations)), plans: g.plans.map((p) => ({ title: p.title, operations: p.operations, draft: openOne(p.operations) })) }));
       for (const place of made) {
         const good = [];
         for (const plan of place.plans) {
           const why = await fill(plan, place, good, spots);
           if (why) errors.push(`案「${plan.title}」は使えません: ${why}`); else good.push(plan);
         }
+        place.hidden += place.plans.filter((p) => p.outside).length;
         place.plans = good;
         good.forEach((p, i) => { p.no = i + 1; });
         place.spots = spots || new Set(good.flatMap((p) => rowsOf(p, place, env).map((r) => r.spot)));
@@ -434,7 +436,7 @@
         const a = left.find((p, i) => left.slice(i + 1).some((q) => clashing(p, q))); // eslint-disable-line no-loop-func
         if (!a) return left;
         const b = left.slice(left.indexOf(a) + 1).find((q) => clashing(a, q));
-        const joined = await build([{ keys: a.keys.concat(b.keys), plans: joinPlans(a, b, errors) }], errors, openOne);
+        const joined = await build([{ keys: a.keys.concat(b.keys), hidden: a.hidden + b.hidden, plans: joinPlans(a, b, errors) }], errors, openOne);
         left = left.flatMap((x) => (x === a ? joined : x === b ? [] : [x])); // eslint-disable-line no-loop-func
       }
     }
@@ -479,7 +481,7 @@
         // 途中で切れた返事の続きに、同じ場所の案がある時は、前の案の後ろに加える
         const groups = collect(commands, round, errors).map((g) => {
           const old = places.find((p) => p.keys.includes(g.keys[0]));
-          return old ? { old, keys: old.keys, plans: old.plans.concat(g.plans).slice(0, LIMITS.plans) } : g;
+          return old ? { old, keys: old.keys, hidden: old.hidden, plans: old.plans.concat(g.plans).slice(0, LIMITS.plans) } : g;
         });
         if (places.length + groups.filter((g) => !g.old).length > LIMITS.places) {
           const text = `場所が ${LIMITS.places} か所を超えています。${places.length ? 'この返事の変更' : '手順書の全体'}を 1 つの place にして、書き直してください`;
@@ -551,7 +553,7 @@
       view(id) {
         const place = find(id);
         const v = viewOf(place, env);
-        return { id, name: names()[places.indexOf(place)], zoom: v.zoom, plans: v.plans, rows: v.rows.map(({ id: row, label, now }) => ({ id: row, label, now })) };
+        return { id, name: names()[places.indexOf(place)], zoom: v.zoom, hidden: place.hidden, plans: v.plans, rows: v.rows.map(({ id: row, label, now }) => ({ id: row, label, now })) };
       },
       moreText(id) {
         const place = find(id);
@@ -572,7 +574,7 @@
           const why = signal && signal.aborted ? '止めました' : places.some((p) => p !== place && clashing(p, made)) ? 'ほかの場所と同じ所を変える案でした' : '';
           if (why) return { ok: false, reason: why };
           place.past.push(...pastOf(place));
-          Object.assign(place, { base: made.base, plans: made.plans });
+          Object.assign(place, { base: made.base, plans: made.plans, hidden: made.hidden });
           return { ok: true, reason: '' };
         });
       },

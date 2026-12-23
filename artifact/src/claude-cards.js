@@ -12,7 +12,7 @@
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
 //   offer({ title, text, label }, done)     窓を開くボタンのカード
-//   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
+//   cannot(item, { busy, onRequest, wider })   対応できなかった要望 1 件
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -161,11 +161,14 @@
   }
 
   // ---- 対応できなかった要望（6-7） --------------------------------------------------------
-  function cannot(item, { busy, onRequest }) {
+  // wider: 選んだ範囲の外の変更が必要な要望の時の { label, run }（対象を変えて、同じ指示を送る）。代わりの方法がある時は、［代わりの方法で依頼］が対象も変える
+  function cannot(item, { busy, onRequest, wider = null }) {
     const acts = item.asked ? el('span', { class: 'cp-note', text: '代わりの方法で依頼しました。' })
-      : item.alternative ? button('代わりの方法で依頼', onRequest, { 'data-claude-send': true, disabled: busy }) : null;
+      : item.alternative ? button('代わりの方法で依頼', onRequest, { 'data-claude-send': true, disabled: busy })
+        : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: busy }) : null;
     return card('cc-cannot', '対応できなかった要望', el('p', { class: 'cc-text', text: item.request }), el('p', { class: 'cp-note', text: `理由: ${item.reason}` }),
-      item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
+      item.alternative ? el('p', { class: 'cp-note', text: `代わりの方法: ${item.alternative}` }) : null,
+      wider && item.alternative && !item.asked ? el('p', { class: 'cp-note', text: `選んだ範囲の外も変更するため、対象を「${wider.to}」に変えて送ります。` }) : null, acts ? el('div', { class: 'cp-acts' }, acts) : null);
   }
 
   // ---- 窓を開くボタン（窓は自動では開かない。打っている文字が、窓に入らないようにするため） ----------------

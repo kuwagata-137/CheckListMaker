@@ -16,6 +16,7 @@
     dedupe: '対象が「選んだ範囲」の時は、使えません。',
     wider: '選んだ範囲の外も変更します',
     unused: '選んだ範囲は使いません',
+    away: (no) => `表示中の手順 ${no} は変更しません。`,
     changed: '元の内容が変わった範囲があります。その範囲を外すか、もう一度選んでください。',
   };
 
@@ -23,8 +24,9 @@
     const app = () => window.__clmApp;
     const lists = () => app().store.state.checklists;
     let had = 0;
-    const rv = window.CLMRangeView.create({ onAdd: open, onChange: changed, narrow });
-    view.target.parentNode.append(rv.box);
+    const rv = window.CLMRangeView.create({ onAdd: open, onChange: changed, onEmpty: () => view.instr.focus({ preventScroll: true }), narrow });
+    const away = window.CLMPanelView.el('p', { class: 'cp-note crv-away', hidden: true }); // 表示中の手順が、選んだ範囲の手順と違う時の知らせ
+    view.target.parentNode.append(rv.box, away);
     window.CLMPanelRange.view = rv; // 試験とマニュアルの撮影用
     function changed() {
       const n = rv.list().length;
@@ -39,9 +41,21 @@
       if (target === 'new') return [];
       return rv.list().filter((r) => target !== 'current' || (c && window.CLMRange.listOf(r, app().store.state.checklists) === c.id));
     }
+    // 表示中の手順に範囲がない時の、その手順の番号
+    function shownElsewhere() {
+      const ranges = rv.list();
+      if (view.target.value !== 'range' || !ranges.length) return 0;
+      const f = window.CLMRange.stepIn(lists(), app().shownStepId());
+      return f && app().currentChecklist() && !ranges.some((r) => r.stepId === f.item.id) ? f.no : 0;
+    }
     return {
       options: () => rv.syncTarget(view.target),
-      sync: ({ busy }) => rv.setEnabled(!busy),
+      sync({ busy }) {
+        rv.setEnabled(!busy);
+        const no = shownElsewhere();
+        away.hidden = !no;
+        away.textContent = no ? TEXT.away(no) : '';
+      },
       dedupeOff: () => (view.target.value === 'range' ? TEXT.dedupe : ''),
       note: () => (!rv.list().length || view.target.value === 'range' ? '' : used().length ? TEXT.wider : TEXT.unused),
       count: () => rv.list().length,

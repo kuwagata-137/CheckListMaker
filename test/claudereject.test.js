@@ -177,14 +177,14 @@ test('受け付けなかった理由: 選んだ範囲の理由も、画面では
   const TB = '<table class="rb-table"><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table>';
   const BODY = `${F}${TB}`;
   const raw = [];
-  const run2 = async (ops, picks, use = boxes, change2 = () => {}) => {
+  const run2 = async (ops, picks, use = boxes, change2 = () => {}, body = BODY) => {
     const all = lists();
     const it = all[0].sections[0].items[0];
-    Object.assign(it, { body: BODY, note: 'メモの文' });
+    Object.assign(it, { body, note: 'メモの文' });
     const ranges = picks.map((p, i) => {
       if (p === 'image') return { id: `r${i + 1}`, kind: 'image', checklistId: 'c1', stepId: 'a', index: 0, rect: { x: 40, y: 40, w: 5, h: 5 }, src: 'p1', full: null, edit: JSON.stringify(edit), images: ['p1'] };
       const field = p === 'メモ' ? 'note' : 'body';
-      const text = field === 'body' ? tools.text(BODY) : it.note;
+      const text = field === 'body' ? tools.text(body) : it.note;
       return { id: `r${i + 1}`, kind: 'text', checklistId: 'c1', stepId: 'a', field, start: text.indexOf(p), end: text.indexOf(p) + p.length, quote: p, value: it[field] };
     });
     change2(it);
@@ -209,8 +209,12 @@ test('受け付けなかった理由: 選んだ範囲の理由も、画面では
   await run2([put({ text: 'x' })], ['甲\n乙']);
   await run2([put({ html: TB })], ['甲']);
   await run2([put({ html: '<p>名前</p>' })], ['氏名']);
+  await run2([up({ body: BODY.replace('<u>　　</u>', '') })], ['氏名　　'], boxes);
+  await run2([put({ text: '' })], ['氏名']);
+  await run2([put({ text: '氏名\n前' })], ['前\n氏名'], boxes, undefined, '前<br>氏名<u>　　</u>');
   await run2([image({ clear: true }), image({ crop: box }), image({ add: [box], update: [box], remove: ['x'], mosaic: [box] })], ['image']);
   await run2([image({ add: [box] })], ['image'], () => { throw new Error('Failed to fetch'); });
+  raw.push(Range.TEXT.sameField); // 操作を断る時ではなく、範囲の一覧と、反映の直前の確かめで使う
   const src = sayings(between('artifact/src/claude-range.js', '  const TEXT = {', '  const FIELD_LABEL'), /: '/).filter((s) => !/^範囲が見つかりません$/.test(s))
     .concat(sayings(between('artifact/src/claude-range.js', '    function replaceRange(', '  // ---- 反映の直前の確かめ'), /return [`']|why\.|refuse\(|drop = |mosaic: '/), sayings(between('index.html', '    function replaceBodyRange(', '    function sameOutsideRange('), /error: /));
   assert.ok(src.length >= 18, `取り出した理由 ${src.length}`);
@@ -235,7 +239,7 @@ test('受け付けなかった理由: 編集案の理由も、画面では日本
     assert.equal(names(s), null, `${r} → ${s}`);
   }
   assert.equal(Text.rejection('編集案の一部を作れませんでした: 案「short な案」は使えません: 1 件目（updateStep）: 手順「zz」が見つかりません、2 件目（replaceRange）: text（新しい文）がありません'),
-    '編集案の一部を作れませんでした: 案「short な案」は使えません: 手順の変更: 対象の手順が見つかりませんでした、選んだ範囲の書き換え: 新しい文が書かれていません');
+    '編集案の一部を作れませんでした: 案「short な案」は使えません: \n・手順の変更: 対象の手順が見つかりませんでした\n・選んだ範囲の書き換え: 新しい文が書かれていません');
   assert.equal(Text.rejection('案「短く」は使えません: 今の内容から変わる所がありません'), '案「短く」は使えません: 今の内容から変わる所がありません');
   assert.equal(Text.rejection('案「図」は使えません: 1 件目（editImage）: 画像「a#0」を編集できませんでした: Failed to fetch'), '案「図」は使えません: 画像の編集: 画像を編集できませんでした');
 });

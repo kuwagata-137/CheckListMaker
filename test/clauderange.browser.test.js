@@ -124,7 +124,7 @@ browserTest('元の文が変わった範囲は、選び直すように表示し�
   await page.click('.item.is-open .rb-body li >> nth=0');
   await page.keyboard.type('追加');
   await page.click('.item.is-open .step-note-input');
-  assert.deepEqual(await chips(page), ['手順 1 の本文「片道」元の内容が変わりました。もう一度選んでください。']);
+  assert.deepEqual(await chips(page), ['手順 1 の本文「片道」同じ欄が変更されました。もう一度選んでください。'], '選んだ文が残っている時は、同じ欄の別の所が変わったと書く');
   assert.equal(await page.evaluate(() => window.rv.refresh()), 1);
   await page.evaluate(() => window.__test__.store.undo());
   assert.deepEqual(await chips(page), ['手順 1 の本文「片道」']);
@@ -228,7 +228,7 @@ browserTest('画像の無作為の試験: どの図形・モザイクを頼ま�
         if (!n(6)) op.clear = true;
         if (!n(6)) op.crop = { x: 5, y: 5, w: 50, h: 50 };
         if (op.redo) { delete op.update; delete op.remove; }
-        const r = await d.apply([op, { op: 'editImage', imageId: 'a#0', add: [shape()] }], { checklistId: 'c1', ranges });
+        const r = await d.apply([op, { op: 'editImage', imageId: 'a#0', add: [shape()] }], { checklistId: 'c1', ranges, partly: true }); // 範囲の外の変更だけを外して、残りを描く
         out.drawn += r.changes.length;
         out.updates += op.update || op.remove ? 1 : 0;
         out.refused += r.rejected.length;
@@ -364,11 +364,12 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
   const b = await page.locator('.crv-dialog').boundingBox();
   assert.ok(b.x >= 0 && b.x + b.width <= 800, `窓が画面に収まる: ${JSON.stringify(b)}`);
   // 窓の中だけを Tab で移り、フォーカスが外れても Esc で閉じる
-  const focused = async () => page.evaluate(() => document.activeElement.textContent.slice(0, 12));
+  const focused = async () => page.evaluate(() => (document.activeElement.matches('.crv-stage') ? '画像' : document.activeElement.textContent.slice(0, 12)));
+  assert.equal(await focused(), '画像', 'キーボードで、すぐ囲める');
   await page.keyboard.press('Tab');
   assert.equal(await focused(), 'キャンセル');
   await page.keyboard.press('Tab');
-  assert.equal(await focused(), 'キャンセル', '押せないボタンには移らず、窓の外にも出ない');
+  assert.equal(await focused(), '画像', '押せないボタンには移らず、窓の外にも出ない');
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press('Shift+Tab');
   assert.equal(await focused(), 'キャンセル');
@@ -410,17 +411,20 @@ browserTest('範囲だけを変えた下書きを反映する: 選んだ文と�
       { id: 'r2', kind: 'image', checklistId: 'c1', stepId: 'a', index: 0, rect: { x: 58, y: 58, w: 14, h: 14 }, src: it.images[0], full: it.imagesFull[0], edit: 'null', images: it.images.slice() }];
     const before = JSON.stringify(store.state.checklists);
     const d = aiBridge.openDraft({ lists: ['c1'] });
-    const r = await d.apply([{ op: 'replaceRange', range: 'r1', text: '往復で払った合計の金額を入力する。' }, { op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 59, y: 59, w: 12, h: 12 }] }, { op: 'updateStep', stepId: 'a', note: '外' }], { checklistId: 'c1', ranges });
+    const inside = [{ op: 'replaceRange', range: 'r1', text: '往復で払った合計の金額を入力する。' }, { op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x: 59, y: 59, w: 12, h: 12 }] }];
+    const r = await d.apply([...inside, { op: 'updateStep', stepId: 'a', note: '外' }], { checklistId: 'c1', ranges });
+    const none = d.preview().request.units.length;
+    await d.apply(inside, { checklistId: 'c1', ranges });
     const { request } = d.preview();
     const keep = window.CLMRange.keepUnits(request, window.CLMApproval.allUnits(request), ranges, store.state.checklists);
     const c = await d.commit({ request, unitIds: keep.unitIds });
     d.dispose();
     const now = window.step('a');
-    const res = { rejected: r.rejected, ok: c.ok, body: now.body, note: now.note === it.note, shapes: now.imageEdits[0].objects.length, other: now.images[1] === it.images[1] };
+    const res = { rejected: r.rejected, none, ok: c.ok, body: now.body, note: now.note === it.note, shapes: now.imageEdits[0].objects.length, other: now.images[1] === it.images[1] };
     store.undo();
     return Object.assign(res, { back: JSON.stringify(store.state.checklists) === before });
   });
-  assert.deepEqual(out, { rejected: ['3 件目（updateStep）: 選んだ範囲の外の変更のため、反映しませんでした'], ok: true, body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>往復で払った合計の金額を入力する。</li></ul>',
+  assert.deepEqual(out, { rejected: ['3 件目（updateStep）: 選んだ範囲の外の変更のため、反映しませんでした'], none: 0, ok: true, body: '<ul><li>往復のときは「往復」にチェックを付ける</li><li>往復で払った合計の金額を入力する。</li></ul>',
     note: true, shapes: 1, other: true, back: true });
   await page.close();
 });
