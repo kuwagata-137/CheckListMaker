@@ -5015,7 +5015,8 @@
       place(insCol, nearTop && atColEdge, insColX - W / 2, colY);
       place(delCol, nearTop && !atColEdge, c.left + c.width / 2 - W / 2, colY);
       place(insRow, nearSide && atRowEdge, rowX, insRowY - H / 2);
-      place(delRow, nearSide && !atRowEdge, rowX, c.top + c.height / 2 - H / 2);
+      const atHeadTop = inHead && e.clientY - c.top <= c.height / 3; // 見出しの上には行を挿入できないため、何も表示しない
+      place(delRow, nearSide && !atRowEdge && !atHeadTop, rowX, c.top + c.height / 2 - H / 2);
       rbTctlEl.hidden = !(nearTop || nearSide);
     }
     function rbHandleTctl(action) {
