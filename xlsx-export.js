@@ -13,11 +13,19 @@
 const COLOR_LINE = 'FFCFD3DA'; // 罫線
 const COLOR_HEAD = 'FFF2F4F7'; // 見出し行の塗り
 const COLOR_SECTION = 'FFDCEBE2'; // セクション見出し行の塗り
+const COLOR_CAUTION = 'FF5B3405';
+const COLOR_CAUTION_BG = 'FFFFF7E6';
 const COLOR_META = 'FF5B6472'; // メタ行の文字色
 
 const THIN = { style: 'thin', color: { argb: COLOR_LINE } };
 const BORDER_ALL = { top: THIN, left: THIN, bottom: THIN, right: THIN };
-const COL_COUNT = 6; // No / 手順の内容 / チェック / 所要時間(分) / メモ / 本文
+const COL_COUNT = 7; // No / 手順の内容 / 注意 / チェック / 所要時間(分) / メモ / 本文
+
+// 列の幅（半角の文字数）で折り返した時の行数の見積り。全角は半角 2 文字分。太字と余白の分、幅を少し狭く見る
+function wrappedLines(text, width) {
+  const units = (line) => [...line].reduce((n, ch) => n + (/[\u0020-\u007e\uff61-\uff9f]/.test(ch) ? 1 : 2), 0);
+  return String(text).split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(units(line) / (width * 0.85))), 0);
+}
 
 // dataURL から exceljs 用の { base64, extension } を作る。非対応形式は null。
 function imageFromDataUrl(dataUrl) {
@@ -27,18 +35,23 @@ function imageFromDataUrl(dataUrl) {
   return { base64: m[2], extension: ext };
 }
 
-// 列番号（1始まり）と累積px幅から、exceljs の小数 col アンカーを近似する。
-// Excel の列 px 幅は「文字数幅×7+5」で近似（既定フォント Calibri 11 相当）。
-// 数 px の誤差は許容（仕様の補足既定）。
-function colAtPx(px, columns) {
-  let x = 0;
-  for (let i = 0; i < columns.length; i++) {
-    const w = (columns[i].width || 10) * 7 + 5;
-    if (px < x + w) return i + (px - x) / w;
-    x += w;
+// シートの左端からの距離（px）を、画像の左上の位置（列と、列の中のずれ）に直す。
+// Excel の列 px 幅は「文字数幅×7+5」で近似（既定フォント Calibri 11 相当）。数 px の誤差は許容（仕様の補足既定）。
+// 表の右端より先は、幅を決めていない列（64px）が続くものとして数える。
+// exceljs に小数の列・行で渡すと、ずれが実際より小さい横位置と、行が高いほど大きい縦位置になり、画像が隣の画像や
+// 次の行に重なる。そのため、ずれは EMU（1px = 9525、1pt = 12700）で直接指定する。
+const EMU_PX = 9525;
+const EMU_PT = 12700;
+function anchorAtPx(px, row, topPt, columns) {
+  let col = 0;
+  let left = px;
+  for (;;) {
+    const w = columns[col] ? (columns[col].width || 10) * 7 + 5 : 64;
+    if (left < w) break;
+    left -= w;
+    col++;
   }
-  const last = (columns[columns.length - 1].width || 10) * 7 + 5;
-  return columns.length - 1 + Math.min(1, (px - (x - last)) / last);
+  return { nativeCol: col, nativeColOff: Math.round(left * EMU_PX), nativeRow: row, nativeRowOff: Math.round(topPt * EMU_PT) };
 }
 
 function addCoverSheet(wb, cover) {
@@ -159,20 +172,27 @@ function buildXlsxWorkbook(ExcelJS, data) {
         break;
       }
       case 'item': {
-        const values = [row.no, row.text, row.check, row.time, row.note, row.detail];
+        const values = [row.no, row.text, row.caution, row.check, row.time, row.note, row.detail];
         values.forEach((v, i) => {
           const cell = ws.getCell(r, i + 1);
           cell.value = v === '' ? null : v;
           cell.border = BORDER_ALL;
           cell.alignment =
-            i === 0 || i === 2 || i === 3
+            i === 0 || i === 3 || i === 4
               ? { horizontal: 'center', vertical: 'top' }
               : { wrapText: true, vertical: 'top' };
+          // 注意は、入力がある行だけ目立たせる（docs/spec-category-caution.md）
+          if (i === 2 && v) {
+            cell.font = { bold: true, color: { argb: COLOR_CAUTION } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLOR_CAUTION_BG } };
+          }
         });
-        // 項目・メモ・詳細のうち、セル内改行の最も多いものに合わせて行高を確保
+        // 項目・注意・メモ・詳細のうち、セル内改行の最も多いものに合わせて行高を確保
         //（1行約12pt。exceljs は自動計算しない）
         const lines = Math.max(...[row.text, row.note, row.detail].map((v) => String(v || '').split('\n').length));
-        if (lines > 1) ws.getRow(r).height = Math.min(200, 14 * lines);
+        // 注意は、途中で切れると危ないため、列の幅で折り返した後の行数で高さを決める（409 は Excel の行の高さの上限）
+        const cautionLines = row.caution ? wrappedLines(row.caution, data.columns[2].width) : 1;
+        if (lines > 1 || cautionLines > 1) ws.getRow(r).height = Math.min(409, Math.max(Math.min(200, 14 * lines), 14 * cautionLines));
         break;
       }
       case 'images': {
@@ -180,7 +200,8 @@ function buildXlsxWorkbook(ExcelJS, data) {
         const imgs = (row.images || []).filter((im) => im.width > 0 && im.height > 0);
         const maxH = imgs.reduce((a, im) => Math.max(a, im.height), 0);
         if (!maxH) break; // 全滅（読めない画像だけ）なら空行のまま
-        ws.getRow(r).height = Math.ceil(maxH * 0.75) + 4;
+        // 画像の上に 2pt、下に 2pt 以上の余白。画像の高さは 540px（405pt）までなので、行の高さの上限 409pt に収まる
+        ws.getRow(r).height = Math.min(409, Math.ceil(maxH * 0.75) + 4);
         let x = 8; // 左端の余白(px)。項目列の頭に揃えるため No 列ぶん進める
         const noColPx = (data.columns[0].width || 6) * 7 + 5;
         x += noColPx;
@@ -189,7 +210,7 @@ function buildXlsxWorkbook(ExcelJS, data) {
           if (!image) continue;
           const id = wb.addImage(image);
           ws.addImage(id, {
-            tl: { col: colAtPx(x, data.columns), row: r - 1 + 0.05 },
+            tl: anchorAtPx(x, r - 1, 2, data.columns),
             ext: { width: im.width, height: im.height },
             editAs: 'oneCell',
           });
@@ -201,10 +222,10 @@ function buildXlsxWorkbook(ExcelJS, data) {
         ws.mergeCells(r, 1, r, 2);
         const label = ws.getCell(r, 1);
         label.value = '合計';
-        const check = ws.getCell(r, 3);
+        const check = ws.getCell(r, 4);
         check.value = `${row.done} / ${row.total}`;
         check.alignment = { horizontal: 'center' };
-        const time = ws.getCell(r, 4);
+        const time = ws.getCell(r, 5);
         time.value = row.totalMin || null;
         time.alignment = { horizontal: 'center' };
         for (let i = 1; i <= COL_COUNT; i++) {

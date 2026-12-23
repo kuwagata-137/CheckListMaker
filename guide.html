@@ -58,7 +58,7 @@
     .card.zoomed .shot.is-large { cursor: grab; }
     .card.zoomed .shot.is-large img { position: static; height: auto; max-width: none; margin: auto; }
     .card.zoomed .shot.is-drag { cursor: grabbing; }
-    .card.zoomed .body { flex: 0 1 auto; max-height: 90px; }
+    .card.zoomed .body { flex: 0 1 auto; max-height: 130px; }
     .card.zoomed .detail, .card.zoomed .note { display: none; }
     .card .shot[hidden], .imgbar[hidden], .imgbar .imgnav[hidden] { display: none; }
     /* 画像の下のボタン。画像が 2 枚以上ある時は、前後の切り替えも表示する（v1.3.0） */
@@ -74,7 +74,14 @@
     .bar, .head, .times, .actions { flex: none; }
     /* 手順の文字・メモの改行は、その位置で行を変える（v1.0.11。たたんだ状態の .card.mini .text は1行のまま） */
     .text { font-weight: 700; font-size: 0.95rem; line-height: 1.45; color: #fff; overflow-wrap: anywhere; white-space: pre-line; }
-    .text.empty { color: #9ca3af; font-weight: 400; }
+    .text .empty { color: #9ca3af; font-weight: 400; }
+    /* 注意（v1.3.0。docs/spec-category-caution.md）。作業中の画面の暗い配色と同じ色。画像を拡大している時も表示する */
+    .caution {
+      background: #33230c; border: 1.5px solid #f0a04b; border-left-width: 5px; border-radius: 6px; padding: 5px 8px;
+      color: #ffe3b8; font-size: 0.8rem; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line;
+    }
+    .caution b { display: block; color: #ffc06a; font-size: 0.74rem; }
+    .caution[hidden], .mark { display: none; }
     /* 本文（v1.3.0）。文字の色やハイライトを、編集画面と同じに見せるため、白い面に表示する */
     .detail { color-scheme: light; background: #fff; color: #1c2430; border-radius: 6px; padding: 7px 9px; font-size: 0.8rem; line-height: 1.55; overflow-wrap: anywhere; }
     .detail[hidden] { display: none; }
@@ -105,12 +112,14 @@
 
     /* ---- 折りたたみ（1行バー） ---- */
     .card.mini { flex-direction: row; align-items: center; gap: 8px; padding: 8px 12px; }
-    .card.mini .bar, .card.mini .shot, .card.mini .imgbar, .card.mini .detail, .card.mini .note, .card.mini .times,
+    .card.mini .bar, .card.mini .shot, .card.mini .imgbar, .card.mini .caution, .card.mini .detail, .card.mini .note, .card.mini .times,
     .card.mini .head .title, .card.mini .btn-prev, .card.mini .btn-skip { display: none; }
     .card.mini .head { display: contents; }
     .card.mini .counter { margin-right: 0; font-size: 0.72rem; }
     .card.mini .body { flex: 1; min-width: 0; overflow: hidden; }
     .card.mini .text { font-size: 0.82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* たたんだ時は注意の文を表示できないため、「⚠ 注意」の印だけを手順の内容の前に表示する（v1.3.0） */
+    .card.mini .mark:not([hidden]) { display: inline; color: #ffc06a; border: 1px solid #f0a04b; border-radius: 4px; padding: 0 4px; margin-right: 6px; font-size: 0.72rem; }
     .card.mini .actions { display: contents; }
     .card.mini .btn-complete { flex: none; padding: 5px 10px; }
     .card.mini .btn-complete .rest { display: none; }
@@ -137,7 +146,8 @@
       <button class="gbtn" id="zoom" type="button">画像を拡大</button>
     </div>
     <div class="body" id="body">
-      <div class="text" id="text"></div>
+      <div class="text"><span class="mark" id="mark" hidden>⚠&#xFE0E; 注意</span><span id="text"></span></div>
+      <div class="caution" id="caution" hidden><b>⚠&#xFE0E; 注意</b><span id="cautionText"></span></div>
       <div class="detail" id="detail" hidden></div>
       <div class="note" id="note" hidden></div>
     </div>
@@ -266,6 +276,9 @@
         keepFocus(at);
         $('text').textContent = cur.text || '（無題の' + word + '）';
         $('text').classList.toggle('empty', !cur.text);
+        $('caution').hidden = $('mark').hidden = !cur.caution;
+        $('cautionText').textContent = cur.caution || '';
+        $('mark').title = cur.caution || '';
         // 本文は、本体（index.html）で安全化した HTML（使えるタグだけ。リンク・画像・スクリプトは入らない）
         if (!sameStep || before.body !== cur.body) $('detail').innerHTML = cur.body || '';
         $('detail').hidden = !cur.body;

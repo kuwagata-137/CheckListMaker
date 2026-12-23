@@ -69,6 +69,10 @@ h2 { font-size: 1.15rem; margin: 32px 0 12px; padding: 6px 0 6px 12px;
 .rb th, .rb td { border: 1px solid #cfd3da; padding: 5px 9px; }
 .rb thead th { background: #f2f4f7; }
 @media (prefers-color-scheme: dark) { .rb thead th { background: #23262a; } }
+.caution { margin: 10px 0 0; padding: 7px 12px; border: 1.5px solid #d97706; border-left-width: 6px; border-radius: 6px;
+  background: #fff7e6; color: #5b3405; font-weight: 600; white-space: pre-line; }
+.caution b { display: block; color: #a14a05; font-size: .85rem; }
+@media (prefers-color-scheme: dark) { .caution { background: #33230c; color: #ffe3b8; } .caution b { color: #ffc06a; } }
 .note { margin: 10px 0 0; color: #4b5563; font-size: .92rem; white-space: pre-line; }
 @media (prefers-color-scheme: dark) { .note, .meta, .time, .cover dt { color: #9aa3ad; } }
 figure { margin: 12px 0 0; }
@@ -121,6 +125,7 @@ function renderChecklist(c) {
       // isTemplate の出し分けはアプリ本体（index.html の renderDocxView / buildXlsxSheetData）と揃える
       const time = isTemplate && it.time ? `<span class="time">⏱${escapeHtml(it.time)}分</span>` : '';
       const body = isTemplate && it.body ? `<div class="rb">${it.body}</div>` : '';
+      const caution = isTemplate && String(it.caution || '').trim() ? `<div class="caution"><b>⚠ 注意</b>${escapeHtml(String(it.caution).trim())}</div>` : '';
       const note = isTemplate && it.note ? `<p class="note">（メモ）${escapeHtml(it.note)}</p>` : '';
       const imgs = (Array.isArray(it.images) ? it.images : [])
         .filter(isDataUrl)
@@ -128,13 +133,13 @@ function renderChecklist(c) {
         .join('');
       const box = isTemplate ? '' : `${it.done ? '☑' : '☐'} `;
       return `<article class="step"><h3><span class="no">${no}</span>` +
-        `<span class="step-text">${box}${escapeHtml(it.text)}</span>${time}</h3>${body}${note}${imgs}</article>`;
+        `<span class="step-text">${box}${escapeHtml(it.text)}</span>${time}</h3>${caution}${body}${note}${imgs}</article>`;
     }).join('\n');
     const head = s.title ? `<h2>${escapeHtml(s.title)}</h2>` : '';
     return `${head}\n${items}`;
   }).join('\n');
 
-  const meta = [`${total}手順`, mins ? `総所要 約${mins}分` : ''].filter(Boolean).join(' ・ ');
+  const meta = [c.category ? `分類 ${c.category}` : '', `${total}手順`, mins ? `総所要 約${mins}分` : ''].filter(Boolean).join(' ・ ');
   return `<div style="--accent:${escapeHtml(accent)}">\n` +
     `<h1>${escapeHtml(c.title)}</h1>\n<p class="meta">${escapeHtml(meta)}</p>\n` +
     `${renderCover(c.coverPage, c.title)}\n${sections}\n</div>`;

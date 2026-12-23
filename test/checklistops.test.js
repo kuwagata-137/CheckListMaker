@@ -43,10 +43,10 @@ test('outline: ID・番号・画像の ID・表紙を持つ', () => {
   assert.equal('cover' in t, false);
 });
 
-test('outlineState: 対象外の手順書は題と手順数だけ', () => {
+test('outlineState: 対象外の手順書は題・型・分類・手順数だけ', () => {
   const o = O.outlineState(sample(), { checklistIds: ['c1'] });
   assert.equal(o.checklists.length, 1);
-  assert.deepEqual(o.others, [{ id: 'c2', title: '出張', type: 'todo', steps: 1 }]);
+  assert.deepEqual(o.others, [{ id: 'c2', title: '出張', type: 'todo', category: '', steps: 1 }]);
 });
 
 test('updateStep: 指定した項目だけ変え、元の state は変えない', () => {

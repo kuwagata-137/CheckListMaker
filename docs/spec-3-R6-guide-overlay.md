@@ -33,6 +33,7 @@
 
 ## 本文と画像の切り替え（v1.3.0 の 4-6）
 
+- 注意がある時は、手順の内容の下に、枠と「⚠ 注意」の見出しを付けて表示する。拡大中も表示し、たたんだ時は手順の内容の前に「⚠ 注意」の印を表示する（v1.3.0。`spec-category-caution.md`）。
 - 本文を、手順の内容とメモの間に表示する。太字・色・ハイライト・箇条書き・表を保つ。文字の色とハイライトを編集画面と同じに
   見せるため、本文は白い面に表示する。
 - 長い時は、手順の内容・本文・メモの部分だけをスクロールする（ホイールか ↑↓）。画像とボタンの位置は変わらない。
@@ -96,7 +97,7 @@
 ## ペイロード形式（本体→小窓）
 
 ```
-{ checklistId, stepId, title, word, sectionTitle, index, total, text, body, note, stdMin, seconds, image, imageIndex, imageCount }
+{ checklistId, stepId, title, word, sectionTitle, index, total, text, caution, body, note, stdMin, seconds, image, imageIndex, imageCount }
 ```
 
 - `index` は 1 始まり。`stdMin` は分（0=未設定）。`seconds` はそのステップの実測累計秒。

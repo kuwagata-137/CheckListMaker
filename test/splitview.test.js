@@ -256,7 +256,7 @@ test('検索 — 編集画面では開いている手順書だけを検索し、
 
 test('ホーム画面 — 種類の絞り込みと［作業を再開］', async (t) => {
   const b = await boot(t, { id: null });
-  assert.deepEqual([...b.doc.querySelectorAll('.home-type')].map((x) => x.textContent.replace(/\s+/g, '')), ['すべて2', 'テンプレート1', 'ToDo1']);
+  assert.deepEqual([...b.doc.querySelectorAll('[data-action="home-type"]')].map((x) => x.textContent.replace(/\s+/g, '')), ['すべて2', 'テンプレート1', 'ToDo1']);
   b.$('.home-type[data-type="todo"]').click();
   assert.deepEqual([...b.doc.querySelectorAll('.card')].map((e) => e.dataset.id), ['c2']);
   b.$('.home-type[data-type=""]').click();

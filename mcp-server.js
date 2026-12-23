@@ -27,7 +27,7 @@ try { VERSION = require('./package.json').version || VERSION; } catch (_) { /* a
 const INSTRUCTIONS = [
   'CheckListMaker（手順書・チェックリストを作るデスクトップアプリ）の手順書を、起動中のアプリを通して読み書きします。',
   '進め方: list_checklists で手順書の ID を調べる → get_checklist で中身（フェーズ・手順・画像の ID）を読む →',
-  'edit_checklist で変更案（operations）を適用する。手順書の作成・削除・複製、表紙、改訂履歴、フェーズ、手順、画像の削除・移動も edit_checklist で行う。',
+  'edit_checklist で変更案（operations）を適用する。手順書の作成・削除・複製、分類、表紙、改訂履歴、フェーズ、手順、画像の削除・移動も edit_checklist で行う。',
   '変更はアプリの画面にすぐ反映され、利用者は Ctrl+Z で 1 回分として戻せる。',
   'list_checklists と get_checklist が返す updatedAt（更新の印）を、edit_checklist の expect に { 手順書の ID: updatedAt } で書く。読んだ後に利用者が手順書を直していた時は変更が断られるので、get_checklist で読み直してからやり直す。edit_checklist は変更した手順書の新しい updatedAt を返すので、続けて変更する時はそれを expect に書く。',
   'get_checklist は、大きい手順書を分けて返す。返事に parts がある時は、part を 2 から parts まで指定して、残りの部分も読む。変更の操作の件数に上限はない。',
@@ -36,6 +36,8 @@ const INSTRUCTIONS = [
   '画像に矢印・四角・文字などを描く、モザイクをかける、トリミングする時は、get_image で画像を見てから editImage を使う（位置は画像の幅・高さを 100 とした割合）。',
   '画像ファイルを手順に追加する時は、edit_checklist の addImage に、Claude Code の作業フォルダの中にある画像ファイルの場所（path）を書く。',
   '印刷・PDF の仕上がりは get_page_image でページの画像を見て確かめる。用紙・向き・倍率・手順の配置（縦の段数・横の列数）は set_print_settings で変える。',
+  '間違えると困る点（取り消せない操作など）は、手順の caution（注意）に書く。作業中の画面・印刷・Word で強調して表示される（ToDo にはない）。',
+  '手順書の分類（部署や業務の名前。1 冊に 1 つ）は、updateChecklist の category で変える。使用中の分類は list_checklists の category で分かるので、合うものがあれば同じ名前を使う。',
   'チェックを外す（作業をリセット）は resetChecks、チェックの付いた手順の削除は clearCompleted。',
   'ファイルにする時は export_checklist（json・html・docx・xlsx・csv・pdf）。',
 ].join('\n');
@@ -62,8 +64,8 @@ const EDIT_DESCRIPTION = [
   '受け付けなかった操作は rejected に理由が返り、ほかの操作は適用されます。',
   'expect に { 手順書の ID: get_checklist の updatedAt } を書くと、読んだ後に手順書が変わっていた時は何も変えずに断ります。返事の updatedAt が変更後の新しい印です。',
   '',
-  '手順: updateStep{stepId,text?,note?,time?,body?,done?} / addStep{sectionId,afterStepId?,text,note?,time?,body?,ref?} / deleteStep{stepId} /',
-  '  moveStep{stepId,sectionId,afterStepId?} / mergeSteps{stepId,intoStepId}（画像だけを移し stepId を削除。文章は updateStep で整える）',
+  '手順: updateStep{stepId,text?,caution?,note?,time?,body?,done?} / addStep{sectionId,afterStepId?,text,caution?,note?,time?,body?,ref?} / deleteStep{stepId} /',
+  '  moveStep{stepId,sectionId,afterStepId?} / mergeSteps{stepId,intoStepId}（画像と注意を移し stepId を削除。ほかの文章は updateStep で整える）',
   '画像: removeImage{imageId} / moveImage{imageId,toStepId,index?} / copyImage{imageId,toStepId,index?}（画像の ID は get_checklist のまま。移動後も変わらない）',
   '画像の編集: editImage{imageId,add?:[図形],update?:[{id,変える項目}],remove?:[図形の ID],clear?,mosaic?:[{x,y,w,h}],crop?:{x,y,w,h}}',
   '  位置と大きさは画像の左上 (0,0)・右下 (100,100) の割合。get_checklist の images の width・height が縦横の比、shapes が今ある図形。',
@@ -77,26 +79,26 @@ const EDIT_DESCRIPTION = [
   '  追加した画像は、同じ呼び出しの後の操作で new#1・new#2 … の ID で指せる。結果の changes の imageId は追加した後の ID で、次の呼び出しの editImage などに使える。',
   '作業: resetChecks{checklistId?}（すべてのチェックを外す） / clearCompleted{checklistId?}（チェックの付いた手順を削除）',
   'フェーズ: addSection{checklistId?,title,afterSectionId?,ref?} / renameSection{sectionId,title} / moveSection{sectionId,afterSectionId?} / deleteSection{sectionId}（空のフェーズだけ）',
-  '手順書: createChecklist{title,type?(template|todo),sections:[{title,steps:[{text,note?,time?,body?}]}],cover?,ref?} / duplicateChecklist{checklistId,title?} /',
-  '  deleteChecklist{checklistId} / updateChecklist{checklistId?,title}',
+  '手順書: createChecklist{title,type?(template|todo),category?,sections:[{title,steps:[{text,caution?,note?,time?,body?}]}],cover?,ref?} / duplicateChecklist{checklistId,title?} /',
+  '  deleteChecklist{checklistId} / updateChecklist{checklistId?,title?,category?}（category は分類。空の文字で「分類なし」）',
   '表紙: updateCover{checklistId?,enabled?,includeToc?,preset?,accent?(#RRGGBB),title?,subtitle?,author?,date?(YYYY-MM-DD),version?,docNumber?}',
   '  preset: centered|left-top|top-band|side-band|framed|hero|logo-top|split|minimal|doc-header',
   '改訂履歴: addRevision{checklistId?,version,date,author,note} / updateRevision{checklistId?,revisionId,...} / removeRevision{checklistId?,revisionId}',
   '',
   '書き方: text は 1 行。body は HTML で、使えるタグは p br strong b em i u s span ul ol li table thead tbody tr th td div だけ。',
-  'note はプレーンテキスト。time は分（0〜999 の整数の文字）。画像を絵として描いて作ることはできません（画像ファイルの追加は addImage、今ある画像の編集は editImage）。',
+  'caution（注意）と note（メモ）はプレーンテキスト。caution は、間違えると困る点だけを短く書く（type が todo の手順書にはない）。time は分（0〜999 の整数の文字）。画像を絵として描いて作ることはできません（画像ファイルの追加は addImage、今ある画像の編集は editImage）。',
 ].join('\n');
 
 const TOOLS = [
   {
     name: 'list_checklists',
-    description: '手順書の一覧（ID・題・型・フェーズ数・手順数・画像の数・更新日時）と、画面で開いている手順書の ID を返します。',
+    description: '手順書の一覧（ID・題・型・分類 category・フェーズ数・手順数・画像の数・更新日時）と、画面で開いている手順書の ID を返します。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
   {
     name: 'get_checklist',
-    description: '手順書 1 冊の中身を返します。表紙・改訂履歴・フェーズ・手順（手順名 text・メモ note・所要時間 time・説明文 body〔HTML〕）と、画像の ID の一覧です。'
+    description: '手順書 1 冊の中身を返します。分類 category・表紙・改訂履歴・フェーズ・手順（手順名 text・注意 caution・メモ note・所要時間 time・説明文 body〔HTML〕）と、画像の ID の一覧です。'
       + '大きい手順書は手順の区切りで分けて返します。その時は返事に part・parts・note と目次 toc（フェーズと手順の ID と名前）が入るので、part: 2 から parts まで続けて取得してください。',
     inputSchema: { type: 'object', properties: { checklistId: { type: 'string' }, part: { type: 'integer', minimum: 1, description: '分けて返す時の部分の番号（1 から。省略時は 1）' } }, required: ['checklistId'], additionalProperties: false },
     annotations: { readOnlyHint: true },
