@@ -52,6 +52,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
     const ranges = [{ id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'b', field: 'body', quote: '金額は片道ではなく、実際に払った合計を入れる' }, { id: 'r2', kind: 'image', checklistId: 'c1', stepId: 'b', index: 0, rect: RECT }];
     // 範囲の置き換えは、開発役 A の部品がつながるまで、文字の置き換えで代える
     const apply = (d, ops) => d.apply(ops.map((o) => (o.op === 'replaceRange' ? { op: 'updateStep', stepId: 'b', body: BODY.replace(ranges[0].quote, o.text) } : o)), { checklistId: 'c1' });
+    window.CLMCompare.LIMITS.hold = 0; // 続けて押した操作を受け付けない時間は、専用の試験で確かめる
     window.K = {
       ranges,
       json: () => JSON.stringify(A.store.state.checklists),
@@ -62,7 +63,7 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
         const K = window.K;
         K.before = K.json();
         K.depth = A.store.undoStack.length;
-        K.plans = window.CLMPlans.create({ open: () => window.__clmApp.aiBridge.openDraft({ lists: ['c1'] }), apply, ranges: withRanges ? ranges : [] });
+        K.plans = window.CLMPlans.create({ open: () => window.__clmApp.aiBridge.openDraft({ lists: ['c1'] }), apply, ranges: withRanges ? ranges : [], here: 'c1' });
         K.added = await K.plans.add(commands);
         K.ctrl = new AbortController();
         K.result = null;
@@ -80,11 +81,11 @@ async function open(url, browser, { width = 1366, height = 768, theme = 'light' 
   }, { BODY, RECT });
   const ui = {
     page,
-    text: () => page.evaluate(() => { const d = document.querySelector('.cc-dialog'); return d && { lead: d.querySelectorAll('p')[0].textContent, rest: d.querySelectorAll('p')[1].textContent, msg: d.querySelector('.cc-msg').textContent, go: d.querySelector('[type=submit]').textContent,
-      titles: [...d.querySelectorAll('.cc-title')].map((x) => x.textContent), cells: [...d.querySelectorAll('.cc-card')].map((c) => [...c.querySelectorAll('.cc-cell')].map((x) => x.textContent)), focus: document.activeElement.value || document.activeElement.textContent }; }),
-    press: async (label) => { await page.evaluate((t) => [...document.querySelectorAll('.cc-dialog .btn')].find((b) => !b.hidden && b.textContent === t).click(), label); },
+    text: () => page.evaluate(() => { const d = document.querySelector('.cmp-dialog'); return d && { lead: d.querySelectorAll('p')[0].textContent, rest: d.querySelectorAll('p')[1].textContent, msg: d.querySelector('.cmp-msg').textContent, go: d.querySelector('[type=submit]').textContent,
+      titles: [...d.querySelectorAll('.cmp-title')].map((x) => x.textContent), cells: [...d.querySelectorAll('.cmp-card')].map((c) => [...c.querySelectorAll('.cmp-cell')].map((x) => x.textContent)), focus: document.activeElement.value || document.activeElement.textContent }; }),
+    press: async (label) => { await page.evaluate((t) => [...document.querySelectorAll('.cmp-dialog .btn')].find((b) => !b.hidden && b.textContent === t).click(), label); },
     result: async () => { await page.waitForFunction(() => window.K.result); return page.evaluate(() => window.K.result); },
-    ready: () => page.waitForFunction(() => { const l = [...document.querySelectorAll('.cc-pics img')]; return document.querySelector('.cc-dialog') && l.every((i) => i.complete && i.naturalWidth); }),
+    ready: () => page.waitForFunction(() => { const l = [...document.querySelectorAll('.cmp-pics img')]; return document.querySelector('.cmp-dialog') && l.every((i) => i.complete && i.naturalWidth); }),
     async shot(name) { if (process.env.CLM_SHOT) await page.screenshot({ path: path.join(process.env.CLM_SHOT, `${name}.png`) }); },
   };
   return ui;
@@ -162,8 +163,8 @@ browserTest('反映しない・1 案だけ・複数の行: 選ばなかった場
   let t = await ui.text();
   assert.equal(t.lead, '手順 4 の内容・メモ・本文（1 / 2 か所目）。選んだ案だけを手順書に反映します。');
   assert.deepEqual([t.titles.length, t.cells[0].length, t.go], [2, 3, '案 1 を選んで次へ']);
-  assert.equal(await page.evaluate(() => document.querySelectorAll('.cc-dialog table').length), 1);
-  assert.equal(await page.evaluate(() => [...document.querySelectorAll('.cc-dialog .btn')].some((b) => b.textContent === '別の案を作る')), false, '送信の関数がない時は表示しない');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('.cmp-dialog table').length), 1);
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('.cmp-dialog .btn')].some((b) => b.textContent === '別の案を作る')), false, '送信の関数がない時は表示しない');
   await ui.shot('03_一案だけ_1366x768_明');
   await ui.press('反映しない');
   t = await ui.text();
@@ -191,16 +192,16 @@ browserTest('別の案を作る: 成功で入れ替え、失敗で前の案を�
   assert.match((await ui.text()).msg, /前の案も選べます/);
   await ui.shot('04_別の案を作っている間_1366x768_明');
   await page.evaluate(() => window.K.answer('throw'));
-  await page.waitForFunction(() => document.querySelector('.cc-msg.is-error'));
+  await page.waitForFunction(() => document.querySelector('.cmp-msg.is-error'));
   let t = await ui.text();
   assert.deepEqual([t.msg, t.titles.length, t.go], ['別の案を作れませんでした。前の案から選んでください。（混み合っています）', 4, '案 2 を反映する']);
   await ui.press('別の案を作る');
   await page.evaluate(() => window.K.answer('empty'));
-  await page.waitForFunction(() => document.querySelector('.cc-msg.is-error'));
+  await page.waitForFunction(() => document.querySelector('.cmp-msg.is-error'));
   assert.equal((await ui.text()).titles[1], '案 1　短くまとめる');
   await ui.press('別の案を作る');
   await page.evaluate(() => window.K.answer('ok'));
-  await page.waitForFunction(() => /表示しました/.test(document.querySelector('.cc-msg').textContent));
+  await page.waitForFunction(() => /表示しました/.test(document.querySelector('.cmp-msg').textContent));
   t = await ui.text();
   assert.deepEqual([t.titles, t.go, t.focus], [['今の内容', '案 1　表にする', '案 2　問いかける'], '案 1 を反映する', '1']);
   assert.match(await page.evaluate(() => window.K.asked.text), /手順 4 の本文[\s\S]*短くまとめる/);
@@ -245,7 +246,7 @@ browserTest('2 か所の案がどちらも、コピーした画像に描いて�
         Object.assign(y[0], { images: [one.thumb], imagesFull: [one.full], imageEdits: [null] });
       });
       const before = JSON.parse(K.json());
-      const S = window.CLMPlans.create({ open: () => window.__clmApp.aiBridge.openDraft({ lists: ['c1'] }), apply: (d, o) => d.apply(o, { checklistId: 'c1' }) });
+      const S = window.CLMPlans.create({ open: () => window.__clmApp.aiBridge.openDraft({ lists: ['c1'] }), apply: (d, o) => d.apply(o, { checklistId: 'c1' }), here: 'c1' });
       const copy = (place, imageId, toStepId) => ({ op: 'plan', place, plan: 1, title: '移して囲む', operations: [{ op: 'copyImage', imageId, toStepId }] });
       const remove = (imageId) => ({ op: 'removeImage', imageId });
       const added = await S.add(split ? [copy('1', 'b#0', 'c'), { op: 'plan', place: '2', plan: 1, title: '消す', operations: [remove('b#0')] }] : [copy('1', 'b#0', 'c'), copy('2', 'a3#0', 'a2')]);
@@ -287,10 +288,10 @@ browserTest('窓の配置: 1366×768 と 1920×1080 で、今の内容と 3 案�
       const name = `${width}x${height}_${theme === 'dark' ? '暗' : '明'}`;
       const fits = () => page.evaluate(() => {
         const inside = (r) => r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
-        const d = document.querySelector('.cc-dialog');
-        const s = d.querySelector('.cc-scroll');
+        const d = document.querySelector('.cmp-dialog');
+        const s = d.querySelector('.cmp-scroll');
         return { dialog: inside(d.getBoundingClientRect()), buttons: [...d.querySelectorAll('.btn')].filter((b) => !b.hidden).every((b) => inside(b.getBoundingClientRect())),
-          cards: [...d.querySelectorAll('.cc-card')].every((c) => { const r = c.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.width >= 190; }), tall: s.scrollHeight > s.clientHeight + 1, wide: s.scrollWidth > s.clientWidth + 1 };
+          cards: [...d.querySelectorAll('.cmp-card')].every((c) => { const r = c.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.width >= 190; }), tall: s.scrollHeight > s.clientHeight + 1, wide: s.scrollWidth > s.clientWidth + 1 };
       });
       await page.evaluate((c) => window.K.start(c, { more: async () => ({ ok: false }) }), TEXTS.concat(PICS));
       await ui.ready();

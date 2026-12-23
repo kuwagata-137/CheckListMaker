@@ -23,7 +23,7 @@ function world() {
 }
 const plan = (place, no, title, ...operations) => ({ op: 'plan', place, plan: no, title, operations });
 const text = (stepId, v, k = 'text') => ({ op: 'updateStep', stepId, [k]: v });
-const setOf = (w, more) => P.create({ open: w.open, apply: w.apply, ...more });
+const setOf = (w, more) => P.create({ open: w.open, apply: w.apply, here: 'c1', ...more });
 
 test('命令 plan の検証と、依頼文の説明', () => {
   assert.equal(P.check(plan('p1', 1, '短く', text('a', 'x'))), '');
@@ -92,10 +92,10 @@ test('選んだ範囲: 選んだ文字だけを比べ、同じ本文の別の範
 test('一緒に反映できない場所は、1 か所にまとめる', async () => {
   const w = world();
   const s = setOf(w);
-  await s.add([plan('p1', 1, '甲', text('b', 'A')), plan('p1', 2, '乙', text('b', 'B')), plan('p2', 1, '丙', text('b', 'C'), text('c', 'D')), plan('p3', 1, '丁', { op: 'deleteSection', sectionId: 's2', deleteSteps: true }), plan('p4', 1, '戊', text('a', 'E'))]);
+  await s.add([plan('p1', 1, '甲', text('b', 'A')), plan('p1', 2, '乙', text('b', 'B')), plan('p2', 1, '丙', text('b', 'C'), text('c', 'D')), plan('p3', 1, '丁', { op: 'deleteStep', stepId: 'c' }), plan('p4', 1, '戊', text('a', 'E'))]);
   const list = s.places();
   assert.equal(list.length, 2, list.map((p) => p.name).join());
-  assert.equal(list[0].plans.length, 2);
+  assert.deepEqual(list[0].plans.map((p) => p.title), ['甲・丁', '乙', '丙'], '同じ所を変える案は、それぞれ 1 つの案にする');
   assert.equal(list[1].name, '手順 1 の内容');
   s.dispose();
   assert.equal(w.live(), 0);
@@ -124,7 +124,7 @@ test('別の案: 前の案を依頼文に入れ、成功した時だけ入れ替
   assert.match(s.moreText(id), /手順 1 の内容[\s\S]*"now":"ログインする"[\s\S]*"title":"短く","text":"入る"/);
   assert.match((await s.replace(id, [])).reason, /案が返りません/);
   assert.match((await s.replace(id, [plan('p1', 1, 'だめ', text('zz', 'x'))])).reason, /使えません/);
-  assert.match((await s.replace(id, [plan('p1', 1, '重なる', text('c', '出す'))])).reason, /ほかの場所/);
+  assert.match((await s.replace(id, [plan('p1', 1, '重なる', text('c', '出す'))])).reason, /この場所ではない所/);
   assert.equal((await s.replace(id, [plan('p1', 1, '止めた', text('a', 'x'))], { signal: { aborted: true } })).ok, false);
   assert.deepEqual(titles(), ['短く']);
   assert.equal((await s.replace(id, [plan('p1', 1, '例', text('a', '例えば')), plan('p1', 2, '丁寧', text('a', '入ります'))])).ok, true);

@@ -35,10 +35,17 @@
     const head = v.unsure.length ? `画像 ${v.ok} 枚は、${v.noun}を画像で確かめ` : `${v.noun}を画像で確かめ`;
     return v.fixes ? `${head}、位置を ${v.fixes} 回直しました。` : `${head}ました。`;
   }
+  // 案を比べて選んだ時。Claude の要約は、選ばなかった案のことも書いているため、使わない
+  function chosenText({ chosen, count }, why) {
+    if (!count) return '';
+    const more = [chosen.picked < chosen.places ? `${chosen.places} か所のうち ${chosen.picked} か所` : '', why].filter(Boolean).join('。');
+    return `選んだ案を反映しました${more ? `（${more}）` : ''}。`;
+  }
   function summary(r) {
     if (!shown(r)) return '';
     const claude = r.summaries.filter(Boolean).join('\n');
     const why = r.excluded ? '削除は反映していません' : r.skipped ? '反映していない変更があります' : '';
+    if (r.chosen) return [chosenText(r, why), verifyText(r.verify)].filter(Boolean).join('\n');
     return [dedupeText(r.dedupe), claude && why ? `編集案の要約（${why}）: ${claude}` : claude, verifyText(r.verify)].filter(Boolean).join('\n');
   }
   function skipped(r) {

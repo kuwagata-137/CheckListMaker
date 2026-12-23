@@ -8,7 +8,7 @@
 //   question({ question, options }, done)   質問。done({ kind: 'option', index } か { kind: 'text', text } か { kind: 'auto' })
 //   answerText({ answer })                  答えた後に残す文
 //   approval({ measure, request, canExclude }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit) は変更箇所の要素
-//   limit({ kind, reason, changed, canContinue }, done)      上限と失敗。done('apply'・'continue'・'discard')
+//   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
 //   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
@@ -126,14 +126,14 @@
   }
 
   // ---- 上限と失敗（6-8） ---------------------------------------------------------------
-  function limit({ kind, reason, changed, canContinue }, onDone) {
+  function limit({ kind, reason, changed, places = 0, canContinue }, onDone) {
     const done = once(onDone);
     const acts = [];
-    if (changed) acts.push(button('できた所までを反映する', () => done('apply'), { class: 'btn primary' }));
-    if (canContinue) acts.push(button('続ける', () => done('continue'), changed ? {} : { class: 'btn primary' }));
+    if (changed || places) acts.push(button(places ? 'できた案から選ぶ' : 'できた所までを反映する', () => done('apply'), { class: 'btn primary' }));
+    if (canContinue) acts.push(button('続ける', () => done('continue'), changed || places ? {} : { class: 'btn primary' }));
     acts.push(button('反映しない', () => done('discard')));
     return card('cc-limit', kind === 'limit' ? '処理の上限に達しました' : '途中で失敗しました', el('p', { class: 'cc-text', text: reason }),
-      el('p', { text: changed ? `ここまでに ${changed} 件を編集しました。手順書には、まだ反映していません。` : 'ここまでに編集したものはありません。手順書は変更していません。' }),
+      el('p', { text: places ? `ここまでに ${places} か所の編集案を作りました。手順書には、まだ反映していません。` : changed ? `ここまでに ${changed} 件を編集しました。手順書には、まだ反映していません。` : 'ここまでに編集したものはありません。手順書は変更していません。' }),
       canContinue ? el('p', { class: 'cp-note', text: kind === 'limit' ? '［続ける］を押すと、続きを処理します。' : '［続ける］を押すと、失敗した所からもう一度送ります。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));
   }

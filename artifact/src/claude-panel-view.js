@@ -156,6 +156,33 @@
     for (const kid of kids) if (kid != null) e.append(kid);
     return e;
   }
+  // AI の窓を開いている間、フォーカスとキーの操作を、窓の中だけにする（窓の字や余白を押した後も、後ろの手順書を編集できないようにする）。
+  // home(): 窓の外へ出たフォーカスを戻す要素。onKey(e): 窓のキー操作。窓を消すと、終わる
+  function keepInside(overlay, { home, onKey = () => {} }) {
+    const dialog = overlay.querySelector('[role="dialog"]');
+    dialog.tabIndex = -1; // 窓の字や余白を押した時に、フォーカスを窓の中に残す
+    dialog.style.outline = 'none';
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) e.preventDefault(); });
+    overlay.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // 編集画面のキー操作を働かせない
+      if (e.isComposing) return;
+      if (e.key !== 'Tab') { onKey(e); return; }
+      // ラジオボタンは、選んでいる 1 つだけに止まる
+      const stops = [...dialog.querySelectorAll('button, select, textarea, input:not([type="radio"]), input[type="radio"]:checked, a[href], [tabindex="0"]')].filter((x) => !x.disabled && !x.closest('[hidden]'));
+      const at = stops.indexOf(document.activeElement);
+      e.preventDefault();
+      if (stops.length) stops[at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+    });
+    // 表示し直して、フォーカスのある要素がなくなった時など
+    const away = (node) => !overlay.contains(node) && [...document.querySelectorAll('.modal-overlay')].pop() === overlay;
+    const watch = (e) => {
+      if (!overlay.isConnected) { for (const type of ['focusin', 'keydown']) document.removeEventListener(type, watch, true); return; }
+      if (!away(e.type === 'focusin' ? e.target : document.activeElement)) return;
+      if (e.type === 'keydown') { e.preventDefault(); e.stopPropagation(); }
+      home().focus();
+    };
+    for (const type of ['focusin', 'keydown']) document.addEventListener(type, watch, true);
+  }
   const button = (text, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text, onclick }, attrs));
 
   // ---- 指示欄の骨組み ----------------------------------------------------------------
@@ -302,5 +329,5 @@
     return el('div', { class: 'cp-entry' }, ask, entry.question ? el('p', { class: 'cp-note cp-answer', text: window.CLMCards.answerText(entry.question) }) : null, entry.card || null, result, ...cannotNodes(entry, act));
   }
 
-  window.CLMPanelView = { el, injectCss, build, emptyNote, entryNode, diffNode };
+  window.CLMPanelView = { keepInside, el, injectCss, build, emptyNote, entryNode, diffNode };
 })();

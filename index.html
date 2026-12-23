@@ -15433,13 +15433,13 @@
         for (const key of ['images', 'imagesFull', 'imageEdits']) if (was && !(key in was) && Array.isArray(it[key]) && it[key].every((v) => v == null)) delete it[key];
       }
     }
-    // lists: 変更できる手順書の ID の配列。null は全部、[] は新しい手順書だけ。maxImageBytes は試験で小さくするため
-    function openDraft({ lists = null, maxImageBytes = DRAFT_IMAGE_MAX } = {}) {
+    // lists: 変更できる手順書の ID の配列。null は全部、[] は新しい手順書だけ。from: 基準にする手順書（省略時は、今の手順書）。maxImageBytes は試験で小さくするため
+    function openDraft({ lists = null, from = null, maxImageBytes = DRAFT_IMAGE_MAX } = {}) {
       const ops = requireOps();
       const Changes = window.CLMChanges;
       if (!Changes) throw new Error('この画面では、Claude の下書きを使えません。');
       const allowed = Array.isArray(lists) ? lists.slice() : null;
-      let base = clone(store.state.checklists); // 基準の手順書
+      let base = clone(from || store.state.checklists); // 基準の手順書
       let changes = [];
       let shown = null; // preview の戻り値の控え
       let closed = false;
@@ -15532,11 +15532,12 @@
         }
         return shown;
       }
-      // 今の手順書を新しい基準にして、下書きの変更を入れ直す
-      function rebase() {
-        if (JSON.stringify(store.state.checklists) === JSON.stringify(base)) return { dropped: [] };
+      // 今の手順書（from を渡した時は、その手順書）を新しい基準にして、下書きの変更を入れ直す
+      function rebase(from = null) {
+        const target = from || store.state.checklists;
+        if (JSON.stringify(target) === JSON.stringify(base)) return { dropped: [] };
         const { request } = preview();
-        const next = clone(store.state.checklists);
+        const next = clone(target);
         const r = Changes.carry(next, request, request.units.map((u) => u.id));
         base = next;
         ctx.state = { checklists: clone(r.checklists) };

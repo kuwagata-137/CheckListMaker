@@ -1,0 +1,163 @@
+// claude-flow-plans.js — 案を比べてから反映する指示の進め方（CLMFlow.parts と CLMProtocol に登録する。画面に依存しない処理）
+//
+// 仕様: docs/design-ai-editing.md 7 章・14.10。案の用意とまとめ方は claude-plans.js、並べて選ぶ窓は claude-compare.js
+// CLMFlow.run の o.compare が true の時だけ働く。
+//   編集の段階: Claude の返事の命令 plan を集め、案ごとの下書きに入れる。手順書の下書き（F.draft）には、何も入れない
+//   確認の段階: すべての案の画像を確かめる（F.drawn に、案ごとの下書きと呼び名を付けて加える）
+//   選択の段階: o.ui.choose({ plans, ready, more }) → { [場所の id]: 案の番号 | null }。選んだ案をまとめた下書きを、F.draft にする
+//     ready(): 窓を開く直前に呼ぶ。案を今の手順書に合わせ、選べる案があるかを返す。more(id, signal): ［別の案を作る］
+//   F.compare: 命令 plan の受け取り先 { commands, plain（普通の編集を書き直させたか）, place（［別の案を作る］の場所）, take(round, rounds) }
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-flow.js'), require('./claude-protocol.js'), require('./claude-plans.js'));
+  else factory(root.CLMFlow, root.CLMProtocol, root.CLMPlans);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Flow, Protocol, Plans) {
+  'use strict';
+  const TITLE = 'Claude の編集案'; // 案に分けずに返った編集の題
+  const TEXT = {
+    plain: '手順書の変更が、plan の外に書かれていたため、まだ使っていません。同じ変更も含めて、すべて plan の operations の中に書き直してください。',
+    full: `編集案が ${Plans.LIMITS.places} か所になったため、残りの手順の編集案は作っていません。残りは、続けて指示してください。`,
+    lost: '編集案の一部を作れませんでした',
+    none: '案が返りませんでした',
+  };
+  const isOp = (x) => !!x && typeof x === 'object' && typeof x.op === 'string';
+
+  Protocol.register({
+    op: 'plan',
+    cap: 'plan',
+    rule: (caps) => Plans.rule({ ranges: !!caps.plan.ranges }),
+    check: () => '', // 誤りは、返事の命令をまとめて受け取る時に、場所ごとに調べる
+    run: async (cmd, F) => { F.compare.commands.push(cmd); return {}; },
+    end: (F, ctx) => F.compare.take(ctx.round, ctx.rounds),
+  });
+
+  Flow.parts.push((F) => {
+    if (!F.o.compare) return null;
+    const { o, result } = F;
+    const scope = o.jobs[0].scope || {};
+    const ranges = o.jobs.flatMap((j) => j.ranges || []);
+    const lost = new Map(); // 区切りの番号 → 使える案ができなかった場所の理由。後の返事で書き直した時は消す
+    let sender = F; // 送っている状態（［別の案を作る］の間は、その状態）
+    let chosen = false;
+    const plans = Plans.create({
+      open: ({ from }) => F.openDraft({ from }),
+      lists: () => F.draft.preview().before, // Claude に見せた内容を基準にする
+      now: () => F.openDraft(),
+      ranges,
+      here: scope.target === 'current' ? scope.checklistId : null,
+      list: scope.checklistId || null,
+      async apply(draft, operations) {
+        const { operations: edits, rejected } = sender.screen(operations);
+        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
+        return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
+      },
+    });
+    const made = () => (chosen ? 0 : plans.places().length);
+    const countPlans = () => plans.places().reduce((n, p) => n + p.plans.length, 0);
+
+    // 案で描いた画像を、画像の確認の対象にする。作り直した案の、前の画像は外す
+    function noteImages() {
+      const all = plans.places().flatMap((p) => p.plans.map((plan) => ({ id: p.id, plan })));
+      for (const [ref, x] of [...F.drawn]) if (x.draft && !all.some(({ plan }) => plan.draft === x.draft)) F.drawn.delete(ref);
+      for (const { id, plan } of all) {
+        const about = `編集案「${plan.title}」の画像`;
+        for (const d of plan.drawn.filter((x) => plan.draft.imageIdOf(x.ref))) {
+          const old = F.drawn.get(d.ref);
+          if (old) Object.assign(old, { tag: `${id}-${plan.no}`, about }); else Flow.tools.noteDrawn(F, d, false, { draft: plan.draft, tag: `${id}-${plan.no}`, about });
+        }
+      }
+    }
+    // 受け取った案の一覧。返事が続く時に、同じ案を繰り返させないため
+    const received = () => {
+      const list = plans.places();
+      return list.length ? ['次の編集案を受け取りました。同じ案を繰り返さず、残りの案だけを書いてください。', ...list.map((p) => `- ${p.name}: ${p.plans.map((x) => `案 ${x.no}「${x.title}」`).join('、')}`)].join('\n') : '';
+    };
+
+    F.compare = {
+      commands: [], plain: false, place: null,
+      async take(round, rounds) {
+        const before = countPlans();
+        const r = await plans.add(this.commands.splice(0), { round });
+        noteImages();
+        if (r.failed.length) lost.set(round, r.failed); else lost.delete(round);
+        const full = round < rounds && !r.failed.length && r.places >= Plans.LIMITS.places;
+        if (full && !result.notices.includes(TEXT.full)) result.notices.push(TEXT.full);
+        return { ok: r.plans > before, stop: full, again: r.failed.length > 0,
+          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.join('\n')}` : '', received()].filter(Boolean).join('\n') };
+      },
+    };
+
+    // ［別の案を作る］。その場所の手順だけを送り、返った案と入れ替える。進行の回数と時間は使わない
+    async function more(id, signal) {
+      F.draft.rebase();
+      const G = F.aside(signal);
+      let done = false;
+      let reason = TEXT.none;
+      G.compare = {
+        commands: [], plain: false, place: id,
+        async take() {
+          const r = await plans.replace(id, this.commands.splice(0), { signal });
+          done = r.ok;
+          reason = r.reason;
+          return { ok: done, stop: done, again: !done, feedback: done ? '' : `編集案は使えません（${reason}）。直して書き直してください。` };
+        },
+      };
+      const steps = plans.stepIds(id);
+      const mine = (imageId) => steps.includes(imageId.replace(/#\d+$/, ''));
+      const job = Object.assign({}, F.job, { dedupe: false, dedupeOnly: false, only: F.job.only || (steps.length ? { steps } : null), selectedImages: (F.job.selectedImages || []).filter(mine) });
+      sender = G;
+      try {
+        const r = await Flow.tools.runJob(G, job, signal);
+        if (!done) return { ok: false, reason: r.error ? F.errorText(r.error) : reason };
+        noteImages();
+        const drafts = plans.places().find((p) => p.id === id).plans.map((p) => p.draft);
+        // 画像を確かめる送信に失敗しても、作れた案は選べるようにする（確かめられなかったことは、結果に書く）
+        try { await Flow.tools.verify(G, (x) => drafts.includes(x.draft)); } catch (e) { if (signal && signal.aborted) throw e; }
+        return { ok: true, reason: '' };
+      } finally { sender = F; }
+    }
+
+    return {
+      caps: { plan: { ok: true, reason: null, ranges: ranges.length > 0 } },
+      rules: (S) => (S.compare.place ? plans.moreText(S.compare.place) : ['# 編集案で答える',
+        'この指示では、利用者が案を比べて選んだ後に、手順書へ反映します。手順書の変更は、すべて命令 plan で書いてください。',
+        F.answer ? '' : '仕上がりが 2 通り以上に分かれる時は、質問せず、それぞれを別の案にしてください。削除や統合の対象が分からない時だけ、質問してください。'].filter(Boolean).join('\n')),
+      // plan の外の編集。初めは書き直させ、それでも残る時は、案 1 つとして扱う（黙って捨てない）
+      reply(S, { edits, commands }) {
+        if (!edits.length) return { edits, commands };
+        const c = S.compare;
+        if (!c.plain) { c.plain = true; if (!commands.some((x) => x.cmd.op === 'plan')) return { edits: [], commands, feedback: TEXT.plain }; }
+        c.outside = (c.outside || 0) + 1;
+        const cmd = { op: 'plan', place: c.place ? 'p1' : `（plan の外 ${c.outside}）`, plan: 1, title: TITLE, operations: edits.filter(isOp) };
+        return { edits: [], commands: commands.concat({ no: 0, cmd, command: Protocol.commandOf('plan') }) };
+      },
+      made,
+      redrawn: plans.redrawn,
+      async choose() {
+        if (!made()) return;
+        F.progress({ phase: 'choose' });
+        const ready = () => {
+          F.draft.rebase();
+          F.dropped.push(...plans.rebase()); // 送ってから窓を開くまでに、利用者が直した所
+          noteImages();
+          return plans.places().length > 0;
+        };
+        const choice = (await F.wait(Promise.resolve(o.ui.choose({ plans, ready, more })))) || {};
+        const list = plans.places();
+        const picked = list.map((p) => p.plans.find((x) => x.no === choice[p.id])).filter(Boolean);
+        if (!list.length) return; // 待っている間の利用者の編集で、選べる案がなくなった
+        result.chosen = { places: list.length, picked: picked.length };
+        if (!picked.length) F.discard();
+        for (const plan of picked) F.dropped.push(...plan.lost, ...plan.notes.slice(0, plan.notes.length - plan.lost.length)); // lost の分の文は、notes の後ろにある
+        F.draft = plans.choose(choice);
+        chosen = true;
+      },
+      finish(r) {
+        if (!['applied', 'nothing'].includes(r.ended)) return;
+        r.rejected.push(...new Set([...lost.values()].flat().map((x) => `${TEXT.lost}: ${x}`)));
+      },
+      dispose: () => plans.dispose(),
+    };
+  });
+
+  return { TEXT, TITLE };
+});
