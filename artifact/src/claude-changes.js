@@ -292,6 +292,7 @@
           out.push(Object.defineProperty({ kind: 'updateStep', stepId: id, checklistId: y.cid, label: '' }, 'parts', { value: [c.parts[0], { id, text: '', at: 'after' }, 'のチェックを変更'] }));
         }
       } else if (c.kind === 'updateStep' && a.step.has(c.stepId) && b.step.has(c.stepId)) {
+        if (reset.has(c.stepId) && !edited(c.stepId)) continue; // チェックだけの変更は、一括の変更に書いてある
         const list = updates.get(c.stepId);
         const one = list[0] === c && joined(list);
         if (one) out.push(one);

@@ -77,6 +77,8 @@ test('件数: 変更の一覧の行の数は、件数と同じになる。1 件�
     const live = new Set(R.stepsIn(x.after).map((it) => it.id));
     const used = new Set(all.flatMap((row) => row.changes));
     for (const c of x.request.changes) if (!used.has(c)) assert.ok(c.stepId && !live.has(c.stepId), `${c.label} ${memo}`);
+    // 残る手順の変更は、その手順の行に載る（統合や画像の移動の行に紛れない）
+    for (const row of all) for (const c of row.changes) if (c.kind === 'updateStep' && live.has(c.stepId)) assert.equal(row.key, `step:${c.stepId}`, `${c.label} ${memo}`);
     // 内容が変わった手順は、行のどれかに出てくる
     const named = new Set(all.flatMap((row) => [row.key.replace(/^step:/, ''), ...row.changes.flatMap((c) => [c.stepId, c.fromStepId])]));
     const was = new Map(R.stepsIn(x.before).map((it) => [it.id, JSON.stringify(it)]));
@@ -123,6 +125,8 @@ test('件数: 場面ごとの、変更の一覧の行', () => {
   // 一括の操作
   assert.deepEqual(go({ op: 'updateStep', stepId: 'a', done: true }, { op: 'clearCompleted', checklistId: 'c1' }), ['手順 1「領収書を集める」を削除（チェックの付いた手順の一括削除）／手順 4「金額を入力する」を削除（チェックの付いた手順の一括削除）']);
   assert.deepEqual(go({ op: 'resetChecks', checklistId: 'c1' }), ['すべての手順のチェックを外す（1 件）']);
+  const check = (done) => ({ op: 'updateStep', stepId: 'd', done });
+  assert.deepEqual(go({ op: 'resetChecks', checklistId: 'c1' }, check(true), check(false)), ['すべての手順のチェックを外す（1 件）'], '一括で外した手順のチェックを、もう一度書かない');
   // 画像だけの手順の画像を移し、移した先で消した時。空になる手順の行にも、文がある
   assert.deepEqual(go({ op: 'moveImage', imageId: 'c#0', toStepId: 'e' }, { op: 'copyImage', imageId: 'a#0', toStepId: 'e' }, { op: 'removeImage', imageId: 'e#0' }).join('／').split('／').filter((x) => !x || x === '（空）'), []);
   // 前後で変わらない操作は、件数にも一覧にも入れない
