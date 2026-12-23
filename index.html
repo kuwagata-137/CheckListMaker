@@ -4978,7 +4978,7 @@
     }
     function rbHideTctl() { if (rbTctlEl) rbTctlEl.hidden = true; rbCtx = null; }
     // 行のボタンは表の左の外側、列のボタンは表の上の外側に置き、セルの文字には重ねない（v1.3.0）。
-    // カーソルが行・列の境界に近い時は挿入、それ以外は削除を表示する（同じ場所に 2 つ並べない）。
+    // カーソルが行・列の端から 3 分の 1 の範囲にある時は挿入、中央にある時は削除を表示する（同じ場所に 2 つ並べない）。
     function rbPositionTctl(e) {
       rbEnsureTctl();
       const t = rbCtx.table.getBoundingClientRect();
@@ -5002,8 +5002,8 @@
       const onRight = t.left < W + GAP + 2 && window.innerWidth - t.right >= W + GAP + 2;
       const nearTop = e.clientY - t.top <= RB_TCTL_NEAR;
       const nearSide = (onRight ? t.right - e.clientX : e.clientX - t.left) <= RB_TCTL_NEAR;
-      const atColEdge = Math.abs(e.clientX - insColX) <= Math.min(RB_TCTL_NEAR, c.width / 4);
-      const atRowEdge = Math.abs(e.clientY - insRowY) <= Math.min(10, c.height / 4);
+      const atColEdge = Math.abs(e.clientX - insColX) <= c.width / 3;
+      const atRowEdge = Math.abs(e.clientY - insRowY) <= c.height / 3;
       const place = (el, show, x, y) => {
         el.style.display = show ? '' : 'none';
         if (show) { el.style.left = Math.max(2, x) + 'px'; el.style.top = y + 'px'; }
