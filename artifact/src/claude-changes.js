@@ -149,12 +149,24 @@
   function tidy(given, before, after) {
     const none = new Set();
     const [a, b] = [indexOf(before, none), indexOf(after, none)];
-    const changes = throughTemporary(given, a, b);
+    const textOf = (e, name) => (FIELD_OF[name] === 'done' ? !!e.value.done : String(e.value[FIELD_OF[name]] || ''));
+    const pictures = (e) => ['images', 'imagesFull', 'imageEdits'].map((k) => e.value[k] || []);
+    const samePictures = (id) => a.step.has(id) && b.step.has(id) && same(pictures(a.step.get(id)), pictures(b.step.get(id)));
+    // 指示の中で追加した手順（作った手順書の手順も同じ）の統合のうち、残っている手順の何も変えなかった物。統合した手順の追加と変更も、書かない
+    const through = throughTemporary(given, a, b);
+    const into = new Map(through.filter((c) => c.kind === 'mergeSteps').map((c) => [c.fromStepId, c.stepId]));
+    function emptyMerge(c) {
+      if (c.kind !== 'mergeSteps' || a.step.has(c.fromStepId)) return false;
+      let to = c.stepId;
+      for (const seen = new Set(); into.has(to) && !seen.has(to); to = into.get(to)) seen.add(to);
+      if (!a.step.has(to)) return b.step.has(to) && !a.meta.has(b.step.get(to).cid); // 作った手順書の中の統合は、手順書の作成に含める
+      return samePictures(to) && Object.keys(FIELD_OF).every((name) => textOf(a.step.get(to), name) === textOf(b.step.get(to), name));
+    }
+    const changes = through.filter((c) => !emptyMerge(c));
     const shared = new Set(changes.flatMap((c) => (c.fromStepId ? [c.stepId, c.fromStepId] : [])));
     const mergedAway = new Set(changes.filter((c) => c.kind === 'mergeSteps').map((c) => c.fromStepId));
     const lastOf = (kind, key) => new Map(changes.filter((c) => c.kind === kind).map((c) => [c[key], c]));
     const lastMove = { moveStep: lastOf('moveStep', 'stepId'), moveSection: lastOf('moveSection', 'sectionId') };
-    const textOf = (e, name) => (FIELD_OF[name] === 'done' ? !!e.value.done : String(e.value[FIELD_OF[name]] || ''));
     const withList = (id) => { const x = a.step.get(id); return !!x && !b.step.has(id) && !b.meta.has(x.cid); }; // 手順書と一緒に消えた手順
     // 変わった後の手順書に残らない手順で、残る手順書から消えた物でもない物（手順書と一緒に消えた手順と、追加して消した手順）
     const vanished = (id) => !b.step.has(id) && (!a.step.has(id) || withList(id));
@@ -178,21 +190,35 @@
     }
     const updates = new Map(); // 手順の ID → 文字の変更
     for (const c of changes) if (c.kind === 'updateStep') updates.set(c.stepId, (updates.get(c.stepId) || []).concat(c));
+    const orders = [before, after].map(orderOf);
+    const swapped = new Map(); // 手順書かフェーズ → 順番が入れ替わった物
+    // 元と同じ位置へ移動した物。並びも内容も変わらない
+    function stayed(id, x, y) {
+      if (!x || !y || (x.sid || x.cid) !== (y.sid || y.cid)) return false;
+      const home = x.sid || x.cid;
+      if (!swapped.has(home)) swapped.set(home, ops().outOfOrder(...orders.map((o) => o.get(home))));
+      return !swapped.get(home).has(id);
+    }
+    // 画像の移動・コピー・削除のうち、関わる手順（コピーは、コピー先）の画像が、前後で同じ物（元に戻した物、同じ位置への移動）
+    // 画像を受け取った後に、ほかの手順へ渡した手順。渡した先が変わる時は、そこまでの移り方が分かるように残す
+    const passed = new Set(changes.filter((c) => c.image && c.image.from !== c.stepId && b.step.has(c.stepId) && !samePictures(c.stepId)).map((c) => c.image.from));
+    const undoneImage = (c) => ['moveImage', 'copyImage', 'removeImage'].includes(c.kind) && (c.kind === 'copyImage' ? [c.stepId] : [c.stepId, c.fromStepId, c.image && c.image.from].filter(Boolean)).every(samePictures)
+      && !(c.image && c.image.from !== c.stepId && passed.has(c.stepId));
     function keep(c) {
-      if (inWholeList(c)) return false;
+      if (inWholeList(c) || undoneImage(c)) return false;
       if (c.kind === 'copyImage' && !b.step.has(c.stepId) && !mergedAway.has(c.stepId)) return false; // コピーした先の手順を消した
       if (OWN_SECTION.includes(c.kind)) {
         const [x, y] = [a.section.has(c.sectionId), b.section.has(c.sectionId)];
         if (!x) return y && c.kind === 'addSection';
         if (!y) return c.kind === 'deleteSection';
-        return c.kind !== 'moveSection' || lastMove.moveSection.get(c.sectionId) === c;
+        return c.kind !== 'moveSection' || (lastMove.moveSection.get(c.sectionId) === c && !stayed(c.sectionId, a.section.get(c.sectionId), b.section.get(c.sectionId)));
       }
       if (!OWN.includes(c.kind)) return true;
       const [x, y] = [a.step.has(c.stepId), b.step.has(c.stepId)];
       if (shared.has(c.stepId) && !(x && y)) return true;
       if (!x) return y && c.kind === 'addStep';
       if (!y) return c.kind === 'deleteStep' && !withList(c.stepId);
-      return c.kind !== 'moveStep' || lastMove.moveStep.get(c.stepId) === c;
+      return c.kind !== 'moveStep' || (lastMove.moveStep.get(c.stepId) === c && !stayed(c.stepId, a.step.get(c.stepId), b.step.get(c.stepId)));
     }
     // 同じ手順の文字の変更を 1 つにする。変わった欄がなければ null
     function joined(list) {
@@ -405,9 +431,17 @@
       if (!units.has(id)) units.set(id, { id, labels: [], keys: [], stepIds: [], changes: [] });
       return units.get(id);
     };
+    // 途中の手順を通った画像の変更（コピーした先から、さらに移した時など）で、その手順が前後で変わらない物は、コピー元か、画像が最後に移った先の行に書く
+    const all = list.flatMap((r) => r.changes);
+    function viaImage(c) {
+      if (!c.image) return null;
+      if (groups.has(`step:${c.image.from}`)) return `step:${c.image.from}`;
+      const next = all.find((d) => given.get(d).image && given.get(d).image.from === c.stepId && keyOfChange(d, groups, inside));
+      return next ? keyOfChange(next, groups, inside) : null;
+    }
     // 変更の一覧の順（適用した順）に並べる
-    for (const c of list.flatMap((r) => r.changes)) {
-      const key = keyOfChange(c, groups, inside);
+    for (const c of all) {
+      const key = keyOfChange(c, groups, inside) || viaImage(given.get(c));
       if (!key) { units.set(`note:${units.size}`, { id: `note:${units.size}`, labels: [], keys: [], stepIds: [], changes: [given.get(c)] }); continue; }
       const u = unitOf(key);
       u.changes.push(given.get(c));

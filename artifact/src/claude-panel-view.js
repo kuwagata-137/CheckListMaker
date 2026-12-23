@@ -243,7 +243,10 @@
     if (unit.keys.length && !undone) acts.append(button('元に戻す', () => act.undo(entry, [unit.id])));
     if (undone) acts.append(el('span', { class: 'cp-note', text: '元に戻しました。' }));
     const failed = entry.unitErrors.get(unit.id);
-    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
+    // 画像の移動・手順の統合など、2 件以上をまとめた行。一番上の件数と、行の数が合わない理由が分かるようにする。一括の削除は、文に件数がある
+    const n = (entry.result && entry.result.counts && entry.result.counts.get(unit.id)) || 0;
+    const many = n > 1 && !(unit.changes.length === 1 && unit.changes[0].kind === 'clearCompleted') ? el('p', { class: 'cp-note', text: `この行は、変更 ${n} 件分です。` }) : null;
+    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), many, acts,
       failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
   }
 

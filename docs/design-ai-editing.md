@@ -622,6 +622,7 @@ type FlowResult = {
   error;                       // 失敗・中止の誤り。［できた所までを反映する］を選んだ時も、理由を入れる
   partial: boolean;            // できた所までを反映したか
   count: number;               // 反映した変更の件数（まとめた後）
+  counts: Map<string, number>; // 変更の一覧の 1 行（unit の ID）ごとの件数。足すと count になる。反映した時だけ
   skipped: number;             // 待つ間に手順書が編集されたため、反映しなかった変更の件数
   dedupe: object | null;       // 重複の整理のうち、反映した分。unapplied は反映しなかった件数
   verify: { ok: number;        // 位置が合っていることを確かめた画像の枚数。反映した画像だけを数える
@@ -766,6 +767,7 @@ CLMApproval.measure(preview) → {     // 同期。preview は draft.preview() �
   byUnit: { [unitId]: number } }     // unit ごとの、削除を除いた変更の件数。withoutDeletion が使う
 CLMApproval.withoutDeletion(request, measure) → { unitIds: string[]; excluded: { lists, steps, sections, changes } }
 CLMApproval.total(measure) → number          // 変更と削除を合わせた件数
+CLMApproval.countsOf(measure) → Map<unitId, number>   // 変更の一覧の 1 行ごとの件数。足すと total になる
 CLMApproval.allUnits(request) → string[]     // keys が 1 つ以上ある unit
 ```
 
@@ -781,7 +783,8 @@ const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => String(i
 - `fields` の `label` は、手順の欄（「手順の内容」「注意」「所要時間」「メモ」「本文」「画像」）、「手順の移動」「チェック」「手順の追加」「文字のない手順の統合」「フェーズ名」「フェーズの追加」「フェーズの移動」「フェーズの削除」「題」「分類」「表紙」「手順書の作成」とし、この順に返す。1 件の手順が 2 つの欄に入るため、`n` の合計は `changed` と同じとは限らない。
 - 統合先も消えた時は、移した画像も失われるため、文字のない手順でも削除に数え、`merged` を false にする。
 - 手順書の削除は、`deletes` にも `changed` にも入らない。`deletedLists` で見分ける。`total` は、`deletedLists` も 1 冊で 1 件と数える。`excluded` は、手順書（`lists`）・手順（`steps`）・フェーズ（`sections`）の削除と、ほかの変更（`changes`）を分けて数える。
-- 統合と画像の移動は、2 つの手順が変わるため `changed` を 2 件とするが、変更の一覧では 1 つの文で書く。
+- 統合と画像の移動は、2 つの手順が変わるため `changed` を 2 件とするが、変更の一覧では 1 つの文で書き、「この行は、変更 2 件分です。」を加える（場面ごとの決まりは `spec-ai-panel.md` 3.1）。
+- 位置の変更は、移動の操作をした物のうち、両方の並びにあるほかの物との前後が入れ替わった物とする（`CLMOps.outOfOrder`）。`CLMChanges.tidy` も同じ決まりで、位置の変わらない移動を除く。
 - 数えない統合は `changed` に 1 件を加え、`fields` に「文字のない手順の統合」として入れる。［削除以外を反映する］でも反映する。
 - 注意は `caution`、分類は手順書の `category` とする（PR 5 の作業中の変更で確かめた名前）。
 - `withoutDeletion` は、`deletingUnitIds` を除いた unit を返す。`unitIds` が空の時は `canExclude` を false にする。`excluded.changes` は、外した unit に含まれる、削除以外の変更の件数とする。

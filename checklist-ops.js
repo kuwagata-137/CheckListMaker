@@ -15,6 +15,7 @@
 //   stampOf(checklist)                         手順書の更新の印（updatedAt の ISO 8601）
 //   normalizeImageEdit(op, shapes, { redo })   editImage の中身を確かめて { edit } か { error } を返す（3.5）
 //   summaryText(changes)                       「Claude が N 件を変更しました。」
+//   outOfOrder(was, is)                        2 つの並びの両方にあり、前後が入れ替わった物の Set
 //   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
 //   hamming(a, b)                              2 つの dHash のハミング距離
 //   findDuplicateImages(entries, opts)         画像の重複の候補（3.4）
@@ -838,7 +839,7 @@
           if (b.checklist.type === 'todo' && a.checklist.type !== 'todo' && str(a.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
           const joined = joinCaution(str(b.item.caution), str(a.item.caution));
           const carried = b.checklist.type !== 'todo' && joined.trim() !== str(b.item.caution).trim(); // ToDo 型の注意は画面に表示しないため、一覧に書かない
-          b.item.caution = joined;
+          if (joined !== str(b.item.caution)) b.item.caution = joined; // 注意が増えない時は、手順を変えない
           recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
           const t = had.get(b.item.id), u = had.get(a.item.id) || {};
           had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });
@@ -1221,6 +1222,17 @@
     return null;
   }
 
+  // 並び was と is の両方にある物のうち、ほかの物との前後が入れ替わった物。移動の操作をしても、前後が変わらない物（同じ位置への移動など）は含めない
+  function outOfOrder(was, is) {
+    const at = new Map(is.map((id, i) => [id, i]));
+    const list = was.filter((id) => at.has(id));
+    const out = new Set();
+    let max = -1;
+    for (const id of list) { if (at.get(id) < max) out.add(id); else max = at.get(id); }
+    let min = Infinity;
+    for (const id of list.reverse()) { if (at.get(id) > min) out.add(id); else min = at.get(id); }
+    return out;
+  }
   // changes は、変更の並びか件数
   function summaryText(changes) {
     const n = Array.isArray(changes) ? changes.length : Number(changes) || 0;
@@ -1462,7 +1474,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsParts, shapeFieldText,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, outOfOrder, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsParts, shapeFieldText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

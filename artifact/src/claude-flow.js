@@ -529,7 +529,8 @@
         F.reflected = new Set(r.images || []);
         for (const [ref, x] of F.drawn) x.stepId = (draft.imageIdOf(ref) || x.stepId).replace(/#\d+$/, ''); // 描いた後に、画像が別の手順へ移った時
         if (!r.record) return;
-        Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, count: Approval.total(Approval.measure(Object.assign({ request: r.request }, r.record))), created: r.created, deleted: r.deleted });
+        const m = Approval.measure(Object.assign({ request: r.request }, r.record));
+        Object.assign(result, { ended: 'applied', request: r.request, changes: r.changes, count: Approval.total(m), counts: Approval.countsOf(m), created: r.created, deleted: r.deleted });
         return;
       }
       F.decision = null; // 反映に失敗した時は、もう一度選べるようにする

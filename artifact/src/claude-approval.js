@@ -8,6 +8,7 @@
 // 関数一覧
 //   measure(preview)                 件数を数える。preview は draft.preview() の戻り値。戻り値の形は 14.6 と、下の measure のとおり
 //   total(m)                         変更と削除を合わせた件数。m は measure の戻り値
+//   countsOf(m)                      変更の一覧の 1 行（unit）ごとの件数。Map（unit の ID → 件数）
 //   withoutDeletion(request, m)      ［削除以外を反映する］の unit { unitIds, excluded: { deletes, changes } }。m は measure の戻り値
 //   allUnits(request)                ［すべて反映する］の unit の ID
 (function (root, factory) {
@@ -37,7 +38,7 @@
 
   // 手順とフェーズの場所。no は、手順書の先頭から数えた番号
   function indexOf(lists) {
-    const ix = { lists: new Map(), sections: new Map(), steps: new Map(), order: new Map() };
+    const ix = { lists: new Map(), sections: new Map(), steps: new Map(), order: new Map(), moved: new Map() }; // moved は、movedIn が使う控え
     for (const c of lists) {
       let no = 0;
       ix.lists.set(c.id, c);
@@ -50,22 +51,12 @@
     }
     return ix;
   }
-  // list と other の両方にある物の並びの中で、id の 1 つ前の物。位置の表は並びごとに 1 回だけ作る（手順ごとに並びの全体を探すと、手順の数の 2 乗の時間がかかるため）
-  const places = new WeakMap(); // 並び → ID → 位置
-  const placesOf = (list) => { if (!places.has(list)) places.set(list, new Map(list.map((v, i) => [v, i]))); return places.get(list); };
-  function near(list, other, id) {
-    const there = placesOf(other);
-    if (!there.has(id)) return undefined;
-    let i = placesOf(list).get(id) - 1;
-    while (i >= 0 && !there.has(list[i])) i -= 1;
-    return list[i];
-  }
-  // 位置が変わったか。別のフェーズへ移ったか、移動の操作（flagged）で、前後の両方にある物の並びの中の位置が変わった時
+  // 位置が変わったか。別のフェーズへ移ったか、移動の操作（flagged）で、前後の両方にある物との順番が入れ替わった時
   function movedIn(a, b, id, x, y, flagged) {
     if (x.home !== y.home) return true;
     if (!flagged.has(id)) return false;
-    const [was, is] = [a.order.get(x.home), b.order.get(y.home)];
-    return near(was, is, id) !== near(is, was, id);
+    if (!b.moved.has(y.home)) b.moved.set(y.home, ops().outOfOrder(a.order.get(x.home), b.order.get(y.home)));
+    return b.moved.get(y.home).has(id);
   }
 
   // 戻り値: { needs, deletes, deletedLists, changed, fields, deletingUnitIds, byUnit }。
@@ -174,6 +165,12 @@
 
   // 確認のカード・結果・上限のカードに書く件数。手順 1 件の変更は、何か所変えても 1 件と数える
   const total = (m) => m.changed + m.deletes.length + m.deletedLists.length;
+  // 変更の一覧の 1 行（unit）が、件数の何件分か。すべての行を足すと、total と同じになる
+  function countsOf(m) {
+    const counts = new Map(Object.entries(m.byUnit));
+    for (const { unitId } of m.deletes.concat(m.deletedLists)) if (unitId) counts.set(unitId, (counts.get(unitId) || 0) + 1);
+    return counts;
+  }
   const allUnits = (request) => request.units.filter((u) => u.keys.length).map((u) => u.id);
   // 削除を含む unit を、丸ごと除く。unit は、分けると内容が失われる物を 1 件にまとめてある（claude-changes.js）
   function withoutDeletion(request, m) {
@@ -183,5 +180,5 @@
       excluded: { lists: m.deletedLists.length, steps: m.deletes.length, sections, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) - sections } };
   }
 
-  return { measure, total, withoutDeletion, allUnits, MANY };
+  return { measure, total, countsOf, withoutDeletion, allUnits, MANY };
 });

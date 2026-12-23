@@ -519,8 +519,9 @@ test('claude-changes: 同じ指示の中で Claude が自分で直した分は�
   assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '事前の準備' }]), [['フェーズ名「準備」を「事前の準備」に変更']]);
   assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '準備' }]), []);
   assert.deepEqual(run([{ op: 'updateChecklist', checklistId: 'c1', title: '精算 1' }, { op: 'updateChecklist', checklistId: 'c1', title: '経費の精算' }]), [['手順書の題「経費精算」を「経費の精算」に変更']]);
-  // 統合は、内容が移るため、まとめない
-  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+  // 統合は、内容が移るため、まとめない。何も移らなかった時は、途中の変更なので書かない
+  assert.deepEqual(run([{ ...add, caution: '税込み' }, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]), []);
 });
 
 // ---- 変わった物が、必ず変更の一覧のどれか 1 件に載ること（docs/spec-ai-panel.md 3.1） ----
