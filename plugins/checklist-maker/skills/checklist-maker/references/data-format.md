@@ -47,13 +47,17 @@ state
 | `id` | string | **必須** | 全体でユニーク。任意の文字列（アプリは `crypto.randomUUID()` を使う） |
 | `title` | string | **必須** | 手順書のタイトル。ファイル名や Excel のシート名にも使われる |
 | `type` | string | **必須** | `"template"` または `"todo"`。**手順書は必ず `"template"`** |
+| `category` | string | 任意 | 分類（部署や業務の名前。例 `"総務"`）。1冊に1つ。ホーム画面の一覧の絞り込みに使う。前後の空白は取り除かれる。空文字は「分類なし」。v1.3.0 から |
 | `sections` | array | **必須** | 1件以上。空配列だとアプリが空セクションを1つ補う |
 | `createdAt` / `updatedAt` | number | 任意 | epoch ミリ秒 |
 | `coverPage` | object | 任意 | 表紙。`type: "template"` のときだけ描画される |
 
+`category` を書かずに、同じ `id` の手順書を更新で取り込んだ時は、アプリで付けた分類が残る。
+空文字（`""`）を書くと「分類なし」に変わる。分類が分からない時は、`category` を書かない。
+
 ### `type` の違いは見た目だけではない
 
-`"todo"` にすると、**`time`（所要時間）・`note`（メモ）・`body`（詳細）が
+`"todo"` にすると、**`caution`（注意）・`time`（所要時間）・`note`（メモ）・`body`（詳細）が
 Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxView` /
 `buildXlsxSheetData` にある `isTemplate` 判定）。表紙も出ない。
 手順書を作る目的なら `"template"` 以外にしてはいけない。
@@ -61,7 +65,7 @@ Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxV
 | | `template` | `todo` |
 |---|---|---|
 | 表紙・目次 | 出る | 出ない |
-| `note` / `time` / `body` の出力 | 出る | **出ない** |
+| `caution` / `note` / `time` / `body` の出力 | 出る | **出ない** |
 | チェック記号 ☐/☑ の Word 出力 | 出さない | 出す |
 | 作業をリセット（全チェックを外す） | できる | — |
 
@@ -83,14 +87,15 @@ Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxV
 ## 4. item（1手順）
 
 `createItem()` の既定値は
-`{ id, text, done: false, note: '', time: '', images: [], body: '' }`。
-**7つとも書いておくのが安全**（欠けていても多くは動くが、既定値を明示したほうが事故がない）。
+`{ id, text, done: false, caution: '', note: '', time: '', images: [], body: '' }`。
+**8つとも書いておくのが安全**（欠けていても多くは動くが、既定値を明示したほうが事故がない）。
 
 | フィールド | 型 | 要否 | 内容 |
 |---|---|---|---|
 | `id` | string | **必須** | ユニーク |
 | `text` | string | **必須** | 手順の見出し。プレーンテキスト（HTML 不可・エスケープされる）。改行 `\n` を含めると、編集画面・印刷・Word・Excel でその位置で行が変わる |
 | `done` | boolean | 推奨 | チェック状態。新規作成なら `false` |
+| `caution` | string | 任意 | 注意。間違えると困る点。**プレーンテキスト**（改行 `\n` は使える）。手順の内容と本文の間に、「⚠ 注意」の見出しと色と枠を付けて表示する（作業中の画面・小窓・印刷・PDF・Word）。Excel・CSV では「注意」の列に入る。空なら何も表示しない。v1.3.0 から |
 | `note` | string | 任意 | 補足メモ。**プレーンテキスト**。Word では「（メモ）〜」の段落になる。改行 `\n` はその位置で行が変わる |
 | `time` | string | 任意 | 所要時間（分）を**文字列**で。例 `"5"`。`parseInt` で合計される |
 | `images` | array | 任意 | 画像。後述 |
@@ -114,12 +119,13 @@ P BR STRONG B EM I U S STRIKE SPAN UL OL LI TABLE THEAD TBODY TR TH TD DIV
 `body` は Excel では `htmlToPlainText()` でプレーンテキスト化されて「詳細」列に入る
 （表のセル間はタブ、ブロック要素は改行になる）。Word には HTML のまま渡り、表は罫線付きで出る。
 
-### `text` と `note` と `body` の使い分け
+### `text` と `caution` と `note` と `body` の使い分け
 
 | | 用途 | 書式 |
 |---|---|---|
 | `text` | 「何をするか」1動作を1行で | プレーンテキスト |
-| `note` | 短い補足・注意・用語説明 | プレーンテキスト |
+| `caution` | 取り消せない操作、事故や大きなやり直しにつながる点 | プレーンテキスト |
+| `note` | 短い補足・用語説明 | プレーンテキスト |
 | `body` | 手順の詳細、設定値の表、選択肢の一覧 | 限定 HTML |
 
 ### `images[]`
@@ -211,6 +217,7 @@ HTML 取り込みは `parseChecklistFromHtml` が `DOMParser` で
               "id": "clm-0001-i1",
               "text": "電源を入れる",
               "done": false,
+              "caution": "",
               "note": "",
               "time": "1",
               "images": [],

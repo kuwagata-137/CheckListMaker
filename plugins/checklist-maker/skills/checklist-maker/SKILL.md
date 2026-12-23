@@ -1,6 +1,6 @@
 ---
 name: checklist-maker
-description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（表紙・所要時間・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
+description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（分類・表紙・所要時間・注意・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
 ---
 
 # checklist-maker — CheckListMaker 用の手順書データを作る
@@ -32,6 +32,7 @@ CheckListMaker で開ける手順書データを起こす**ためのもの。
 - 変更する前に `get_checklist` で読み、`edit_checklist` の `expect` に読んだ時の `updatedAt` を書く（読んだ後に人が直していたら、断られるので読み直す）。
 - 画像の編集は、`get_image` で画像を見てから `edit_checklist` の `editImage`。
 - 画像の追加は、`edit_checklist` の `addImage` の `path` に、Claude Code の作業フォルダの中の画像ファイルの場所を書く。作業フォルダの外のファイルは使えない。
+- 分類は `edit_checklist` の `updateChecklist` の `category`、手順の注意は `updateStep` の `caution` で変える。分類は、`list_checklists` の `category` にある使用中の名前に合うものがあれば、同じ名前を使う。
 - 印刷・PDF の仕上がりは、`set_print_settings` で設定を変え、`get_page_image` でページを画像にして確かめる。
 ツールが「CheckListMaker を起動してください」と返したら、ユーザーにアプリの起動を頼む。
 
@@ -66,6 +67,7 @@ CLI もライブラリ API も無いので、ツールが無ければ JSON が�
     "id": "…",                 // ユニークな文字列
     "title": "…",
     "type": "template",        // 手順書は必ず template
+    "category": "総務",        // 任意。部署や業務の分類（1冊に1つ。v1.3.0 から）
     "coverPage": { … },        // 任意（正式文書なら付ける）
     "sections": [{             // ＝フェーズ
       "id": "…", "title": "① 準備：…",
@@ -73,7 +75,8 @@ CLI もライブラリ API も無いので、ツールが無ければ JSON が�
         "id": "…",
         "text": "設定画面を開く",     // 1手順1動作・動詞で終える
         "done": false,
-        "note": "補足・注意（プレーンテキスト）",
+        "caution": "間違えると困る点だけ（プレーンテキスト。v1.3.0 から）",
+        "note": "補足（プレーンテキスト）",
         "time": "5",                 // 所要時間（分）を文字列で
         "images": [],                // AI は必ず空にする
         "body": "<p>詳細。表も書ける</p>"   // 限定 HTML
@@ -129,7 +132,7 @@ JSON を渡す場合は、取り込み時に **「追加・更新する」** を
 
 ## 必ず守る規則
 
-1. **`type` は `"template"`。** `"todo"` にすると `note` / `time` / `body` / 表紙が
+1. **`type` は `"template"`。** `"todo"` にすると `caution` / `note` / `time` / `body` / 表紙が
    Word・Excel のどの出力にも載らない。
 2. **`id` は checklist / section / item を通してユニーク**にする。
 3. **`images` は `[]`。** 手元に本物の画像が無いのに base64 をでっち上げない（MCP連携で既存の画像に描き込むこと、作業フォルダの画像ファイルを `addImage` で追加することは可）。
@@ -137,7 +140,8 @@ JSON を渡す場合は、取り込み時に **「追加・更新する」** を
    `P BR STRONG B EM I U S STRIKE SPAN UL OL LI TABLE THEAD TBODY TR TH TD DIV`。
    `<img>` `<a>` `<h1>`〜`<h6>` `<script>` は削除される。
 5. **`time` は半角数字の文字列**（`"5"`）。日付は ISO（`yyyy-mm-dd`）。
-6. **値をでっち上げない。** 所要時間・文書番号・版数・日付・担当者が不明なら空にして質問する。
+6. **値をでっち上げない。** 所要時間・文書番号・版数・日付・担当者・分類が不明なら空にして質問する（`category` は、不明なら書かない）。
+   `caution` も、素材にない危険や禁止を推測で書かない。
 7. **渡す前に必ずバリデータを通す。**
 
 ---

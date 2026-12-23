@@ -117,6 +117,14 @@ function validateItem(item, where, isTodo, seenIds) {
     err(`${where}.note`, '文字列である必要があります（note はプレーンテキスト）');
   }
 
+  if (item.caution !== undefined && typeof item.caution !== 'string') {
+    err(`${where}.caution`, '文字列である必要があります（caution はプレーンテキスト）');
+  } else if (item.caution && tagsIn(item.caution).size) {
+    warn(`${where}.caution`, 'プレーンテキストです。HTML のタグは、そのまま文字として表示されます');
+  } else if (isTodo && item.caution) {
+    warn(`${where}.caution`, 'type が "todo" のチェックリストでは caution（注意）は表示も出力もされません');
+  }
+
   // time は parseInt される（index.html の sumMinutes）。数値型でも動くが文字列が正
   if (item.time !== undefined && item.time !== '') {
     if (typeof item.time === 'number') {
@@ -205,6 +213,9 @@ function validateState(data, byteLength, maxBytes) {
 
     if (!TYPES.has(c.type)) {
       err(`${where}.type`, `"${c.type}" は無効です。"template"（手順書）か "todo" のどちらかにしてください`);
+    }
+    if (c.category !== undefined && typeof c.category !== 'string') {
+      err(`${where}.category`, '文字列である必要があります（分類が不明なら書かないでください）');
     }
     const isTodo = c.type === 'todo';
 
