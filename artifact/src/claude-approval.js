@@ -270,13 +270,31 @@
     }
     const out = [];
     let head = null;
+    const seen = new Map(); // 手順の名前を除いた文 → 書いた所と、同じ文の数。名前の付いた先頭の文と、名前のない後の文が、同じ内容で並ばないようにする
+    let fields = null; // この行の手順の、文字の変更。2 回以上ある時は、欄の名前を 1 つの文にまとめる（統合で消えた手順の変更は、tidy ではまとまらない）
     for (const c of changes) {
       const tail = tailOf(c);
       if (deleted && c.kind === 'clearCompleted') { out.push(`${c.label.slice(0, c.label.length - tail.length)}手順 ${deleted.no}「${ops().short(deleted.text)}」を削除（チェックの付いた手順の一括削除）`); continue; }
       const mine = tail ? c.label.slice(0, c.label.length - tail.length) : '';
-      const t = mine && mine === head && /^[のを]/.test(tail) ? tail.slice(1) : c.label;
+      const again = !!mine && mine === head && /^[のを]/.test(tail);
       if (mine && !out.length) head = mine;
-      if (!out.includes(t)) out.push(t);
+      const own = !!mine && mine === head;
+      const names = own && c.kind === 'updateStep' && /^の(.+)を変更$/.exec(tail);
+      if (names) {
+        const list = names[1].split('・');
+        if (fields) { fields.names = [...new Set(fields.names.concat(list))]; out[fields.at] = `${fields.before}${fields.names.join('・')}を変更`; continue; }
+        fields = { at: out.length, before: again ? '' : `${mine}の`, names: list };
+      }
+      const key = own ? tail : c.label;
+      const same = seen.get(key);
+      if (same) { // 同じ文は、画像の枚数をまとめて 1 回だけ書く
+        same.n += 1;
+        const text = same.text.replace(/の画像を( 1 枚削除$)?/, (_, gone) => (gone ? `の画像を ${same.n} 枚削除` : `の画像 ${same.n} 枚を`));
+        out[same.at] = same.cut ? text.slice(1) : `${same.before}${text}`;
+        continue;
+      }
+      seen.set(key, { at: out.length, n: 1, text: key, cut: again, before: own && !again ? mine : '' });
+      out.push(again ? tail.slice(1) : c.label);
     }
     return out.join('、');
   }

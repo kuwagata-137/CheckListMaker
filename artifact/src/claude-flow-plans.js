@@ -52,7 +52,7 @@
       async apply(draft, operations) {
         const { operations: edits, rejected } = sender.screen(operations);
         const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
-        if (r.held) heldNow.push({ kind: r.held, reasons: r.rejected, changes: r.outside || [] });
+        if (r.held) { const x = { kind: r.held, reasons: r.rejected, outside: r.outside || [] }; heldNow.push(x); F.refused.push(x); }
         return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
       },
     });
@@ -166,9 +166,9 @@
       },
       finish(r) {
         if (!['applied', 'nothing'].includes(r.ended)) return;
-        // 書き直した返事で、できない理由を答えた時は、その理由（cannot）だけを表示する
-        const kept = [...outside.values()].flatMap((x) => x.hidden.concat(r.cannot.length ? [] : x.failed));
-        if (kept.length) r.outside = { kind: kept.some((x) => x.kind === 'outside') ? 'outside' : 'loss', changes: kept.flatMap((x) => x.changes), plans: kept.length };
+        // 窓に並べなかった案がある時は、その件数も書く。書き直させた案は、claude-flow.js の tellRefused が書く
+        const hidden = [...outside.values()].flatMap((x) => x.hidden);
+        if (hidden.length) r.outside = Object.assign({ kind: hidden.some((x) => x.kind === 'outside') ? 'outside' : 'loss', changes: hidden.flatMap((x) => x.outside) }, r.outside, { plans: hidden.length });
         r.rejected.push(...new Set([...lost.values()].flat().map((x) => `${TEXT.lost}: ${x}`)));
       },
       dispose: () => plans.dispose(),

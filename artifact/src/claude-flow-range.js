@@ -56,6 +56,12 @@
         F.dropped.push(...keep.dropped);
         keep.lostIds.forEach((id) => lost.add(id));
       },
+      // 反映すると、選んだ文が消えるだけか、短くなるだけの範囲（claude-flow.js の approve）
+      losing() {
+        if (!limit) return [];
+        const steps = new Set(F.preview.request.units.filter((u) => F.unitIds.includes(u.id)).flatMap((u) => u.stepIds));
+        return Range.losses(limit.filter((r) => steps.has(r.stepId)), F.preview.after, o.textOf);
+      },
       committed(r) { (r.lostIds || []).forEach((id) => lost.add(id)); },
       finish(r) {
         if (!lost.size || !['applied', 'nothing'].includes(r.ended)) return;

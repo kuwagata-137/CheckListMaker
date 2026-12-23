@@ -71,6 +71,8 @@ test('件数: 変更の一覧の行の数は、件数と同じになる。1 件�
     const memo = `seed ${seed}: ${all.map(Approval.rowText).join('、')}`;
     assert.equal(all.length, Approval.total(x.m), memo);
     assert.ok(all.every((row) => Approval.rowText(row)), `文のない行 ${memo}`);
+    // 1 行の中に、同じ文が 2 回出てこない
+    for (const row of all) { const texts = Approval.rowText(row).split('、').map((t) => t.replace(/^(?:「[^」]*」の)?手順 \d+「[^」]*」の(?=[^「]*$)/, '')); assert.equal(new Set(texts).size, texts.length, `${texts}`); }
     assert.deepEqual([...x.rows.keys()].sort(), x.request.units.map((u) => u.id).sort(), memo);
     if (all.length > x.rows.size) grouped++;
     // 書かないのは、反映した後に残らない手順への変更だけ
@@ -106,6 +108,20 @@ test('件数: 変更の一覧の行の数は、件数と同じになる。1 件�
   assert.ok(grouped > 300 && none > 3, `${grouped} ${none}`);
 });
 
+test('変更の一覧: 1 行の中で同じ文を繰り返さない。欄の名前・画像の枚数・表紙の項目は 1 つの文にまとめ、分類は最後の物だけを書く', () => {
+  const rows = (...batches) => { const x = tidied(R.twoBooks(), batches); assert.equal([...x.rows.values()].flat().length, Approval.total(x.m)); return x.request.units.map((u) => x.rows.get(u.id).map(Approval.rowText).join('／')); };
+  const up = (stepId, more) => ({ op: 'updateStep', stepId, ...more });
+  const merge = { op: 'mergeSteps', stepId: 'b', intoStepId: 'a' };
+  // 反映の前の文（まとめる前の変更）でも同じ
+  const change = (tail, kind = 'updateStep') => ({ kind, stepId: 'd', label: `手順 4「入力する」${tail}`, parts: ['手順 4「入力する」', tail] });
+  assert.equal(Approval.rowText({ changes: [change('の本文を変更'), change('の本文を変更')] }), '手順 4「入力する」の本文を変更');
+  assert.equal(Approval.rowText({ changes: [change('の画像を 1 枚削除', 'removeImage'), change('の本文を変更'), change('の画像を 1 枚削除', 'removeImage'), change('の注意・本文を変更'), change('を移動', 'moveStep')] }), '手順 4「入力する」の画像を 2 枚削除、本文・注意を変更、移動');
+  assert.equal(Approval.rowText({ changes: [change('の画像を手順 5「送る」へコピー', 'copyImage'), change('の画像を手順 5「送る」へコピー', 'copyImage')] }), '手順 4「入力する」の画像 2 枚を手順 5「送る」へコピー');
+  assert.deepEqual(rows([{ op: 'updateChecklist', checklistId: 'c1', category: '経理' }], [{ op: 'updateChecklist', checklistId: 'c1', category: '総務' }]), ['分類を「総務」に変更']);
+  assert.deepEqual(rows([{ op: 'updateCover', checklistId: 'c1', author: '総務' }], [{ op: 'updateCover', checklistId: 'c1', author: '経理', version: '2', accent: '#112233' }]), ['表紙を変更（作成者・版数・差し色）']);
+  assert.equal((rows([up('b', { caution: 'x' }), up('b', { caution: 'y' }), merge]).join().match(/の?注意を変更/g) || []).length <= 1, true);
+});
+
 test('件数: 場面ごとの、変更の一覧の行', () => {
   // 1 行が 1 件。［元に戻す］が 1 つの枠は、「／」でつなぐ
   const rows = (batches) => { const x = tidied(R.twoBooks(), batches); assert.equal([...x.rows.values()].flat().length, Approval.total(x.m)); return x.request.units.map((u) => x.rows.get(u.id).map(Approval.rowText).join('／')); };
@@ -121,7 +137,7 @@ test('件数: 場面ごとの、変更の一覧の行', () => {
   assert.deepEqual(go(merge), ['手順 2「画面を開く」を手順 1「領収書を集める」へ統合（画像 1 枚を移動）']);
   assert.deepEqual(go(merge, note('a')), ['手順 2「画面を開く」を手順 1「領収書を集める」へ統合（画像 1 枚を移動）／手順 1「領収書を集める」のメモを変更']);
   assert.deepEqual(go(note('b'), { op: 'removeImage', imageId: 'b#0' }, merge), ['手順 2「画面を開く」の画像を 1 枚削除、手順 2「画面を開く」を手順 1「領収書を集める」へ統合'], '統合で残らないメモは書かず、消えた画像は書く');
-  assert.deepEqual(go({ op: 'updateChecklist', checklistId: 'c1', title: '精算', category: '経理' }, { op: 'updateCover', checklistId: 'c1', author: '総務' }), ['手順書の題「経費精算」を「精算」に変更／分類を「経理」に変更／表紙を変更（author）']);
+  assert.deepEqual(go({ op: 'updateChecklist', checklistId: 'c1', title: '精算', category: '経理' }, { op: 'updateCover', checklistId: 'c1', author: '総務' }), ['手順書の題「経費精算」を「精算」に変更／分類を「経理」に変更／表紙を変更（作成者）']);
   // 一括の操作
   assert.deepEqual(go({ op: 'updateStep', stepId: 'a', done: true }, { op: 'clearCompleted', checklistId: 'c1' }), ['手順 1「領収書を集める」を削除（チェックの付いた手順の一括削除）／手順 4「金額を入力する」を削除（チェックの付いた手順の一括削除）']);
   assert.deepEqual(go({ op: 'resetChecks', checklistId: 'c1' }), ['すべての手順のチェックを外す（1 件）']);

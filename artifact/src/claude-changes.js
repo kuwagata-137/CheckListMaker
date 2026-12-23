@@ -183,6 +183,10 @@
     const mergedAway = new Set(changes.filter((c) => c.kind === 'mergeSteps').map((c) => c.fromStepId));
     const lastOf = (kind, key) => new Map(changes.filter((c) => c.kind === kind).map((c) => [c[key], c]));
     const lastMove = { moveStep: lastOf('moveStep', 'stepId'), moveSection: lastOf('moveSection', 'sectionId') };
+    const covers = new Map(); // 手順書の ID → 表紙の変更
+    for (const c of changes) if (c.kind === 'updateCover') covers.set(c.checklistId, (covers.get(c.checklistId) || []).concat(c));
+    const isCategory = (c) => c.kind === 'updateChecklist' && c.was === undefined;
+    const lastCategory = new Map(changes.filter(isCategory).map((c) => [c.checklistId, c])); // 分類を 2 回変えた時は、最後の物だけを書く
     const withList = (id) => { const x = a.step.get(id); return !!x && !b.step.has(id) && !b.meta.has(x.cid); }; // 手順書と一緒に消えた手順
     // 変わった後の手順書に残らない手順で、残る手順書から消えた物でもない物（手順書と一緒に消えた手順と、追加して消した手順）
     const vanished = (id) => !b.step.has(id) && (!a.step.has(id) || withList(id));
@@ -221,7 +225,7 @@
     const undoneImage = (c) => ['moveImage', 'copyImage', 'removeImage'].includes(c.kind) && (c.kind === 'copyImage' ? [c.stepId] : [c.stepId, c.fromStepId, c.image && c.image.from].filter(Boolean)).every(samePictures)
       && !(c.image && c.image.from !== c.stepId && passed.has(c.stepId));
     function keep(c) {
-      if (inWholeList(c) || undoneImage(c)) return false;
+      if (inWholeList(c) || undoneImage(c) || (isCategory(c) && lastCategory.get(c.checklistId) !== c)) return false;
       if (c.kind === 'copyImage' && !b.step.has(c.stepId) && !mergedAway.has(c.stepId)) return false; // コピーした先の手順を消した
       if (c.kind === 'moveImage' && c.image && c.image.from === c.stepId && !b.step.has(c.stepId)) return false; // 画像の順番を変えた手順を消した
       if (OWN_SECTION.includes(c.kind)) {
@@ -300,7 +304,10 @@
         out.push(withParts(c, [c.parts[0], `フェーズ「${ops().short(b.section.get(c.sectionId).value.title)}」を追加`]));
       } else if (c.kind === 'createChecklist' || c.kind === 'duplicateChecklist') out.push(creation(c));
       else if (c.kind === 'deleteChecklist') out.push(Object.assign({}, c, { label: `手順書「${ops().shortTitle(a.meta.get(c.checklistId).value.title, titles)}」を削除` })); // 題を変えた後に削除した時も、元の題で書く
-      else if (c.was === undefined) out.push(c);
+      else if (c.kind === 'updateCover' && c.parts) { // 表紙を何回かに分けて変えた時は、最後の題の手順書で、変えた物を 1 つの文に書く
+        const list = covers.get(c.checklistId);
+        if (last(list) === c) out.push(list.length < 2 ? c : withParts(c, [...c.parts.slice(0, -1), `表紙を変更（${[...new Set(list.flatMap((d) => /（(.*)）$/.exec(last(d.parts))[1].split('・')))].join('・')}）`]));
+      } else if (c.was === undefined) out.push(c);
       else {
         const key = `${c.kind}:${c.sectionId || c.checklistId}`;
         if (renamed.has(key)) continue;

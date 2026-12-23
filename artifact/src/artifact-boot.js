@@ -506,7 +506,10 @@
   let recorderPlan = null;
   let preparingBar = null; // 録画ガジェットの準備の間の通知
   let windowBar = null; // 準備の間に別の窓が出たことの通知
-  const WINDOW_NOTE = '録画ガジェットの準備中に、別の窓が一瞬手前に出ることがあります。表示されるまで、文字を打たないでください。';
+  const PREPARING = '録画ガジェットを準備しています。表示されるまで、数秒かかります。';
+  const PREPARING_WINDOW = '録画ガジェットを準備しているため、表示されるまで、文字を打たないでください（別の窓が一瞬手前に出ることがあります）。';
+  const WINDOW_NOTE = '録画ガジェットの準備中に、別の窓が手前に出ました。その間に打った文字は、入っていないことがあります。';
+  const WINDOW_NOTE_SECONDS = 10; // 画面が見えている間だけ数える（録画ガジェットを開くと、この画面を最小化するため）
 
   // ---- デスクトップ版のデータが、別の場所にある時（6.1） ----------------------------------------
   // 画面を開く時は、窓が手前に出るのを避けるため、本物の %APPDATA% を調べない。録画ガジェットなどの返事で場所が分かった時に比べる。
@@ -519,10 +522,10 @@
     const real = trimDir(appData) + '\\CheckListMaker\\data';
     if (sameDir(real, dir) || !(await hasData(desktop.fs, real)) || await isSameFolder(desktop.fs, dir, real)) return;
     const text = (s) => `${s}\n今開いているデータ: ${dir}\nデスクトップ版のデータ: ${real}`;
-    const n = noticeBar(text('デスクトップ版のデータは、別の場所にあります。'), { warn: true, cls: 'artifact-place-notice' });
+    const n = noticeBar(text('デスクトップ版のデータは、別の場所にあります。開いても、今のデータは消えません。'), { warn: true, cls: 'artifact-place-notice' });
     n.add('デスクトップ版のデータを開く', async (b) => {
       const rec = window.recorderAPI;
-      if (rec && rec.__active && rec.__active()) { n.msg.textContent = text('録画ガジェットを閉じてから、もう一度押してください。'); return; }
+      if (rec && rec.__active && rec.__active()) { n.say(text('録画ガジェットを閉じてから、もう一度押してください。')); return; }
       b.disabled = true;
       try {
         await window.clmFlushBeforeUnload(); // 今開いているデータの、入力中の文字を先に保存する
@@ -536,7 +539,7 @@
         await desktop.fs.writeFile(file, JSON.stringify(Object.assign(v, { dataDir: real }), null, 2), 'utf8');
       } catch (e) {
         b.disabled = false;
-        n.msg.textContent = text(`切り替えられませんでした（${errText(e)}）。`);
+        n.say(text(`切り替えられませんでした（${errText(e)}）。`));
         return;
       }
       location.reload();
@@ -570,13 +573,23 @@
         sep,
         userDataDir: dir.slice(0, dir.lastIndexOf(sep)), // ...\CheckListMaker\data の 1 つ上
         homeDir,
-        notify: (text) => noticeBar(text, { warn: true }),
+        notify: (text) => noticeBar(text, { warn: true, urgent: true }),
         onPreparing: (on, shown) => {
-          for (const x of [preparingBar, windowBar]) if (x) x.bar.remove();
+          for (const x of [preparingBar, windowBar]) if (x) window.CLMNotice.drop(x.bar);
           windowBar = null;
-          preparingBar = on ? noticeBar(shown ? `録画ガジェットを準備しています。${WINDOW_NOTE}` : '録画ガジェットを準備しています。表示されるまで、数秒かかります。', { closable: false, cls: 'artifact-recorder-preparing' }) : null;
+          preparingBar = on ? noticeBar(shown ? PREPARING_WINDOW : PREPARING, { closable: false, urgent: true, cls: 'artifact-recorder-preparing' }) : null;
         },
-        onShownWindow: () => { windowBar = noticeBar(WINDOW_NOTE, { cls: 'artifact-recorder-window' }); },
+        onShownWindow: () => {
+          const { bar } = windowBar = noticeBar(WINDOW_NOTE, { urgent: true, cls: 'artifact-recorder-window' });
+          let left = WINDOW_NOTE_SECONDS;
+          const timer = setInterval(() => {
+            if (document.hidden && bar.isConnected) return;
+            left -= 1;
+            if (left > 0 && bar.isConnected) return;
+            clearInterval(timer);
+            window.CLMNotice.drop(bar);
+          }, 1000);
+        },
         onAppData: (p) => { checkDataPlace(p).catch((e) => console.warn('デスクトップ版のデータの場所を確かめられませんでした:', e)); },
       });
     } catch (e) {
@@ -615,7 +628,7 @@
 
   // ---- 画面の上に表示する通知（6 章） -----------------------------------------------------
   const DB_NOTE = '今は、デスクトップ版とは別に、Claude のデータベースに保存しています。';
-  function noticeBar(text, { warn = false, closable = true, cls = 'artifact-storage-notice' } = {}) {
+  function noticeBar(text, { warn = false, closable = true, urgent = false, cls = 'artifact-storage-notice' } = {}) {
     const bar = document.createElement('div');
     bar.className = 'app-notice-bar ' + cls + (warn ? ' warn' : '');
     bar.setAttribute('role', warn ? 'alert' : 'status');
@@ -627,11 +640,11 @@
       const x = document.createElement('button');
       x.className = 'btn';
       x.textContent = '閉じる';
-      x.addEventListener('click', () => bar.remove());
+      x.addEventListener('click', () => window.CLMNotice.drop(bar));
       bar.append(x);
     }
-    document.body.insertBefore(bar, document.body.firstChild);
-    return { bar, msg, add(label, fn) {
+    window.CLMNotice.show(bar, { urgent }); // 利用者が打っている欄を動かさない（index.html）
+    return { bar, msg, say: (s) => window.CLMNotice.when(msg, () => { msg.textContent = s; }), add(label, fn) {
       const b = document.createElement('button');
       b.className = 'btn';
       b.textContent = label;
@@ -652,10 +665,10 @@
       n.add('アプリとしてインストール', async (b) => {
         const r = await install.request().catch(() => 'failed');
         if (r === 'installed') {
-          n.msg.textContent = 'インストールしました。インストールしたアプリで開くと、デスクトップ版と同じデータを使えます。';
+          n.say('インストールしました。インストールしたアプリで開くと、デスクトップ版と同じデータを使えます。');
           b.remove();
         } else if (r === 'failed' || r === 'unavailable') {
-          n.msg.textContent = 'インストールできませんでした。Claude のデスクトップアプリで、この画面のメニューの「アプリとしてインストール」を選んでください。' + DB_NOTE;
+          n.say('インストールできませんでした。Claude のデスクトップアプリで、この画面のメニューの「アプリとしてインストール」を選んでください。' + DB_NOTE);
         }
       });
     } else {

@@ -192,3 +192,58 @@ for (const from of [0, 25]) {
     await page.close();
   });
 }
+
+browserTest('範囲の一覧: 上の案内と履歴があり、別の手順を表示していても、2 行の範囲 1 件が切れずに見える（1366×768 と 1920×1080）', async (s) => {
+  const t = await start(s);
+  await t.pick('.rb-body', '金額は', '入れる。');
+  await t.order('直して', row(put('r1', '電車の合計を書く。'), DONE));
+  await t.idle();
+  await t.pick('.rb-body', '往復の時は', '付ける。');
+  await t.show('c');
+  assert.ok(await t.run(() => !!document.querySelector('.app-notice-bar')), '上の案内がある');
+  for (const [width, height] of [[1366, 768], [1366, 700], [1920, 1080]]) {
+    await t.page.setViewportSize({ width, height });
+    await t.page.waitForTimeout(150);
+    const r = await t.run(() => { const [l, li, send, panel] = ['.crv-list', '.crv-list > li', '.cp-send .btn.primary', '#cp-panel'].map((q) => document.querySelector(q).getBoundingClientRect()); return { cut: [li.top < l.top - 1, li.bottom > l.bottom + 1], lines: li.height, send: send.bottom <= panel.bottom }; });
+    assert.deepEqual([r.cut, r.send], [[false, false], true], `${width}×${height} ${JSON.stringify(r)}`);
+    assert.ok(r.lines > 40, '2 行の範囲');
+  }
+  await t.page.close();
+});
+
+browserTest('変更の一覧: 同じ手順の本文を 2 か所変えても、「本文を変更」を 1 回だけ書く。件数と行の数は同じ', async (s) => {
+  const t = await start(s);
+  await t.pick('.rb-body', '往復の時は', '付ける。');
+  await t.pick('.rb-body', '金額は', '入れる。');
+  await t.order('ていねいに', row(put('r1', '往復の時は、チェックを付けてください。'), put('r2', '払った合計をご記入ください。'), DONE));
+  await t.idle();
+  const list = await t.run(() => [...document.querySelectorAll('.cp-entry li')].map((x) => x.textContent).filter((x) => /本文を変更/.test(x)));
+  assert.equal(list.length, 1);
+  assert.equal(list[0].match(/本文を変更/g).length, 1, list[0]);
+  assert.match(await t.last(), /1 件を変更しました/);
+  await t.page.close();
+});
+
+browserTest('知らせ: 範囲を加えた直後に、案を比べる窓か「範囲を囲む」の窓を開くと、前の知らせを消す。誤りの知らせは残す', async (s) => {
+  const t = await start(s);
+  const toasts = () => t.run(() => [...document.querySelectorAll('#toast-host .toast')].map((x) => x.textContent));
+  await t.pick('.rb-body', '金額は', '入れる。');
+  await t.run(() => document.getElementById('cp-compare').click());
+  await t.order('直して', row(plan('p1', 1, '短く', put('r1', '合計を書く。')), plan('p1', 2, '長く', put('r1', '払った合計を書く。')), DONE));
+  await t.card('.cc-offer');
+  await t.run(() => { window.__clmApp.showToast('指示の対象に加えました（1 か所）。'); window.__clmApp.showToast('保存に失敗しました。', { type: 'error' }); });
+  await realClick(t.page, () => [...document.querySelectorAll('.cc-offer button')].find((b) => b.textContent === '編集案を比べる'));
+  await t.page.waitForSelector('.cmp-dialog');
+  assert.deepEqual(await toasts(), ['保存に失敗しました。']);
+  await t.run(() => { document.querySelector('#toast-host').replaceChildren(); window.__clmApp.showToast('窓を開いた後の知らせ'); });
+  await t.page.waitForTimeout(100);
+  assert.deepEqual(await toasts(), ['窓を開いた後の知らせ']);
+  await t.run(() => document.querySelector('#toast-host').replaceChildren());
+  await realClick(t.page, () => [...document.querySelectorAll('.cmp-dialog button')].find((b) => b.textContent === '反映しない'));
+  await t.idle();
+  await t.run(() => window.__clmApp.showToast('指示の対象に加えました（1 か所）。'));
+  await imageButton(t).click();
+  await t.page.waitForSelector('.crv-dialog');
+  assert.deepEqual(await toasts(), []);
+  await t.page.close();
+});

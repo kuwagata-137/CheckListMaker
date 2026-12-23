@@ -399,10 +399,13 @@ test('データの場所: 両方にデータがある時は通知だけを表示
   note.focus();
   await s.tell();
   await s.tell();
-  assert.equal(s.bars().length, 1, '1 回だけ通知する');
   assert.equal(s.app.document.activeElement, note, '入力先は移さない');
+  assert.equal(s.bars().length, 0, '欄に入力先がある間は出さない（欄を動かさない）');
+  note.blur();
+  await waitFor(() => s.bars()[0], { label: '通知' });
+  assert.equal(s.bars().length, 1, '1 回だけ通知する');
   const [bar] = s.bars();
-  assert.equal(bar.querySelector('.app-notice-text').textContent, `デスクトップ版のデータは、別の場所にあります。\n今開いているデータ: ${USUAL_DATA}\nデスクトップ版のデータ: ${REAL_DATA}`);
+  assert.equal(bar.querySelector('.app-notice-text').textContent, `デスクトップ版のデータは、別の場所にあります。開いても、今のデータは消えません。\n今開いているデータ: ${USUAL_DATA}\nデスクトップ版のデータ: ${REAL_DATA}`);
   assert.equal(fs.existsSync(p.memo), false, '自動では切り替えない');
   const b = [...bar.querySelectorAll('button')].find((x) => x.textContent === 'デスクトップ版のデータを開く');
   // 録画ガジェットが開いている間と、保存できていない変更がある間は、切り替えない
@@ -461,7 +464,7 @@ test('データの場所: 覚えた場所のデータがなくなった時は、
 test('録画ガジェットの準備: 前に別の窓が表示された時だけ、文字を打たないように知らせる', async () => {
   const p = places({ usual: true });
   const s = await p.open();
-  const WARN = '録画ガジェットの準備中に、別の窓が一瞬手前に出ることがあります。表示されるまで、文字を打たないでください。';
+  const WARN = '録画ガジェットの準備中に、別の窓が手前に出ました。その間に打った文字は、入っていないことがあります。';
   const texts = () => [...s.app.document.querySelectorAll('.artifact-recorder-preparing, .artifact-recorder-window')].map((x) => x.querySelector('.app-notice-text').textContent);
   s.at.opts.onPreparing(true, false);
   assert.deepEqual(texts(), ['録画ガジェットを準備しています。表示されるまで、数秒かかります。']);
@@ -469,7 +472,7 @@ test('録画ガジェットの準備: 前に別の窓が表示された時だけ
   s.at.opts.onShownWindow();
   assert.deepEqual(texts(), [WARN]);
   s.at.opts.onPreparing(true, true);
-  assert.deepEqual(texts(), [`録画ガジェットを準備しています。${WARN}`], '同じ文を 2 つ並べない');
+  assert.deepEqual(texts(), ['録画ガジェットを準備しているため、表示されるまで、文字を打たないでください（別の窓が一瞬手前に出ることがあります）。'], '1 文にまとめ、前の知らせは消す');
   s.app.close();
   p.rm();
 });

@@ -431,6 +431,7 @@
   }
   const COVER_PRESETS = ['centered', 'left-top', 'top-band', 'side-band', 'framed', 'hero', 'logo-top', 'split', 'minimal', 'doc-header'];
   const COVER_TEXT = { title: '表紙の題', subtitle: '副題', author: '作成者', version: '版数', docNumber: '文書番号' };
+  const COVER_NAMES = { ...COVER_TEXT, enabled: '表紙の表示', includeToc: '目次', preset: 'デザイン', accent: '差し色', date: '日付' }; // 変更の一覧に書く名前
   const REV_TEXT = { version: '版数', author: '作成者', note: '改訂内容' };
   function toIsoDate(v) {
     const s = str(v).trim();
@@ -1101,7 +1102,7 @@
           const keys = Object.keys(r.fields).filter((k) => cov[k] !== r.fields[k]);
           if (!keys.length && c.coverPage) return;
           c.coverPage = Object.assign(cov, r.fields);
-          add(c, { kind: 'updateCover', checklistId: c.id, label: [where(c), `表紙を変更（${keys.length ? keys.join('・') : 'enabled'}）`] });
+          add(c, { kind: 'updateCover', checklistId: c.id, label: [where(c), `表紙を変更（${(keys.length ? keys : ['enabled']).map((k) => COVER_NAMES[k] || k).join('・')}）`] });
           return;
         }
         case 'addRevision':

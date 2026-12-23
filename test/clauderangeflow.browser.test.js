@@ -33,7 +33,8 @@ browserTest('範囲の指示: 指示欄から送ると、範囲の中だけを�
   const text = await t.idle();
   assert.match(text, /対象: 「経費精算」の選んだ範囲（2 か所）/);
   assert.match(text, /Claude が 1 件を変更しました。/);
-  assert.doesNotMatch(text, /範囲の外|受け付けなかった/, '書き直した返事を反映した時は、書き直す前の返事の断りを出さない');
+  assert.match(text, /範囲の外の変更は、反映していません。範囲の外も変える時は、「対象」を「この手順書」に変えて送ってください。反映していない、範囲の外の変更: 手順 1「申請する」のメモ、/, '書き直した返事を反映した時も、断った場所を書く');
+  assert.doesNotMatch(text, /受け付けなかった/);
   const [a, c, d] = [await t.step('a'), await t.step('c'), await t.step('d')];
   assert.deepEqual([a.body, a.caution, a.note, c.note, !!d], [BODY.replace('払った', '支払った'), '税抜きで入力する', '', '起動に 1 分かかる', true]);
   assert.deepEqual([await t.chips(), await t.target(), await t.dedupe()], [[], 'current', [true, false, '']], '反映した後は範囲を外し、整理のチェックを戻す');

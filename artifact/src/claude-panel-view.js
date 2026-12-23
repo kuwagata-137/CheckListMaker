@@ -117,11 +117,12 @@
   .cp-panel.is-revise .cp-target-row { display: none; }
   .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
   .cp-rejected li { white-space: pre-line; }
-  /* --cp-h: 指示欄の高さ。一番上の案内が見えている時は、その分だけ低い。低い時は、範囲の一覧・指示内容・履歴を少しずつ低くし、チェックとボタンを画面の中に残す */
+  /* --cp-h: 指示欄の高さ。一番上の案内が見えている時は、その分だけ低い。低い時は、範囲の一覧（2 行の範囲 1 件が切れない 54px まで）・行の間・指示内容・履歴を少しずつ低くし、チェックとボタンを画面の中に残す */
   .cp-panel.is-range:not(.is-empty) { --cp-h: calc(100vh - var(--list-top, 0px)); }
-  .cp-panel.is-range:not(.is-empty) .crv-list { max-height: min(max(96px, calc(100vh - 860px)), max(34px, calc(var(--cp-h) - 540px))); }
-  .cp-panel.is-range:not(.is-empty) .crv-box:has(~ .crv-away:not([hidden])) .crv-list { max-height: min(max(96px, calc(100vh - 890px)), max(34px, calc(var(--cp-h) - 564px))); }
-  .cp-panel.is-range:not(.is-empty) textarea { min-height: clamp(50px, calc(var(--cp-h) - 590px), 72px); }
+  .cp-panel.is-range:not(.is-empty) .crv-list { max-height: min(max(96px, calc(100vh - 860px)), max(54px, calc(var(--cp-h) - 540px))); }
+  .cp-panel.is-range:not(.is-empty) .crv-box:has(~ .crv-away:not([hidden])) .crv-list { max-height: min(max(96px, calc(100vh - 890px)), max(54px, calc(var(--cp-h) - 564px))); }
+  .cp-panel.is-range:not(.is-empty) .cp-form { gap: clamp(4px, calc(var(--cp-h) - 640px), 6px); padding-top: clamp(4px, calc(var(--cp-h) - 640px), 10px); }
+  .cp-panel.is-range:not(.is-empty) textarea { min-height: clamp(50px, calc(var(--cp-h) - 590px), 72px); padding-block: clamp(4px, calc(var(--cp-h) - 640px), 7px); }
   .cp-panel.is-range:not(.is-empty) .cp-log { min-height: clamp(80px, calc(var(--cp-h) - 570px), 90px); }
   .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
   .cp-panel.is-empty .cp-log { min-height: 0; }
@@ -139,6 +140,7 @@
   .cc-option small { display: block; color: var(--muted); }
   .cc-option input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 5px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); }
   .cc-delete { color: var(--danger); font-weight: 700; }
+  .cc-loss { font-weight: 700; }
   .cp-acts > .cp-errors { flex: 1 0 100%; margin: 0; }
   .cc-option input[type=text] { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
   .cc-list { margin: 0; padding-left: 1.3em; font-size: 0.88rem; display: grid; gap: 3px; }

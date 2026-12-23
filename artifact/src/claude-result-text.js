@@ -10,7 +10,7 @@
 //   summary(r)         要約（重複の整理・Claude の要約・画像の確認）
 //   skipped(r)         待つ間に手順書が編集されたため、反映しなかった変更の件数の文。ない時は空
 //   rejection(text)    受け付けなかった理由の文を、画面の言葉に直す（英語の操作名・ID・項目名を書かない）。Claude と MCP連携へ返す文は、checklist-ops.js の文のまま
-//   outsideText(r, to)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所
+//   outsideText(r, to)・outsideChanges(r, placeOf)   範囲の外の変更を断った時（r.outside）の、結果の先頭の文と、断った変更の場所。outsidePlaces(changes, placeOf) は、場所だけの文
 //   notes(r, placeOf)  補足の文の並び。placeOf(stepId) は、今の手順書での { no（番号）, text（名前）, where（「○○」の。表示中の手順書だけの時は空） }。手順がない時は null
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -164,16 +164,21 @@
     const { kind, plans } = r.outside;
     if (kind === 'loss') return '受け付けられない変更があり、残りを反映すると、選んだ範囲の文が消えるだけになるため、何も反映しませんでした。指示を変えて、もう一度送ってください。';
     const next = `「対象」を「${to}」に変えて送ってください。`;
-    return r.ended === 'applied' || r.chosen ? `範囲の外を変える編集案 ${plans} 件は、反映していません。範囲の外も変える時は、${next}` : `範囲の外の変更が必要な指示です。${next}`;
+    if (r.ended !== 'applied' && !r.chosen) return `範囲の外の変更が必要な指示です。${next}`;
+    return `${plans ? `範囲の外を変える編集案 ${plans} 件は、` : '範囲の外の変更は、'}反映していません。範囲の外も変える時は、${next}`;
   }
   // 断った変更の場所「手順 3「申請する」の注意」。長くならないよう、5 件まで書く
-  function outsideChanges(r, placeOf) {
-    const list = [...new Set(r.outside.changes.map(({ op, stepId, fields }) => {
+  function outsidePlaces(changes, placeOf) {
+    const list = [...new Set(changes.map(({ op, stepId, fields }) => {
       const p = stepId && placeOf(stepId);
       const what = fields && fields.length ? fields.map((k) => FIELD[k]).join('・') : OP_NAME[op] || '編集';
       return p ? `${p.where}手順 ${p.no}「${ops().short(p.text) || '（未入力）'}」の${what}`.replace(/」の手順の/, '」の') : what;
     }))];
-    return list.length ? `反映していない、範囲の外の変更: ${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}` : '';
+    return `${list.slice(0, 5).join('、')}${list.length > 5 ? ` ほか ${list.length - 5} 件` : ''}`;
+  }
+  function outsideChanges(r, placeOf) {
+    const places = outsidePlaces(r.outside.changes, placeOf);
+    return places && `反映していない、範囲の外の変更: ${places}`;
   }
   function notes(r, placeOf) {
     const out = r.notices.slice();
@@ -188,5 +193,5 @@
     return out;
   }
 
-  return { notice, summary, skipped, notes, rejection, outsideText, outsideChanges };
+  return { notice, summary, skipped, notes, rejection, outsideText, outsidePlaces, outsideChanges };
 });

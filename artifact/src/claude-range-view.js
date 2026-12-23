@@ -87,7 +87,7 @@
     function reveal(id) {
       kept = id;
       const row = [...list.children][ranges.findIndex((x) => x.id === id)];
-      if (row && row.getBoundingClientRect) list.scrollTop += row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+      if (row && row.getBoundingClientRect) { const [a, b] = [row.getBoundingClientRect(), list.getBoundingClientRect()]; list.scrollTop += Math.min(a.bottom - b.bottom, a.top - b.top); } // 一覧より高い行は、先頭を見せる
     }
 
     // ---- 加えた範囲の一覧 -------------------------------------------------------------

@@ -9,6 +9,7 @@
 //   answerText({ answer })                  答えた後に残す文
 //   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
 //                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
+//                                           loss は、選んだ文が消えるだけの時の { items: [{ quote, now }], kind, places（断った、範囲の外の変更の場所の文を作る処理）, wider（対象を変えて依頼するボタンの名前。ない時は ''） }。この時は、done('wider') がある
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
 //   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
 //   offer({ title, text, label }, done)     窓を開くボタンのカード
@@ -102,7 +103,14 @@
     }, { class: 'btn cc-rest', 'aria-expanded': 'false' });
     return [list, more];
   }
-  function approval({ measure, request, canExclude, where, live, now, toTop }, diff, onDone) {
+  // 選んだ文が消えるだけの時の文
+  const lossText = ({ quote, now }) => (now === null ? `選んだ文「${quote}」が短くなります。` : now ? `選んだ文「${quote}」が、「${now}」に短くなります。` : `選んだ文「${quote}」が消えます。`);
+  function lossNodes(loss, live) {
+    const { items, kind, places } = loss;
+    const rest = () => (kind === 'loss' ? '受け付けられない変更があったため、残りの変更だけを反映します。' : places() ? `範囲の外の変更（${places()}）は反映しません。` : '範囲の外の変更は反映しません。');
+    return [...items.slice(0, 5).map((x) => el('p', { class: 'cc-loss', text: lossText(x) })), items.length > 5 ? el('p', { text: `ほか ${items.length - 5} か所の文も、消えるか短くなります。` }) : null, live(el('p'), rest)];
+  }
+  function approval({ measure, request, canExclude, loss, where, live, now, toTop }, diff, onDone) {
     const done = once(onDone);
     const { deletes, deletedLists, goneSections } = measure;
     const removed = [deletedLists.length ? `手順書を ${deletedLists.length} 冊削除` : '', deletes.length ? `手順を ${deletes.length} 件削除` : '', goneSections.length ? `フェーズを ${goneSections.length} 件削除` : ''].filter(Boolean).join('・');
@@ -134,14 +142,14 @@
         .concat(deletes.map((d) => [where(d.listId, d.listTitle, d.stepId), live(el('span'), () => stepText(d, now))]))));
     }
     if (removed) lists.push(el('p', { class: 'cp-note', text: '反映した後も、アプリを閉じるまでは［元に戻す］で戻せます。' }));
-    const acts = [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
-    if (removed) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
+    const acts = loss ? [loss.wider ? button(loss.wider, () => done('wider'), { class: 'btn primary' }) : null, button('この変更だけを反映する', () => done('all'))].filter(Boolean) : [button('すべて反映する', () => done('all'), { class: 'btn primary' })];
+    if (removed && !loss) acts.push(button('削除以外を反映する', () => done('withoutDeletion'), { disabled: !canExclude }));
     acts.push(button('反映しない', () => done('discard')));
     const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
-      el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
+      ...(loss ? lossNodes(loss, live) : []), loss && !measure.needs ? null : el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
       ...lists, changed && units.length ? el('div', null, toggle) : null, more,
-      removed && !canExclude ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
-      removed && canExclude && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
+      removed && !canExclude && !loss ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
+      removed && canExclude && !loss && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));
     box.renew = () => { if (more.childNodes.length) more.replaceChildren(...units.map(unitNode)); }; // 待つ間に手順の並びが変わった時に、見出しの番号を書き直す
     return box;

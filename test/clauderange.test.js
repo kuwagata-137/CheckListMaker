@@ -1010,3 +1010,27 @@ test('無作為: どの操作を何回送っても、選んだ範囲の外の文
   }
   assert.ok(seen.applied > 60 && seen.refused > 60, JSON.stringify(seen));
 });
+
+test('選んだ文が消えるだけの変更（losses）: 消した時と、文字を残して短くした時だけを拾い、新しい文にした時と、ほかの範囲へ移した時は拾わない', () => {
+  const lists = book();
+  const CAUTION = '税込みで入力する';
+  const after = (edit) => { const x = clone(lists); edit((id) => find(x, id)); return x; };
+  const one = [pick(lists, 'r1', 'b', 'caution', CAUTION)];
+  const losses = (ranges, edit) => Range.losses(ranges, after(edit), (v) => v).map((x) => [x.range.id, x.now]);
+  assert.deepEqual(losses(one, () => {}), []);
+  assert.deepEqual(losses(one, (g) => { g('b').caution = ''; }), [['r1', '']]);
+  assert.deepEqual(losses(one, (g) => { g('b').caution = '税込みで入力'; }), [['r1', '税込みで入力']]);
+  assert.deepEqual(losses(one, (g) => { g('b').caution = '。'; }), [['r1', '。']], '記号だけを残した時も、消えた時と同じ');
+  assert.deepEqual(losses(one, (g) => { g('b').caution = '税抜きで書く'; }), []);
+  assert.deepEqual(losses(one, (g) => { g('b').caution = `${CAUTION}。`; }), [], '句点を足しただけ');
+  // 欄の一部を選んだ時は、選んだ所だけを見る
+  const part = [pick(lists, 'r1', 'a', 'note', 'パスワードを忘れた時は、')];
+  assert.deepEqual(losses(part, (g) => { g('a').note = '情報システム課に聞く。'; }), [['r1', '']]);
+  // 2 つの範囲の間で文を移した時は、消えていない
+  const two = [one[0], pick(lists, 'r2', 'a', 'note', '情報システム課に聞く。')];
+  assert.deepEqual(losses(two, (g) => { g('b').caution = ''; g('a').note = `パスワードを忘れた時は、情報システム課に聞く。${CAUTION}`; }), []);
+  assert.deepEqual(losses(two, (g) => { g('b').caution = ''; g('a').note = 'パスワードを忘れた時は、'; }).sort(), [['r1', ''], ['r2', '']]);
+  // 選んだ手順がなくなった時（削除の確認で確かめる）と、画像の範囲は、数えない
+  assert.deepEqual(Range.losses(one, [], (v) => v), []);
+  assert.deepEqual(Range.losses([pickImage(lists, 'r3', 'c', 0)], after((g) => { g('c').images = []; }), (v) => v), []);
+});

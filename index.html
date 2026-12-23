@@ -152,6 +152,7 @@
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
+    scroll-padding-right: 130px; /* Tab で移ったボタンを、右端に固定した［Claudeに指示する］の下に隠さない */
   }
   .topbar-tools > * { flex: none; }
   .topbar-tools > .topbar-spacer { flex: 1 1 8px; }
@@ -159,6 +160,8 @@
   .tb-group { display: flex; align-items: center; gap: 4px; }
   .tb-group:empty { display: none; }
   .tb-sep { width: 1px; height: 34px; margin: 0 4px; background: var(--border); flex: none; }
+  /* ［Claudeに指示する］と「選択待ち」などの印は、横に送っても、いつも右端に見える（v1.3.0） */
+  .topbar-tools > .tb-claude-box { position: sticky; right: 0; z-index: 1; display: flex; align-items: center; gap: 4px; background: var(--surface); }
   /* ［Claudeに指示する］（Artifact 版だけ表示。v1.1.0）。display 指定が [hidden] を上書きしないよう明示する */
   #topbar .tb-claude[hidden], #topbar .tb-claude-sep[hidden] { display: none; }
   /* メニューバーの線画アイコン（Tabler Icons・MIT の形） */
@@ -227,11 +230,15 @@
   /* 追加ボタンは、いちばんよく使うため地色を付けて目立たせる */
   #topbar .tb-editor-add .icon { background: color-mix(in srgb, var(--primary) 14%, var(--surface)); }
   #topbar .tb-editor-add .icon:hover { background: color-mix(in srgb, var(--primary) 24%, var(--surface)); }
-  @media (max-width: 900px) {
+  /* 幅が足りない窓では、先に間隔を、次に文字を小さくする。幅 1000px の窓で、横に送らずにすべてのボタンが見える（v1.3.0） */
+  @media (max-width: 1180px) {
     #topbar .topbar-tools .icon { padding: 3px 5px; }
-    #topbar .tb-lb { font-size: 0.66rem; }
-    .topbar-tools { gap: 2px; padding: 6px; }
+    .topbar-tools, .tb-group { gap: 2px; }
     .tb-sep { margin: 0 2px; }
+  }
+  @media (max-width: 1040px) {
+    #topbar .tb-lb { font-size: 0.66rem; }
+    .topbar-tools { padding: 6px; }
   }
   /* 録画ボタン: 黒い四角の中心に赤い丸のアイコン（一般的な録画マーク）。 */
   .icon .rec-ico { display: block; }
@@ -2003,6 +2010,10 @@
     background: var(--surface); color: var(--text);
     border-bottom: 1px solid var(--border); border-left: 4px solid var(--accent);
   }
+  /* 利用者が打っている間に出す案内。画面に重ねて表示し、打っている欄を動かさない（CLMNotice） */
+  #notice-float { position: fixed; z-index: 40; top: 0; left: 0; right: 0; box-shadow: var(--shadow-hover); }
+  #notice-float.is-low { top: auto; bottom: 0; }
+  #notice-float:empty { display: none; }
   .app-notice-bar.warn, .save-conflict-bar { border-left-color: var(--danger); }
   .app-notice-bar .app-notice-text { flex: 1 1 320px; white-space: pre-line; overflow-wrap: anywhere; }
   .app-notice-bar .btn { flex: 0 0 auto; }
@@ -2056,12 +2067,14 @@
     <span class="topbar-spacer"></span>
     <!-- Claude 版（Artifact 版）だけ: ［Claudeに指示する］（v1.1.0。docs/spec-claude-edition-mcp.md 5 章）。
          artifact/src/claude-panel.js が、Claude を使える時に表示し、押した時の処理を付ける。 -->
+    <span class="tb-claude-box">
     <span class="tb-sep tb-claude-sep" aria-hidden="true" hidden></span>
     <button class="icon tb-claude" id="tb-claude" type="button" aria-label="Claudeに指示する" hidden
             data-tip="指示と資料（議事メモなど）を Claude に送り、手順書を編集させます（Ctrl+Shift+K）">
       <span class="tb-ic"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" fill="#d97757"/><path d="M19 15.5l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z" fill="#d97757" opacity=".7"/></svg></span>
       <span class="tb-lb">Claudeに指示する</span>
     </button>
+    </span>
     </div>
   </div>
 
@@ -2169,6 +2182,56 @@
             if (!st.composing && (!owned() || Date.now() - st.at >= ms || waited >= max)) return;
             if (waited >= giveUp) throw new Error('文字の入力が続いているため、変更しませんでした。入力を終えてから、もう一度お試しください。');
           }
+        },
+      };
+    })();
+
+    // =========================================================================
+    // 画面の一番上の案内（.app-notice-bar）を出す・消す（v1.3.0。docs/spec-v1.3.0.md の「すべての PR に共通の基準」）
+    //   案内は画面を下へ送るため、入力先が欄にある間に出すか消すと、打っている欄が動く。
+    //   show(bar, { urgent })  入力先が欄にある時は、欄を離れてから出す。urgent（保存の停止など、すぐに読む物）は、その間、画面に重ねて表示する
+    //   drop(bar)              消す。入力先が欄にある時は、見えなくして場所だけを残し、欄を離れてから消す
+    //   when(key, fn)          案内の高さが変わる処理を、入力先が欄にない時に行う。同じ key の処理は、後の物だけを行う
+    // =========================================================================
+    const CLMNotice = window.CLMNotice = (() => {
+      const later = new Map();
+      let timer = 0;
+      let pressing = false; // 押している途中で画面を動かすと、押したボタンが指の下から外れる
+      window.addEventListener('pointerdown', () => { pressing = true; }, true);
+      for (const type of ['pointerup', 'pointercancel', 'dragend', 'blur']) window.addEventListener(type, (e) => { if (type !== 'blur' || e.target === window) pressing = false; }, true);
+      const busy = () => pressing || CLMInput.inField();
+      const host = () => document.getElementById('notice-float');
+      function check() {
+        if (!busy()) for (const [key, fn] of [...later]) if (!(key.contains && key.contains(document.activeElement))) { later.delete(key); fn(); }
+        if (!later.size) { clearInterval(timer); timer = 0; }
+      }
+      function wait(key, fn) { later.set(key, fn); if (!timer) timer = setInterval(check, 200); }
+      const when = (key, fn) => { if (busy()) wait(key, fn); else { later.delete(key); fn(); } };
+      const dock = (bar) => document.body.insertBefore(bar, document.body.firstChild);
+      // 重ねる案内が、入力先の欄を隠す時は、画面の下に表示する
+      function side() {
+        const box = host();
+        if (!box || !box.firstChild) return;
+        const { top, bottom } = document.activeElement.getBoundingClientRect();
+        box.classList.toggle('is-low', CLMInput.inField() && top < box.offsetHeight && bottom < window.innerHeight - box.offsetHeight);
+      }
+      window.addEventListener('focusin', side);
+      return {
+        when,
+        show(bar, { urgent = false } = {}) {
+          if (!busy()) { dock(bar); return; }
+          wait(bar, () => dock(bar));
+          if (!urgent) return;
+          if (!host()) document.body.append(Object.assign(document.createElement('div'), { id: 'notice-float' }));
+          host().append(bar);
+          side();
+        },
+        drop(bar) {
+          const docked = bar.parentNode === document.body;
+          later.delete(bar);
+          if (!docked || !busy()) { bar.remove(); return; }
+          bar.style.visibility = 'hidden';
+          wait(bar, () => bar.remove());
         },
       };
     })();
@@ -2850,7 +2913,7 @@
     // 保存を止めたことを画面の上に表示し、［読み込み直す］か［この画面の内容で上書きする］を選んでもらう
     function showSaveConflict(adapter) {
       logError('save-conflict', SAVE_CONFLICT_TEXT);
-      document.querySelector('.save-conflict-bar')?.remove();
+      document.querySelectorAll('.save-conflict-bar').forEach(CLMNotice.drop);
       const bar = document.createElement('div');
       bar.className = 'app-notice-bar save-conflict-bar';
       bar.setAttribute('role', 'alert');
@@ -2873,7 +2936,7 @@
         if (res && res.ok) {
           adapter.conflict = false;
           adapter.lastError = null;
-          bar.remove();
+          CLMNotice.drop(bar);
           showToast('この画面の内容で保存しました。');
         } else {
           setBusy(over, false);
@@ -2882,7 +2945,7 @@
         }
       });
       bar.append(msg, reload, over);
-      document.body.insertBefore(bar, document.body.firstChild);
+      CLMNotice.show(bar, { urgent: true });
     }
 
     // 押した処理が終わるまで、そのボタンを押せなくする。使えないボタンと区別し、薄くしない（.btn[aria-busy]）
@@ -10935,7 +10998,10 @@
       new MutationObserver(() => {
         // 通知を画面の上に出す窓（ボタンが画面の下にある窓に、data-toast-top を付ける）。CSS の body:has(…) では書かない。
         // 1 字打つたびに画面の全体のスタイルを計算し直し、指示欄に 1,000 件の変更がある時に、1 字ごとに 0.3 秒止まるため
-        root.classList.toggle('is-toast-top', [...document.body.children].some((x) => x.matches('.modal-overlay') && !!x.querySelector('[data-toast-top]')));
+        const top = [...document.body.children].some((x) => x.matches('.modal-overlay') && !!x.querySelector('[data-toast-top]'));
+        // 窓を開く前の通知は、画面の上へ移すと窓の見出しに重なるため、消す。誤りの通知は、読む前に消さない（v1.3.0）
+        if (top && !root.classList.contains('is-toast-top')) document.querySelectorAll('#toast-host .toast:not(.error)').forEach((x) => x.remove());
+        root.classList.toggle('is-toast-top', top);
         const on = [...document.body.children].some(coversPage);
         if (on === root.classList.contains('is-covered')) return;
         if (on) root.style.setProperty('--bar-w', `${window.innerWidth - root.getBoundingClientRect().width}px`); // 隠す前のスクロールバーの幅

@@ -9,11 +9,13 @@
 //   run(o)            1 件の指示を最後まで進める。o.compare が true の時は、案を比べてから反映する（claude-flow-plans.js）。中止・失敗でも投げず、結果（FlowResult）の ended で返す（14.3）
 //   capabilities({ imageLimits, runtime })   使える働き（14.8）。指示を送るたびに呼ぶ
 //   LIMITS            回数と時間の上限
-//     結果の outside: 範囲の外の変更を断った時の { kind, changes: [{ op, stepId, fields }], plans: 断った編集案の数 }。kind は 'outside'（範囲の外の変更が必要）か 'loss'（範囲の文が消えるだけになる）。ない時は null
+//     結果の outside: 範囲の外の変更を断った時の { kind, changes: [{ op, stepId, fields }], plans: 断った編集案の数 }。kind は 'outside'（範囲の外の変更が必要）か 'loss'（範囲の文が消えるだけになる）。ない時は null。
+//       断った内容は、書き直した返事が届いた後も、指示が終わるまで残す（F.refused）
+//     結果の wider: 反映の前の確認で、［対象を「この手順書」に変えて依頼］を選んだ時は true
 //   probes            自己診断の関数の表（働きの名前 → 関数。14.10。PR 8 で登録する）
 //   parts             進行に差し込む働きの並び（14.10）。part(F) が、その指示で使う関数の表を返す。使わない指示では null
 //     caps（使える命令）・rules(F)（依頼文に加える節）・reply(F, { edits, commands })（返事の読み替え）・made()（選ばせる案がある場所の数）・
-//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
+//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing(F)（文が消えるだけの範囲 [{ range, now }]）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-approval.js'), require('./claude-protocol.js'), require('./claude-verify.js'));
   else root.CLMFlow = factory(root.CLMJob, root.CLMApproval, root.CLMProtocol, root.CLMVerify);
@@ -169,12 +171,12 @@
     };
     const draft = openDraft();
     const result = { ended: 'nothing', changes: [], count: 0, skipped: 0, rejected: [], created: [], deleted: [], request: null, summaries: [], reviseReport: null, lastLines: [], asked: false, rounds: 0,
-      dedupe: null, chosen: null, outside: null, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], reasons };
+      dedupe: null, chosen: null, outside: null, wider: false, planned: false, noDuplicates: false, dedupeOnly: false, error: null, partial: false, verify: { ok: 0, unsure: [], fixes: 0, tried: 0, noun: '' }, cannot: [], question: null, excluded: null, waitedMs: 0, notices: [], reasons };
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
     const F = { o, limits, openDraft, draft, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), wanted: new Set(),
-      held: null, region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
+      held: null, refused: [], blank: false, region: null, viewing: null, regions: 1, retracted: [], applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
     F.applyTo = (other, operations, opts) => other.apply(operations, Object.assign({}, opts, F.applyOptions));
@@ -200,6 +202,7 @@
           if (a === 'continue') { if (info.extend) info.extend(); return; }
           result.error = info.error || info.reason;
           F.decision = a === 'apply' ? 'apply' : 'discard';
+          F.blank = !changed && !places;
           throw flowEnd();
         })();
         waiting.catch(() => {}).then(() => { waiting = null; });
@@ -327,6 +330,7 @@
         if (applied.held) {
           commands = commands.filter((x) => x.cmd.op !== 'cannot'); // 書き直した返事で、もう一度書かせる
           F.held = { kind: applied.held, reasons: applied.rejected, outside: applied.outside || [] };
+          F.refused.push(F.held);
           F.retracted.push(...applied.rejected);
           if (current.held || current.errors >= limits.fixes) { F.stopped = true; return { next: 'end' }; }
           current.held = true;
@@ -626,10 +630,14 @@
     for (const p of F.parts) if (p.ready) p.ready(F);
     if (!F.unitIds.length) return;
     const measure = Approval.measure(preview);
-    if (!measure.needs) return;
+    // 範囲の外の変更を断った指示で、選んだ文が消えるだけの時。「短くして」のように正しい時もあるため、断らずに確かめる
+    const items = F.refused.length || result.cannot.some((x) => x.outside) ? F.parts.flatMap((p) => (p.losing ? p.losing(F) : [])) : [];
+    const loss = items.length ? { items, outside: refusedOf(F) } : null;
+    if (!measure.needs && !loss) return;
     const kept = Approval.withoutDeletion(preview.request, measure);
     F.progress({ phase: 'approve' });
-    const a = await F.wait(Promise.resolve(F.o.ui.approve({ measure, request: preview.request, canExclude: kept.unitIds.length > 0 })));
+    const a = await F.wait(Promise.resolve(F.o.ui.approve({ measure, request: preview.request, canExclude: kept.unitIds.length > 0, loss })));
+    if (a === 'wider') { result.wider = true; F.stopped = true; throw flowEnd(); }
     if (a === 'withoutDeletion') { F.unitIds = kept.unitIds; result.excluded = kept.excluded; return; }
     if (a !== 'all') { F.decision = 'discard'; throw flowEnd(); }
   }
@@ -671,12 +679,31 @@
 
   // 範囲の外の変更（結果の先頭に書く）のほかの、受け付けなかった理由
   const restOf = ({ reasons, outside }) => [...new Set(reasons)].filter((x) => !outside.some((y) => y.reason === x && !/、(?:描き|変更し|削除し|付け|行い)ませんでした$/.test(x)));
-  // 書き直した返事にも、範囲の外の変更があった時。何も反映せず、理由だけを残す
+  // この指示で断った、範囲の外の変更のすべて（結果の outside の形）
+  function refusedOf(F) {
+    return { kind: !F.refused.length || F.refused.some((x) => x.kind === 'outside') ? 'outside' : 'loss', changes: F.refused.flatMap((x) => x.outside), plans: 0 };
+  }
+  // 何も反映せず、範囲の外の変更が必要なことだけを書く（書き直した返事にも範囲の外の変更があった時と、確認で対象を変えて依頼した時）
   function refuseAll(F) {
-    const { result } = F;
-    Object.assign(result, { ended: 'nothing', outside: { kind: F.held.kind, changes: F.held.outside, plans: 0 }, summaries: [], reviseReport: null, cannot: [], rejected: restOf(F.held) });
+    Object.assign(F.result, { ended: 'nothing', outside: refusedOf(F), summaries: [], reviseReport: null, cannot: [], chosen: null, planned: false, rejected: [...new Set(F.refused.flatMap(restOf))] });
     F.dedupe = null;
     F.dropped = [];
+  }
+  // 書き直した返事で終わった時も、断った内容を結果に書く。書かないと、指示の一部が反映されていないことが分からない
+  function tellRefused(F) {
+    const { result } = F;
+    if (!F.refused.length || result.outside) return;
+    const outside = refusedOf(F);
+    if (result.ended === 'applied') {
+      // 囲んだ範囲から出た図形などを、範囲の中に描き直した画像は、反映した物に入る
+      const redone = new Set(result.changes.filter((c) => c.kind === 'editImage').map((c) => c.stepId));
+      outside.changes = outside.changes.filter((c) => c.op !== 'editImage' || !redone.has(c.stepId));
+      if (outside.kind === 'outside' && outside.changes.length) result.outside = outside;
+    } else if (result.ended === 'nothing' && result.cannot.length) { // できない理由を答えた時は、その理由だけを表示する。対象を変えて依頼できるようにする
+      if (outside.kind === 'outside') result.cannot = result.cannot.map((x) => Object.assign({}, x, { outside: true }));
+    } else if (result.ended === 'nothing') {
+      Object.assign(result, { outside, summaries: [], reviseReport: null, rejected: [...new Set(F.refused.flatMap(restOf))].concat(result.rejected) });
+    } else if (result.ended === 'failed' || (result.ended === 'discarded' && F.blank)) result.outside = outside; // 書き直しの途中で終わった時
   }
 
   const STAGES = [edit, verify, choose, approve, commit];
@@ -701,6 +728,7 @@
       draft.dispose(); // F.draft は、選んだ案をまとめた物に替わることがある
       for (const p of F.parts) if (p.dispose) p.dispose();
     }
+    tellRefused(F);
     for (const p of F.parts) if (p.finish) p.finish(result);
     result.verify = verified(F);
     result.dedupe = dedupeOf(F);

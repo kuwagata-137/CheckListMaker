@@ -20,7 +20,8 @@
 //                                    held: 何も入れずに返した理由。'outside'（範囲の外の変更がある）・'loss'（断った操作があり、範囲の文が消えるだけになる）・''（入れてよい）
 //   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文], lostIds: [範囲の ID], dropped: [外した変更] }
 //   follow(ranges, checklists, textOf, later)   範囲の中を書き換えた後の、同じ範囲（修正指示に使う）{ ranges, failed: 位置を決められない範囲の数 }。
-//                                    文字は、範囲の外が元と同じ時だけ続ける。画像は、later（反映した直後の範囲）を渡した時は、その後に編集されていない時だけ続ける。空になった範囲は外す
+//   losses(ranges, checklists, textOf)   書き換えた後に、文が消えるだけか、短くなるだけの範囲 [{ range, now: 残った文（分からない時は null） }]。新しい文が加わった範囲と、消えた文がほかの範囲へ移った範囲は含めない
+//                                    follow の文字は、範囲の外が元と同じ時だけ続ける。画像は、later（反映した直後の範囲）を渡した時は、その後に編集されていない時だけ続ける。空になった範囲は外す
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.CLMRange = factory();
@@ -425,22 +426,40 @@
   }
 
   // ---- 書き換えた後の、同じ範囲（修正指示） ------------------------------------------------------
-  function follow(ranges, checklists, textOf, later = null) {
-    const out = new Map();
+  // 文字の範囲を、欄ごとにまとめて探す [{ own: 前から並べた範囲, value: 今の欄の内容, was: 選んだ時の文字, now: 今の文字, spans: 今の位置（決められない時は null） }]
+  function textFields(ranges, checklists, textOf) {
     const texts = new Map(); // 手順と欄 → その欄の範囲
     for (const r of ranges.filter((x) => x.kind === 'text')) { const k = `${r.stepId}/${r.field}`; texts.set(k, (texts.get(k) || []).concat(r)); }
-    for (const list of texts.values()) {
-      const [{ stepId, checklistId, field, value: was }] = list;
+    return [...texts.values()].flatMap((list) => {
+      const [{ stepId, checklistId, field, value: old }] = list;
       const f = stepIn(checklists, stepId, checklistId);
-      if (!f) continue;
+      if (!f) return [];
       const value = String(f.item[field] || '');
       const read = (v) => (field === 'body' ? textOf(v) : v);
-      const now = read(value);
+      const [was, now] = [read(old), read(value)];
       const own = list.slice().sort((a, b) => a.start - b.start);
-      const outside = cutOutside(read(was), own.map((r) => [r.start, r.end]));
+      const outside = cutOutside(was, own.map((r) => [r.start, r.end]));
       const spans = fit(outside, now) || fit(outside.map((s, i) => (i === 0 ? s.trimEnd() : i === own.length ? s.trimStart() : s.trim())), now); // 段落ごと削除した時は、すぐ外の字下げもなくなる
-      if (!spans) continue;
-      own.forEach((r, i) => { const [start, end] = trimmed(now, ...spans[i]); out.set(r.id, end > start ? Object.assign({}, r, { start, end, quote: now.slice(start, end), value }) : null); });
+      return [{ own, value, was, now, spans: spans && spans.map((x) => trimmed(now, ...x)) }];
+    });
+  }
+  // 空白と記号を除いた文字。句点を足しただけの時などを、新しい文とみなさないため
+  const wordsOf = (v) => [...String(v || '')].filter((c) => !/[\s\p{P}\p{Z}]/u.test(c)).join('');
+  // now が、was の文字を順に残しただけの物か
+  function onlyCut(was, now) {
+    let i = 0;
+    for (const c of now) { i = was.indexOf(c, i) + 1; if (!i) return false; }
+    return now.length < was.length;
+  }
+  function losses(ranges, checklists, textOf) {
+    const seen = textFields(ranges, checklists, textOf).flatMap(({ own, was, now, spans }) => own.map((range, i) => ({ range, was: wordsOf(range.quote), now: spans ? now.slice(...spans[i]) : null, words: wordsOf(spans ? now.slice(...spans[i]) : now), whole: wordsOf(was) })));
+    return seen.filter((x) => (x.now === null ? onlyCut(x.whole, x.words) : onlyCut(x.was, x.words)) && !seen.some((y) => y !== x && !x.words && y.words.includes(x.was) && !y.was.includes(x.was)))
+      .map(({ range, now }) => ({ range, now }));
+  }
+  function follow(ranges, checklists, textOf, later = null) {
+    const out = new Map();
+    for (const { own, value, now, spans } of textFields(ranges, checklists, textOf)) {
+      if (spans) own.forEach((r, i) => { const [start, end] = spans[i]; out.set(r.id, end > start ? Object.assign({}, r, { start, end, quote: now.slice(start, end), value }) : null); });
     }
     const pics = ranges.filter((x) => x.kind === 'image');
     for (const r of pics) {
@@ -459,5 +478,5 @@
     return { ranges: ranges.map((r) => out.get(r.id)).filter(Boolean), failed: ranges.filter((r) => !out.has(r.id)).length };
   }
 
-  return { TEXT, FIELD_LABEL, MARGIN, label, listOf, quoteText, check, addTo, scope, limits, nthOf, assertRanges, prompt, guard, keepUnits, follow, trimmed, stepIn };
+  return { TEXT, FIELD_LABEL, MARGIN, label, listOf, quoteText, check, addTo, scope, limits, nthOf, assertRanges, prompt, guard, keepUnits, follow, losses, trimmed, stepIn };
 });
