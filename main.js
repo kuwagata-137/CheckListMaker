@@ -773,7 +773,13 @@ ipcMain.on('guide:resize', (_e, size) => {
   if (!guideWin || guideWin.isDestroyed() || !size) return;
   const w = Math.max(220, Math.min(560, Math.round(size.width) || 320));
   const h = Math.max(48, Math.min(720, Math.round(size.height) || 430));
-  try { guideWin.setSize(w, h); } catch (_) { /* noop */ }
+  // 右端の位置を変えずに幅を変える（ボタンの位置が動かず、画面の右へはみ出さない）。左右とも作業領域に収める
+  try {
+    const b = guideWin.getBounds();
+    const area = screen.getDisplayMatching(b).workArea;
+    const x = Math.max(area.x, Math.min(b.x + b.width - w, area.x + area.width - w));
+    guideWin.setBounds({ x, y: b.y, width: w, height: h });
+  } catch (_) { /* noop */ }
 });
 
 // 本体へ録画状態を送る。active = ガジェットが開いている（録画準備・録画中・録画停止中）。
@@ -1391,7 +1397,7 @@ function finalizeTyping({ enter = false, tick } = {}) {
   persistChain = persistChain
     .then(() => persistInput(t.uiaPromise, enter, framePromise))
     .catch((err) => {
-      console.error('入力ステップの保存に失敗しました:', err);
+      console.error('入力の手順の保存に失敗しました:', err);
     });
 }
 
@@ -1406,7 +1412,7 @@ function recordKeyStep(combo, tick) {
   persistChain = persistChain
     .then(() => persistKeyStep(combo, uiaPromise, framePromise))
     .catch((err) => {
-      console.error('キー操作ステップの保存に失敗しました:', err);
+      console.error('キー操作の手順の保存に失敗しました:', err);
     });
 }
 
