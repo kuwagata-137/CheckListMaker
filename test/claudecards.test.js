@@ -218,7 +218,14 @@ async function twoLists() {
   t.other = r.created[0];
   t.otherIds = t.A.store.state.checklists.find((c) => c.id === t.other).sections[0].items.map((x) => x.id);
   t.firstTitle = t.A.store.state.checklists.find((c) => c.id === t.first).title;
-  t.show = async (id) => { t.w.__clmApp.goEditor(id); await new Promise((done) => setTimeout(done, 60)); }; // 指示欄は、画面の切り替えの後に合わせる
+  t.show = async (id) => { // 指示欄は、画面の切り替えの後の知らせ（clm:view）で合わせるため、それを待つ
+    let shown = false;
+    const see = () => { shown = ((t.A.currentChecklist() || {}).id || null) === id; };
+    t.d.addEventListener('clm:view', see);
+    t.w.__clmApp.goEditor(id);
+    await waitFor(() => shown, { label: '画面の切り替え' });
+    t.d.removeEventListener('clm:view', see);
+  };
   t.toasts = () => [...t.d.querySelectorAll('.toast')].map((x) => x.textContent).join('/');
   return t;
 }

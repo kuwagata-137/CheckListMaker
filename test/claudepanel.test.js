@@ -170,9 +170,8 @@ test('指示欄: 処理中に編集した手順には適用せず、ほかの手
   const typeOne = () => area.dispatchEvent(new t.w.Event('input', { bubbles: true }));
   typeOne();
   release();
-  await pause(500);
+  await waitFor(() => /入力が終わるのを待ってから/.test(t.panel.querySelector('.cp-status').textContent), { label: '入力を待つ表示' });
   assert.equal(t.items()[1].note || '', '', '入力の直後は適用しない');
-  assert.match(t.panel.querySelector('.cp-status').textContent, /入力が終わるのを待ってから/);
   const e = await t.idle(1);
   assert.deepEqual([...t.items()].map((x) => [x.note || '', x.done]), [['', false], ['B', true]]);
   assert.match(e.querySelector('.cp-rejected').textContent, /手順 1「請求書を集める」のメモを変更: Claude に送った後に編集されたため、反映しませんでした/);
