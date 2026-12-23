@@ -36,7 +36,15 @@
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const itemsOf = (s) => (Array.isArray(s.items) ? s.items : []);
   const sectionsOf = (c) => (Array.isArray(c.sections) ? c.sections : []);
-  const body = (item) => omit(item, ['done']); // 完了のチェックは、内容の比較に含めない
+  // 手順の内容の比較に使う形。完了のチェックは含めない。画像の編集データと原寸の画像の配列は、画像の枚数より短いことがあり、
+  // 画面も操作の適用も長さをそろえるため、長さだけの違いは内容の違いとしない（文のない変更を一覧に出さないため）
+  const PARALLEL = ['imagesFull', 'imageEdits'];
+  function body(item) {
+    const out = omit(item, ['done', ...PARALLEL]);
+    const full = (key) => (item.images || []).map((_, i) => (item[key] || [])[i] || null);
+    for (const key of PARALLEL) if (item && full(key).some(Boolean)) out[key] = full(key);
+    return out;
+  }
   const metaOf = (c) => omit(c, ['sections', 'updatedAt']);
   const listBody = (c) => ({ meta: metaOf(c), sections: sectionsOf(c).map((s) => ({ s: omit(s, ['items']), items: itemsOf(s).map(body) })) });
   const failure = (reason) => Object.assign(new Error(reason), { reason });
@@ -84,6 +92,8 @@
   // ---- 同じ指示の中で、Claude が自分で直した分をまとめる（3.1） ------------------------------
   //   - 追加した手順への変更は、手順の追加に含める。追加して消した手順とフェーズは、書かない
   //   - 同じ手順の文字を何度か変えた時は 1 つにする。元の文字に戻した欄は書かない。何度か移動した時は、最後の移動だけにする
+  //   - 一括の操作（チェックの解除、チェックの付いた手順の削除）の件数は、指示の前と比べて変わった手順だけにする。
+  //     チェックを外した手順に、ほかの変更もある時は、その手順の変更に「チェック」を加え、一括の件数に含めない（件数と、［元に戻す］で戻る範囲を合わせるため）
   //   - 消した手順への変更は、削除だけにする。フェーズ名と題は、最初の名前から最後の名前への変更にする
   // 同じ画像の編集は、下書き（index.html の openDraft）がまとめる。手順を統合した変更は、内容が移るため、まとめない
   const FIELD_OF = { 手順の内容: 'text', 注意: 'caution', メモ: 'note', 所要時間: 'time', 本文: 'body', チェック: 'done' };
@@ -96,6 +106,7 @@
     const lastOf = (kind, key) => new Map(changes.filter((c) => c.kind === kind).map((c) => [c[key], c]));
     const lastMove = { moveStep: lastOf('moveStep', 'stepId'), moveSection: lastOf('moveSection', 'sectionId') };
     const textOf = (e, name) => (FIELD_OF[name] === 'done' ? !!e.value.done : String(e.value[FIELD_OF[name]] || ''));
+    const withList = (id) => { const x = a.step.get(id); return !!x && !b.step.has(id) && !b.meta.has(x.cid); }; // 手順書と一緒に消えた手順
     const updates = new Map(); // 手順の ID → 文字の変更
     for (const c of changes) if (c.kind === 'updateStep') updates.set(c.stepId, (updates.get(c.stepId) || []).concat(c));
     function keep(c) {
@@ -108,22 +119,50 @@
       const [x, y] = [a.step.has(c.stepId), b.step.has(c.stepId)];
       if (shared.has(c.stepId) && !(x && y)) return true;
       if (!x) return y && c.kind === 'addStep';
-      if (!y) return c.kind === 'deleteStep' || !changes.some((d) => d.kind === 'deleteStep' && d.stepId === c.stepId);
+      if (!y) return c.kind === 'deleteStep' && !withList(c.stepId);
       return c.kind !== 'moveStep' || lastMove.moveStep.get(c.stepId) === c;
     }
     // 同じ手順の文字の変更を 1 つにする。変わった欄がなければ null
     function joined(list) {
-      if (list.length < 2) return list[0];
       const [x, y] = [a.step.get(list[0].stepId), b.step.get(list[0].stepId)];
-      const names = Object.keys(FIELD_OF).filter((name) => list.some((c) => /^の(.+)を変更$/.exec(c.parts[c.parts.length - 1])[1].split('・').includes(name)) && textOf(x, name) !== textOf(y, name));
+      const given = new Set(list.flatMap((c) => /^の(.+)を変更$/.exec(c.parts[c.parts.length - 1])[1].split('・')));
+      const size = given.size;
+      if (reset.has(list[0].stepId)) given.add('チェック');
+      const names = Object.keys(FIELD_OF).filter((name) => given.has(name) && textOf(x, name) !== textOf(y, name));
       if (!names.length) return null;
+      if (list.length < 2 && names.length === size && given.size === size) return list[0];
       const c = Object.assign({}, list[0]);
       return Object.defineProperty(c, 'parts', { value: [...list[0].parts.slice(0, -1), `の${names.join('・')}を変更`] });
     }
+    // 一括の操作の件数を、数える手順に合わせて書き直す。1 件もない時は null
+    function counted(c, steps) {
+      if (!steps.length) return null;
+      const one = Object.assign({}, c, { label: c.label.replace(/（\d+ 件）$/, `（${steps.length} 件）`) });
+      return Object.defineProperty(one, 'steps', { value: steps });
+    }
+    const kept = changes.filter(keep);
+    // まとめてチェックを外した手順（指示の前にチェックがあり、今はない物）
+    const reset = new Set(changes.filter((c) => c.kind === 'resetChecks').flatMap((c) => c.steps || []).filter((id) => a.step.has(id) && b.step.has(id) && doneOf(a.step.get(id)) && !doneOf(b.step.get(id))));
+    const edited = (id) => { const [x, y] = [a.step.get(id), b.step.get(id)]; return x.sid !== y.sid || !same(body(x.value), body(y.value)) || kept.some((c) => c.kind === 'moveStep' && c.stepId === id); };
     const out = [];
     const renamed = new Set();
-    for (const c of changes.filter(keep)) {
-      if (c.kind === 'updateStep' && a.step.has(c.stepId) && b.step.has(c.stepId)) {
+    const seen = new Set();
+    for (const c of kept) {
+      if (c.kind === 'clearCompleted' && c.steps) {
+        const one = counted(c, c.steps.filter((id) => (a.step.has(id) ? !withList(id) : shared.has(id))));
+        if (one) out.push(one);
+      } else if (c.kind === 'resetChecks' && c.steps) {
+        const mine = c.steps.filter((id) => reset.has(id) && !seen.has(id)); // 続けて 2 回外した時に、同じ手順を 2 回数えない
+        mine.forEach((id) => seen.add(id));
+        const alone = mine.filter((id) => !edited(id));
+        const one = counted(c, alone);
+        if (one) out.push(one);
+        for (const id of mine) {
+          if (alone.includes(id) || updates.has(id)) continue; // 文字の変更がある手順は、その文に加える
+          const y = b.step.get(id);
+          out.push(Object.defineProperty({ kind: 'updateStep', stepId: id, checklistId: y.cid, label: '' }, 'parts', { value: [c.label.replace(/すべての手順のチェックを外す（\d+ 件）$/, ''), { id, text: '', at: 'after' }, 'のチェックを変更'] }));
+        }
+      } else if (c.kind === 'updateStep' && a.step.has(c.stepId) && b.step.has(c.stepId)) {
         const list = updates.get(c.stepId);
         const one = list[0] === c && joined(list);
         if (one) out.push(one);
@@ -142,10 +181,19 @@
         out.push(Object.defineProperty(Object.assign({}, end, { label: end.label.replace(`「${short(end.was)}」を「`, `「${short(c.was)}」を「`) }), 'was', { value: c.was }));
       }
     }
+    // ほかの手順書へ移した後に、その手順書と一緒に消えた手順と、消えた手順書から移した新しい手順は、削除と追加として書く
+    const told = new Set(out.flatMap((c) => (c.kind === 'deleteStep' || c.kind === 'addStep' ? [c.stepId] : c.kind === 'mergeSteps' ? [c.fromStepId] : c.kind === 'clearCompleted' ? c.steps || [] : [])));
+    for (const [from, to, kind, at, text] of [[a, b, 'deleteStep', 'before', 'を削除'], [b, a, 'addStep', 'after', 'を追加']]) {
+      for (const [id, e] of from.step) {
+        if (to.step.has(id) || !to.meta.has(e.cid) || told.has(id)) continue;
+        out.push(Object.defineProperty({ kind, stepId: id, checklistId: e.cid, label: '' }, 'parts', { value: [`「${ops().short(from.meta.get(e.cid).value.title)}」の`, { id, text: '', at }, text] }));
+      }
+    }
     // 手順の名前は、消した手順は指示の前、ほかは反映した後の名前にそろえる
     for (const p of out.flatMap((c) => c.parts || []).filter((x) => x && x.id)) {
       const e = (p.at === 'before' ? [a, b] : [b, a]).map((ix) => ix.step.get(p.id)).find(Boolean);
-      if (e) p.text = ops().short(e.value.text);
+      const named = e && String(e.value.text || '').trim() ? e : a.step.get(p.id) || e; // 手順の内容を空にした時は、元の内容で書く
+      if (e) p.text = ops().short(named.value.text);
     }
     return out;
   }
@@ -199,15 +247,13 @@
       const list = layer.inside.get(`step:${e.id}`);
       if (list) groups.join(list, `step:${e.id}`);
     }
-    const single = new Set(record.changes.flatMap((c) => (['deleteStep', 'updateStep'].includes(c.kind) ? [c.stepId] : [c.fromStepId])));
     for (const c of record.changes) {
       if (c.fromStepId) groups.join(holderOf(c.stepId, groups, inside), holderOf(c.fromStepId, groups, inside));
       if (c.kind !== 'resetChecks' && c.kind !== 'clearCompleted') continue;
-      // 1 回の操作で変えた手順
-      const hit = [...t.values()].filter((e) => e.type === 'step' && e.before && e.before.cid === c.checklistId && !single.has(e.id)
-        && (c.kind === 'clearCompleted' ? !e.after : e.after && doneOf(e.before) && !doneOf(e.after)));
-      hit.slice(1).forEach((e) => groups.join(`step:${hit[0].id}`, `step:${e.id}`));
-      c.anchor = hit[0] && `step:${hit[0].id}`;
+      // 1 回の操作で変えた手順。件数の分を、まとめて戻す
+      const hit = c.steps.map((id) => [`step:${id}`, `ghost:${id}`].find((k) => groups.has(k)) || inside.get(`step:${id}`)).filter(Boolean);
+      hit.slice(1).forEach((k) => groups.join(hit[0], k));
+      c.anchor = hit[0];
     }
   }
   // 同じ画像がなくなった物と、増えた物（コピーした後に元の画像を削除した時など）。片方だけを戻すと、画像が失われる。
@@ -246,7 +292,7 @@
   }
   function build(records) {
     const given = new Map(); // 写し → 渡された変更
-    const copyOf = (c) => { const x = Object.assign({}, c); given.set(x, c); return x; };
+    const copyOf = (c) => { const x = Object.assign({}, c, { steps: c.steps }); given.set(x, c); return x; };
     const list = records.map((r) => ({ before: r.before, after: r.after, changes: r.changes.map(copyOf) }));
     const whole = wholeLists(list);
     const groups = makeGroups();
@@ -282,7 +328,7 @@
     for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
     // 手順の番号。変更の前は 1 回分の最初、変更の後は最後の手順書で数える
     const numbers = { before: [ops().stepNumbers(list.length ? list[0].before : [])], after: [ops().stepNumbers(list.length ? list[list.length - 1].after : [])] };
-    const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), units: [...units.values()], changes: records.flatMap((r) => r.changes) };
+    const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), sources: new Map(records.flatMap((r) => Object.entries(r.sources || {}))), units: [...units.values()], changes: records.flatMap((r) => r.changes) };
     writeLabels(request.units, numbers);
     return request;
   }

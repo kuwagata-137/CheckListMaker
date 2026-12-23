@@ -31,8 +31,8 @@
   const hasText = (it) => ['text', 'caution', 'note', 'time'].some((k) => text(it[k]).trim()) || !!ops().htmlToText(it.body || '').trim();
 
   const hasContent = (it) => hasText(it) || (it.images || []).length > 0;
-  // 削除する手順の中身。統合の時は、画像と注意は統合先へ移るため、含めない
-  const contentOf = (it, merged) => ({ images: merged ? 0 : (it.images || []).length, texts: STEP_FIELDS.filter(([k]) => k !== 'text' && !(merged && k === 'caution'))
+  // 手順と一緒に消える中身。images は消える画像の枚数、moved はほかの手順に残る画像の枚数。統合の時は、画像と注意は統合先へ移るため、含めない
+  const contentOf = (it, merged, lostImages) => ({ images: merged ? 0 : lostImages(it), moved: merged ? 0 : (it.images || []).length - lostImages(it), texts: STEP_FIELDS.filter(([k]) => k !== 'text' && !(merged && k === 'caution'))
     .filter(([k]) => (k === 'body' ? ops().htmlToText(it.body || '') : text(it[k])).trim()).map(([, label]) => label) });
 
   // 手順とフェーズの場所。no は、手順書の先頭から数えた番号
@@ -75,10 +75,25 @@
       for (const label of labels) fields.set(label, (fields.get(label) || 0) + 1);
     };
 
-    // 手順書
+    // 統合で消えた手順の、最後の統合先。統合先も消えた時は、移した画像も失われるため、削除とする（null）
+    const into = new Map(changes.filter((c) => c.kind === 'mergeSteps').map((c) => [c.fromStepId, c.stepId]));
+    const mergedInto = (id) => {
+      let to = into.get(id);
+      while (into.has(to)) to = into.get(to);
+      return to && b.steps.has(to) ? to : null;
+    };
+
+    // 消える画像の枚数。ほかの手順へ移した画像は、描き直した後も数えない
+    const { sources } = request;
+    const countOf = (ix, rootOf) => { const n = new Map(); for (const { it } of ix.steps.values()) for (const src of it.images || []) n.set(rootOf(src), (n.get(rootOf(src)) || 0) + 1); return n; };
+    const had = countOf(a, (src) => src);
+    const has = countOf(b, (src) => (had.has(src) ? src : sources.get(src)));
+    const lostImages = (it) => (it.images || []).filter((src) => (has.get(src) || 0) < had.get(src)).length;
+
+    // 手順書。中の手順は、手順書の 1 件に含める。ほかの手順書へ移した手順と、統合した手順は含めない
     for (const [id, c] of a.lists) if (!b.lists.has(id)) {
-      const items = sectionsOf(c).flatMap(itemsOf);
-      m.deletedLists.push({ unitId: unitOf('list', id), id, title: text(c.title), steps: items.length, images: items.reduce((n, it) => n + (it.images || []).length, 0) });
+      const items = sectionsOf(c).flatMap(itemsOf).filter((it) => !b.steps.has(it.id) && !mergedInto(it.id));
+      m.deletedLists.push({ unitId: unitOf('list', id), id, title: text(c.title), steps: items.length, images: items.reduce((n, it) => n + lostImages(it), 0) });
     }
     for (const [id, c] of b.lists) {
       const old = a.lists.get(id);
@@ -102,16 +117,15 @@
     }
 
     // 消えた手順
-    const into = new Map(changes.filter((c) => c.kind === 'mergeSteps').map((c) => [c.fromStepId, c.stepId]));
     for (const [id, x] of a.steps) {
       if (b.steps.has(id)) continue;
       const unitId = unitOf('step', id, x.c.id);
-      let to = into.get(id);
-      while (into.has(to)) to = into.get(to);
-      const merged = !!to && b.steps.has(to); // 統合先も消えた時は、移した画像も失われるため、削除とする
+      const to = mergedInto(id);
+      const merged = !!to;
+      if (!merged && !b.lists.has(x.c.id)) continue; // 手順書と一緒に消えた手順
       if (merged && !hasText(x.it)) { count(unitId, [FIELD.emptyMerge]); continue; }
       const target = merged ? a.steps.get(to) : null;
-      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listTitle: text(x.c.title), merged, into: target ? { no: target.no, text: text(target.it.text) } : null, lost: contentOf(x.it, merged) });
+      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged, into: target ? { no: target.no, text: text(target.it.text), listId: target.c.id, listTitle: text(target.c.title) } : null, lost: contentOf(x.it, merged, lostImages) });
     }
 
     // 残った手順と、追加した手順
@@ -122,8 +136,8 @@
       const x = a.steps.get(id);
       const unitId = unitOf('step', id, y.c.id, x && x.c.id);
       if (!x) { if (a.lists.has(y.c.id)) count(unitId, [FIELD.add]); continue; }
-      if (hasContent(x.it) && !hasContent(y.it)) {
-        m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listTitle: text(x.c.title), merged: false, into: null, lost: contentOf(x.it, false), emptied: true });
+      if (!hasContent(y.it) && (hasText(x.it) || lostImages(x.it))) { // 画像を移しただけの時は、失われる物がない
+        m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged: false, into: null, lost: contentOf(x.it, false, lostImages), emptied: true });
         continue;
       }
       const labels = STEP_FIELDS.filter(([k]) => text(x.it[k]) !== text(y.it[k])).map(([, label]) => label);
@@ -150,7 +164,7 @@
   function withoutDeletion(request, m) {
     const out = new Set(m.deletingUnitIds);
     return { unitIds: allUnits(request).filter((id) => !out.has(id)),
-      excluded: { deletes: m.deletes.length, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) } };
+      excluded: { deletes: m.deletes.length + m.deletedLists.length, changes: m.deletingUnitIds.reduce((n, id) => n + (m.byUnit[id] || 0), 0) } };
   }
 
   return { measure, total, withoutDeletion, allUnits, MANY };
