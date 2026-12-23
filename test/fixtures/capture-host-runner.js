@@ -1,20 +1,45 @@
 'use strict';
 // capture-host.js を Windows の外で動かすための台（test/capturehost.test.js から fork する）。
 // koffi を差し替え、64×32 の小さい画面を「キーを押してから lag ms 後に字が表示される」ように模す。
-// 親（試験）から { sim: {...} } で画面の決まりを受け取り、それ以外の知らせは capture-host.js へ渡す。
+// 時計は、実際の時間では進めない。capture-host.js が使う時刻（Date.now・GetTickCount）と setTimeout を差し替え、
+// 試験が { advance: ms } で進める。計算機が遅くても、キーの間隔・字の遅れ・撮る間隔はずれない。
+// 親（試験）から { sim: {...} } で画面の決まりを受け取り（前の画面の字は消す）、{ msg, delay } は capture-host.js へ渡す。
 // node --test は test/ の下の .js をすべて走らせるため、fork されていない時は何もしない。
 if (!process.send) return;
+// 親の試験が終わった時・途中で止められた時（強制終了も）は、親とのつながりが切れる。残らないよう、自分で終わる
+process.on('disconnect', () => process.exit(0));
 
 const Module = require('module');
 const path = require('path');
 
 const W = 64;
 const H = 32;
-const T0 = Date.now();
-const tickNow = () => ((Date.now() - T0 + 1000000) >>> 0);
+const GRAB_MS = 4; // 1 枚を撮るのにかかる時間
 
-let sim = { lag: 150, caretBlinkAt: null, enterLag: null };
-const events = []; // { at, kind: 'char'|'enter'|'caret' }
+// 試験が進める時計
+let now = 1000000;
+const tickNow = () => now >>> 0;
+Date.now = () => now;
+let timers = []; // { id, at, fn }
+let timerId = 0;
+global.setTimeout = (fn, ms) => { timers.push({ id: ++timerId, at: now + Math.max(1, Number(ms) || 0), fn }); return timerId; };
+global.clearTimeout = (id) => { timers = timers.filter((t) => t.id !== id); };
+// ms だけ進め、その間に時刻が来た処理を、時刻の順に動かす
+function advance(ms) {
+  const end = now + ms;
+  for (;;) {
+    const next = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+    if (!next) break;
+    clearTimeout(next.id);
+    now = Math.max(now, next.at);
+    next.fn();
+  }
+  now = Math.max(now, end);
+}
+
+const SIM = { lag: 150, caretBlinkAfterFirst: null, enterLag: null, failAfterEnter: false }; // failAfterEnter は、確定の後に撮れなくなる時
+let sim = SIM;
+let events = []; // { at, kind: 'char'|'enter'|'caret' }
 let charCount = 0;
 
 // 今の画面（BGRA）。字 i は x = 4 + 6i の 4×8 の塊、確定（Enter など）の効果は右半分の全面。
@@ -52,10 +77,9 @@ const impl = {
   CreateDIBSection: (dc, bmi, usage, bitsOut) => { bitsOut[0] = 'BITS'; return 'HBM'; },
   SelectObject: () => 'OLD',
   BitBlt: () => {
-    const t = tickNow();
-    const until = Date.now() + 4; // 撮るのに数 ms かかる
-    while (Date.now() < until) { /* busy */ }
-    dib = screenAt(t);
+    if (sim.failAfterEnter && events.some((ev) => ev.kind === 'enter')) throw new Error('撮れない');
+    dib = screenAt(tickNow());
+    now += GRAB_MS;
     return true;
   },
   DeleteObject: () => true,
@@ -97,13 +121,13 @@ process.parentPort = {
       out.enter = d[(20 * W + 60) * 4] === 50;
       delete out.data;
     }
-    process.send({ reply: out });
+    process.send({ reply: out, at: tickNow() });
   },
 };
 
 process.on('message', (m) => {
-  if (m.sim) { sim = { ...sim, ...m.sim }; process.send({ simOk: true, tick: tickNow() }); return; }
-  if (m.tickNow) { process.send({ tick: tickNow() }); return; }
+  if (m.sim) { sim = { ...SIM, ...m.sim }; events = []; charCount = 0; return; }
+  if (m.advance) { advance(m.advance); process.send({ advanced: true }); return; }
   const msg = m.msg;
   const tick = tickNow();
   if (msg.type === 'typed') {
@@ -115,8 +139,9 @@ process.on('message', (m) => {
     msg.tick = tick;
     events.push({ at: tick + (sim.enterLag == null ? sim.lag : sim.enterLag), kind: 'enter' });
   }
-  process.send({ sent: { type: msg.type, tick } });
-  if (hostListener) hostListener({ data: msg });
+  if (msg.id) process.send({ asked: msg.id, at: tick });
+  const tell = () => { if (hostListener) hostListener({ data: msg }); };
+  if (m.delay) setTimeout(tell, m.delay); else tell(); // delay は、キーやクリックの後、知らせが届くまでの時間
 });
 
 require(path.join(__dirname, '..', '..', 'capture-host.js'));
