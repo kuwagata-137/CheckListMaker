@@ -2134,11 +2134,13 @@
       listen('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) { typed(e); return; }
         typed(e);
-        if (e.key === 'Tab') { st.tab = true; setTimeout(() => { st.tab = false; }); }
+        st.tab = e.key === 'Tab'; // Tab で移った、次の 1 回だけを数える。時間で消すのは、画面が混んでいると遅れるため、ほかのキー・キーを離した時・次に移った時にも消す
+        if (st.tab) setTimeout(() => { st.tab = false; });
       });
       // 押した欄と、Tab で移った欄は、まだ打っていなくても、使っている欄に数える。click を待つと、ボタンを離すまでの間に窓が閉じる
       listen('pointerdown', (e) => { st.press = fieldOf(e.target); if (st.press && st.press === document.activeElement) st.field = st.press; });
-      listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; });
+      listen('focusin', (e) => { const f = fieldOf(e.target); if (f && (st.tab || f === st.press)) st.field = f; st.tab = false; });
+      listen('keyup', () => { st.tab = false; });
       listen('input', typed);
       listen('click', (e) => { st.press = null; const f = fieldOf(e.target); if (f && f === document.activeElement) st.field = f; });
       listen('compositionstart', (e) => { typed(e); st.composing = e.target; });

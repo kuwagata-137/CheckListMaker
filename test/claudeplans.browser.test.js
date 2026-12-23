@@ -160,6 +160,8 @@ const pass = (t, ms = 550) => t.run((n) => { window.time += n; }, ms);
 
 browserTest('窓の外と窓の字を押しても、後ろの手順書を編集できず、キーで選べる', async (s) => {
   const t = await open(s);
+  // 画面が混んでいて、時間で動く処理が遅れる時も、同じに動く（Tab を押した印が残り、後ろの欄を、利用者が使っている欄と数えたことがあった）
+  await t.run(() => { const later = window.setTimeout; window.setTimeout = (fn, ms, ...x) => later.call(window, fn, Math.max(ms || 0, 3000), ...x); });
   await clock(t);
   await t.run((c) => I.start(c), TWO);
   const before = await t.run(() => I.json());
