@@ -3849,6 +3849,14 @@
     const textOfParts = (parts) => parts.map((x) => x.node.data.slice(x.a, x.b)).join('');
     const blockAround = (node, root) => { let b = node.parentNode; while (b !== root && !RICH_BLOCKS.test(b.tagName)) b = b.parentNode; return b; };
     const isBlankLine = (v) => !(typeof v === 'string' ? v : v.textContent).trim();
+    // 範囲の端（node）の段落・項目のうち、文字がすべて範囲に入っている物。その段落を削除する・html で入れ替える時は、中の字下げ・記入欄・空の行も一緒に扱う。ない時は null
+    function wholeBlockAt(root, map, node, start, end) {
+      const b = blockAround(node, root);
+      if (b === root || !/^(P|DIV|LI)$/.test(b.tagName) || b.querySelector('table')) return null;
+      return map.nodes.every((x) => !b.contains(x.node) || (!x.node.data.slice(0, Math.max(0, start - x.start)).trim() && !x.node.data.slice(Math.max(0, end - x.start)).trim())) ? b : null;
+    }
+    // 記入欄（下線などの書式の付いた、文字のない空白）
+    const hasFillIn = (el) => [...el.querySelectorAll('u, s, strike, span[style]')].some((n) => /\s/.test(n.textContent) && !n.textContent.trim());
     // 改行（br）で分けた行。空の行も含む
     function splitAtBreaks(put) {
       const out = [];
@@ -4050,9 +4058,12 @@
         }
         return b;
       };
-      const looks = old.map((x) => { const b = soloBox(x); return b && { tag: b.tagName, style: b.getAttribute('style') }; });
-      const dress = (box, from) => {
-        const look = looks[from];
+      const lookOf = (b) => b && { tag: b.tagName, style: b.getAttribute('style') };
+      const looks = old.map((x) => lookOf(soloBox(x)));
+      // 新しく加えた段落・項目には、範囲の外の空白が移らないため、元の段落に字下げや記入欄があっても、寄せを移す
+      const alone = old.map((x) => { const b = blockAround(x.full[0].node, root); return b !== root && /^(P|DIV|LI)$/.test(b.tagName) && old.every((y) => y === x || !b.contains(y.full[0].node)) ? lookOf(b) : null; });
+      const dress = (box, from, added = false) => {
+        const look = (added ? alone : looks)[from];
         if (!look || !box || box.tagName !== look.tag) return;
         if (look.style) box.setAttribute('style', look.style); else box.removeAttribute('style');
       };
@@ -4097,6 +4108,7 @@
     // 範囲を、行ごとに置き換える。段落・項目・セルの区切りと種類は変えない。余った行は、隣の行と同じ種類の段落・項目として加え、足りない行は削除する
     function replaceLines(root, text, old, lines, start, end) {
       const [m, n] = [old.length, lines.length];
+      const ends = [old[0].full[0].node, old[m - 1].full[old[m - 1].full.length - 1].node].map((node) => wholeBlockAt(root, rangeMap(root), node, start, end)); // 端の段落（文字がすべて範囲に入っている時）
       const head = !!text.slice(0, start).split('\n').pop().trim();
       const tail = !!text.slice(end).split('\n')[0].trim();
       const firstOf = (line) => line.full[0].node;
@@ -4148,7 +4160,7 @@
       const addAt = (line, i, after) => {
         const x = mover && mover.moves[i];
         const box = addLine(line, x && x.from >= 0 ? x.put : lines[i], after);
-        if (x) mover.dress(box, x.from);
+        if (x) mover.dress(box, x.from, true);
       };
       map.add.filter((x) => x.at < m).forEach((x) => addAt(old[x.at], x.i, false));
       map.add.filter((x) => x.at === m).reverse().forEach((x) => addAt(old[m - 1], x.i, true));
@@ -4181,7 +4193,15 @@
           if (!node.data) node.remove();
         });
       });
+      // 端の段落の行をすべて削除した時は、範囲の外の字下げ・記入欄・空の行だけを残さず、段落ごと消す
+      ends.forEach((b, k) => {
+        if (!b || !root.contains(b) || map.to[k ? m - 1 : 0] >= 0 || b.textContent.trim()) return;
+        boxes.add(b.parentElement);
+        b.remove();
+      });
       dropEmptyBoxes(root, boxes);
+      const [front, back] = ends.map((b) => !!b && !root.contains(b));
+      return front || back ? { front, back } : null;
     }
     // 表の複数のセルにまたがる範囲。空の行も数えて元と同じ行数か、空の行を除いて元と同じ行数の時に、行ごとに入れる。空のセルにも入れられる。入れられない時は false
     function replaceCells(root, map, old, lines, start, end) {
@@ -4226,7 +4246,8 @@
     function trimBlankEnds(put) {
       for (const side of ['firstChild', 'lastChild']) while (put[side] && !put[side].textContent.trim() && !(put[side].nodeType === 1 && (put[side].matches('table') || put[side].querySelector('table'))) && (put[side].nodeType === 1 ? !put[side].textContent : isTagGap(put[side]) || put.childNodes.length === 1)) put[side].remove();
     }
-    // 本文の start〜end を、to = { text } か { html } に置き換える。戻り値 { html } か { error }
+    // 本文の start〜end を、to = { text } か { html, dropBlank } に置き換える。戻り値 { html, loose } か { error }
+    //   loose: 端の段落を、範囲のすぐ外の字下げ・記入欄・空の行ごと消したか { front, back }（sameOutsideRange に渡す）。ない時は null。dropBlank: 記入欄を消してよい
     function replaceBodyRange(html, start, end, to) {
       const root = richRoot(html);
       const map = rangeMap(root);
@@ -4238,12 +4259,14 @@
       const apart = !!next && map.text.slice(end, next.start).includes('\n');
       const lastNode = hit[hit.length - 1];
       const rest = lastNode.start + lastNode.node.data.length > end ? lastNode : nodes.find((x) => x.start >= end); // 範囲の後ろに続く文字
+      let loose = null;
       const done = () => {
-        const lineStart = (node) => { const now = rangeMap(root); const x = now.nodes.find((y) => y.node === node); return x ? /(^|\n) *$/.test(now.text.slice(0, x.start)) : true; };
-        if (apart && root.contains(next.node) && !lineStart(next.node)) next.node.before(document.createElement('br'));
+        const lineStart = (node, gap = / /) => { const now = rangeMap(root); const x = now.nodes.find((y) => y.node === node); if (!x) return true; const line = now.text.slice(now.text.lastIndexOf('\n', x.start - 1) + 1, x.start); return [...line].every((ch) => gap.test(ch)); };
+        // 次の行の字下げ（全角空白など）は、文字と見なさない
+        if (apart && root.contains(next.node) && !lineStart(next.node, /\s/)) next.node.before(document.createElement('br'));
         // 前の文字がなくなり、行の先頭になった空白（画面に出ない）
         if (rest && root.contains(rest.node) && /^[ \t\r\n]/.test(rest.node.data) && !isTagGap(rest.node) && blockAround(rest.node, root) === rest.node.parentNode && lineStart(rest.node)) rest.node.data = rest.node.data.replace(/^[ \t\r\n]+/, '');
-        return { html: isBlankBody(root) ? '' : sanitizeBodyHtml(root.innerHTML) };
+        return { html: isBlankBody(root) ? '' : sanitizeBodyHtml(root.innerHTML), loose };
       };
       const blocks = wholeBlocks(root, hit, start, end);
       const isHtml = to.html !== undefined;
@@ -4258,7 +4281,7 @@
       if (!tags && !(empty && blocks)) {
         const cells = new Set(hit.map((x) => cellOf(x.node, root))).size > 1;
         const lines = empty ? [] : old.length === 1 ? [isHtml ? put : text] : isHtml ? splitAtBreaks(put) : text.split('\n');
-        if (!cells || empty) replaceLines(root, map.text, old, old.length === 1 ? lines : lines.filter((v) => !isBlankLine(v)), start, end);
+        if (!cells || empty) loose = replaceLines(root, map.text, old, old.length === 1 ? lines : lines.filter((v) => !isBlankLine(v)), start, end);
         else if (!replaceCells(root, map, old, lines, start, end)) {
           return { error: `範囲が表の複数のセルにまたがっています。範囲の text の 1 行を 1 行に書き換え（空のセルは空の行）、元と同じ ${map.text.slice(start, end).split('\n').length} 行で書いてください${blocks ? '。要約する時や、行数を変える時は、text の代わりに html を使い、段落・箇条書き・表のタグを付けて、範囲の全体を書いてください' : ''}` };
         }
@@ -4272,6 +4295,10 @@
         put.append(box);
       }
       if (tags && put.querySelector('table') && cellOf(hit[0].node, root) && blocks[0].parentNode !== root) return { error: '表のセルの中に、表は入れられません' };
+      if (tags && !to.dropBlank && blocks.some((n) => n.nodeType === 1 && hasFillIn(n)) && !hasFillIn(put)) {
+        return { error: '選んだ段落に、記入欄（下線などの付いた空白）があります。記入欄を残す時は、html の中の同じ所に、<u>　　　　</u> のように、下線の付いた空白を書いてください。記入欄を消す時は、同じ操作に "dropBlank":true を加えてください' };
+      }
+      loose = { front: true, back: true };
       const box = blocks[0].parentNode;
       const list = /^(UL|OL)$/.test(box.tagName);
       // 箇条書きの中には、項目を入れる。箇条書きのタグは外し、段落は 1 つを 1 項目にする
@@ -4297,7 +4324,8 @@
     // 本文 before の start〜end の外が、文字も書式も after と同じか。
     // 1 文字ずつ（空白も含む）、囲む要素の並びと、前の文字と同じ段落・項目・セルにあるかを比べる（範囲だけを囲む要素は、変えてよい）。
     // 比べないのは、画面に出ない空白だけ: タグの間の空白（isTagGap）と、書式の付いていない、行の端の普通の空白・タブ・改行
-    function sameOutsideRange(before, start, end, after) {
+    // loose（{ front, back }）: 端の段落を丸ごと消した・入れ替えた時。文字をすべて選んだ段落の中の、範囲のすぐ外にある字下げ・記入欄・空の行を、範囲の一部として扱う
+    function sameOutsideRange(before, start, end, after, loose = null) {
       const known = new Map();
       const attrs = (n) => {
         if (!known.has(n)) known.set(n, `${n.tagName}${[...n.attributes].map((x) => ` ${x.name}=${x.value}`).sort().join('')}`);
@@ -4314,7 +4342,8 @@
             if (!at.has(n)) return; // タグの間の空白
             const bare = up.every(isBlock);
             [...n.data].reduce((i, ch) => { const key = ch.replace(/[\t\r\n]/, ' '); list.push({ key, up, at: at.get(n) + i, size: ch.length, soft: key === ' ' && bare }); return i + ch.length; }, 0);
-          } else if (n !== root && !n.firstElementChild && !/[^ \t\r\n]/.test(n.textContent) && (isBlock(n) || !n.firstChild)) list.push({ key: attrs(n), up, at: -1 }); // 改行と、空のセル・段落
+          } else if (/^(THEAD|TBODY)$/.test(n.tagName) && !n.firstElementChild) return; // 行のない表の部分は、画面に出ない（見出しの行だけの表）
+          else if (n !== root && !n.firstElementChild && !/[^ \t\r\n]/.test(n.textContent) && (isBlock(n) || !n.firstChild)) list.push({ key: attrs(n), up, at: -1 }); // 改行と、空のセル・段落
           else { const own = n === root ? up : up.concat(n); n.childNodes.forEach((k) => walk(k, own)); }
         })(root, []);
         // 行の端の空白を外し、行の先頭（first）と末尾（last）の文字に印を付ける
@@ -4333,6 +4362,13 @@
       const [x, y] = [read(before), read(after)];
       const inside = x.list.map((k, i) => (k.at >= start && k.at < end ? i : -1)).filter((i) => i >= 0);
       if (!inside.length) return false;
+      if (loose) {
+        const seen = (k) => k.at >= 0 && !!k.key.trim();
+        const own = (i) => { const b = x.list[i].up.filter(isBlock).pop(); return b && /^(P|DIV|LI)$/.test(b.tagName) && x.list.every((k) => !k.up.includes(b) || !seen(k) || (k.at >= start && k.at < end)) ? b : null; };
+        const [a, b] = [loose.front && own(inside[0]), loose.back && own(inside[inside.length - 1])];
+        while (a && inside[0] > 0 && x.list[inside[0] - 1].up.includes(a)) inside.unshift(inside[0] - 1);
+        for (let i = inside[inside.length - 1] + 1; b && i < x.list.length && x.list[i].up.includes(b); i++) inside.push(i);
+      }
       const outer = [x.list.slice(0, inside[0]), x.list.slice(inside[inside.length - 1] + 1)];
       // 範囲のほかに何も出ない本文から、範囲の文を削除した時は、本文を空にする
       if (isBlankBody(y.root) && !y.list.length) return outer.flat().every((k) => (k.at < 0 || !k.key.trim()) && !k.up.some((n) => !isBlock(n) || n.tagName === 'TABLE'));
@@ -4364,7 +4400,8 @@
       const isBr = (k) => !!k && k.key === 'BR';
       const sameLine = (p, q) => !y.text.slice(Math.min(p.at, q.at), Math.max(p.at, q.at)).includes('\n');
       const extra = (items, from, near) => { // items: 範囲の中の文に近い順。near: その外側の隣
-        const more = items.filter((k) => k.at < 0 || !sameLine(k, from));
+        const newCell = (k) => /^T[DH]\b/.test(k.key) || k.up.some((n) => /^T[DH]$/.test(n.tagName) && !from.up.includes(n) && !(near && near.up.includes(n))); // 表の空のセルは、空の行ではない
+        const more = items.filter((k) => (k.at < 0 || !sameLine(k, from)) && !newCell(k));
         return more.length > 1 || (more.length === 1 && !(isBr(more[0]) && block(more[0]) === block(from) && !isBr(near)));
       };
       if (solid.length) {

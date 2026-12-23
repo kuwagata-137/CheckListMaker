@@ -146,6 +146,7 @@
         '  表の複数のセルにまたがる範囲は、必ず元と同じ行数で書く。空のセルは空の行にあたる。空のセルに文を入れる時は、その行に書き、空のままにする時は、空の行のまま残す。',
         '  text で書いた時は、変えていない行と、行の前後の変えていない文字の太字・色などが、そのまま残る。変えない行は、元の文のまま書く。',
         '  field が body（本文）の範囲で、太字・色を変える時と、箇条書き・表が必要な時は、text の代わりに "html" を書く。html で書いた範囲は、書いた書式だけになる。残す太字・色のタグも書く。段落・箇条書き・表のタグは、範囲が段落・箇条書きの項目・表の全体の時だけ使える。',
+        '  段落の文をすべて選んだ範囲では、その段落の字下げと記入欄（下線の付いた空白。範囲の text には含まれず、before と after に空白として見える）も、段落と一緒に消えるか入れ替わる。html で書き換えて記入欄を残す時は <u>　　　　</u> も書き、消す時は、操作に "dropBlank":true を加える。',
         '  表を含む範囲を要約する時など、表をなくす時も、範囲の全体を html で書く。',
         '  表の行やセルを増減できるのは、範囲が表の全体の時だけ。html に、表の全体を書く。');
     }
@@ -184,8 +185,8 @@
   const cutOutside = (s, spans) => spans.map(([a], i) => s.slice(i ? spans[i - 1][1] : 0, a)).concat(s.slice(spans.length ? spans[spans.length - 1][1] : 0));
 
   // tools（index.html の rangeTools）:
-  //   canon(html)   保存する時と同じ形の HTML    text(html)   本文の文字    replace(html, start, end, { text } か { html })   { html } か { error }
-  //   sameOutside(before, start, end, after)     範囲の外の文字と書式が同じか    boxes(item, index, op)   図形の外接の四角（%）か { error }
+  //   canon(html)   保存する時と同じ形の HTML    text(html)   本文の文字    replace(html, start, end, { text } か { html, dropBlank })   { html, loose } か { error }
+  //   sameOutside(before, start, end, after, loose)     範囲の外の文字と書式が同じか（loose は replace の戻り値）    boxes(item, index, op)   図形の外接の四角（%）か { error }
   function guard(tools, saved) {
     // 範囲の ID → 下書きの中の今の状態。文字列は { value, start, end, next（適用した時の値と位置） }、画像は { index }
     const at = new Map(saved || []);
@@ -262,10 +263,11 @@
       if (!isHtml && typeof op.text !== 'string') return 'text（新しい文）がありません';
       if (isHtml && range.field !== 'body') return 'html は、本文の範囲だけで使えます。text に書いてください';
       if (range.field === 'body') {
-        const r = tools.replace(x.value, span.start, span.end, isHtml ? { html: op.html } : { text: op.text });
+        const r = tools.replace(x.value, span.start, span.end, isHtml ? { html: op.html, dropBlank: op.dropBlank === true } : { text: op.text });
         if (r.error) return r.error;
         if (equal('body', x.value, r.html)) return TEXT.same;
-        return tools.sameOutside(x.value, span.start, span.end, r.html) && write(x, r.html, range.id) ? '' : TEXT.outside;
+        const same = tools.sameOutside(x.value, span.start, span.end, r.html) || (r.loose && tools.sameOutside(x.value, span.start, span.end, r.html, r.loose)); // 段落を丸ごと消した時は、その段落の字下げなども範囲に含める
+        return same && write(x, r.html, range.id) ? '' : TEXT.outside;
       }
       if (op.text === x.value.slice(span.start, span.end)) return TEXT.same;
       return write(x, x.value.slice(0, span.start) + op.text + x.value.slice(span.end), range.id) ? '' : TEXT.outside;
@@ -377,7 +379,43 @@
     const bad = check(ranges, checklists, here).filter((x) => !x.ok);
     const steps = new Set(bad.map((x) => x.range.stepId));
     const drop = new Set(request.units.filter((u) => u.stepIds.some((id) => steps.has(id))).map((u) => u.id));
-    return { unitIds: unitIds.filter((id) => !drop.has(id)), lost: bad.map((x) => `${x.label}: ${x.reason}`) };
+    return { unitIds: unitIds.filter((id) => !drop.has(id)), lost: bad.map((x) => `${x.label}: ${x.reason}`), lostIds: bad.map((x) => x.range.id),
+      dropped: request.units.filter((u) => drop.has(u.id) && unitIds.includes(u.id)).map((u) => ({ id: u.id, labels: (u.labels || []).slice(), reason: TEXT.changed, changes: u.changes, numbers: u.numbers })) };
+  }
+
+  // ---- 書き換えた後の、同じ範囲（修正指示） ------------------------------------------------------
+  function follow(ranges, checklists, textOf, later = null) {
+    const out = new Map();
+    const texts = new Map(); // 手順と欄 → その欄の範囲
+    for (const r of ranges.filter((x) => x.kind === 'text')) { const k = `${r.stepId}/${r.field}`; texts.set(k, (texts.get(k) || []).concat(r)); }
+    for (const list of texts.values()) {
+      const [{ stepId, checklistId, field, value: was }] = list;
+      const f = stepIn(checklists, stepId, checklistId);
+      if (!f) continue;
+      const value = String(f.item[field] || '');
+      const read = (v) => (field === 'body' ? textOf(v) : v);
+      const now = read(value);
+      const own = list.slice().sort((a, b) => a.start - b.start);
+      const outside = cutOutside(read(was), own.map((r) => [r.start, r.end]));
+      const spans = fit(outside, now) || fit(outside.map((s, i) => (i === 0 ? s.trimEnd() : i === own.length ? s.trimStart() : s.trim())), now); // 段落ごと削除した時は、すぐ外の字下げもなくなる
+      if (!spans) continue;
+      own.forEach((r, i) => { const [start, end] = trimmed(now, ...spans[i]); out.set(r.id, end > start ? Object.assign({}, r, { start, end, quote: now.slice(start, end), value }) : null); });
+    }
+    const pics = ranges.filter((x) => x.kind === 'image');
+    for (const r of pics) {
+      const f = stepIn(checklists, r.stepId, r.checklistId);
+      if (!f) continue;
+      const imgs = f.item.images || [];
+      if (later) { // 反映した後に利用者が画像を編集した時は、囲んだ位置がずれるため、続けない
+        const hit = [r].concat(later.filter((x) => x.id === r.id)).map((x) => [x, imageAt(f.item, x)]).find(([, i]) => i >= 0);
+        if (hit) out.set(r.id, Object.assign({}, hit[0], { index: hit[1], images: imgs.slice() }));
+        continue;
+      }
+      const mine = new Set(pics.filter((x) => x.stepId === r.stepId).map((x) => x.index));
+      if (imgs.length !== r.images.length || !imgs.every((src, i) => mine.has(i) || src === r.images[i])) continue;
+      out.set(r.id, Object.assign({}, r, { src: imgs[r.index], full: (f.item.imagesFull || [])[r.index] || null, edit: editKey((f.item.imageEdits || [])[r.index]), images: imgs.slice() }));
+    }
+    return { ranges: ranges.map((r) => out.get(r.id)).filter(Boolean), failed: ranges.filter((r) => !out.has(r.id)).length };
   }
 
   return { TEXT, FIELD_LABEL, MARGIN, label, quoteText, check, addTo, scope, limits, assertRanges, prompt, guard, keepUnits, follow, trimmed, stepIn };

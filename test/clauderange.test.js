@@ -342,7 +342,8 @@ test('本文の範囲の置き換え: 行を並べ替えた時は、文が同じ
     [`<p${MID}>題名</p><p>乙の文<br><br></p>`, '乙の文\n題名', `<p${MID}>乙の文</p><p>題名<br><br></p>`, '題名\n乙の文'],
     [`<p>甲</p><p${MID}>乙&nbsp;&nbsp;</p>`, '乙\n甲', `<p>乙</p><p${MID}>甲&nbsp;&nbsp;</p>`, '甲\n乙'],
     [`<p${MID}>　甲の文</p><p>乙の文</p>`, '乙の文\n新しい', `<p${MID}>　乙の文</p><p>新しい</p>`, '甲の文\n乙の文'],
-    [`<p${MID}>　甲の文</p><p>乙の文</p>`, '新しい\n甲の文\n乙の文', `<p${MID}>　新しい</p><p>甲の文</p><p>乙の文</p>`, '甲の文\n乙の文'],
+    [`<p${MID}>　甲の文</p><p>乙の文</p>`, '新しい\n甲の文\n乙の文', `<p${MID}>　新しい</p><p${MID}>甲の文</p><p>乙の文</p>`, '甲の文\n乙の文'], // 加えた段落に移った行も、元の寄せを保つ
+    [`<p>　${A}</p><p${MID}>乙の文</p>`, '新しい\n電源を切る\n乙の文', `<p>　新しい</p><p>${A}</p><p${MID}>乙の文</p>`, '電源を切る\n乙の文'],
     [`<p>甲の文</p><p${MID}>乙の文<u>　</u></p>`, '甲の文\n乙の文\n新しい', `<p>甲の文</p><p${MID}>乙の文</p><p${MID}>新しい<u>　</u></p>`, '甲の文\n乙の文'],
     [`<p> 甲の文 </p><p${MID}>乙の文 </p>`, '乙の文\n甲の文', `<p${MID}> 乙の文</p><p>甲の文  </p>`, '甲の文 \n乙の文'],
     // 段落と 1 つのセル: 表の外の行どうしは組にし、セルは位置のとおりに入れる
@@ -627,13 +628,107 @@ test('無作為: 字下げ・記入欄・空の行のある段落を、寄せの
     if (act === 'change') { now[at] = '★☆'; keep[at] = null; } else if (act === 'add') now.splice(at, 0, '★☆'); else if (act === 'cut') { now.splice(at, 1); keep[at] = null; }
     const r = tools.replace(html, start, end, { text: now.join('\n') });
     const label = `種 ${seed} ${act}: ${html} → ${JSON.stringify(now)} = ${r.html || r.error}`;
-    assert.ok(r.html && tools.sameOutside(html, start, end, r.html), label);
+    assert.ok(r.html && (tools.sameOutside(html, start, end, r.html) || (r.loose && tools.sameOutside(html, start, end, r.html, r.loose))), label);
     const solid = (v) => v.replace(/\s/g, '');
     assert.equal(solid(tools.text(r.html)), solid(now.join('')), label);
     for (const x of keep.filter(Boolean)) assert.ok(r.html.includes(x), `${label} の ${x}`);
     seen[act] += 1;
   }
   assert.ok(Object.values(seen).every((v) => v > 50), JSON.stringify(seen));
+});
+
+// 文字をすべて選んだ段落の、削除と入れ替え。段落の中の、範囲のすぐ外の字下げ・記入欄・空の行も一緒に扱う
+const cutOne = async (tools, value, quote, op) => {
+  const lists = book();
+  find(lists, 'b').body = value;
+  const text = tools.text(value);
+  const at = text.indexOf(quote);
+  assert.ok(at >= 0, `${value} の「${quote}」`);
+  const ranges = [{ id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'b', field: 'body', start: at, end: at + quote.length, quote, value }];
+  const r = await Range.guard(tools).cut([Object.assign({ op: 'replaceRange', range: 'r1' }, op)], ranges, lists);
+  return r.operations[0] ? r.operations[0].body : r.rejected[0].replace(/^.*?: /, '');
+};
+const FILL = /選んだ段落に、記入欄（下線などの付いた空白）があります。記入欄を残す時は、.*<u>　　　　<\/u>.*"dropBlank":true/;
+
+test('段落をすべて選んだ時は、字下げ・空の行・記入欄も、段落と一緒に消すか入れ替える。段落の一部の時は、外の空白を守る', async (t) => {
+  const { tools } = await boot(t);
+  const X = '<p>前の文</p><p>　甲の文</p><p>　乙の文</p><p>後の文</p>';
+  const F = '<p>前の文</p><p>氏名<u>　　</u></p>';
+  const OUT = '選んだ範囲の外の変更のため、反映しませんでした';
+  for (const [value, quote, op, want] of [
+    [X, '甲の文\n　乙の文', { text: '' }, '<p>前の文</p><p>後の文</p>'],
+    [X, '甲の文', { text: '' }, '<p>前の文</p><p>　乙の文</p><p>後の文</p>'],
+    ['<p>前の文</p><p>　甲の文</p>', '甲の文', { text: '' }, '<p>前の文</p>'],
+    [X, '甲の文\n　乙の文', { text: '要約' }, '<p>前の文</p><p>　要約</p><p>後の文</p>'],
+    [X, '甲の文\n　乙の文', { html: '<p>要約</p>' }, '<p>前の文</p><p>要約</p><p>後の文</p>'],
+    ['<p>前</p><p>甲</p><p>後</p>', '甲', { html: '<table><tr><th>項目</th><th>確認</th></tr></table>' }, '<p>前</p><table><tr><th>項目</th><th>確認</th></tr></table><p>後</p>'],
+    [X, '甲の文\n　乙の文', { html: '<table><tr><th>項目</th><th>確認</th></tr><tr><td>甲</td><td></td></tr></table>' }, '<p>前の文</p><table><tr><th>項目</th><th>確認</th></tr><tr><td>甲</td><td></td></tr></table><p>後の文</p>'],
+    [X, '甲の文\n　乙の文', { html: '<ul><li>甲</li><li>乙</li></ul>' }, '<p>前の文</p><ul><li>甲</li><li>乙</li></ul><p>後の文</p>'],
+    ['<p>前</p><p><br>　甲<br><br></p><p>後</p>', '甲', { html: '<p>新</p>' }, '<p>前</p><p>新</p><p>後</p>'],
+    ['<p>　前</p><p><b>　見出し</b></p><p>本文</p><p>残す　</p>', '見出し\n本文', { text: '' }, '<p>　前</p><p>残す　</p>'],
+    ['<ul><li>　甲</li><li>　乙</li></ul>', '甲', { text: '' }, '<ul><li>　乙</li></ul>'],
+    [F, '氏名', { text: '' }, '<p>前の文</p>'],
+    ['<p>前</p><p>甲</p><p><b>　</b>後</p>', '甲', { html: '<p>新</p>' }, '<p>前</p><p>新</p><p><b>　</b>後</p>'], // 次の段落の字下げに、改行を加えない
+    ['<p>前</p><p>甲</p><p><u>　</u>後</p>', '甲', { text: '' }, '<p>前</p><p><u>　</u>後</p>'],
+    [F, '氏名', { text: 'お名前' }, '<p>前の文</p><p>お名前<u>　　</u></p>'],
+    [F, '前の文\n氏名', { text: '前の文' }, '<p>前の文</p>'],
+    ['<p>　甲の文</p><p>乙の文</p>', '甲の文\n乙の文', { text: '乙の文' }, '<p>乙の文</p>'],
+    [F, '氏名', { html: '<p>お名前</p>' }, FILL],
+    [F, '氏名', { html: '<p>お名前<u>　　　</u></p>' }, '<p>前の文</p><p>お名前<u>　　　</u></p>'],
+    [F, '氏名', { html: '<p>お名前</p>', dropBlank: true }, '<p>前の文</p><p>お名前</p>'],
+    ['<p>氏名<u>　　</u></p><p>電話</p>', '氏名　　\n電話', { html: '<ul><li>氏名</li><li>電話</li></ul>' }, FILL],
+    ['<p>氏名<u>　　</u></p>', '氏名', { html: '<b>名前</b>' }, '<p><b>名前</b><u>　　</u></p>'],
+    // 段落の一部だけを選んだ時と、ほかの段落の空白
+    ['<p>　甲の文と続き</p>', '甲の文', { text: '' }, '<p>　と続き</p>'],
+    ['<p>　甲<br>　乙</p>', '乙', { html: '<p>x</p>' }, /範囲が段落・箇条書きの項目・表の全体ではない/],
+    ['<p>　前</p><p><br></p><p>　甲</p><p>　</p><p>後</p>', '甲', { text: '' }, '<p>　前</p><p><br></p><p>　</p><p>後</p>'],
+  ]) {
+    const got = await cutOne(tools, tools.canon(value), quote, op);
+    if (want instanceof RegExp) assert.match(got, want, `${value} → ${JSON.stringify(op)}`); else assert.equal(got, tools.canon(want), `${value} → ${JSON.stringify(op)}`);
+  }
+  // updateStep では、範囲の外の空白の変更を、今までどおり断る
+  const lists = book();
+  find(lists, 'b').body = X;
+  const at = tools.text(X).indexOf('甲の文');
+  const r = await Range.guard(tools).cut([{ op: 'updateStep', stepId: 'b', body: X.replace('　甲の文', '甲の文です') }], [{ id: 'r1', kind: 'text', checklistId: 'c1', stepId: 'b', field: 'body', start: at, end: at + 3, quote: '甲の文', value: X }], lists);
+  assert.match(r.rejected[0], new RegExp(OUT));
+  // 端の段落に、範囲の外の文字がある時は、loose を渡しても範囲を広げない
+  assert.equal(tools.sameOutside('<p>　甲と続き</p>', 1, 2, '<p>と続き</p>', { front: true, back: true }), false);
+  assert.equal(tools.sameOutside(X, at, at + 3, '<p>前の文</p><p>乙の文</p><p>後の文</p>', { front: true, back: true }), false, 'ほかの段落の字下げは守る');
+});
+
+test('無作為: 字下げ・記入欄・空の行のある段落の、削除・要約・箇条書き・表への変更を受け付け、ほかの段落は変えない', async (t) => {
+  const { tools } = await boot(t);
+  const seen = { cut: 0, text: 0, p: 0, ul: 0, table: 0, fill: 0 };
+  for (let seed = 1; seed <= Number(process.env.CLM_SEEDS || 600); seed++) {
+    const n = rng(seed);
+    const blank = () => ['　', '&nbsp;&nbsp;', '<u>　　</u>', '<br>', '<b>　</b>', '<br>　', '', ''][n(8)];
+    const align = () => ['', '', ' style="text-align: center;"'][n(3)];
+    const rows = Array.from({ length: 3 + n(4) }, (_, i) => ({ text: `${rich(n)}行${i}`, front: blank(), back: ['　', '<u>　　</u>', '<br><br>', '&nbsp;', '', ''][n(6)] }));
+    const blocks = rows.map((x) => { const tag = ['p', 'div', 'ul'][n(3)]; return tag === 'ul' ? `<ul><li${align()}>${x.front}${x.text}${x.back}</li></ul>` : `<${tag}${align()}>${x.front}${x.text}${x.back}</${tag}>`; }).map((x) => tools.canon(x));
+    const from = n(rows.length);
+    const to = from + n(rows.length - from);
+    if (from === 0 && to === rows.length - 1) continue;
+    const html = blocks.join('');
+    const text = tools.text(html);
+    const [a, b] = [tools.text(rows[from].text), tools.text(rows[to].text)];
+    const [start, end] = [text.indexOf(a), text.indexOf(b) + b.length];
+    const kind = ['cut', 'text', 'p', 'ul', 'table'][n(5)];
+    const op = { cut: { text: '' }, text: { text: '要約した文' }, p: { html: '<p>要約した文</p>' }, ul: { html: '<ul><li>甲</li><li>乙</li></ul>' }, table: { html: `<table>${['<tr><td>甲</td><td>乙</td></tr>', '<tr><th>甲</th><th>乙</th></tr><tr><td></td><td><br></td></tr>', '<tr><th></th><th>甲</th></tr><tr><td>乙</td><td></td></tr>'][n(3)]}</table>` } }[kind];
+    const got = await cutOne(tools, html, text.slice(start, end), op);
+    const label = `種 ${seed} ${kind}: ${html} の ${from}〜${to} → ${got}`;
+    const [before, after] = [blocks.slice(0, from).join(''), blocks.slice(to + 1).join('')];
+    const field = blocks.slice(from, to + 1).some((x) => /<u>(\s|&nbsp;)+<\/u>/.test(x));
+    if (op.html && field) { assert.match(got, FILL, label); seen.fill += 1; continue; }
+    assert.ok(got.startsWith(before) && got.endsWith(after), label);
+    const mid = got.slice(before.length, got.length - after.length);
+    if (kind === 'cut') assert.equal(mid, '', label);
+    else assert.equal(tools.text(mid).replace(/\s/g, ''), op.text || (kind === 'p' ? '要約した文' : '甲乙'), label);
+    if (kind === 'ul') assert.match(mid, /^<ul><li/, label);
+    if (kind === 'table') assert.match(mid, /^<table/, label);
+    seen[kind] += 1;
+  }
+  assert.ok(Object.values(seen).every((v) => v > 20), JSON.stringify(seen));
 });
 
 test('無作為: html の返事の書式は、書いたとおりになり、範囲の外の書式は変わらない', async (t) => {
