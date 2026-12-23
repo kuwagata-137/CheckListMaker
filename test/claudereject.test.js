@@ -6,6 +6,9 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { ROOT } = require('./harness');
+const { fakeClaude, bootArtifact } = require('./artifact-harness');
+const Range = require('../artifact/src/claude-range.js');
+const Plans = require('../artifact/src/claude-plans.js');
 const Ops = require('../checklist-ops.js');
 const Text = require('../artifact/src/claude-result-text.js');
 const Changes = require('../artifact/src/claude-changes.js');
@@ -158,4 +161,81 @@ test('知らない名前: constructor・toString・__proto__ などの操作名�
     const item = full({ op: 'editImage', imageId: 'a#0', update: [Object.assign(own(name, 1), { id: 'old', x: 9 })] }).changes[0];
     assert.match(item.label, new RegExp(`使えない項目は反映していません: 四角の ${name}`), name);
   }
+});
+
+// 選んだ範囲（claude-range.js と、index.html の rangeTools）と、編集案（claude-plans.js）で加えた理由
+const between = (file, from, to) => { const src = fs.readFileSync(path.join(ROOT, file), 'utf8'); const [a, b] = [src.indexOf(from), src.indexOf(to)]; assert.ok(a >= 0 && b > a, `${file} の ${from}`); return src.slice(a, b).split('\n').filter((l) => !/^\s*\/\//.test(l)); };
+const sayings = (lines, pick) => [...new Set(lines.filter((l) => pick.test(l)).flatMap(literalsIn).filter((s) => /[ぁ-ん]/.test(s) && /(?:ません|ください|超えています|でした|ません。|ください。|外の変更のため、反映しませんでした)$/.test(s.replace(/\0/g, ''))))];
+test('受け付けなかった理由: 選んだ範囲の理由も、画面では日本語で書く', async (t) => {
+  const fake = fakeClaude();
+  const app = bootArtifact(fake);
+  t.after(() => app.close());
+  await app.api();
+  const tools = app.window.__clmApp.rangeTools;
+  const boxes = (item, i, op) => Object.fromEntries(['add', 'update', 'remove', 'mosaic'].map((k) => [k, (op[k] || []).map(() => [{ x: 0, y: 0, w: 100, h: 100 }])])); // どの図形も、囲んだ範囲から出る
+  const F = '<p>前</p><p>氏名<u>　　</u></p>';
+  const TB = '<table class="rb-table"><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table>';
+  const BODY = `${F}${TB}`;
+  const raw = [];
+  const run2 = async (ops, picks, use = boxes, change2 = () => {}) => {
+    const all = lists();
+    const it = all[0].sections[0].items[0];
+    Object.assign(it, { body: BODY, note: 'メモの文' });
+    const ranges = picks.map((p, i) => {
+      if (p === 'image') return { id: `r${i + 1}`, kind: 'image', checklistId: 'c1', stepId: 'a', index: 0, rect: { x: 40, y: 40, w: 5, h: 5 }, src: 'p1', full: null, edit: JSON.stringify(edit), images: ['p1'] };
+      const field = p === 'メモ' ? 'note' : 'body';
+      const text = field === 'body' ? tools.text(BODY) : it.note;
+      return { id: `r${i + 1}`, kind: 'text', checklistId: 'c1', stepId: 'a', field, start: text.indexOf(p), end: text.indexOf(p) + p.length, quote: p, value: it[field] };
+    });
+    change2(it);
+    const r = await Range.guard(Object.assign({}, tools, { boxes: use })).cut(ops, ranges, all);
+    assert.ok(r.rejected.length, JSON.stringify(ops));
+    raw.push(...r.rejected);
+  };
+  const put = (more, range = 'r1') => Object.assign({ op: 'replaceRange', range }, more);
+  const image = (more) => Object.assign({ op: 'editImage', imageId: 'a#0' }, more);
+  await run2([put({ text: 'x' }, 'r9')], ['前']);
+  await run2([put({ text: 'x' })], ['image']);
+  await run2([put({})], ['前']);
+  await run2([put({ html: 'x' })], ['メモ']);
+  await run2([put({ text: '前' })], ['前']);
+  await run2([put({ text: '' }), put({ text: 'x' })], ['前']);
+  await run2([put({ text: 'x' })], ['前'], boxes, (it) => { it.body = '<p>違う</p>'; });
+  await run2([null, { op: 'deleteStep', stepId: 'a' }, up({ body: '' })], ['前']);
+  await run2([up({ body: BODY.replace('前', '後') })], ['前', '氏名']);
+  await run2([put({ html: '<br>' })], ['前']);
+  await run2([put({ html: '<p>x</p>' })], ['氏']);
+  await run2([put({ html: '<p>x</p>' })], ['前\n氏']);
+  await run2([put({ text: 'x' })], ['甲\n乙']);
+  await run2([put({ html: TB })], ['甲']);
+  await run2([put({ html: '<p>名前</p>' })], ['氏名']);
+  await run2([image({ clear: true }), image({ crop: box }), image({ add: [box], update: [box], remove: ['x'], mosaic: [box] })], ['image']);
+  await run2([image({ add: [box] })], ['image'], () => { throw new Error('Failed to fetch'); });
+  const src = sayings(between('artifact/src/claude-range.js', '  const TEXT = {', '  const FIELD_LABEL'), /: '/).filter((s) => !/^範囲が見つかりません$/.test(s))
+    .concat(sayings(between('artifact/src/claude-range.js', '    function replaceRange(', '  // ---- 反映の直前の確かめ'), /return [`']|why\.|refuse\(|drop = |mosaic: '/), sayings(between('index.html', '    function replaceBodyRange(', '    function sameOutsideRange('), /error: /));
+  assert.ok(src.length >= 18, `取り出した理由 ${src.length}`);
+  const never = [/^範囲の文字が見つかりません$/]; // 先に別の理由で断るため、起こせない。日本語だけの文
+  assert.deepEqual(src.filter((s) => !never.some((n) => n.test(s)) && !raw.some((r) => asRegExp(s.replace(/^図形 # つ|^モザイク # か所/, '')).test(r))), [], 'この試験で起こしていない理由');
+  if (process.env.SHOW) console.log([...new Set(raw)].map((r) => `${r.slice(0, 160)}\n    → ${Text.rejection(r)}`).join('\n'));
+  for (const r of raw) {
+    const s = Text.rejection(r);
+    assert.equal(names(s), null, `${r} → ${s}`);
+    assert.doesNotMatch(s, /件目（|undefined|null|の編集: 画像の編集:/, s);
+  }
+});
+
+test('受け付けなかった理由: 編集案の理由も、画面では日本語で書く。Claude の付けた案の題は変えない', () => {
+  const plan = (more) => Object.assign({ place: 'p1', plan: 1, title: '案', operations: [{ op: 'updateStep' }] }, more);
+  const wrong = [plan({ place: '' }), plan({ plan: 9 }), plan({ title: '' }), plan({ operations: [] }), ...['look', 'ask', 'run', 'plan', 'cannot'].map((op) => plan({ operations: [{ op }] }))].map((c) => `plan: ${Plans.check(c)}`);
+  const src = sayings(between('artifact/src/claude-plans.js', '  function check(c) {', '  // ---- 2 つの案を合わせる'), /return/).concat(sayings(between('artifact/src/claude-plans.js', '      async add(', '      places() {'), /const text = /).filter((s) => s.startsWith('場所が')));
+  const all = wrong.concat('場所が 8 か所を超えています。手順書の全体を 1 つの place にして、書き直してください');
+  assert.deepEqual(src.filter((s) => !all.some((r) => asRegExp(s.replace(/（[^）]*）/, '')).test(r) || asRegExp(s).test(r))), []);
+  for (const r of all.flatMap((x) => [x, `編集案の一部を作れませんでした: ${x}`])) {
+    const s = Text.rejection(r);
+    assert.equal(names(s), null, `${r} → ${s}`);
+  }
+  assert.equal(Text.rejection('編集案の一部を作れませんでした: 案「short な案」は使えません: 1 件目（updateStep）: 手順「zz」が見つかりません、2 件目（replaceRange）: text（新しい文）がありません'),
+    '編集案の一部を作れませんでした: 案「short な案」は使えません: 手順の変更: 対象の手順が見つかりませんでした、選んだ範囲の書き換え: 新しい文が書かれていません');
+  assert.equal(Text.rejection('案「短く」は使えません: 今の内容から変わる所がありません'), '案「短く」は使えません: 今の内容から変わる所がありません');
+  assert.equal(Text.rejection('案「図」は使えません: 1 件目（editImage）: 画像「a#0」を編集できませんでした: Failed to fetch'), '案「図」は使えません: 画像の編集: 画像を編集できませんでした');
 });

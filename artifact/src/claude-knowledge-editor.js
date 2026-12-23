@@ -106,15 +106,6 @@
       const to = back && back.isConnected ? back : document.getElementById('cp-instr'); // 結果の描き直しで、元のボタンがなくなることがある
       if (to) to.focus();
     }
-    // Tab で画面の外へ移動しないようにする
-    function keepFocus(e) {
-      const list = [...overlay.querySelectorAll('button, input, select, textarea')].filter((x) => !x.disabled);
-      const edge = e.shiftKey ? list[0] : list[list.length - 1];
-      if (document.activeElement !== edge) return;
-      e.preventDefault();
-      (e.shiftKey ? list[list.length - 1] : list[0]).focus();
-    }
-
     const table = el('table', { class: 'ck-table' }, el('thead', null, el('tr', null, ...form.heads.map((h) => el('th', { scope: 'col', text: h })))), body);
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: `modal ck-dialog ck-${kind}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ck-title' },
       el('h3', { id: 'ck-title', text: form.title }), el('p', { text: form.lead }), el('div', { class: 'ck-scroll' }, table), msg,
@@ -122,13 +113,8 @@
     base.forEach(addRow);
     if (!rows.length) addRow(form.blank());
     const start = snapshot();
-    overlay.addEventListener('keydown', (e) => {
-      e.stopPropagation(); // 編集画面のキー操作を働かせない
-      if (e.isComposing) return;
-      if (e.key === 'Tab') keepFocus(e);
-      if (e.key === 'Escape') { if (snapshot() === start) close(); else say(UNSAVED); }
-    });
     document.body.appendChild(overlay);
+    window.CLMPanelView.keepInside(overlay, { home: () => cancelBtn, onKey: (e) => { if (e.key === 'Escape') { if (snapshot() === start) close(); else say(UNSAVED); } } });
     const first = (item && rows.find((r) => keyOf(r.entry) === keyOf(item))) || rows[0];
     first.main.focus();
     if (item && first.node.scrollIntoView) first.node.scrollIntoView({ block: 'center' });

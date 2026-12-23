@@ -1,6 +1,7 @@
 'use strict';
 // 指示欄を Chromium で動かす試験の共通部分。Claude 版の画面を開き、偽の Claude とデータベースをつなぐ
 const { LIMIT, fakeDb } = require('./artifact-harness');
+const { realClick } = require('./browser-harness');
 
 const row = (...x) => x.map((v) => JSON.stringify(v)).join('\n');
 const DONE = { done: true, summary: '直しました。' };
@@ -53,7 +54,7 @@ async function open({ url, browser }) {
   const run = (fn, ...a) => page.evaluate(fn, ...a);
   const t = {
     page, run,
-    press: (label, root = '.cp-panel') => run(([l, r]) => { [...document.querySelectorAll(`${r} button`)].filter((b) => b.textContent === l && !b.disabled).pop().click(); }, [label, root]),
+    press: (label, root = '.cp-panel') => realClick(page, ([l, r]) => [...document.querySelectorAll(`${r} button`)].filter((b) => b.textContent === l && !b.disabled).pop(), [label, root]),
     async send(text, ...answers) {
       await run(([v, list]) => {
         window.answers.push(...list);

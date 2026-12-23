@@ -38,6 +38,7 @@
   const STEP_FIELDS = ['text', 'caution', 'note', 'time', 'body'];
   // 操作が変更する、すでにある手順を指す項目（適用しない操作の判定に使う）
   const STEP_REFS = {
+    __proto__: null, // 「constructor」などの操作名で、Object の物を読まないようにする
     updateStep: ['stepId'], deleteStep: ['stepId'], moveStep: ['stepId'], mergeSteps: ['stepId', 'intoStepId'],
     addImage: ['stepId'], moveImage: ['toStepId'], copyImage: ['toStepId'],
   };

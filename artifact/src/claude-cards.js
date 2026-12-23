@@ -10,7 +10,7 @@
 //   approval({ measure, request, canExclude, where, live, now, toTop }, diff, done)   反映の前の確認。done('all'・'withoutDeletion'・'discard')。diff(request, unit, gone) は変更箇所の要素（gone は、一覧に出した削除する手順）。
 //                                           where(手順書の ID, 題) は、どの手順書の手順かを書く要素（題は切らない）。live(要素, 文を作る処理) は、待つ間に書き直す要素。now(手順の ID) は、今の番号と名前 { no, text }（ない時は null）。
 //                                           戻り値の renew() は、変更の見出しを書き直す。toTop(要素) は、その先頭が見える位置へ送る
-//   limit({ kind, reason, changed, canContinue }, done)      上限と失敗。done('apply'・'continue'・'discard')
+//   limit({ kind, reason, changed, places, canContinue }, done)   上限と失敗。places は、選ばせる編集案がある場所の数。done('apply'・'continue'・'discard')
 //   cannot(item, { busy, onRequest })       対応できなかった要望 1 件
 //   changeText(measure)                     変更の件数の文（「本文を 2 件変更・手順を 1 件追加します。」）
 (function (root, factory) {
@@ -81,7 +81,7 @@
     }
     const to = d.into && now(d.into.id);
     const into = to || d.into; // 待つ間に別の手順書へ移した手順は、今の手順書の題で書く
-    const note = `${d.merged ? (d.into ? `${into.listId === (x || d).listId ? '' : `「${into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') : ''}${lostText(d)}`;
+    const note = `${d.merged ? (d.into ? `${into.listId === (x || d).listId ? '' : `「${into.listTitle || '無題'}」の`}${to ? `手順 ${to.no} ` : '削除された手順'}へ統合` : '新しい手順へ統合') + (d.carried ? `。${d.carried}を移動` : '') : ''}${lostText(d)}`;
     return `${name}${note ? `（${note}）` : ''}`;
   }
   const listText = (x) => `${x.title || '無題'}（手順 ${x.steps} 件${x.images ? `・画像 ${x.images} 枚` : ''}）`;
@@ -145,14 +145,14 @@
   }
 
   // ---- 上限と失敗（6-8） ---------------------------------------------------------------
-  function limit({ kind, reason, changed, canContinue }, onDone) {
+  function limit({ kind, reason, changed, places = 0, canContinue }, onDone) {
     const done = once(onDone);
     const acts = [];
-    if (changed) acts.push(button('できた所までを反映する', () => done('apply'), { class: 'btn primary' }));
-    if (canContinue) acts.push(button('続ける', () => done('continue'), changed ? {} : { class: 'btn primary' }));
+    if (changed || places) acts.push(button(places ? 'できた案から選ぶ' : 'できた所までを反映する', () => done('apply'), { class: 'btn primary' }));
+    if (canContinue) acts.push(button('続ける', () => done('continue'), changed || places ? {} : { class: 'btn primary' }));
     acts.push(button('反映しない', () => done('discard')));
     return card('cc-limit', kind === 'limit' ? '処理の上限に達しました' : '途中で失敗しました', el('p', { class: 'cc-text', text: reason }),
-      el('p', { text: changed ? `ここまでに ${changed} 件を編集しました。手順書には、まだ反映していません。` : 'ここまでに編集したものはありません。手順書は変更していません。' }),
+      el('p', { text: places ? `ここまでに ${places} か所の編集案を作りました。手順書には、まだ反映していません。` : changed ? `ここまでに ${changed} 件を編集しました。手順書には、まだ反映していません。` : 'ここまでに編集したものはありません。手順書は変更していません。' }),
       canContinue ? el('p', { class: 'cp-note', text: kind === 'limit' ? '［続ける］を押すと、続きを処理します。' : '［続ける］を押すと、失敗した所からもう一度送ります。' }) : null,
       el('div', { class: 'cp-acts' }, ...acts));
   }

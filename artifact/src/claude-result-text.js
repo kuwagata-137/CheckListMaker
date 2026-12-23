@@ -36,10 +36,18 @@
     const head = v.unsure.length ? `画像 ${v.ok} 枚は、${v.noun}を画像で確かめ` : `${v.noun}を画像で確かめ`;
     return v.fixes ? `${head}、位置を ${v.fixes} 回直しました。` : `${head}ました。`;
   }
+  // 案を比べて選んだ時。chosen がないのは、選べる案がなかった時
+  function chosenText({ chosen, count }, why) {
+    if (!count || !chosen) return '';
+    const more = [chosen.picked < chosen.places ? `${chosen.places} か所のうち ${chosen.picked} か所` : '', why].filter(Boolean).join('。');
+    return `選んだ案を反映しました${more ? `（${more}）` : ''}。`;
+  }
   function summary(r) {
     if (!shown(r)) return '';
     const claude = r.summaries.filter(Boolean).join('\n');
     const why = r.excluded ? '削除は反映していません' : r.skipped ? '反映していない変更があります' : '';
+    // Claude の要約は、選ばなかった案や、使えなかった案のことも書いているため、案が 1 つでも返った時は使わない
+    if (r.planned) return [chosenText(r, why), verifyText(r.verify)].filter(Boolean).join('\n');
     return [dedupeText(r.dedupe), claude && why ? `編集案の要約（${why}）: ${claude}` : claude, verifyText(r.verify)].filter(Boolean).join('\n');
   }
   function skipped(r) {
@@ -59,10 +67,14 @@
     resetChecks: 'チェックの解除', clearCompleted: 'チェックの付いた手順の削除',
     addSection: 'フェーズの追加', renameSection: 'フェーズ名の変更', moveSection: 'フェーズの移動', deleteSection: 'フェーズの削除',
     createChecklist: '手順書の作成', duplicateChecklist: '手順書の複製', deleteChecklist: '手順書の削除', updateChecklist: '手順書の題・分類の変更',
-    updateCover: '表紙の変更', addRevision: '改訂履歴の追加', updateRevision: '改訂履歴の変更', removeRevision: '改訂履歴の削除',
+    replaceRange: '選んだ範囲の書き換え', updateCover: '表紙の変更', addRevision: '改訂履歴の追加', updateRevision: '改訂履歴の変更', removeRevision: '改訂履歴の削除',
   };
   const items = (keys) => ops().shapeFieldText(keys.split('・'));
   const SHAPE = '(矢印|直線|四角|丸|×印|多角形|テキスト|吹き出し|番号)';
+  // 画像を描く時・保存する時の誤り（index.html）。ブラウザの英語の文は書かない
+  const JAPANESE = /[ぁ-んァ-ヶ一-龠]/;
+  const IMAGE = /^画像(?:「[^」]*」)?を(編集|追加)できませんでした: ([^]*)$/;
+  const imageWhy = (text) => { const [, act, why] = IMAGE.exec(text); return JAPANESE.test(why) ? why : `画像を${act}できませんでした`; };
   // 理由の文 → 画面の文。上から順に、初めに合った物を使う。ここにない文は、そのまま表示する
   // （checklist-ops.js のすべての理由を、test/claudereject.test.js で確かめる。理由を増やした時は、ここにも加える）
   const WHY = [
@@ -85,6 +97,21 @@
     [/^(所要時間「[^]*」は 0〜\d+ の整数)で指定してください$/, '$1ではありません'],
     [/^変える項目（title か category）がありません$/, '変える項目がありません'],
     [/^削除する手順書の checklistId を/, '削除する手順書が指定されていません'],
+    // 選んだ範囲（claude-range.js、index.html の rangeTools）
+    [/^範囲が見つかりません（range: /, '対象の範囲が見つかりませんでした'],
+    [/^画像の範囲は、editImage で/, '画像の範囲は、文章の操作では変更できません'],
+    [/^text（新しい文）がありません$/, '新しい文が書かれていません'],
+    [/^html は、本文の範囲だけで/, '書式の付いた文は、本文の範囲だけに入れられます'],
+    [/^同じ本文に範囲が 2 つ以上ある時は、/, '同じ本文に範囲が 2 つ以上あり、どの範囲の変更かを分けられませんでした'],
+    [/^(図形とペン・マーカーの線をすべて削除する操作)（clear）は、範囲の外も変わるため、行いませんでした$/, '$1は、範囲の外も変わるため、行いませんでした'],
+    [/^html に、本文で使える文字がありません/, '書き換える文に、本文で使える文字がありません'],
+    [/^範囲が段落・箇条書きの項目・表の全体ではないため、/, '範囲が段落・箇条書きの項目・表の全体ではないため、段落・箇条書き・表を入れられません'],
+    [/^範囲が表の複数のセルにまたがっています/, '範囲が表の複数のセルにまたがっているため、セルに分けられない文は入れられません'],
+    [/^選んだ段落に、記入欄（/, '選んだ段落の記入欄（下線などの付いた空白）が、書き換えた文にないため、反映しませんでした'],
+    // 編集案（claude-plans.js の check）
+    [/^(?:place|plan|title|operations)（(場所の名前|案の番号|案の特徴|変更の一覧)）(?:がありません|は、).*$/, '編集案の$1が正しくありません'],
+    [/^案の中では (\w+)（([^）]*)）を使えません$/, '編集案の中では、使えない操作です（$2）'],
+    [/^(場所が \d+ か所を超えています)。/, '$1'],
     [/^path か attachment の/, '追加する画像が正しく指定されていません'],
     [/^attachment は、/, '追加する画像の番号が正しくありません'],
     [/^画像ファイルの場所（path）は、/, '画像ファイルの場所からは追加できません。［添付資料追加］で画像を添付してください'],
@@ -111,17 +138,18 @@
     [/^rotation は (\d+〜\d+) の/, '回転の角度は、$1 だけを使えます'],
   ];
   function reasonOf(why) {
+    if (IMAGE.test(why)) return imageWhy(why);
     const s = why.replace(/^図形「[^」]*」: /, ''); // 変更する図形の ID
     const rule = WHY.find(([re]) => re.test(s));
     return rule ? s.replace(new RegExp(`${rule[0].source}[^]*$`), rule[1]) : s;
   }
-  const JAPANESE = /[ぁ-んァ-ヶ一-龠]/;
   function rejection(text) {
     const op = /^\d+ 件目（([^]*?)）: ([^]*)$/.exec(text);
     if (op) return `${Object.prototype.hasOwnProperty.call(OP_NAME, op[1]) ? OP_NAME[op[1]] : '編集'}: ${reasonOf(op[2])}`;
-    // 画像を描く時・保存する時の誤り（index.html）。ブラウザの英語の文は書かない
-    const image = /^画像(?:「[^」]*」)?を(編集|追加)できませんでした: ([^]*)$/.exec(text);
-    if (image) return `画像の${image[1]}: ${JAPANESE.test(image[2]) ? image[2] : `画像を${image[1]}できませんでした`}`;
+    if (IMAGE.test(text)) return `画像の${IMAGE.exec(text)[1]}: ${imageWhy(text)}`;
+    // 編集案の理由。「案「○○」は使えません: 」の後に、その案で受け付けなかった操作の理由が、「、」でつながる
+    const plan = /^((?:編集案の一部を作れませんでした: )?)(?:(案「[^]*?」は使えません: )|plan: |(?=場所が \d+ か所を超えています))([^]*)$/.exec(text);
+    if (plan) return `${plan[1]}${plan[2] || ''}${plan[3].split(/、(?=\d+ 件目（|画像(?:「[^」]*」)?を(?:編集|追加)できませんでした)/).map((x) => (/^\d+ 件目（/.test(x) || IMAGE.test(x) ? rejection(x) : reasonOf(x))).join('、')}`;
     return text; // 反映しなかった変更の文。手順の名前など、利用者の文字を含むため、書き換えない
   }
   function notes(r, placeOf) {

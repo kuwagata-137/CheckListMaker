@@ -74,6 +74,9 @@
   .cp-panel select, .cp-panel textarea { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
   .cp-panel textarea { min-height: 72px; max-height: 40vh; resize: vertical; }
   .cp-check { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
+  .cp-dedupe-row { flex-wrap: wrap; row-gap: 0; }
+  .cp-dedupe-row:has(:disabled) { color: var(--muted); }
+  #cp-dedupe-why { flex: 1 0 100%; padding-left: 26px; }
   .cp-att { display: grid; gap: 6px; }
   .cp-att-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .cp-att-list li { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; }
@@ -109,6 +112,8 @@
   .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
   .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
   .cp-panel.is-revise .cp-target-row { display: none; }
+  .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
+  .cp-panel.is-range:not(.is-empty) .crv-list { max-height: max(96px, calc(100vh - 860px)); }
   .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
   .cp-panel.is-empty .cp-log { min-height: 0; }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
@@ -158,6 +163,33 @@
     for (const kid of kids) if (kid != null) e.append(kid);
     return e;
   }
+  // AI の窓を開いている間、フォーカスとキーの操作を、窓の中だけにする（窓の字や余白を押した後も、後ろの手順書を編集できないようにする）。
+  // home(): 窓の外へ出たフォーカスを戻す要素。onKey(e): 窓のキー操作。窓を消すと、終わる
+  function keepInside(overlay, { home, onKey = () => {} }) {
+    const dialog = overlay.querySelector('[role="dialog"]');
+    dialog.tabIndex = -1; // 窓の字や余白を押した時に、フォーカスを窓の中に残す
+    dialog.style.outline = 'none';
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) e.preventDefault(); });
+    overlay.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // 編集画面のキー操作を働かせない
+      if (e.isComposing) return;
+      if (e.key !== 'Tab') { onKey(e); return; }
+      // ラジオボタンは、選んでいる 1 つだけに止まる
+      const stops = [...dialog.querySelectorAll('button, select, textarea, input:not([type="radio"]), input[type="radio"]:checked, a[href], [tabindex="0"]')].filter((x) => !x.disabled && !x.closest('[hidden]'));
+      const at = stops.indexOf(document.activeElement);
+      e.preventDefault();
+      if (stops.length) stops[at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+    });
+    // 表示し直して、フォーカスのある要素がなくなった時など
+    const away = (node) => !overlay.contains(node) && [...document.querySelectorAll('.modal-overlay')].pop() === overlay;
+    const watch = (e) => {
+      if (!overlay.isConnected) { for (const type of ['focusin', 'keydown']) document.removeEventListener(type, watch, true); return; }
+      if (!away(e.type === 'focusin' ? e.target : document.activeElement)) return;
+      if (e.type === 'keydown') { e.preventDefault(); e.stopPropagation(); }
+      home().focus();
+    };
+    for (const type of ['focusin', 'keydown']) document.addEventListener(type, watch, true);
+  }
   const button = (text, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text, onclick }, attrs));
 
   // ---- 指示欄の骨組み ----------------------------------------------------------------
@@ -173,6 +205,7 @@
       instr: el('textarea', { id: 'cp-instr' }),
       revise: el('input', { type: 'checkbox', id: 'cp-revise-mode' }),
       dedupe: el('input', { type: 'checkbox', id: 'cp-dedupe' }),
+      dedupeWhy: el('small', { class: 'cp-note', id: 'cp-dedupe-why', hidden: true }), // 整理を使えない理由
       sendBtn: button('Claudeに送る', null, { class: 'btn primary', title: 'Ctrl+Enter でも送れます' }),
       stopBtn: button('止める'),
       spin: el('span', { class: 'cp-spin', 'aria-hidden': 'true' }),
@@ -181,7 +214,7 @@
       msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
     };
     u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
-    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する');
+    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する', u.dedupeWhy);
     u.status = el('div', { class: 'cp-status', hidden: true }, u.spin, u.statusText, u.time, u.stopBtn);
     u.form = el('div', { class: 'cp-form' },
       el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), u.target, u.selNote),
@@ -306,5 +339,5 @@
     return el('div', { class: 'cp-entry' }, ask, entry.question ? el('p', { class: 'cp-note cp-answer', text: window.CLMCards.answerText(entry.question) }) : null, entry.card || null, result, ...cannotNodes(entry, act));
   }
 
-  window.CLMPanelView = { el, injectCss, build, emptyNote, entryNode, diffNode };
+  window.CLMPanelView = { keepInside, el, injectCss, build, emptyNote, entryNode, diffNode };
 })();

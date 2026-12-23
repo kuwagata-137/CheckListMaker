@@ -967,6 +967,7 @@
   //   revise（修正指示の節。ない時は null）, reportRule, onProgress({ round, rounds, again, changed, label }), notes（固定の注記）
   //   signal（［止める］の AbortSignal。中止になったら、次の回を送らずに止める）
   // }
+  // o に次も渡せる: focus（1 回で送れない時に、内容を送る手順。ほかの手順は目次だけを送る。選んだ範囲の指示で使う）
   // o に次も渡せる（docs/spec-ai-panel.md）: only（変更できる手順と操作）, ready()（適用してよい時まで待つ）, scope.shownStepId（表示中の手順）
   // knowledge（ルールと名寄せ辞書の節。docs/spec-ai-knowledge.md）, lastLine(first)（返事の最後の行に入れさせる項目の説明）
   // commands（返事の命令を処理する { begin, rules, handle }。docs/design-ai-editing.md 14.4。ない時は、操作だけを適用する）, mark（データを囲む区切り記号）
@@ -1025,6 +1026,7 @@
     // 1 回で送れるか（12.2）
     const whole = base({ outline: first, notes: o.notes || '', attachments: attachAll });
     const oneShot = bytes(whole) <= budget && editAll.length <= room;
+    if (!oneShot && !onlySteps && o.focus && o.focus.length) return run(Object.assign({}, o, { only: Object.assign({}, o.only, { steps: o.focus }), dedupe: false }));
     let parts;
     let chunks;
     let toc = onlySteps ? tocText(whole0, Math.floor(budget / 4)) : '';

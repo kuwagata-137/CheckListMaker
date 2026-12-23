@@ -106,24 +106,11 @@
       overlay.remove();
       if (back && back.isConnected) back.focus();
     }
-    // Tab で窓の外へ移動しないようにする
-    function keepFocus(e) {
-      const all = [...overlay.querySelectorAll('button, [tabindex="0"]')].filter((x) => !x.disabled);
-      const edge = e.shiftKey ? all[0] : all[all.length - 1];
-      if (document.activeElement !== edge) return;
-      e.preventDefault();
-      (e.shiftKey ? all[all.length - 1] : all[0]).focus();
-    }
     const overlay = el('div', { class: 'modal-overlay' }, el('div', { class: 'modal ck-dialog cr-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cr-title' },
       el('h3', { id: 'cr-title', text: '対応できなかった要望' }), el('p', { text: `Claude が対応できなかった要望の記録です。新しい順に ${LIMIT.entries} 件まで残します。` }), box, msg, acts));
-    overlay.addEventListener('keydown', (e) => {
-      e.stopPropagation(); // 編集画面のキー操作を働かせない
-      if (e.isComposing) return;
-      if (e.key === 'Tab') keepFocus(e);
-      if (e.key === 'Escape') close();
-    });
     draw();
     document.body.appendChild(overlay);
+    window.CLMPanelView.keepInside(overlay, { home: () => closeBtn, onKey: (e) => { if (e.key === 'Escape') close(); } });
     closeBtn.focus();
   }
 

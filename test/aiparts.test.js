@@ -4,6 +4,7 @@
 //   - 偽の下書き（fake-draft.js）と偽の進行（fake-flow.js）の基本の動き
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const path = require('path');
 const { ROOT } = require('./harness');
 const { PANEL } = require('../tools/build-artifact');
@@ -26,8 +27,24 @@ test('AI 編集の部品: 決めた位置で読み込む（14.0）', () => {
   const run = (from, n) => PANEL.slice(PANEL.indexOf(from), PANEL.indexOf(from) + n);
   assert.deepEqual(run('claude-records.js', 2), ['claude-records.js', 'claude-knowledge.js']);
   assert.deepEqual(run('claude-changes.js', 6), ['claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js', 'claude-result-text.js']);
-  assert.deepEqual(run('claude-panel-view.js', 3), ['claude-panel-view.js', 'claude-cards.js', 'claude-requests.js']);
+  assert.deepEqual(run('claude-panel-view.js', 4), ['claude-panel-view.js', 'claude-compare.js', 'claude-cards.js', 'claude-requests.js']);
+  assert.deepEqual(run('claude-change-rows.js', 4), ['claude-change-rows.js', 'claude-plans.js', 'claude-flow-plans.js', 'claude-flow-range.js']);
+  assert.deepEqual(PANEL.slice(-3), ['claude-panel-plans.js', 'claude-panel-range.js', 'claude-panel.js']);
   assert.equal(new Set(PANEL).size, PANEL.length, '同じ部品を 2 回読み込まない');
+});
+
+// 別のファイルが同じ名前のクラスを決めると、別の窓の幅などが変わる（「範囲を囲む」の窓の幅が、「対応できなかった要望」の窓に付いたことがある）
+test('AI 編集の部品: 見た目を決めるクラスの名前が、ファイルの間で重ならない', () => {
+  const owner = new Map();
+  const twice = [];
+  for (const file of PANEL) {
+    const src = fs.readFileSync(path.join(ROOT, 'artifact', 'src', file), 'utf8');
+    for (const name of new Set([...src.matchAll(/^ *(?:\.modal)?\.([a-z]+-[\w-]+) \{/gm)].map((m) => m[1]))) {
+      if (owner.has(name)) twice.push(`${name}: ${owner.get(name)} と ${file}`); else owner.set(name, file);
+    }
+  }
+  assert.ok(owner.size > 60, `調べたクラス ${owner.size}`);
+  assert.deepEqual(twice, []);
 });
 
 test('AI 編集の部品: Node と Claude 版の画面の両方で、名前を公開する', async (t) => {

@@ -80,6 +80,14 @@ test('updateStep: 同じ値は変更に数えない。誤りは rejected に入�
   assert.equal(step(r.state, 'c').note, '直した');
 });
 
+test('操作の名前が constructor・__proto__ などの時は、その 1 件だけを受け付けない', () => {
+  const s = sample();
+  for (const op of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) for (const extra of [{}, { lists: ['c1'] }]) {
+    const r = O.applyOperations(s, [{ op, stepId: 'constructor' }, { op: 'updateStep', stepId: '__proto__', text: 'x' }, { op: 'renameChecklist' }], opts(extra));
+    assert.deepEqual([r.rejected.length, r.changes.length], [3, 0], op);
+  }
+});
+
 test('addStep・ref・moveStep・deleteStep', () => {
   const r = O.applyOperations(sample(), [
     { op: 'addStep', sectionId: 's2', afterStepId: 'c', text: '承認を待つ', ref: 'new1' },

@@ -4,7 +4,9 @@
 // 返事は 1 行に 1 件の JSON。手順書を変える「操作」は checklist-ops.js が検証し、ここでは操作以外の「命令」（質問・画像を求める・対応できない）を扱う。
 //
 // 関数一覧
-//   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx), end(F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//                       run の戻り値 { feedback, again }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
+//                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
 //   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
 //   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }

@@ -3,12 +3,13 @@
 // 仕様: docs/design-ai-editing.md 5 章・14.6。
 //   - Claude の書いた操作の数ではなく、下書きの前後の手順書を比べて数える。
 //   - 文字と画像がすべてなくなる手順は、手順が残っていても、削除に数える（中身が失われることは、削除と同じため）。
+//   - 統合と、ほかの手順への画像の移動は、2 つの手順が変わっても、一覧の文と同じ 1 件と数える。同じ手順にほかの変更もある時は、その分を別に数える。
 //   - 統合で消える手順は、文字がある時だけ削除に数える（統合では画像と注意だけが移り、ほかの文字は残らないため）。
 //
 // 関数一覧
 //   measure(preview)                 件数を数える。preview は draft.preview() の戻り値。戻り値の形は 14.6 と、下の measure のとおり
 //   total(m)                         変更と削除を合わせた件数。m は measure の戻り値
-//   withoutDeletion(request, m)      ［削除以外を反映する］の unit { unitIds, excluded: { deletes, changes } }。m は measure の戻り値
+//   withoutDeletion(request, m)      ［削除以外を反映する］の unit { unitIds, excluded: { lists, steps, sections, changes } }。m は measure の戻り値
 //   allUnits(request)                ［すべて反映する］の unit の ID
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -19,7 +20,7 @@
   'use strict';
   const MANY = 20; // この件数以上の変更は、反映の前に確認する（docs/spec-v1.3.0.md 6-5）
   const STEP_FIELDS = [['text', '手順の内容'], ['caution', '注意'], ['time', '所要時間'], ['note', 'メモ'], ['body', '本文']];
-  const FIELD = { image: '画像', move: '手順の移動', check: 'チェック', add: '手順の追加', emptyMerge: '文字のない手順の統合',
+  const FIELD = { image: '画像', imageMove: '画像の移動', move: '手順の移動', check: 'チェック', add: '手順の追加', emptyMerge: '文字のない手順の統合',
     section: 'フェーズ名', sectionAdd: 'フェーズの追加', sectionMove: 'フェーズの移動', sectionDelete: 'フェーズの削除',
     title: '題', category: '分類', cover: '表紙', create: '手順書の作成' };
   const FIELD_ORDER = STEP_FIELDS.map(([, label]) => label).concat(Object.values(FIELD));
@@ -92,6 +93,27 @@
     const has = countOf(b, (src) => (had.has(src) ? src : sources.get(src)));
     const lostImages = (it) => (it.images || []).filter((src) => (has.get(src) || 0) < had.get(src)).length;
 
+    // 1 つの文で書く変更（統合・画像の移動）の分。told は、その文で書いた、手順の欄（手順の ID と欄の名前）
+    const told = new Set();
+    // 変更の文の終わり。文（label）は、反映の前と後で書き方が変わるため、材料（parts）を見る
+    const endOf = (c) => (c.parts ? c.parts.filter((x) => typeof x === 'string').pop() || '' : c.label);
+    const own = (stepId, label) => changes.some((c) => c.stepId === stepId && (label === FIELD.image ? ['editImage', 'addImage', 'removeImage', 'copyImage'].includes(c.kind) || (c.kind === 'moveImage' && c.fromStepId === stepId)
+      : c.kind === 'updateStep' && (/の([^の]+)を変更$/.exec(endOf(c)) || ['', ''])[1].split('・').includes(label)));
+    const tell = (stepId, ...labels) => { for (const label of labels) if (!own(stepId, label)) told.add(`${stepId}:${label}`); };
+    const imagesChanged = (id) => { const [x, y] = [a.steps.get(id), b.steps.get(id)]; return !!x && !!y && !same(x.it.images || [], y.it.images || []); };
+    const moves = new Map(changes.filter((c) => c.kind === 'moveImage' && c.fromStepId !== c.stepId).map((c) => [`${c.fromStepId} ${c.stepId}`, c]));
+    for (const c of moves.values()) {
+      if (!imagesChanged(c.stepId) && !imagesChanged(c.fromStepId)) continue; // 移して元に戻したか、どちらの手順も残っていない
+      count(unitOf('step', c.stepId) || unitOf('step', c.fromStepId) || unitOf('list', c.checklistId), [FIELD.imageMove]);
+      tell(c.stepId, FIELD.image);
+      tell(c.fromStepId, FIELD.image);
+    }
+    const carried = new Map(); // 統合で消えた手順 → 統合先へ移した物（「画像 1 枚と注意」）
+    for (const c of changes) if (c.kind === 'mergeSteps' && a.steps.has(c.fromStepId)) {
+      tell(c.stepId, FIELD.image, '注意');
+      carried.set(c.fromStepId, (/（([^（]+)を移動）$/.exec(endOf(c)) || ['', ''])[1]);
+    }
+
     // 手順書。中の手順は、手順書の 1 件に含める。ほかの手順書へ移した手順と、統合した手順は含めない
     for (const [id, c] of a.lists) if (!b.lists.has(id)) {
       const items = sectionsOf(c).flatMap(itemsOf).filter((it) => !b.steps.has(it.id) && !mergedInto(it.id));
@@ -127,7 +149,7 @@
       if (!merged && !b.lists.has(x.c.id)) continue; // 手順書と一緒に消えた手順
       if (merged && !hasText(x.it)) { count(unitId, [FIELD.emptyMerge]); continue; }
       const target = merged ? a.steps.get(to) : null;
-      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged, into: target ? { id: to, no: target.no, text: text(target.it.text), listId: target.c.id, listTitle: text(target.c.title) } : null, lost: contentOf(x.it, merged, lostImages) });
+      m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged, carried: merged ? carried.get(id) || '' : '', into: target ? { id: to, no: target.no, text: text(target.it.text), listId: target.c.id, listTitle: text(target.c.title) } : null, lost: contentOf(x.it, merged, lostImages) });
     }
 
     // 残った手順と、追加した手順
@@ -139,11 +161,11 @@
       const unitId = unitOf('step', id, y.c.id, x && x.c.id);
       if (!x) { if (a.lists.has(y.c.id)) count(unitId, [FIELD.add]); continue; }
       if (!hasContent(y.it) && (hasText(x.it) || lostImages(x.it))) { // 画像を移しただけの時は、失われる物がない
-        m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged: false, into: null, lost: contentOf(x.it, false, lostImages), emptied: true });
+        m.deletes.push({ unitId, stepId: id, no: x.no, text: text(x.it.text), listId: x.c.id, listTitle: text(x.c.title), merged: false, carried: '', into: null, lost: contentOf(x.it, false, lostImages), emptied: true });
         continue;
       }
-      const labels = STEP_FIELDS.filter(([k]) => text(x.it[k]) !== text(y.it[k])).map(([, label]) => label);
-      if (!same(x.it.images || [], y.it.images || [])) labels.push(FIELD.image);
+      const labels = STEP_FIELDS.filter(([k]) => text(x.it[k]) !== text(y.it[k])).map(([, label]) => label).filter((label) => !told.has(`${id}:${label}`));
+      if (!same(x.it.images || [], y.it.images || []) && !told.has(`${id}:${FIELD.image}`)) labels.push(FIELD.image);
       if (movedIn(a, b, id, x, y, movedSteps)) labels.push(FIELD.move);
       if (!!x.it.done !== !!y.it.done) {
         if (!labels.length && x.it.done && resets.has(x.c.id)) { bulk.set(x.c.id, unitId); continue; }
@@ -163,7 +185,7 @@
     return m;
   }
 
-  // 確認のカード・結果・上限のカードに書く件数。手順 1 件の変更は、何か所変えても 1 件と数える
+  // 確認のカード・結果・上限のカードに書く件数。手順 1 件の変更は、何か所変えても 1 件と数える。統合と画像の移動は、1 つの文を 1 件と数える
   const total = (m) => m.changed + m.deletes.length + m.deletedLists.length;
   const allUnits = (request) => request.units.filter((u) => u.keys.length).map((u) => u.id);
   // 削除を含む unit を、丸ごと除く。unit は、分けると内容が失われる物を 1 件にまとめてある（claude-changes.js）

@@ -10,7 +10,7 @@
 // 関数一覧
 //   tidy(changes, before, after)    同じ指示の中で、後の変更で直した分をまとめた変更の並び（docs/spec-ai-panel.md 3.1）
 //   build(records)                  1 回分の記録を作る { layers, units, changes }。unit は { id, labels, stepIds, changes }
-//                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照
+//                                   record は { before, after, changes, sources }。sources（省略可）は、描き直した画像 → 元の画像の参照。物か Map で渡す。戻り値の sources は Map
 //   undo(checklists, request, ids, { undone, now })  指定した unit を戻す { checklists, done: [id], failed: [{ id, reason }] }。undone は、前に戻した unit
 //   forward(checklists, request, ids, { now })  undo の逆。別に作った変更（下書き）を、今の手順書に入れる。戻り値は undo と同じ形（docs/design-ai-editing.md 14.6）
 //   carry(checklists, request, ids, { now })    forward の結果に、入れた変更 changes と、入れられなかった unit の unapplied [{ id, labels, reason, changes }] を加える
@@ -384,7 +384,8 @@
     const unstable = new Set(layers.flatMap((l) => [...l.touch.values()].filter((e) => e.type === 'section' && (!e.before || !e.after)).map((e) => e.id)));
     layers.forEach((l, i) => joinRelated(groups, l, list[i], unstable, inside));
     joinWhole(groups, layers);
-    joinImages(groups, layers, new Map(records.flatMap((r) => Object.entries(r.sources || {}))));
+    const sources = new Map(records.flatMap((r) => (r.sources instanceof Map ? [...r.sources] : Object.entries(r.sources || {}))));
+    joinImages(groups, layers, sources);
     const units = new Map();
     const unitOf = (key) => {
       const id = groups.top(key);
@@ -409,7 +410,7 @@
     for (const r of list) for (const c of r.before) if (!first.has(c.id) && r.after.some((x) => x.id === c.id && !same(x, c))) first.set(c.id, clone(c));
     // 手順の番号。変更の前は 1 回分の最初、変更の後は最後の手順書で数える
     const numbers = { before: [numbered(list.length ? list[0].before : [])], after: [numbered(list.length ? list[list.length - 1].after : [])] };
-    const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), sources: new Map(records.flatMap((r) => Object.entries(r.sources || {}))), units: [...units.values()], changes: records.flatMap((r) => r.changes) };
+    const request = { layers, whole, first, numbers, order: orderOf(list.length ? list[0].before : []), orderAfter: orderOf(list.length ? list[list.length - 1].after : []), displaced: displacedIn(layers), sources, units: [...units.values()], changes: records.flatMap((r) => r.changes) };
     writeLabels(request.units, numbers);
     return request;
   }

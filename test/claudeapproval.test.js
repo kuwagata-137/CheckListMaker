@@ -34,8 +34,8 @@ test('件数: 削除は、番号・内容・手順書の題を返し、1 件で�
   assert.equal(m.needs, true);
   assert.equal(m.changed, 1);
   assert.deepEqual(m.deletes.map(({ unitId, ...d }) => d), [
-    { stepId: 'c', no: 3, text: '', listId: 'c1', listTitle: '経費精算', merged: false, into: null, lost: { images: 1, moved: 0, texts: [] } },
-    { stepId: 'e', no: 5, text: '申請する', listId: 'c1', listTitle: '経費精算', merged: false, into: null, lost: { images: 0, moved: 0, texts: ['本文'] } },
+    { stepId: 'c', no: 3, text: '', listId: 'c1', listTitle: '経費精算', merged: false, carried: '', into: null, lost: { images: 1, moved: 0, texts: [] } },
+    { stepId: 'e', no: 5, text: '申請する', listId: 'c1', listTitle: '経費精算', merged: false, carried: '', into: null, lost: { images: 0, moved: 0, texts: ['本文'] } },
   ]);
   assert.equal(m.deletingUnitIds.length, 2);
 });
@@ -47,14 +47,14 @@ test('件数: 統合で消える手順は、文字がある時だけ削除に数
     return measure(before, ops);
   };
   const none = go({});
-  assert.deepEqual([none.needs, none.deletes.length, none.changed, fields(none)], [false, 0, 2, '画像 1・文字のない手順の統合 1']);
+  assert.deepEqual([none.needs, none.deletes.length, none.changed, fields(none)], [false, 0, 1, '文字のない手順の統合 1']);
   assert.equal(go({ text: ' \n', body: '<p><br></p>' }).deletes.length, 0, '空白と空の本文は、文字がないとみなす');
   for (const more of [{ text: 'x' }, { caution: 'x' }, { note: 'x' }, { time: '5' }, { body: '<p>x</p>' }]) {
     const m = go(more);
     assert.equal(m.needs, true, JSON.stringify(more));
     assert.equal(names(m), '3→2', JSON.stringify(more));
     assert.equal(m.deletes[0].into.text, '画面を開く');
-    assert.equal(m.changed, 1, '統合先の画像');
+    assert.deepEqual([m.changed, m.deletes[0].carried.startsWith('画像 1 枚')], [0, true], '統合先の画像は、統合の 1 件に含める');
   }
   // 続けて統合した時は、最後の統合先。新しい手順へ統合した時は null
   const chain = go({ text: 'x' }, [{ op: 'mergeSteps', stepId: 'c', intoStepId: 'b' }, { op: 'mergeSteps', stepId: 'b', intoStepId: 'e' }]);
@@ -143,7 +143,7 @@ test('削除以外: 削除を含む変更を丸ごと外す。画像を移した
   const p = previewOf(R.twoBooks(), [{ op: 'moveImage', imageId: 'a#0', toStepId: 'e' }, { op: 'updateStep', stepId: 'e', note: 'x' }, { op: 'deleteStep', stepId: 'a' }, { op: 'updateStep', stepId: 'b', text: 'y' }]);
   const m = Approval.measure(p);
   const w = Approval.withoutDeletion(p.request, m);
-  assert.deepEqual(w.excluded, { lists: 0, steps: 1, sections: 0, changes: 1 });
+  assert.deepEqual(w.excluded, { lists: 0, steps: 1, sections: 0, changes: 2 }, '画像の移動と、移した先のメモ');
   assert.equal(w.unitIds.length, 1);
   const r = Changes.forward(p.before, p.request, w.unitIds).checklists;
   assert.deepEqual(r[0].sections[0].items.map((it) => it.text), ['領収書を集める', 'y', '']);
@@ -183,4 +183,29 @@ test('削除以外: 無作為な変更で、手順・手順書・画像が欠け
     for (const src of was) if (all.has(src)) assert.ok(now.has(src), `画像 ${src} ${memo}`);
   }
   assert.ok(n > 400, `確かめた数 ${n}`);
+});
+
+test('件数: 統合と画像の移動は、一覧の文と同じ 1 件。同じ手順にほかの変更もある時は、その分を加える', () => {
+  const lists = () => { const l = R.twoBooks(); const put = (id, more) => l.flatMap((c) => c.sections).flatMap((s) => s.items).filter((it) => it.id === id).forEach((it) => Object.assign(it, more));
+    put('a', { images: ['data:x1', 'data:x2'], caution: '' }); put('b', { images: ['data:x3'], caution: '熱い', text: '乙' }); put('c', { images: [], caution: '', text: '丙' }); return l; };
+  const go = (...ops) => {
+    const p = previewOf(lists(), ops);
+    const m = Approval.measure(p);
+    const labels = p.request.units.flatMap((u) => u.labels);
+    assert.equal(Approval.total(m), labels.length, labels.join(' / '));
+    assert.equal(Object.values(m.byUnit).reduce((n, x) => n + x, 0), m.changed);
+    Changes.foresee(p.request, lists());
+    assert.deepEqual(Approval.measure(p), m, '反映の前の書き方に直した後も、同じ件数');
+    return [Approval.total(m), fields(m), m.deletes.map((d) => d.carried).join()];
+  };
+  const merge = { op: 'mergeSteps', stepId: 'b', intoStepId: 'a' };
+  assert.deepEqual(go(merge), [1, '', '画像 1 枚と注意']);
+  assert.deepEqual(go(merge, { op: 'updateStep', stepId: 'a', note: 'x' }), [2, 'メモ 1', '画像 1 枚と注意']);
+  assert.deepEqual(go(merge, { op: 'updateStep', stepId: 'a', caution: 'x' }), [2, '注意 1', '画像 1 枚と注意']);
+  assert.deepEqual(go({ op: 'moveImage', imageId: 'a#0', toStepId: 'b' }), [1, '画像の移動 1', '']);
+  assert.deepEqual(go({ op: 'moveImage', imageId: 'a#0', toStepId: 'b' }, { op: 'moveImage', imageId: 'a#1', toStepId: 'b' }), [1, '画像の移動 1', ''], '同じ文は 1 件');
+  assert.deepEqual(go({ op: 'moveImage', imageId: 'a#0', toStepId: 'b' }, { op: 'moveImage', imageId: 'a#1', toStepId: 'c' }), [2, '画像の移動 2', '']);
+  assert.deepEqual(go({ op: 'moveImage', imageId: 'a#0', toStepId: 'b' }, { op: 'removeImage', imageId: 'b#0' }, { op: 'updateStep', stepId: 'a', note: 'x' }), [3, 'メモ 1・画像 1・画像の移動 1', '']);
+  assert.deepEqual(go({ op: 'moveImage', imageId: 'a#1', toStepId: 'a', index: 0 }), [1, '画像 1', ''], '同じ手順の中の並べ替え');
+  assert.deepEqual(go({ op: 'copyImage', imageId: 'a#0', toStepId: 'b' }), [1, '画像 1', '']);
 });
