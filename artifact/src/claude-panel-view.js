@@ -117,6 +117,7 @@
   .cp-panel.is-range:not(.is-empty) .crv-list { max-height: max(96px, calc(100vh - 860px)); }
   .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
   .cp-panel.is-empty .cp-log { min-height: 0; }
+  .cp-panel.is-empty.is-range .cp-foot { flex: 0 1 auto; } /* 低い画面では、入力の部分の中で送り、［Claudeに送る］を画面の外に出さない */
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
   .cc-card > * { min-width: 0; }
   .cc-card:focus { outline: none; }
@@ -229,9 +230,9 @@
   }
   const emptyNote = () => el('div', { class: 'cp-empty' },
     el('p', { text: '指示を送ると、Claude が手順書を変更します。手順を削除する時と、変更が 20 件以上の時は、反映の前に確認を表示します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
+    el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }),
     el('p', { text: '例: 添付した議事メモの内容を、各手順の本文に反映してください。' }),
-    el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }),
-    el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }));
+    el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }));
 
   // ---- 変更箇所 ---------------------------------------------------------------------
   const sideText = (label, parts, tag) => el('div', { class: 'cp-side-text' }, el('span', { text: label }),

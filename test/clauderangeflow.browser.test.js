@@ -469,6 +469,11 @@ browserTest('範囲の行の配置: 1366×768 で、一覧・整理・比較の�
   assert.deepEqual(await inside(), Array(8).fill(true), '履歴が空の時');
   const list = await t.run(() => { const b = document.querySelector('.crv-list'); const r = [...b.children].pop().getBoundingClientRect(); return [b.scrollHeight > b.clientHeight, r.bottom <= b.getBoundingClientRect().bottom + 1]; });
   assert.deepEqual(list, [true, true], '一覧の中で送り、加えた範囲を見せる');
+  await t.show('c');
+  assert.equal(await t.run(() => document.querySelector('.crv-away').offsetHeight > 0), true);
+  await t.run(() => { document.scrollingElement.scrollTop = 0; }); // 上の案内も見えている時
+  assert.deepEqual(await inside(), Array(8).fill(true), '表示中の手順を変更しない知らせがある時');
+  await t.show('a');
   await t.order('直して', row(put('r1', '行き帰り'), DONE));
   await t.idle();
   for (const w of ['付ける', '片道', '払った', '合計']) await t.pick('.rb-body', w);

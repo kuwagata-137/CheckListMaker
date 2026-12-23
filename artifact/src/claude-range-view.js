@@ -42,6 +42,8 @@
   .crv-list[hidden] { display: none; }
   .crv-box { grid-column: 1 / -1; display: grid; gap: 5px; min-width: 0; }
   .crv-box[hidden], .crv-head[hidden] { display: none; }
+  .crv-box ~ .crv-away { grid-column: 1 / -1; }
+  .crv-box:has(~ .crv-away:not([hidden])) .crv-list.crv-list { max-height: max(96px, calc(100vh - 890px)); } /* 知らせの 1 行分、一覧を低くする */
   .crv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.84rem; font-weight: 700; }
   .crv-list > li { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 7px; font-size: 0.84rem; background: var(--surface); }
   .crv-list > li.is-bad { border-color: var(--danger); }
