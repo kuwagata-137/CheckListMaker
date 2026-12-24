@@ -1128,14 +1128,8 @@
       return { error: DL_TEXT[e && e.code] || errText(e) };
     }
   }
-  window.__clmArtifactDownload = async (filename, data) => {
-    const r = await download(filename, data);
-    if (r.error) {
-      const app = window.__clmApp;
-      if (app && app.showToast) app.showToast(`保存できませんでした: ${reason(r.error)}`, { type: 'error' });
-    }
-    return r;
-  };
+  // 失敗の通知は、呼び出し元（index.html の exportFile）が出す
+  window.__clmArtifactDownload = download;
   const fileName = (title, ext) => `${String(title || 'checklist').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || 'checklist'}.${ext}`;
 
   // Word・Excel を作るライブラリ（lib/clm-export.js）は、最初に出力する時だけ読み込む
