@@ -469,10 +469,12 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     assert.deepEqual(await app.evaluate(() => [document.querySelectorAll('#toast-host > *').length, window.__ran.sort()]), [0, ['0:false', '1:false', '2:false', '3:false']]);
   }
 });
-// 画面のボタンに重なる時は、［通知 N 件を表示］の形にする。2 件でも同じ
+// 画面のボタンに重なる時は、［通知 N 件を表示］の形にする。2 件でも同じ（1件表示）。
+// 全件表示では、手順のボタンに重なっても通知を小さくしない。隠れたボタンは、画面を送ると押せる（docs/spec-split-view.md 2.7）
 for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1100, 768], [1200, 768], [1200, 1000], [1280, 768], [1366, 768], [1920, 1080]]) {
   winTest(`消えない通知は、画面のボタンに重ならない（${width}×${height}）`, {}, async ({ app, page }) => {
     await page.setViewportSize({ width, height });
+    await app.click('[data-action="view-one"]');
     await app.click('#app [data-action="edit-note"]');
     for (const [open, text] of [[true, '録画の画像を取り込めます。続きは、ボタンを押すと表示します。'], [false, '録画の画像を取り込めます。続きは、ボタンを押すと表示します。'], [true, 'ファイルができました。']]) {
       await app.evaluate((o) => { window.__clmClaudePanel.setOpen(o); document.activeElement.blur(); }, open);
@@ -503,6 +505,19 @@ for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1100, 768
     }
   });
 }
+winTest('全件表示: 消えない通知は、手順のボタンに重なっても小さくしない。いちばん下まで送ると、最後のボタンが通知の上に出る', {}, async ({ app, page }) => {
+  for (const [width, height] of [[1024, 650], [1366, 768], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    await app.evaluate(() => { document.activeElement.blur(); for (const i of [1, 2]) window.__clmApp.showToast(`録画が終わりました ${i}。`, { keep: true, action: { label: '取り込む', run() {} } }); window.scrollTo(0, 1e6); });
+    await wait(400);
+    const got = await app.evaluate(() => {
+      const shown = [...document.querySelectorAll('#toast-host > .is-kept')].filter((x) => x.offsetWidth).map((x) => x.getBoundingClientRect().top);
+      return { n: shown.length, clear: document.querySelector('.sec-add-tail').getBoundingClientRect().bottom <= Math.min(...shown) };
+    });
+    assert.deepEqual(got, { n: 2, clear: true }, `${width}×${height}`);
+    await app.evaluate(() => document.querySelectorAll('#toast-host > .is-kept').forEach((x) => x.remove()));
+  }
+});
 // 通知のボタンをマウスで押しても、打っている欄から入力先を移さない。変換中も同じ
 winTest('通知のボタンを、欄で打っている途中と変換中にマウスで押しても、続けて打てる。キーボードでは、ボタンへ移って押せる', {}, async (s) => {
   const { app, page, ids } = s;

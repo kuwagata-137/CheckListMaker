@@ -369,7 +369,7 @@ test('2-6: 端の画像で押せないボタンは、説明（title）で理由�
   assert.equal(ed.$('.ie-next').title, '最後の画像です');
 });
 
-test('2-6: 同じツールをもう一度押しても、そのツールのまま描ける。［選択］ボタンと右クリックで［選択］に戻る', async (t) => {
+test('2-6: 引き継いだツールを押しても、そのまま描ける。描いた後にもう一度押すか、［選択］ボタンと右クリックで［選択］に戻る', async (t) => {
   const ed = await boot(t);
   const active = () => ed.$('.ie-tool.active').dataset.tool;
   await ed.open();
@@ -378,6 +378,10 @@ test('2-6: 同じツールをもう一度押しても、そのツールのまま
   ed.tool('rect');
   assert.equal(active(), 'rect');
   ed.drag(50, 50, 150, 120);
+  ed.tool('rect');
+  assert.equal(active(), 'select', '同じツールをもう一度押すと［選択］へ戻る');
+  ed.tool('rect');
+  assert.equal(active(), 'rect');
   ed.tool('select');
   assert.equal(active(), 'select');
   ed.tool('number');

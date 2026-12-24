@@ -171,6 +171,7 @@ for (const from of [0, 25]) {
     const y = () => t.run(() => window.scrollY);
     const middle = (sel) => t.run((q) => { const r = document.querySelector(q).getBoundingClientRect(); return [r.left, r.top + r.height / 2, r.width]; }, sel);
     assert.ok(await t.run(() => document.querySelector('.app-notice-bar').offsetHeight > 0 && document.scrollingElement.scrollHeight - window.innerHeight > 100), '案内があり、ページを送れる');
+    await t.run(() => window.scrollTo(0, 0)); // 全件表示は、開いた手順の位置まで送る（v1.3.1）。試験の始まりの位置をそろえる
     await page.mouse.move(600, 450);
     if (from) { await page.mouse.wheel(0, from); await page.waitForFunction((n) => window.scrollY === n, from); }
     const [left, top] = await middle('#app .item.is-open [data-action="edit-caution"]');

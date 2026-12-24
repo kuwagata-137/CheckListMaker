@@ -110,6 +110,11 @@
   .tb-editor-title { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
   .tb-editor-title:empty { display: none; }
   body.has-thumbs .topbar-brand { display: none; }
+  /* 幅の狭い画面では、題名を 1 段使って表示する（検索欄に重なって読めなくなるのを防ぐ。v1.3.1） */
+  @media (max-width: 620px) {
+    body.has-thumbs .topbar-brand-row { flex-wrap: wrap; }
+    body.has-thumbs .tb-editor-title { flex: 1 0 100%; }
+  }
   .tb-back {
     font: inherit; font-size: 0.88rem; white-space: nowrap; cursor: pointer;
     padding: 4px 11px; border: 1px solid var(--band-line); border-radius: 7px;
@@ -447,13 +452,14 @@
   @media print { #tip-host, .tb-menu { display: none !important; } }
 
   /* ---- 手順詳細（v1.2.0。docs/spec-split-view.md 2.2・2.3）----
-     全手順を描画したまま、手順一覧で選んだ 1 件（.is-open）だけを表示する。行を切り替えても描き直さないので、
-     入力中の欄が消えない。 */
-  .section { display: none; }
-  .section.is-open { display: block; }
-  .section > .section-head, .items > .item, .editor .cover-card { display: none; }
-  .section.show-head > .section-head, .items > .item.is-open { display: block; }
-  .editor .cover-card.is-open { display: block; margin-top: 0; margin-bottom: 0; }
+     全手順を描画したまま、［全件表示］（.is-all。既定。v1.3.1）ではフェーズごとに続けて並べ、［1件表示］（.is-one）では
+     手順一覧で選んだ 1 件（.is-open）だけを表示する。どちらも描き直さないので、入力中の欄が消えない。 */
+  .is-one .section { display: none; }
+  .is-one .section.is-open { display: block; }
+  .is-one .section > .section-head, .is-one .items > .item, .editor.is-one .cover-card { display: none; }
+  .is-one .section.show-head > .section-head, .is-one .items > .item.is-open { display: block; }
+  .editor.is-one .cover-card.is-open { display: block; margin-top: 0; margin-bottom: 0; }
+  .is-one :is(.item-gap, .sec-gap, .sec-add-tail, .grip) { display: none; }
   /* 画像を文章の下に並べるか、右に並べるかを、窓の幅ではなく手順詳細の幅で決める（v1.3.0。docs/spec-split-view.md 2.5）。
      手順一覧や指示欄を開閉した時も切り替わる。描き直さないので、入力中の文字とカーソルの位置は変わらない。 */
   .editor { container: detail / inline-size; }
@@ -480,11 +486,15 @@
   .detail-main .detail-label { margin-top: 0; }
   .detail-hint { margin-left: 12px; font-size: 0.92em; opacity: .9; }
   .img-hint { display: none; } /* 画像がない時の説明。横に並べた時だけ表示する */
+  /* 全件表示では、右に並べた画像が v1.1.1 の表示幅（約 780px）より小さくならない幅の時だけ、右に並べる（v1.3.1。2.7） */
+  @container detail (min-width: 1580px) {
+    .is-all .detail-cols:not(:has(.no-images)) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); column-gap: 28px; align-items: start; }
+  }
   @container detail (min-width: 1080px) {
     .editor > :is(.sections, .cover-card, .detail-nav) { max-width: none; }
     /* 左の余白は、手順一覧を閉じた時も、本文の表の左に行の操作ボタン（幅 76px）を置ける広さにする */
     .section-head, .item { padding-left: 24px; padding-right: 24px; }
-    .detail-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); column-gap: 28px; align-items: start; }
+    .is-one .detail-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); column-gap: 28px; align-items: start; }
     .detail-images > .detail-label { margin-top: 0; }
     /* 短い方の欄を画面に残し、長い方だけを送って見比べられるようにする。画面より長い欄は、下の端を画面の下端に合わせて残す
        （--col-h は欄の高さ。watchDetailSize が入れる。--col-up は書式ボタンを開いた分。holdAt が入れる）。画面の寸法は拡大されないので、表示ズームで割る */
@@ -509,6 +519,66 @@
     color: var(--text);
     padding: 6px 10px;
   }
+  /* ---- 全件表示（v1.3.1。docs/spec-split-view.md 2.7）---- 1 画面に多くの手順が見えるように、見出しと空の欄を小さくまとめる */
+  .is-all .section { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .is-all .section-head { display: flex; align-items: center; gap: 10px; padding: 8px 18px 8px 10px; border: 0; border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; background: var(--surface-2); }
+  .is-all .section-head > .detail-bar { display: contents; }
+  .is-all .section-head label { order: 1; flex: 1; min-width: 120px; }
+  .is-all .section-head .section-progress { order: 2; flex: none; }
+  .is-all .section-head .detail-ops { order: 3; flex-wrap: nowrap; margin-left: 0; }
+  .is-all .section-head :is(.detail-no, .detail-label) { display: none; }
+  .is-all .section-head .section-title { font-size: 1.05rem; padding: 4px 8px; border-color: transparent; background: transparent; }
+  .is-all .section-head .section-title:is(:hover, :focus) { border-color: var(--border-strong); background: var(--surface); }
+  .editor.is-all { padding-bottom: 130px; } /* 右下の通知（2 件まで）が、最後の手順のボタンに重ならない余白 */
+  .is-all .items { padding: 0 0 2px; }
+  .is-all .item { border: 0; border-left: 4px solid transparent; border-radius: 0; background: transparent; padding: 6px 18px 6px 8px; }
+  .is-all .item.is-open, .is-all .section.show-head > .section-head { border-left: 4px solid var(--primary); }
+  .is-all .section.show-head > .section-head { padding-left: 6px; }
+  .is-all .item.is-open { background: color-mix(in srgb, var(--primary) 5%, transparent); }
+  .is-all .detail-bar { margin-bottom: 5px; }
+  .is-all .item .detail-phase { visibility: hidden; height: 1em; }
+  .is-all .detail-ops .btn.small { padding-top: 3px; padding-bottom: 3px; }
+  .is-all .item > .detail-cols { padding-left: 22px; }
+  .is-all .detail-main .detail-label, .is-all .detail-hint, .is-all .detail-images > .detail-label, .is-all .img-hint { display: none; }
+  .is-all .detail-texts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px 14px; position: static; }
+  .is-all .detail-texts > :is(.detail-main, .f-body, .detail-field:not(.is-empty)) { grid-column: 1 / -1; }
+  /* 空の［注意］［メモ］は、最後の 1 段に並べる。文字のある欄は、注意・本文・メモの順に幅いっぱいで表示する */
+  .is-all .detail-texts > .detail-field.is-empty { order: 1; }
+  .is-all .detail-field { display: grid; grid-template-columns: 2.6em minmax(0, 1fr); align-items: start; }
+  .is-all .detail-field > .detail-label { margin: 7px 0 0; }
+  .is-all .detail-field.is-empty textarea:placeholder-shown:not(:focus) { white-space: nowrap; border-color: var(--border); }
+  .is-all .detail-images { position: static; min-width: 0; }
+  .is-all .detail-cols:has(.no-images) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; align-items: end; }
+  .is-all .item-images.is-large { margin-top: 5px; }
+  .is-all .item-images.is-large.no-images { min-height: 0; padding: 0; border: 0; margin: 0 0 3px; }
+  .is-all .cover-card { margin: 0 auto 16px; }
+  /* 手順詳細の幅が狭い時（スマートフォンや、一覧を広げた時）は、欄を 1 列に並べて、内容を読める幅を残す（v1.3.1） */
+  @container detail (max-width: 560px) {
+    .is-all .section-head { flex-wrap: wrap; padding-right: 8px; }
+    .is-all .section-head .detail-ops { flex-wrap: wrap; }
+    .is-all .item { padding: 6px 6px 6px 2px; }
+    .is-all .item > .detail-cols { padding-left: 6px; }
+    .is-all .detail-cols:has(.no-images), .is-all .detail-texts { grid-template-columns: minmax(0, 1fr); }
+    .is-all .detail-field { grid-template-columns: minmax(0, 1fr); }
+    .is-all .detail-field > .detail-label { margin: 0; }
+    .is-all .detail-ops { justify-content: flex-start; margin-left: 0; }
+  }
+  @container detail (max-width: 320px) { .is-all .detail-main { grid-template-columns: minmax(0, 1fr); gap: 5px; } }
+  .is-all .item-gap { position: relative; height: 10px; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--border); list-style: none; }
+  .is-all .item-gap:last-child { height: 14px; }
+  .is-all .items > .item-gap:first-child { border-top: 0; }
+  .item-gap-line, .sec-gap-line { position: absolute; left: 8px; right: 8px; top: 50%; height: 1px; background: var(--primary); opacity: 0; transition: opacity 0.12s ease; }
+  .sec-gap { position: relative; height: 20px; display: flex; align-items: center; justify-content: center; }
+  .item-add, .sec-add {
+    position: relative; z-index: 2; height: 24px; flex: none; padding: 0 12px; border-radius: 12px; border: 1px solid var(--primary);
+    background: var(--surface); color: var(--primary); font: inherit; font-size: 0.8rem; line-height: 1; white-space: nowrap; cursor: pointer; opacity: 0; transition: opacity 0.12s ease;
+  }
+  :is(.item-gap, .sec-gap):is(:hover, :focus-within) > :is(.item-gap-line, .sec-gap-line, .item-add, .sec-add) { opacity: 1; }
+  :is(.item-add, .sec-add):hover { background: var(--primary); color: #fff; }
+  .sec-add-tail { display: block; width: 100%; height: 40px; margin-top: 12px; border-radius: var(--radius); border: 1px dashed var(--border-strong); background: transparent; color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
+  .sec-add-tail:is(:hover, :focus-visible) { color: var(--primary); border-color: var(--primary); }
+  .grip { color: var(--muted); cursor: grab; user-select: none; line-height: 1; padding: 4px 0; }
+  .is-all .dragging { opacity: .45; }
   .section-title:focus { border-color: var(--primary); outline: none; }
   .section-progress { flex: 1; color: var(--muted); white-space: nowrap; }
 
@@ -1361,7 +1431,7 @@
   /* ［複数選択］の間は、行のどこを押しても選択・解除にする（チェック欄を押して、意図せず完了にしないため） */
   #thumbs.is-picking .tsb-check { pointer-events: none; opacity: .35; }
   #thumbs.is-picking .tsb-card .tsb-ops { display: none !important; }
-  /* 文字の行（既定）。［画像を表示］でサムネイルを付けた表示に切り替わる */
+  /* 文字の行。［画像を隠す］を押した時の表示（既定は、サムネイルを付けた表示） */
   #thumbs:not(.with-images) .tsb-shot, #thumbs:not(.with-images) .tsb-noimg { display: none; }
   #thumbs:not(.with-images) { --tsb-cap-fs: 0.88rem; --tsb-no-fs: 0.8rem; --tsb-no-w: 22px; }
   #thumbs:not(.with-images) .tsb-card { grid-template-columns: var(--tsb-no-w) auto minmax(0, 1fr) auto; align-items: center; padding: 6px 6px 6px 3px; }
@@ -1369,10 +1439,17 @@
   #thumbs:not(.with-images) .tsb-body { gap: 1px; border-left: 0; margin-left: 0; padding-left: 0; }
   #thumbs:not(.with-images) .tsb-cap { color: var(--text); }
   #thumbs:not(.with-images) .tsb-phase + .tsb-phase { margin-top: 8px; padding-top: 8px; }
-  #thumbs.with-images .tsb-card { grid-template-rows: auto 1fr auto; }
+  /* 画像の高さは、既定の幅（300px）で v1.1.1 までと同じ 94px にする。1 画面に表示できる件数を減らさないため（v1.3.1）。
+     一覧の幅を広げると画像も大きくなり、最大の幅で 16:10 になる */
+  #thumbs.with-images { --shot-w: calc(100cqw - 60px); --shot-h: max(min(var(--shot-w) * 0.625, 94px), min(var(--shot-w) * 0.625, var(--shot-w) * 0.814 - 83px)); }
+  #thumbs.with-images .tsb-card { grid-template-rows: auto 1fr; }
   #thumbs.with-images .tsb-check { grid-column: 1; grid-row: 2; align-self: start; justify-self: center; }
   #thumbs.with-images .tsb-fig { grid-column: 2; grid-row: 1 / span 2; }
-  #thumbs.with-images .tsb-meta { grid-column: 2; grid-row: 3; }
+  /* 所要時間は、手順の内容と同じ段の右端に置く */
+  #thumbs.with-images .tsb-meta { grid-column: 2; grid-row: 1 / span 2; place-self: end; }
+  #thumbs.with-images .tsb-meta svg { display: none; }
+  #thumbs.with-images .tsb-card:has(.tsb-meta > span) .tsb-cap { padding-right: 44px; }
+  #thumbs.with-images .tsb-card:has(.tsb-changed) .tsb-cap { padding-right: 88px; }
   .tsb-check { margin: 0; }
   .tsb-meta { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
   .tsb-meta svg { width: 15px; height: 15px; }
@@ -1401,8 +1478,15 @@
   #thumbs.is-collapsed .tsb-head { padding: 9px 2px; justify-content: center; }
   #thumbs.is-collapsed .tsb-scroll { display: none; }
   /* 手順一覧を閉じている時だけ、前後の手順へ移るボタンを置く */
-  .detail-nav { display: none; align-items: center; gap: 10px; margin: 0 0 10px; }
-  #thumbs.is-collapsed ~ #app .detail-nav { display: flex; }
+  .detail-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; }
+  #thumbs:not(.is-collapsed) ~ #app .detail-nav .near { display: none; }
+  .detail-view { display: inline-flex; margin-left: auto; }
+  .detail-nav .detail-view button { border-radius: 0; }
+  .detail-nav .detail-view button:first-child { border-radius: 8px 0 0 8px; }
+  .detail-nav .detail-view button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
+  .detail-nav .detail-view button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  .is-one .detail-nav .detail-key { display: none; }
+  .detail-key, .detail-progress { color: var(--muted); font-size: 0.82rem; }
   .detail-nav button {
     font: inherit; font-size: 0.86rem; padding: 5px 12px; cursor: pointer;
     color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
@@ -1423,7 +1507,8 @@
   }
   /* 一覧が狭い時は、手順の内容の幅を優先する */
   @container (max-width: 210px) {
-    #thumbs:not(.with-images) .tsb-meta { display: none; }
+    .tsb-meta { display: none; }
+    #thumbs.with-images .tsb-card .tsb-cap { padding-right: 0 !important; }
     /* フェーズ名を 1 段目、件数を 2 段目に置く。［たたむ］［開く］の文字は残す（v1.3.0） */
     .tsb-phase-row .tsb-phase-head { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; }
     .tsb-phase-row .tsb-phase-head .nm { flex: none; }
@@ -1535,11 +1620,11 @@
   }
   .tsb-fig { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .tsb-shot {
-    width: 100%; aspect-ratio: 16 / 10; object-fit: contain; display: block;
+    width: 100%; height: var(--shot-h, auto); aspect-ratio: 16 / 10; object-fit: contain; display: block;
     border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2);
   }
   .tsb-noimg {
-    width: 100%; aspect-ratio: 16 / 10;
+    width: 100%; height: var(--shot-h, auto); aspect-ratio: 16 / 10;
     border: 1px dashed var(--border-strong); border-radius: 4px;
     background: var(--surface-2); color: var(--muted); font-size: 0.66rem;
     display: flex; align-items: center; justify-content: center;
@@ -2400,6 +2485,8 @@
     const CORNERS = ['', 'is-top', 'is-left', 'is-top is-left'];
     const PRESSABLE = 'button, a[href], input, select, textarea, label, [contenteditable="true"], [role="button"]';
     const BUTTONS = 'button, a[href], select, input[type="checkbox"], input[type="radio"], [role="button"]';
+    // 全件表示の手順のボタン。画面を送れば通知の下から出るため、重なっても通知を小さくしない（末尾には、通知の高さの余白がある。v1.3.1）
+    const SCROLLED = '.editor.is-all';
     let keptOpen = false; // まとめた通知を、すべて表示している
     let tightFor = ''; // ボタンに重なったため、小さくした時の、通知の件数と画面の大きさ。画面を送るたびに大きさを変えないよう、同じ間は小さいままにする
     let toastFrame = 0;
@@ -2412,12 +2499,12 @@
       return { left: r.left, right: r.right, top: r.top - dy, bottom: r.bottom - dy };
     }
     // 通知を除いて一番手前にある物を、16px ごとに調べ、押せる物（what）があるかを返す
-    function pressableAt(host, { left, top, right, bottom }, what = PRESSABLE) {
+    function pressableAt(host, { left, top, right, bottom }, what = PRESSABLE, except = null) {
       if (!document.elementsFromPoint) return false;
       for (let y = top + 1; ; y = Math.min(y + 16, bottom - 1)) {
         for (let x = left + 1; ; x = Math.min(x + 16, right - 1)) {
           const el = document.elementsFromPoint(x, y).find((n) => !host.contains(n));
-          if (el && el.closest(what)) return true;
+          if (el && el.closest(what) && !(except && el.closest(except))) return true;
           if (x >= right - 1) break;
         }
         if (y >= bottom - 1) return false;
@@ -2468,8 +2555,8 @@
       const size = `${kept.length}/${window.innerWidth}x${window.innerHeight}`;
       if (tightFor !== size && !typed) tightFor = '';
       const seen = [more, ...kept].filter((x) => x && !x.hidden).map(restRect); // すぐ消える通知は、数えない
-      const box = seen.length && { left: Math.min(...seen.map((r) => r.left)), top: seen[0].top, right: Math.max(...seen.map((r) => r.right)), bottom: seen[seen.length - 1].bottom };
-      if (box && !keptOpen && !typed && !tightFor && pressableAt(host, box, BUTTONS)) tightFor = size;
+      const box = seen.length && { left: Math.min(...seen.map((r) => r.left)), top: seen[0].top - 2, right: Math.max(...seen.map((r) => r.right)), bottom: seen[seen.length - 1].bottom };
+      if (box && !keptOpen && !typed && !tightFor && pressableAt(host, box, BUTTONS, SCROLLED)) tightFor = size;
       if (!kept.length || keptOpen || (!tightFor && !over(host.getBoundingClientRect()))) return;
       show(true);
       const { width, height, right } = host.getBoundingClientRect();
@@ -3619,10 +3706,13 @@
         note.remove();
         if (res && res.error) throw new Error(res.error);
         if (res && res.saved && res.ticket) {
-          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', stay: true, run: async () => {
+          const open = async () => {
             const r = await window.saveAPI.open(res.ticket);
             if (r && r.error) showToast(`ファイルを開けませんでした: ${reasonText(r.error)}`, { type: 'error' });
-          } } });
+          };
+          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', stay: true, run: open } });
+          // PDF は、保存した後に自動で開く（v1.3.1。v1.1.1 までと同じ）。文字の入力中と、ほかのアプリを使っている間は、入力先を奪わないように開かない
+          if (kind === 'pdf' && document.hasFocus() && !CLMInput.owned()) open();
         }
         return res;
       } catch (e) {
@@ -5651,17 +5741,35 @@
     function renderEditor(checklist) {
       const p = progress(checklist);
       const isTemplate = checklist.type === MODES.TEMPLATE;
+      const word = isTemplate ? '手順' : '項目';
+      const unit = isTemplate ? 'フェーズ' : 'セクション';
+      // フェーズの間の「＋」（v1.3.1 で元に戻した。マウスを置くと表示する）
+      const gap = (i) => `
+          <div class="sec-gap"><span class="sec-gap-line"></span>
+            <button type="button" class="sec-add" data-action="insert-section" data-index="${i}">＋ ここに${unit}を追加</button></div>`;
+      const all = showsAll();
       // 手順はフェーズをまたいで連番(1..N)で振る
       let stepNo = 0;
       const sections = checklist.sections
         .map((s, idx) => {
           const html = renderSection(s, p.sections[idx], checklist.type, stepNo);
           stepNo += s.items.length;
-          return html;
+          return (idx ? gap(idx) : '') + html;
         })
         .join('');
       return `
-        <section class="editor ${isTemplate ? 'is-template' : 'is-todo'}" data-id="${checklist.id}">
+        <section class="editor ${isTemplate ? 'is-template' : 'is-todo'} ${all ? 'is-all' : 'is-one'}" data-id="${checklist.id}">
+          <nav class="detail-nav" aria-label="${word}の移動と表示方法">
+            <button type="button" class="near" data-action="goto-near" data-step="-1">前の${word}</button>
+            <span class="detail-pos near"></span>
+            <button type="button" class="near" data-action="goto-near" data-step="1">次の${word}</button>
+            <span class="detail-progress near">${listSummaryText(checklist)}</span>
+            <span class="detail-key">Ctrl+Enter で次の${word}を追加</span>
+            <span class="detail-view" role="group" aria-label="${word}の表示方法">
+              <button type="button" data-action="view-all" aria-pressed="${all}" title="すべての${word}を${unit}ごとに続けて表示します">全件表示</button>
+              <button type="button" data-action="view-one" aria-pressed="${!all}" title="選んだ${word}を1件だけ表示します">1件表示</button>
+            </span>
+          </nav>
           ${
             hasCover(checklist)
               ? `<div class="cover-card">
@@ -5671,12 +5779,8 @@
                  </div>`
               : ''
           }
-          <nav class="detail-nav" aria-label="${isTemplate ? '手順' : '項目'}の移動">
-            <button type="button" data-action="goto-near" data-step="-1">前の${isTemplate ? '手順' : '項目'}</button>
-            <span class="detail-pos"></span>
-            <button type="button" data-action="goto-near" data-step="1">次の${isTemplate ? '手順' : '項目'}</button>
-          </nav>
           <div class="sections">${sections}</div>
+          <button type="button" class="sec-add-tail" data-action="insert-section" data-index="${checklist.sections.length}">＋ ${unit}を追加</button>
         </section>`;
     }
     const hasCover = (c) => !!(c && c.type === MODES.TEMPLATE && c.coverPage && c.coverPage.enabled);
@@ -5718,9 +5822,9 @@
       ].join('');
       const add = [
         tbButton('add-step-here', `${stepWord}を追加`,
-          `左の一覧で選択中の${stepWord}のすぐ下に、新しい${stepWord}を追加します（Ctrl+Enter）。${secWord}を選択中の時は、その${secWord}の先頭に追加します`, TB_ICONS.addStep),
+          `左の一覧で選択中の${stepWord}のすぐ下に、新しい${stepWord}を追加します（Ctrl+Enter）。${secWord}を選択中の時は、その${secWord}の先頭に追加します。開いた直後は、最後に追加します`, TB_ICONS.addStep),
         tbButton('add-section-here', `${secWord}を追加`,
-          `左の一覧で選択中の${secWord}（選択中の${stepWord}がある${secWord}）のすぐ下に、新しい${secWord}を追加します`, TB_ICONS.addSection),
+          `左の一覧で選択中の${secWord}（選択中の${stepWord}がある${secWord}）のすぐ下に、新しい${secWord}を追加します。開いた直後は、最後に追加します`, TB_ICONS.addSection),
         '<span class="tb-sep" aria-hidden="true"></span>',
       ].join('');
       // 上段の帯：［← 一覧］・題名・種類（v1.2.0）
@@ -5752,12 +5856,17 @@
       const isTemplate = type === MODES.TEMPLATE;
       const word = isTemplate ? '手順' : '項目';
       const unit = isTemplate ? 'フェーズ' : 'セクション';
+      // 手順の間と末尾の「＋」。data-index は、入れる位置（v1.3.1 で元に戻した）
+      const gap = (i) => `
+          <li class="item-gap"><span class="item-gap-line"></span>
+            <button type="button" class="item-add" data-action="insert-item-at" data-section="${section.id}" data-index="${i}">＋ ここに${word}を追加</button></li>`;
       const items = section.items
-        .map((it, i) => renderDetailItem(section, it, startNo + i + 1, i, isTemplate))
-        .join('');
+        .map((it, i) => (i ? gap(i) : '') + renderDetailItem(section, it, startNo + i + 1, i, isTemplate))
+        .join('') + gap(section.items.length);
       return `
         <div class="section" data-section="${section.id}">
-          <div class="section-head">
+          <div class="section-head" data-drag="section">
+            <span class="grip" title="ドラッグで${unit}を並べ替え">⠿</span>
             <div class="detail-bar">
               <span class="detail-no">${unit}</span>
               <small class="section-progress">${sectionMeta(section, prog, isTemplate)}</small>
@@ -5793,7 +5902,7 @@
             <img class="thumb" src="${resolveImageSync(src)}"${isImgRef(src) ? ` data-img-ref="${src}"` : ''}
                  alt="添付画像 ${idx + 1}" draggable="true"
                  data-action="edit-image" data-section="${sectionId}"
-                 data-item="${item.id}" data-index="${idx}" title="クリックで編集／左の一覧の別の行へドラッグでコピー" />
+                 data-item="${item.id}" data-index="${idx}" title="クリックで編集／別の手順へドラッグでコピー" />
             <button class="thumb-del" title="画像を削除" data-action="delete-image"
                     data-section="${sectionId}" data-item="${item.id}" data-index="${idx}">画像を削除</button>
           </span>`
@@ -5817,8 +5926,9 @@
       const op = (action, label, off, cls = '', title = '') =>
         `<button class="btn small${cls}" data-action="${action}" ${at}${off ? ' disabled' : ''}${title ? ` title="${title}"` : ''}>${label}</button>`;
       return `
-        <li class="item ${isTemplate ? 'step ' : ''}${item.done ? 'done' : ''}" data-item="${item.id}" data-section="${section.id}">
+        <li class="item ${isTemplate ? 'step ' : ''}${item.done ? 'done' : ''}" data-item="${item.id}" data-section="${section.id}" data-drag="item">
           <div class="detail-bar">
+            <span class="grip" title="ドラッグで${word}を並べ替え">⠿</span>
             <span class="detail-no">${word} ${no}</span>
             <label class="detail-done"><input type="checkbox" ${item.done ? 'checked' : ''} data-action="toggle" ${at} />完了</label>
             <span class="detail-phase" title="${escapeHtml(section.title)}">${escapeHtml(section.title)}</span>
@@ -5845,12 +5955,12 @@
                     <span class="unit">分</span>
                   </span></label>` : ''}
               </div>
-              ${isTemplate ? `<label><span class="detail-label">注意<span class="detail-hint">作業中の画面・印刷・Word で強調して表示します</span></span>
+              ${isTemplate ? `<label class="detail-field${(item.caution || '').trim() ? '' : ' is-empty'}"><span class="detail-label">注意<span class="detail-hint">作業中の画面・印刷・Word で強調して表示します</span></span>
                 <textarea class="step-caution-input" data-action="edit-caution" rows="1" ${at}
                           placeholder="例: 申請した後は、金額を直せません">${textareaBody((item.caution || '').trim() ? item.caution : '')}</textarea></label>
-              <span class="detail-label">本文</span>
-              ${renderRichBody(section.id, item)}
-              <label><span class="detail-label">メモ<span class="detail-hint">補足や、知っておくと便利なこと</span></span>
+              <div class="detail-field f-body"><span class="detail-label">本文</span>
+              ${renderRichBody(section.id, item)}</div>
+              <label class="detail-field${(item.note || '').trim() ? '' : ' is-empty'}"><span class="detail-label">メモ<span class="detail-hint">補足や、知っておくと便利なこと</span></span>
                 <textarea class="step-note-input" data-action="edit-note" rows="1" ${at}
                           placeholder="メモ（任意）">${textareaBody(item.note || '')}</textarea></label>` : ''}
             </div>
@@ -5896,8 +6006,34 @@
     }
     const detailTargets = new Map(); // チェックリストの id → 表示している物。保存しない
     const detailTarget = (c) => (c && detailTargets.get(c.id)) || {};
+    // 全件表示か（v1.3.1）。設定 detailOne がない時は全件表示にする
+    const showsAll = () => !(store.state.settings && store.state.settings.detailOne);
+    // 全件表示で、t が画面に入っていない時だけ、上の帯のすぐ下へ送る。フェーズの最初の手順は、フェーズ名も見えるようにする
+    function revealDetail(t) {
+      const row = t.item && app.querySelector(`.item[data-item="${CSS.escape(t.item)}"]`);
+      const section = row ? row.closest('.section') : t.section && app.querySelector(`.section[data-section="${CSS.escape(t.section)}"]`);
+      const head = section && section.querySelector('.section-head');
+      const el = t.cover ? app.querySelector('.cover-card') : row || head;
+      if (!el) return;
+      const from = row && section.querySelector('.item') === row ? head : el;
+      const bar = document.getElementById('topbar').getBoundingClientRect().bottom;
+      const top = screenBox(from, null).top;
+      if (top >= bar - 1 && screenBox(el, null).bottom <= window.innerHeight + 1) return;
+      window.scrollBy({ top: top - bar - 10, behavior: 'instant' });
+    }
+    function setDetailOne(one) {
+      const c = currentChecklist();
+      if (!c || one === !showsAll()) return;
+      saveActiveField();
+      commitInPlace((s) => { s.settings = s.settings || {}; s.settings.detailOne = one; }, { history: false }); // 見た目の設定なので、元に戻すの履歴には積まない
+      render();
+      window.scrollTo(0, 0);
+      if (!one) revealDetail(detailTarget(currentChecklist()));
+      app.querySelector(`[data-action="${one ? 'view-one' : 'view-all'}"]`)?.focus({ preventScroll: true });
+    }
     let lastDetailKey = ''; // 最後に表示した物（手順書・手順・位置）
-    function setDetail(want) {
+    // scroll: 全件表示で、画面の外にある時に送るか（欄を押した時・Tab で移った時は、ブラウザが送るため false）
+    function setDetail(want, { scroll = true } = {}) {
       const c = currentChecklist();
       if (!c) return;
       leaveView();
@@ -5906,12 +6042,15 @@
       detailTargets.set(c.id, want);
       applyDetail(c);
       const after = detailTarget(c);
-      if (before.item !== after.item || before.section !== after.section || before.cover !== after.cover) window.scrollTo(0, 0);
+      if (showsAll()) { if (scroll) revealDetail(after); }
+      else if (before.item !== after.item || before.section !== after.section || before.cover !== after.cover) window.scrollTo(0, 0);
       notifyView();
     }
     // 表示する 1 件に class を付け替える（描き直さない）。render() の後と、行を選んだ時に呼ぶ
     function applyDetail(c) {
-      const t = resolveDetailTarget(c, detailTargets.get(c.id));
+      const want = detailTargets.get(c.id);
+      const t = resolveDetailTarget(c, want);
+      if (!want || want.auto) t.auto = true; // 利用者がまだ手順を選んでいない（開いた直後）
       detailTargets.set(c.id, t);
       // 元に戻す・手順の追加などで別の手順を表示した時は、前に表示していた 1 件の選択を残さない（対象の誤りを防ぐ。v1.3.0）
       if (t.item && t.item !== currentItemId && !picking() && thumbSel.size === 1 && !thumbSel.has(t.item)) setThumbSelection([t.item], t.item);
@@ -5923,23 +6062,28 @@
       app.querySelectorAll('.item').forEach((el) => el.classList.toggle('is-open', !!t.item && el.dataset.item === t.item));
       app.querySelector('.cover-card')?.classList.toggle('is-open', !!t.cover);
       dropTools();
-      if (t.cover) scaleCoverStages(app); // 隠れている間は幅を測れないので、表示した時に合わせる
-      if (t.item) addBase = { item: t.item };
+      if (t.cover || showsAll()) scaleCoverStages(app); // 隠れている間は幅を測れないので、表示した時に合わせる
+      // 全件表示で、まだどの手順も選んでいない時は、［手順を追加］［フェーズを追加］で最後に入れる（v1.3.1）
+      if (t.auto && showsAll()) addBase = null;
+      else if (t.item) addBase = { item: t.item };
       else if (t.section) addBase = { section: t.section };
       const order = c.sections.flatMap((s) => s.items.map((x) => x.id));
       const at = order.indexOf(t.item);
-      if (t.item) {
-        const open = app.querySelector('.item.is-open');
-        const unit = c.type === MODES.TEMPLATE ? 'フェーズ' : 'セクション';
+      // 全件表示では、フェーズの端にある手順の［上へ移動］［下へ移動］も、押せる状態にそろえる
+      const edges = showsAll() ? c.sections.flatMap((s) => (s.items.length ? [s.items[0].id, s.items[s.items.length - 1].id] : [])) : [];
+      const unit = c.type === MODES.TEMPLATE ? 'フェーズ' : 'セクション';
+      for (const id of new Set([...edges, t.item].filter(Boolean))) {
+        const open = app.querySelector(`.item[data-item="${CSS.escape(id)}"]`);
         for (const [action, dir, side, end] of [['move-item-up', -1, '前', '先頭'], ['move-item-down', 1, '次', '末尾']]) {
           const b = open && open.querySelector(`[data-action="${action}"]`);
           if (!b) continue;
-          const to = M.nearPlace(c, t.item, dir);
+          const to = M.nearPlace(c, id, dir);
           b.disabled = !to;
           b.title = !to ? `いちばん${dir < 0 ? '上' : '下'}にあるため、移動できません` : to.crosses ? `${side}の${unit}の${dir < 0 ? '末尾' : '先頭'}へ移動します` : '';
         }
-        const move = open && open.querySelector('[data-action="menu-move-to"]');
-        if (move) move.disabled = c.sections.length < 2;
+      }
+      if (t.item) {
+        app.querySelectorAll('.item [data-action="menu-move-to"]').forEach((b) => { b.disabled = c.sections.length < 2; });
         syncDetailOps();
       }
       updateFoldHint();
@@ -6021,8 +6165,18 @@
     }
     const caretKept = (el, at) => !at.node || el.contains(at.node); // 覚えた文字が、欄の中に残っているか
     const spotSeen = (box) => box.bottom > document.getElementById('topbar').getBoundingClientRect().bottom && box.top < window.innerHeight;
+    // 位置を保つ基準にする手順。全件表示では、入力中の手順（なければ、いちばん上に見えている手順）
+    function spotItem() {
+      if (!showsAll()) return app.querySelector('.item.is-open');
+      const field = document.activeElement;
+      const typing = field && app.contains(field) && field.closest('.item');
+      if (typing && spotSeen(screenBox(field))) return typing;
+      const last = lastCaret && lastCaret.el.isConnected && lastCaret.el.closest('#app .item'); // 指示欄などへ移った後も、入力していた手順を基準にする
+      if (last && caretKept(lastCaret.el, lastCaret.at) && spotSeen(screenBox(lastCaret.el, lastCaret.at))) return last;
+      return [...app.querySelectorAll('.item')].find((el) => spotSeen(screenBox(el, null))) || null;
+    }
     function noteDetailSpot() {
-      const open = app.querySelector('.item.is-open');
+      const open = spotItem();
       const editor = app.querySelector('.editor');
       if (!open || !editor) { detailSpot = null; return; }
       if (detailWidth && editor.offsetWidth !== detailWidth) return; // 幅が変わった直後。古い位置を使って直す（onDetailResize）
@@ -6613,7 +6767,7 @@
       return `<button type="button" data-action="fold-all"${n === checklist.sections.length ? ' disabled' : ''}>すべてたたむ</button>` +
         `<button type="button" data-action="unfold-all"${n ? '' : ' disabled'}>すべて開く</button>`;
     }
-    const thumbsWithImages = () => !!(store.state.settings && store.state.settings.thumbsImages);
+    const thumbsWithImages = () => !(store.state.settings && store.state.settings.thumbsImages === false); // 設定がない時は、画像を表示する（v1.3.1）
     function renderThumbSidebar(checklist) {
       const prog = progress(checklist);
       const model = thumbStepModel(checklist);
@@ -6819,6 +6973,7 @@
         });
       });
       put(thumbsEl.querySelector('.tsb-progress'), 'textContent', listSummaryText(c));
+      put(app.querySelector('.detail-progress'), 'textContent', listSummaryText(c));
       // ボタンは作り直さず、件数と表示だけを変える（欄を離れるために押したボタンのクリックが失われるため）
       const missing = template ? missingSteps(c) : {};
       thumbsEl.querySelectorAll('.tsb-missing [data-kind]').forEach((b) => {
@@ -6906,7 +7061,8 @@
     }
     // 手順詳細の［フェーズへ移動］［複製］［削除］の対象（v1.3.0）。手順一覧で選択した手順にし、選択がない時だけ表示中の手順にする。
     // 選択した手順が表示中の手順と違う時に、選んでいない手順を変えないため。表示中の 1 件だけの時のほかは、ボタンに件数（1 件の時は番号）を表示する
-    const detailTargetIds = (itemId) => (thumbSel.size ? thumbOrder().filter((id) => thumbSel.has(id)) : [itemId]);
+    // 全件表示では、どの手順のボタンも見えているため、ボタンがある手順だけを対象にする（v1.3.1。選択した手順は、一覧の上のボタンで変える）
+    const detailTargetIds = (itemId) => (thumbSel.size && !showsAll() ? thumbOrder().filter((id) => thumbSel.has(id)) : [itemId]);
     function syncDetailOps() {
       const open = app.querySelector('.item.is-open');
       const c = currentChecklist();
@@ -10486,15 +10642,20 @@
         drawnId = checklist.id;
         // 描き直しの間は表示する 1 件がなくなり、ページが先頭へ戻る。同じ物を表示し続ける時は、元の位置に戻す
         const y = window.scrollY;
+        const redraw = !!app.querySelector(`.editor[data-id="${CSS.escape(checklist.id)}"]`);
         const listTop = thumbsTop();
         const was = lastDetailKey;
+        const placed = detailTargets.has(checklist.id); // 検索結果などから、表示する物を決めて開いた時と、前に開いた時
         const reopenTools = keepTools();
         swapHtml(app, renderEditor(checklist));
+        attachDragAndDrop(app, handleMove);
         attachImageDnD(app);
         updateThumbSidebar(checklist, listTop);
         applyDetail(checklist);
         reopenTools();
-        if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y);
+        if (!showsAll()) { if (y && was === lastDetailKey && window.scrollY !== y) window.scrollTo(0, y); }
+        else if (redraw) { if (window.scrollY !== y) window.scrollTo(0, y); }
+        else { window.scrollTo(0, 0); if (placed) revealDetail(detailTarget(checklist)); }
       } else {
         drawnId = null;
         const list = app.querySelector('.home-filter-list'); // 分類の欄の中のスクロールの位置を保つ
@@ -14194,6 +14355,8 @@
       const DEFAULT_TOOLS = ['select', 'hand'];
       let tool = 'select';
       let lastDefaultTool = 'select'; // 描画ツール中に右クリックしたときの戻り先
+      let toolCarried = false; // 前後の画像から引き継いだツールのまま、まだツールのボタンを押していない
+      let carriedCount = 0; // その時の図形の数
       const undoStack = history.undo;
       const redoStack = history.redo; // やり直し（Redo）。新規操作で空になる
       // 続けた操作を元に戻す1回にまとめる印。色（colorGestureFor）・文字の書式（fmtGestureFor）・
@@ -14736,13 +14899,15 @@
       function toggleDefaultTool() {
         selectTool(tool === 'hand' ? 'select' : 'hand');
       }
-      // 同じツールをもう一度押しても、そのツールのままにする（前後の画像へツールを引き継ぐため。仕様 27.4）。
-      // ［選択］へ戻るのは、［選択］ボタンか、何も無い所の右クリック。
+      // 同じツールをもう一度押すと、［選択］へ戻る（v1.3.1。v1.1.1 までと同じ）。
+      // 前後の画像から引き継いだツールは、描く前の 1 回目だけ、そのツールのままにする（引き継いだことに気付かずに押した時に、描けるように。仕様 27.4）。
       // トリミングだけは、もう一度押したら「適用」（Office 製品と同じ挙動。仕様 16章）。
       toolBtns.forEach((b) => b.addEventListener('click', () => {
         const t = b.dataset.tool;
         if (t === 'crop' && tool === 'crop') { applyCrop(); return; }
-        selectTool(t);
+        const again = t === tool && !(toolCarried && objects.length === carriedCount);
+        toolCarried = false;
+        selectTool(again ? 'select' : t);
       }));
 
       // ---- 変更の有無（仕様 27.1）----
@@ -16538,6 +16703,8 @@
       if (from) {
         lastDefaultTool = from.lastDefaultTool;
         selectTool(from.tool);
+        toolCarried = !DEFAULT_TOOLS.includes(from.tool);
+        carriedCount = objects.length;
         if (from.notice) showNotice(from.notice);
       }
       return true;
@@ -16553,7 +16720,7 @@
       // edit-image はここに入れないこと。サムネイル(.thumb)は draggable なドラッグソース
       // でもあり、pointerdown の preventDefault は互換 mousedown ごと抑止するため
       // dragstart が発火しなくなる（画像コピー D&D が丸ごと死ぬ）。click 側で処理する。
-      if (btn.disabled || !['add-image', 'delete-image', 'move-item-up', 'move-item-down', 'merge-item-up'].includes(action)) return;
+      if (btn.disabled || !['insert-item-at', 'add-image', 'delete-image', 'move-item-up', 'move-item-down', 'merge-item-up'].includes(action)) return;
       e.preventDefault();
       const c = currentChecklist();
       if (!c) return;
@@ -16566,7 +16733,17 @@
           && active.matches('input, textarea')) {
         active.blur();
       }
-      if (action === 'add-image') {
+      if (action === 'insert-item-at') { // 手順の間の「＋」: data-index の位置に空の手順を入れる
+        const blank = M.createItem('');
+        pendingFocusItem = blank.id;
+        store.commit((s) => {
+          const cc = M.findChecklist(s, c.id);
+          const sec = cc.sections.find((x) => x.id === sectionId);
+          if (!sec) return;
+          sec.items.splice(Math.max(0, Math.min(sec.items.length, index)), 0, blank);
+          cc.updatedAt = Date.now();
+        });
+      } else if (action === 'add-image') {
         pickAndAddImage(c, sectionId, itemId);
       } else if (action === 'delete-image') {
         withConfirm('この画像を削除しますか？', () =>
@@ -16615,10 +16792,10 @@
       if (!document.body.classList.contains('has-thumbs')) return;
       if (!app.contains(e.target)) return;
       const head = e.target.closest('.section-head');
-      if (head) { setDetail({ section: head.closest('.section').dataset.section }); return; }
+      if (head) { setDetail({ section: head.closest('.section').dataset.section }, { scroll: false }); return; }
       const row = e.target.closest('.item');
       if (!row) return;
-      if (row.dataset.item !== currentItemId) setDetail({ item: row.dataset.item });
+      if (row.dataset.item !== currentItemId) setDetail({ item: row.dataset.item }, { scroll: false });
       // 本文の手順にフォーカスが入ったら、サイドバーの選択はその1件に戻す（複数選択 v1.0.8）
       // 複数の選択を対象にするボタンがあるため、ボタンを押しただけでは変えない（v1.3.0）
       if (e.target.closest('.detail-ops')) return;
@@ -16777,7 +16954,8 @@
         if (!to) return;
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
         saveActiveField(); // 欄は、描き直しても残る
-        commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
+        const move = () => commitMove({ items: [t.item] }, () => store.commit((s) => M.moveItem(M.findChecklist(s, c.id), to.from, t.item, to.section, to.index)));
+        if (showsAll()) keepItemOnScreen(t.item, move); else move();
         if (to.crosses) revealStep(t.item);
         if (inList) thumbsEl.focus({ preventScroll: true });
       }
@@ -17045,7 +17223,7 @@
         case 'toggle-thumbs':
           return setThumbsCollapsed(!thumbsCollapsed());
         case 'toggle-thumb-images': // 見た目の設定なので、元に戻すの履歴には積まない
-          commitInPlace((s) => { s.settings = s.settings || {}; s.settings.thumbsImages = !s.settings.thumbsImages; }, { history: false });
+          commitInPlace((s) => { s.settings = s.settings || {}; s.settings.thumbsImages = s.settings.thumbsImages === false; }, { history: false });
           updateThumbSidebar(c);
           return c && applyDetail(c);
         case 'goto-near': { // 手順一覧を閉じている時の［前の手順］［次の手順］
@@ -17092,7 +17270,12 @@
           }
           selectThumb(itemId, {}); // その1件を選ぶ（Shift の範囲の起点になる）
           setDetail({ item: itemId });
-          if (thumbsEl) thumbsEl.focus({ preventScroll: true }); // 続けて ↑・↓・Delete が効くようにする
+          // 全件表示では、すぐに入力できるように、内容の欄を入力先にする（v1.3.1。v1.1.1 までと同じ）。Esc キーで一覧へ戻ると、↑・↓・Delete が効く
+          const field = showsAll() && app.querySelector(`.item[data-item="${CSS.escape(itemId)}"] .item-text`);
+          if (field) {
+            field.focus({ preventScroll: true });
+            field.setSelectionRange(field.value.length, field.value.length);
+          } else if (thumbsEl) thumbsEl.focus({ preventScroll: true }); // 続けて ↑・↓・Delete が効くようにする
           return;
         }
         case 'thumbs-delete-selected':
@@ -17126,6 +17309,18 @@
             if (added) addBase = { section: added.id };
           });
         }
+        case 'insert-section': { // フェーズの間の「＋」と、末尾の［＋ フェーズを追加］
+          if (!c) return;
+          const at = Number(btn.dataset.index);
+          return store.commit((s) => {
+            const cc = M.findChecklist(s, c.id);
+            M.addSection(cc, '', at);
+            const added = cc.sections[Math.max(0, Math.min(cc.sections.length - 1, at))];
+            pendingFocusSection = added ? added.id : null;
+          });
+        }
+        case 'view-all': return setDetailOne(false);
+        case 'view-one': return setDetailOne(true);
         case 'add-item-btn': {
           if (!c) return;
           const blank = M.createItem(''); // IDを先に確定して追加後にフォーカス
@@ -18787,7 +18982,7 @@
         // サムネイルサイドバー
         addImageFromDataUrl, tidyChecklist, changedPlace, undonePlace, reorderedItems, searchFold, searchTerms, searchSnippet, searchChecklist, resolveDetailTarget, sameChars, carryOffset, carryCaret, fieldBlocks, missingSteps, setDetail,
         thumbStepModel, renderThumbSidebar, updateThumbSidebar, thumbsCollapsed, setThumbsCollapsed,
-        clampThumbsWidth, thumbsWidth, setThumbsWidth,
+        exportFile, clampThumbsWidth, thumbsWidth, setThumbsWidth,
         // サムネイルの複数選択（v1.0.8）
         nextThumbSelection,
         // フェーズの折りたたみ・置換（v1.3.0）

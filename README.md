@@ -32,7 +32,7 @@
 
 画面の図と手順で使い方を説明した **操作マニュアル（Word）** があります。インストーラにも入っていて、
 アプリのメニューの **「ヘルプ」→「操作マニュアル」** で開けます:
-[`マニュアル/CheckListMaker_操作マニュアル_v1.3.0.docx`](マニュアル/CheckListMaker_操作マニュアル_v1.3.0.docx)
+[`マニュアル/CheckListMaker_操作マニュアル_v1.3.1.docx`](マニュアル/CheckListMaker_操作マニュアル_v1.3.1.docx)
 
 マニュアルは本体と同じ版番号で管理しています。画面や操作を変えたとき・版を上げたときは、
 リポジトリのルートで次の順に実行して作り直します（作り方は [`docs/spec-manual.md`](docs/spec-manual.md)）。
@@ -192,7 +192,7 @@ Claude の 1 回の編集は、アプリの「元に戻す」1 回でまとめ�
 
 `npm run artifact` で `artifact/dist/` に Claude 版を作ります。`index.html` に、保存先・出力・
 ［Claudeに指示する］の指示欄（右サイドバー）・手順別AI編集・手順書点検・名寄せ辞書・Claudeメモリを
-加えたものです（`docs/spec-ai-panel.md`・`docs/spec-ai-knowledge.md`）。名前は「CheckListMaker（Claude 版）v1.3.0」のように、
+加えたものです（`docs/spec-ai-panel.md`・`docs/spec-ai-knowledge.md`）。名前は「CheckListMaker（Claude 版）v1.3.1」のように、
 `package.json` の版を付けます。Claude のデスクトップアプリでアプリとしてインストールし、
 パソコンのファイルを使う許可をすると、デスクトップ版と同じフォルダ（Windows では
 `%APPDATA%\CheckListMaker\data`）に保存し、デスクトップ版の手順書と画像をそのまま使えます。

@@ -112,4 +112,4 @@ async function cpuClock(page) {
   return async (name = 'ThreadTime') => (await cdp.send('Performance.getMetrics')).metrics.find((x) => x.name === name).value * 1000;
 }
 
-module.exports = { browserPage, realClick, cpuClock };
+module.exports = { browserPage, launch, realClick, cpuClock };

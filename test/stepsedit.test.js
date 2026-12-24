@@ -18,6 +18,7 @@ const seed = () => [
   { id: 'c2', title: '買い物', type: 'todo', createdAt: 1, updatedAt: 1, sections: [{ id: 't1', title: '食品', items: [item('j1', '米'), item('j2', '卵')] }, { id: 't2', title: '日用品', items: [item('j3', '電池')] }] },
 ];
 
+const ONE = { settings: { theme: 'auto', detailOne: true } }; // 1件表示（v1.3.1。docs/spec-split-view.md 2.7）
 async function boot(t, { lists = seed(), settings = { theme: 'auto' }, id = 'c1', ...opts } = {}) {
   const app = bootApp({ localStorage: { [STORAGE_KEY]: JSON.stringify({ checklists: lists, settings }) }, ...opts });
   t.after(() => app.close());
@@ -399,7 +400,7 @@ test('行の説明 — Ctrl・Shift の選び方と、チェック欄の働き�
 });
 
 test('手順詳細 — ［フェーズへ移動］［複製］［削除］は、選択した手順だけに働く。表示中の手順は、選択していなければ変えない', async (t) => {
-  const b = await boot(t);
+  const b = await boot(t, ONE);
   const asked = [];
   let answer = true;
   b.win.confirm = (m) => { asked.push(m); return answer; };
@@ -471,7 +472,7 @@ test('手順詳細 — ［フェーズへ移動］［複製］［削除］は、
 });
 
 test('手順詳細 — ［複数選択］を使わず Ctrl で表示中の手順を外した時も、選択した手順だけに働く', async (t) => {
-  const b = await boot(t);
+  const b = await boot(t, ONE);
   b.click(b.row('i1'));
   b.click(b.row('i4'), { ctrlKey: true });
   b.click(b.row('i1'), { ctrlKey: true });
@@ -599,7 +600,7 @@ test('たたんだフェーズの手順を表示中の ↑・↓ — 移る先�
 });
 
 test('手順一覧を閉じた時 — 選択を表示中の 1 件に戻し、見えない手順を対象にしない', async (t) => {
-  const b = await boot(t);
+  const b = await boot(t, ONE);
   b.win.confirm = () => true;
   const del = () => b.$('#app .item.is-open [data-action="delete-item"]');
   b.click(b.row('i1'));
@@ -624,7 +625,7 @@ test('手順一覧を閉じた時 — 選択を表示中の 1 件に戻し、見
 });
 
 test('手順詳細のボタン — 説明に対象を書く。1 件の移動・複製・削除の通知は、番号と内容を書く', async (t) => {
-  const b = await boot(t);
+  const b = await boot(t, ONE);
   const op = (a) => b.$(`#app .item.is-open [data-action="${a}"]`);
   const titles = () => ['menu-move-to', 'duplicate-item', 'delete-item'].map((a) => op(a).title);
   b.click(b.row('i1'));
@@ -648,7 +649,7 @@ test('手順詳細のボタン — 説明に対象を書く。1 件の移動・�
   assert.match(b.toast().textContent, /^2件の手順を削除しました/);
 
   const lists = seed(); lists[0].type = 'todo';
-  const d = await boot(t, { lists });
+  const d = await boot(t, { lists, ...ONE });
   d.click(d.row('i1'));
   d.$('[data-action="toggle-pick"]').click();
   d.click(d.row('i5'));
@@ -815,7 +816,7 @@ test('元に戻す — 手順一覧を閉じて複製した時も、操作の前
 });
 
 test('手順詳細のボタン — 選択した手順が対象の間は、表示中の 1 件用のボタンを隠す', async (t) => {
-  const b = await boot(t);
+  const b = await boot(t, ONE);
   b.click(b.row('i2'));
   const shown = () => b.$$('#app .item.is-open .detail-ops .btn').filter((x) => b.win.getComputedStyle(x).display !== 'none').length;
   assert.equal(shown(), 6);

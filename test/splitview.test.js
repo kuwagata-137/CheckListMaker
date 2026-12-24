@@ -107,7 +107,10 @@ test('手順一覧 — チェック・↑↓キー・画像の表示の切り替
   b.key(b.$('#thumbs'), 'ArrowUp');
   assert.deepEqual(b.open(), ['i2']);
   const undo = b.T.store.canUndo();
+  assert.ok(b.$('#thumbs').classList.contains('with-images'), '既定は画像を表示する（v1.3.1）');
+  b.$('[data-action="toggle-thumb-images"]').click();
   assert.ok(!b.$('#thumbs').classList.contains('with-images'));
+  assert.equal(b.T.store.state.settings.thumbsImages, false);
   b.$('[data-action="toggle-thumb-images"]').click();
   assert.ok(b.$('#thumbs').classList.contains('with-images'));
   assert.equal(b.T.store.state.settings.thumbsImages, true);

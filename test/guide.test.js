@@ -327,7 +327,7 @@ test('guide.html — 画像の拡大（v1.3.0 4-6）', (t) => {
   step({ ...STEP, imageIndex: 2 });
   assert.deepEqual([zoomed(), $('shot').classList.contains('is-large')], [true, true], '画像を切り替えた時は、大きさを変えない');
 
-  // 手順を移ったら、どの操作でも元の大きさに戻す
+  // 手順を移っても、画像の拡大を続ける（v1.3.1）。［さらに大きく表示］は、全体の表示に戻す
   for (const [name, next] of Object.entries({
     次の手順: { stepId: 's2', index: 2 },
     前の手順: { stepId: 's1', index: 1 },
@@ -337,8 +337,16 @@ test('guide.html — 画像の拡大（v1.3.0 4-6）', (t) => {
     if (!zoomed()) $('zoom').click();
     if ($('size').textContent !== '全体を表示') $('size').click();
     step({ ...STEP, ...next });
-    assert.deepEqual([zoomed(), $('shot').classList.contains('is-large'), $('size').hidden, sizes.at(-1).width], [false, false, true, 320], name);
+    assert.deepEqual([zoomed(), $('shot').classList.contains('is-large'), $('size').hidden, sizes.at(-1).width], [true, false, false, 900], name);
   }
+  // 画像がない手順では元の大きさに戻し、次に画像がある手順でまた拡大する。利用者が戻した時は、拡大しない
+  step({ ...STEP, stepId: 'n1', index: 2, image: '' });
+  assert.deepEqual([zoomed(), sizes.at(-1).width], [false, 320]);
+  step({ ...STEP, stepId: 'n2', index: 3 });
+  assert.deepEqual([zoomed(), sizes.at(-1).width], [true, 900]);
+  $('zoom').click();
+  step({ ...STEP, stepId: 'n3', index: 4 });
+  assert.equal(zoomed(), false);
 
   // Tab で移ったボタンが消えた時は、対になるボタンへ移す（続けて押した Enter が、完了にならない）
   $('zoom').click();
