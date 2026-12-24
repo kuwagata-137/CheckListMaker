@@ -2229,6 +2229,7 @@
         own(el) { if (!away() && fieldOf(el) === document.activeElement) st.field = el; },
         // 時間のかかる処理の間に、利用者が、枠の外か、画面の中の入力欄へ移ったか
         left: () => away() || owned(),
+        owned, // この画面の欄で打っている時だけ true（枠の外は見ない）
         // 文字を打てる所に入力先がある（選択欄も、文字のキーで選べるので含める）
         inField() { const a = document.activeElement; return !!st.composing || !!fieldOf(a) || (!!a && a.tagName === 'SELECT'); },
         composing: (within) => !!st.composing && st.composing.isConnected && (!within || !!st.composing.closest(within)),
@@ -11814,8 +11815,8 @@
     }
     // 時間のかかる処理の後に窓を開く前に待つ。その間に利用者がほかの入力欄へ移っていたら、通知のボタンを押すまで待つ。
     // 戻り値は、開いてよければ true、利用者が［閉じる］を押した時は false
-    function whenAsked(message, label) {
-      if (!CLMInput.left()) return Promise.resolve(true);
+    function whenAsked(message, label, busy = CLMInput.left()) {
+      if (!busy) return Promise.resolve(true);
       return new Promise((done) => { showToast(message, { keep: true, action: { label, run: () => done(true) }, onClose: () => done(false) }); });
     }
     function appConfirm(message) {
@@ -17332,7 +17333,7 @@
         }
         data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
         data.checklists.forEach(tidyChecklist);
-        if (!(await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ'))) return;
+        if (!(await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ', CLMInput.owned()))) return; // ファイルを選ぶ窓から戻った直後のため、枠の外は見ない
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
         // dataURL → 個別ファイル参照（Electronのみ。ブラウザは素通し）
@@ -17410,8 +17411,10 @@
           showToast(`撮った画像（${d.shots}枚）を保存しました。［画像インポート］から取り込めます。`);
           return;
         }
-        // 打っている時は開かず、押すまで消えない通知を入口にする。画像は録画のフォルダにあり、［画像インポート］からも取り込める（v1.3.0）
-        whenAsked(`録画が終わりました。撮った画像は ${d.shots} 枚です。閉じても、［画像インポート］から取り込めます。`, '取り込む').then((ok) => { if (ok) openImportWizard(makeSessionSource(d.dir)); });
+        // 打っている時は開かず、押すまで消えない通知を入口にする。画像は録画のフォルダにあり、［画像インポート］からも取り込める（v1.3.0）。
+        // Claude 版では、録画ガジェットの窓から戻った時、枠の外に入力先があると見える。利用者が［取り込みへ進む］を押した後なので、
+        // 枠の外は見ずに、この画面の欄で打っている時だけを数える（デスクトップ版と同じ動き）
+        whenAsked(`録画が終わりました。撮った画像は ${d.shots} 枚です。閉じても、［画像インポート］から取り込めます。`, '取り込む', CLMInput.owned()).then((ok) => { if (ok) openImportWizard(makeSessionSource(d.dir)); });
       });
     }
     updateRecordButton();
