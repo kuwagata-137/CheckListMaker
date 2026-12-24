@@ -90,11 +90,12 @@ async function buildExportLib() {
 
 // Claude 版のキャプチャ撮影（docs/spec-claude-edition-mcp.md 11 章）。recorder-page.js と、デスクトップ版と同じ
 // steptext.js・keys.js・zoomcrop.js をまとめ、Recorder.cs を文字列として埋め込む。
-async function buildRecorder() {
+const recorderHash = (cs) => require('crypto').createHash('sha256').update(cs).digest('hex').slice(0, 16).toUpperCase();
+async function buildRecorder(outfile = path.join(OUT, 'recorder.js')) {
   const esbuild = require('esbuild');
   await esbuild.build({
     entryPoints: [path.join(SRC, 'recorder', 'recorder-entry.js')],
-    outfile: path.join(OUT, 'recorder.js'),
+    outfile,
     bundle: true,
     platform: 'browser',
     format: 'iife',
@@ -103,6 +104,7 @@ async function buildRecorder() {
     legalComments: 'none',
     logLevel: 'warning',
     loader: { '.cs': 'text' },
+    define: { CLM_RECORDER_HASH: JSON.stringify(recorderHash(fs.readFileSync(path.join(SRC, 'recorder', 'Recorder.cs')))) },
   });
 }
 
@@ -130,4 +132,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e.message || e); process.exit(1); });
 }
 
-module.exports = { buildHtml, buildRecorder, DXTM, PANEL, TITLE, MANIFEST };
+module.exports = { buildHtml, buildRecorder, recorderHash, DXTM, PANEL, TITLE, MANIFEST };

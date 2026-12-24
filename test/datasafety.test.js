@@ -276,7 +276,7 @@ test('手順書のデータを読めない時（使用中など）は、空の�
   const app = bootApp({ storage: { ipc: async (ch) => (ch === 'storage:load' ? { ok: false, error: 'EBUSY: 使用中' } : { ok: true }) } });
   await app.api();
   const bar = await waitFor(() => app.document.querySelector('.data-notice-bar'), { label: '知らせ' });
-  assert.match(bar.textContent, /手順書のデータを読み込めませんでした（EBUSY: 使用中）。いつものデータは、消さずに残しています。/);
+  assert.match(bar.textContent, /手順書のデータを読み込めませんでした（ほかのプログラムが使用中です）。いつものデータは、消さずに残しています。/);
   app.close();
 });
 

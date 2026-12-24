@@ -1119,8 +1119,9 @@
           // whole: プログラムの結果。受け付けない操作があれば何も適用されないため、その理由は結果に入れない（Claude に直させる）。
           // 変えた手順は多いことがあるため、続きの依頼の「手順書」には加えない
           // denied: 下書きに入れる前に、選んだ範囲の外の変更として断った物。missing: 同じ返事に、手本の写しの検査で外した操作がある
-          const applyAll = async (operations, { whole = false, denied = null, missing = false } = {}) => {
-            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || [], Object.assign({}, whole && { whole }, denied && { denied }, missing && { missing }));
+          // later: 同じ返事の操作を分けて入れる途中。文が消えるだけになるかは、返事の終わりに調べる（claude-flow.js の handle）
+          const applyAll = async (operations, { whole = false, denied = null, later = false, missing = false } = {}) => {
+            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || [], Object.assign({}, whole && { whole }, denied && { denied }, later && { later }, missing && { missing }));
             if (!r || (whole && r.rejected.length)) return r;
             res.changes.push(...r.changes);
             res.rejected.push(...r.rejected);

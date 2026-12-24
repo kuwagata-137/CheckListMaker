@@ -290,7 +290,7 @@ test('artifact-boot: Windows では %APPDATA%\\CheckListMaker\\data を使う', 
   desktop.childProcess.spawn = () => ({ stdout: { on() {} }, stderr: { on() {} }, stdin: { write: async () => {} }, on: (ev, fn) => { if (ev === 'exit') exit = fn; }, kill: async () => {} });
   assert.equal(bar(), null);
   await w.recorderAPI.startRecording('手順');
-  assert.equal(bar().textContent, '録画ガジェットを準備しています。表示されるまで、数秒かかります。');
+  assert.equal(bar().textContent, '録画ガジェットを準備しています。');
   assert.equal(bar().getAttribute('role'), 'status');
   for (let i = 0; i < 100 && !exit; i++) await pause(10);
   exit(1);
@@ -474,12 +474,16 @@ test('録画ガジェットの準備: 前に別の窓が表示された時だけ
   const WARN = '録画ガジェットの準備中に、別の窓が手前に出ました。その間に打った文字は、入っていないことがあります。';
   const texts = () => [...s.app.document.querySelectorAll('.artifact-recorder-preparing, .artifact-recorder-window')].map((x) => x.querySelector('.app-notice-text').textContent);
   s.at.opts.onPreparing(true, false);
-  assert.deepEqual(texts(), ['録画ガジェットを準備しています。表示されるまで、数秒かかります。']);
+  assert.deepEqual(texts(), ['録画ガジェットを準備しています。']);
+  s.at.opts.onCompiling();
+  assert.deepEqual(texts(), ['録画ガジェットを準備しています。表示されるまで、数秒かかります。'], '保存した物がない時だけ、時間がかかることを知らせる');
   s.at.opts.onPreparing(false, true);
   s.at.opts.onShownWindow();
   assert.deepEqual(texts(), [WARN]);
   s.at.opts.onPreparing(true, true);
   assert.deepEqual(texts(), ['録画ガジェットを準備しているため、表示されるまで、文字を打たないでください（別の窓が一瞬手前に出ることがあります）。'], '1 文にまとめ、前の知らせは消す');
+  s.at.opts.onCompiling();
+  assert.match(texts()[0], /文字を打たないでください/, '注意を消さない');
   s.app.close();
   p.rm();
 });

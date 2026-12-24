@@ -2337,7 +2337,8 @@
     //   グローバルエラー → console＋ローカルログ（Electron のみ・外部送信なし）
     //   保存失敗 → 右下トースト（30秒に1回まで。force は必ず表示）＋ローカルログ
     // =========================================================================
-    // action（{ label, run }）を渡すと、通知の右にボタンを付ける（v1.2.0。削除後の［元に戻す］）
+    // action（{ label, run, stay }）を渡すと、通知の右にボタンを付ける（v1.2.0。削除後の［元に戻す］）。
+    // マウスで押しても、打っている欄から入力先を移さない（v1.3.0）。ボタンの働きが、窓を開くか画面を移す時だけ、欄を確定してから行う。stay は、どちらもしない働き
     // keep: 利用者が打っている間に終わった処理の入口。ボタンか［閉じる］を押すまで消えない（v1.3.0）。onClose は、押さずに閉じた時に呼ぶ
     function showToast(message, { type = 'info', duration = 10000, action = null, keep = false, onClose = null } = {}) {
       let host = document.getElementById('toast-host');
@@ -2346,6 +2347,7 @@
         host.id = 'toast-host';
         document.body.appendChild(host);
         new MutationObserver(() => placeToasts()).observe(host, { childList: true });
+        host.addEventListener('mousedown', (e) => { if (CLMInput.inField()) e.preventDefault(); });
       }
       const el = document.createElement('div');
       el.className = 'toast' + (type === 'error' ? ' error' : '');
@@ -2363,7 +2365,7 @@
         btn.type = 'button';
         btn.className = 'toast-action';
         btn.textContent = action.label;
-        btn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); action.run(); });
+        btn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); if (!action.stay && CLMInput.inField()) document.activeElement.blur(); action.run(); });
         el.append(text, btn);
       }
       if (keep) {
@@ -2401,6 +2403,13 @@
     let tightFor = ''; // ボタンに重なったため、小さくした時の、通知の件数と画面の大きさ。画面を送るたびに大きさを変えないよう、同じ間は小さいままにする
     let toastFrame = 0;
     let toastLook = false;
+    // 通知の、止まった後の位置。出てくる途中（toast-in）は、動いている分だけ下にずれているため、その分を引く
+    function restRect(el) {
+      const r = el.getBoundingClientRect();
+      const t = getComputedStyle(el).transform;
+      const dy = t && t !== 'none' && window.DOMMatrix ? new DOMMatrix(t).m42 : 0;
+      return { left: r.left, right: r.right, top: r.top - dy, bottom: r.bottom - dy };
+    }
     // 通知を除いて一番手前にある物を、16px ごとに調べ、押せる物（what）があるかを返す
     function pressableAt(host, { left, top, right, bottom }, what = PRESSABLE) {
       if (!document.elementsFromPoint) return false;
@@ -2439,7 +2448,7 @@
       if (!modal && host.matches(':hover')) { show(!keptOpen && kept.length > 0 && kept.every((x) => x.hidden)); return; }
       const low = parseFloat(document.documentElement.style.getPropertyValue('--notice-low')) || 0; // 画面の下に重ねた案内の高さ
       const was = host.style.left ? host.getBoundingClientRect().left : null; // 小さくして置いた所
-      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${8 + low}px`; };
+      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${16 + low}px`; };
       const bottom = (el) => (el && !modal ? el.getBoundingClientRect().bottom + 8 : 16);
       host.style.setProperty('--toast-top', `${Math.max(16, bottom(document.getElementById('topbar')), bottom(document.querySelector('#notice-float:not(.is-low)')))}px`);
       if (modal) {
@@ -2452,17 +2461,18 @@
       }
       put('');
       show(false);
-      const field = kept.length && !keptOpen && CLMInput.inField() ? document.activeElement.getBoundingClientRect() : null;
+      const field = kept.length && CLMInput.inField() ? document.activeElement.getBoundingClientRect() : null;
       const over = (a) => !!field && a.width > 0 && a.left < field.right + 4 && a.right > field.left - 4 && a.top < field.bottom + 4 && a.bottom > field.top - 4;
+      if (keptOpen && typed && over(host.getBoundingClientRect())) { keptOpen = false; show(false); } // すべて表示したまま、重なっている欄で打ち始めた
       const size = `${kept.length}/${window.innerWidth}x${window.innerHeight}`;
       if (tightFor !== size && !typed) tightFor = '';
-      const seen = [more, ...kept].filter((x) => x && !x.hidden).map((x) => x.getBoundingClientRect()); // すぐ消える通知は、数えない
+      const seen = [more, ...kept].filter((x) => x && !x.hidden).map(restRect); // すぐ消える通知は、数えない
       const box = seen.length && { left: Math.min(...seen.map((r) => r.left)), top: seen[0].top, right: Math.max(...seen.map((r) => r.right)), bottom: seen[seen.length - 1].bottom };
       if (box && !keptOpen && !typed && !tightFor && pressableAt(host, box, BUTTONS)) tightFor = size;
       if (!kept.length || keptOpen || (!tightFor && !over(host.getBoundingClientRect()))) return;
       show(true);
       const { width, height, right } = host.getBoundingClientRect();
-      const top = window.innerHeight - 8 - low - height;
+      const top = window.innerHeight - 16 - low - height;
       const spots = [was, right - width].filter((x) => x !== null && x <= right - width);
       for (let x = right - width; x > 8; x -= 24) spots.push(x);
       const rect = (left) => ({ left, top, right: left + width, bottom: top + height, width });
@@ -2470,9 +2480,11 @@
       const left = free === undefined ? spots.find((x) => !over(rect(x))) : free;
       if (left !== undefined) put('', `${left}px`);
     }
-    for (const type of ['focusin', 'input', 'scroll', 'resize', 'clm-notice']) window.addEventListener(type, () => {
+    // 通知のボタンを押しても入力先は欄に残るため、欄へ戻ったかは、欄を押した時（pointerdown）にも調べる
+    for (const type of ['focusin', 'pointerdown', 'input', 'scroll', 'resize', 'clm-notice']) window.addEventListener(type, (e) => {
       if (!document.querySelector('#toast-host > *')) return;
-      if (type === 'focusin' && CLMInput.inField()) keptOpen = false; // 欄へ戻った時は、またまとめる
+      if (type === 'pointerdown' && !(keptOpen && e.target.closest && e.target.closest('textarea, input, [contenteditable="true"]'))) return;
+      if (type === 'pointerdown' || (type === 'focusin' && CLMInput.inField())) keptOpen = false; // 欄へ戻った時は、またまとめる
       toastLook = toastLook || type !== 'input';
       if (!toastFrame) toastFrame = requestAnimationFrame(() => { const typed = !toastLook; toastFrame = 0; toastLook = false; placeToasts(typed); });
     }, true);
@@ -2480,6 +2492,25 @@
     // ローカルログへの記録（Electron のみ。エラーループ対策で1セッション最大50件）
     let errorLogCount = 0;
     const ERROR_LOG_LIMIT = 50;
+    // 画面に出す失敗の理由（「。」は付けない）。よく起きる物は日本語で書き、ほかの英語の理由は、符号だけを括弧に入れる。元の文は記録に残す
+    const REASONS = [
+      [/ENOSPC|EDQUOT|QuotaExceeded/, 'ディスクの空き容量が足りません'],
+      [/EACCES|EPERM|EROFS|permission_denied|NotAllowedError/, 'ファイルかフォルダのアクセス権がありません'],
+      [/EBUSY|ETXTBSY|sharing violation/i, 'ほかのプログラムが使用中です'],
+      [/ENOENT|ENOTDIR/, 'ファイルかフォルダがありません'],
+    ];
+    const reasonsLogged = new Set();
+    const reasonText = window.clmReason = (e) => {
+      const code = String((e && typeof e === 'object' && e.code) || '');
+      const text = String((e && typeof e === 'object' ? e.message || e.error : e) || '');
+      const all = `${code} ${/^[^\s:]*:? *Error: /.test(text) ? text : `${(e && e.name) || ''} ${text}`}`;
+      const known = REASONS.find(([re]) => re.test(all));
+      if (!known && /[ぁ-んァ-ヶ一-龠]/.test(text)) return text;
+      if (text && !reasonsLogged.has(all)) { reasonsLogged.add(all); console.error('失敗の理由:', all.trim()); logError('reason', all.trim(), e && e.stack); }
+      if (known) return known[1];
+      const [mark] = [code, (/\b(E[A-Z][A-Z0-9]{2,})\b/.exec(text) || [])[1], /^[\w.-]{1,40}$/.test(text) && text, e && e.name !== 'Error' && e.name].filter(Boolean);
+      return `分かりませんでした${mark ? `（${mark}）` : ''}`;
+    };
     function logError(kind, message, stack, extra) {
       if (!window.appLogAPI || errorLogCount >= ERROR_LOG_LIMIT) return;
       errorLogCount++;
@@ -3182,10 +3213,12 @@
     function saveFailureHelp({ code, error }) {
       const e = `${code || ''} ${error || ''}`;
       if (code === 'locked') return 'ほかの窓で開いている CheckListMaker が、手順書を保存しています。その保存が終わると、この画面の変更も保存します。';
-      const why = `理由: ${error || '不明なエラー'}`;
-      if (/ENOSPC|EDQUOT/.test(e)) return `ディスクの空き容量が足りません。不要なファイルを消してください。\n${why}`;
-      if (/EACCES|EPERM|EROFS/.test(e)) return `データのフォルダに書き込めません。フォルダのアクセス権を確認してください。\n${why}`;
-      return why;
+      const why = reasonText({ code, message: error }); // 英語の理由は、ここで記録に残す
+      if (/ENOSPC|EDQUOT/.test(e)) return 'ディスクの空き容量が足りません。不要なファイルを消してください。';
+      if (/EACCES|EPERM|EROFS/.test(e)) return 'データのフォルダに書き込めません。フォルダのアクセス権を確認してください。';
+      if (/EBUSY|ETXTBSY/.test(e)) return 'ほかのプログラムが、データのファイルを使用中です。ほかのプログラムで開いている時は、閉じてください。';
+      if (/ENOENT|ENOTDIR/.test(e)) return 'データのフォルダがありません。フォルダを移したか、名前を変えた時は、元に戻してください。';
+      return `理由: ${why}`;
     }
     function showSaveRetry(res) {
       const text = `保存できていません。もう一度保存しています。\n${saveFailureHelp(res)}\nこの通知が消えるまで、画面を閉じないでください。`;
@@ -3531,18 +3564,19 @@
       undo() {
         if (!this.canUndo()) return;
         this.redoStack.push(clone(this.state));
-        this.state = this.undoStack.pop();
-        this.version += 1;
-        this.persist();
-        this.notify();
+        this.step(this.undoStack.pop());
       }
       redo() {
         if (!this.canRedo()) return;
         this.undoStack.push(clone(this.state));
-        this.state = this.redoStack.pop();
+        this.step(this.redoStack.pop());
+      }
+      // 元に戻す・やり直す。stepping は、文字の控え（CLMDrafts）が、ほかの変更と見分けるため
+      step(state) {
+        this.state = state;
         this.version += 1;
-        this.persist();
-        this.notify();
+        this.stepping = true;
+        try { this.persist(); this.notify(); } finally { this.stepping = false; }
       }
       persist() {
         // 画像追加などで localStorage 上限に達したか呼び出し側が判定できるよう結果を保持。
@@ -3584,16 +3618,16 @@
         note.remove();
         if (res && res.error) throw new Error(res.error);
         if (res && res.saved && res.ticket) {
-          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', run: async () => {
+          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', stay: true, run: async () => {
             const r = await window.saveAPI.open(res.ticket);
-            if (r && r.error) showToast(`ファイルを開けませんでした: ${r.error}`, { type: 'error' });
+            if (r && r.error) showToast(`ファイルを開けませんでした: ${reasonText(r.error)}`, { type: 'error' });
           } } });
         }
         return res;
       } catch (e) {
         if (note) note.remove();
         if (ticket) window.saveAPI.drop(ticket).catch(() => {});
-        showToast(`${label} の出力に失敗しました: ${e.message}`, { type: 'error', duration: 60000 });
+        showToast(`${label} の出力に失敗しました: ${reasonText(e)}`, { type: 'error', duration: 60000 });
         return { error: e.message };
       }
     }
@@ -6334,7 +6368,8 @@
       box.scrollTop += spots[0].top < view.top ? spots[0].top - view.top : Math.max(0, last.bottom + 12 - view.bottom);
     }
     // 元に戻す・やり直す。1 件だけを表示しているので、変わった手順を表示して、何が戻ったかを確認できるようにする
-    function travelHistory(kind) {
+    // stay: 打っている欄をそのまま使えるよう、表示する手順・一覧の選択と位置を変えない（v1.3.0）
+    function travelHistory(kind, { stay = false } = {}) {
       const before = currentChecklist();
       const shown = detailTarget(before);
       const top = listScroll();
@@ -6348,7 +6383,7 @@
       notifyHiddenChange(kind, from, after);
       const seen = viewBefore.get(store.state);
       if (kind === 'undo' && seen && (!after || after.id !== seen.list)) detailTargets.set(seen.list, seen.shown); // 別の画面で戻した時は、次に開いた時に表示する
-      if (!before || !after || before.id !== after.id) return;
+      if (stay || !before || !after || before.id !== after.id) return;
       const was = kind === 'undo' && seen && seen.list === after.id ? seen : null;
       // 変わった手順が、手順一覧で見えるようにする（v1.3.0。docs/spec-split-view.md 2.2）
       const op = was || (kind === 'redo' && left && left.list === after.id ? left : {});
@@ -6404,8 +6439,18 @@
     function notifyDeleted(message) {
       const version = store.version;
       const entry = store.undoStack[store.undoStack.length - 1]; // 変更する前の状態。元に戻すと、これが今の状態になる
-      const el = showToast(message, { action: { label: '元に戻す', run: () => {
-        if (store.version === version) travelHistory('undo');
+      const el = showToast(message, { action: { label: '元に戻す', stay: true, run: () => {
+        if (store.version !== version) return;
+        // 欄に入力先がある時は、その欄を残したまま戻す。戻すと欄がなくなる時（複製した手順の欄など）は、打った字があれば、失わないよう、保存して戻さない
+        const a = document.activeElement;
+        const field = CLMInput.inField() && fieldPath(a) ? a.dataset.item || a.dataset.section || '' : null;
+        const gone = !!field && !JSON.stringify(entry.checklists).includes(JSON.stringify(field));
+        if (gone) saveActiveField();
+        if (store.version !== version) {
+          showToast('入力している欄がなくなるため、元に戻していません。欄を離れてから、メニューバーの「元に戻す」を使ってください。', { type: 'error' });
+          return;
+        }
+        travelHistory('undo', { stay: field !== null && !gone });
       } } });
       const off = store.subscribe(() => {
         if (store.version === version) return;
@@ -8386,7 +8431,7 @@
               ctx.fillStyle = '#fff';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              resolve(canvas.toDataURL('image/png'));
+              resolve(canvasUrl(canvas, 'image/png'));
             } catch (e) { reject(e); }
           };
           img.onload = () => {
@@ -8841,7 +8886,7 @@
         console.error('ファイル保存を初期化できないため localStorage で続行します:', e);
         storageFallback = true;
         // Claude 版は artifact-boot.js が知らせる
-        if (!window.__CLM_ARTIFACT__) dataNotices.push(`手順書のデータを読み込めませんでした（${(e && e.message) || e}）。いつものデータは、消さずに残しています。\nこの画面で編集した内容は、いつものデータには入りません。アプリを閉じて、もう一度開いてください。`);
+        if (!window.__CLM_ARTIFACT__) dataNotices.push(`手順書のデータを読み込めませんでした（${reasonText(e)}）。いつものデータは、消さずに残しています。\nこの画面で編集した内容は、いつものデータには入りません。アプリを閉じて、もう一度開いてください。`);
         return new Store(new LocalStorageAdapter());
       }
     }
@@ -11596,7 +11641,7 @@
         colsSelect.value = String(opts.grid.cols);
         let layout;
         try { layout = await composePrintPages(await full, opts); } catch (e) {
-          if (my === renderSeq && sheetsEl.isConnected) sheetsEl.innerHTML = `<p class="loading-text" role="alert">ページを組めませんでした: ${escapeHtml(e.message)}</p>`;
+          if (my === renderSeq && sheetsEl.isConnected) sheetsEl.innerHTML = `<p class="loading-text" role="alert">ページを組めませんでした: ${escapeHtml(reasonText(e))}</p>`;
           return;
         }
         if (my !== renderSeq || !sheetsEl.isConnected) return;
@@ -11615,7 +11660,7 @@
       overlay.querySelector('[data-pp-print]').addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         setBusy(btn, true);
-        try { await printChecklist(await full); } catch (err) { showToast(`印刷できませんでした: ${err.message}`, { type: 'error' }); } finally { setBusy(btn, false); }
+        try { await printChecklist(await full); } catch (err) { showToast(`印刷できませんでした: ${reasonText(err)}`, { type: 'error' }); } finally { setBusy(btn, false); }
       });
       const pdfBtn = overlay.querySelector('[data-pp-pdf]');
       if (pdfBtn) {
@@ -12035,7 +12080,7 @@
           try {
             draft.logo = await compressImage(await blobToDataUrl(f), 400, 0.85);
             persist(); refresh();
-          } catch (err) { appAlert(err.message || '画像の追加に失敗しました'); }
+          } catch (err) { appAlert(/[ぁ-ん]/.test(err.message || '') ? err.message : `画像を追加できませんでした: ${reasonText(err)}`); }
         });
         inp.click();
       }
@@ -12076,44 +12121,49 @@
         r.readAsDataURL(blob);
       });
     }
-    // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
-    function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
+    // canvas の内容を画像にする。大きすぎるなどで中身のない画像（data:, など）になった時は、誤りにする。そのまま使うと、手順の画像が空になるため
+    function canvasUrl(cv, type, quality) {
+      const url = cv.width > 0 && cv.height > 0 ? cv.toDataURL(type, quality) : '';
+      if (!/^data:image\/[^,]*,./.test(url)) throw new Error('画像を描けませんでした');
+      return url;
+    }
+    // 読み込んだ画像を make で変える。make の中の誤りも、Promise の失敗にする（onload の中で投げると、待つ側が終わらない）
+    function redrawImage(srcDataUrl, make) {
       return new Promise((res, rej) => {
         const img = new Image();
         img.onload = () => {
-          let w = img.naturalWidth, h = img.naturalHeight;
-          const scale = Math.min(1, maxEdge / Math.max(w, h));
-          w = Math.max(1, Math.round(w * scale));
-          h = Math.max(1, Math.round(h * scale));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          res(cv.toDataURL('image/jpeg', quality));
+          try {
+            if (!img.naturalWidth || !img.naturalHeight) throw new Error('画像の大きさを読み取れませんでした');
+            res(make(img, img.naturalWidth, img.naturalHeight));
+          } catch (e) { rej(e); }
         };
         img.onerror = () => rej(new Error('画像の解析に失敗しました'));
         img.src = srcDataUrl;
       });
     }
+    // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
+    function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
+      return redrawImage(srcDataUrl, (img, w0, h0) => {
+        const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        return canvasUrl(cv, 'image/jpeg', quality);
+      });
+    }
     // 原寸用 dataURL を作る（形式維持・上限2560px・PNG/JPEG以外はJPEG化）。
     // 上限以内かつ PNG/JPEG は元 dataURL を無変換で返す（真の無損失）。
     function makeFullImage(srcDataUrl, maxEdge = IMG_FULL_MAX_EDGE, quality = IMG_FULL_QUALITY) {
-      return new Promise((res, rej) => {
-        const mime = imageMime(srcDataUrl);
-        const img = new Image();
-        img.onload = () => {
-          const w0 = img.naturalWidth, h0 = img.naturalHeight;
-          const plan = fullImagePlan(mime, Math.max(w0, h0), maxEdge);
-          if (!plan.reencode) { res(srcDataUrl); return; }
-          const scale = Math.min(1, maxEdge / Math.max(w0, h0));
-          const w = Math.max(1, Math.round(w0 * scale));
-          const h = Math.max(1, Math.round(h0 * scale));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          res(plan.mime === 'image/png' ? cv.toDataURL('image/png') : cv.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = () => rej(new Error('画像の解析に失敗しました'));
-        img.src = srcDataUrl;
+      return redrawImage(srcDataUrl, (img, w0, h0) => {
+        const plan = fullImagePlan(imageMime(srcDataUrl), Math.max(w0, h0), maxEdge);
+        if (!plan.reencode) return srcDataUrl;
+        const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        return plan.mime === 'image/png' ? canvasUrl(cv, 'image/png') : canvasUrl(cv, 'image/jpeg', quality);
       });
     }
     // 原寸＋表示サムネの2枚を保存し {thumb, full} 参照を返す（3-B）。
@@ -12156,7 +12206,7 @@
         );
         restore();
       } catch (err) {
-        appAlert(err.message || '画像の追加に失敗しました');
+        appAlert(/[ぁ-ん]/.test(err.message || '') ? err.message : `画像を追加できませんでした: ${reasonText(err)}`);
       }
     }
     async function addImageFromBlob(c, sectionId, itemId, blob) {
@@ -12450,14 +12500,19 @@
       const probe = () => { try { localStorage.setItem(`${KEY}probe`, '1'); localStorage.removeItem(`${KEY}probe`); return localStorage; } catch (_) { return null; } };
       const on = adapter instanceof FileAdapter;
       let local = on ? probe() : null;
+      const disk = local; // 前の画面の控えの置き場所。この画面の控えを書けなくなっても、読む・消す
       const remote = on && api && api.draftPut ? api : null;
       const nothing = () => {};
       if (!local && !remote) return { typed: nothing, saved: nothing, check: nothing, hurry: nothing, waiting: () => false, kept: () => false, recover: nothing, recoverLater: nothing, instr: nothing, forgetSteps: nothing };
 
       // ---- 書く ----
-      const entries = new Map(); // 欄 → { kind, …, text, base（打つ前の内容）, seq（確定した内容の保存の番号。確定する前は null）, el }
+      // 欄 → { kind, …, text, seq（確定した内容の保存の番号。確定する前は null）, el, from（この控えに移した、前の画面の控えを消す関数）, ask・old }
+      const entries = new Map();
+      // この画面で打ったか戻した手順書の欄 → { at（欄の場所）, last（今の内容）, marks（保存してある内容と、その後に保存を頼んだ内容 [{ seq, text }]）}
+      const fields = new Map();
       let release = null; // この画面が開いている印（鍵）を外す関数
       const put = { dirty: false, busy: 0, timer: 0, at: 0 }; // 手順書の保存先に書く時の状態
+      let written = true; // 最後の控えを書けたか
       const FIELDS = { text: '手順の内容', note: 'メモ', caution: '注意', time: '所要時間', body: '本文', section: 'フェーズ名', title: 'タイトル' };
       const WINDOWS = '.modal-overlay, .ie-overlay, .player-overlay, #cp-panel';
       const TYPED = 'textarea:not([readonly]), input[type="text"], input:not([type]), [contenteditable="true"]';
@@ -12483,14 +12538,52 @@
         if (!e.item) return M.renameSection(c, sec.id, e.text);
         return M.setItemField(c, sec.id, e.item, e.field, e.field === 'body' ? sanitizeBodyHtml(e.text) : e.text);
       }
+      const partOf = ({ kind, checklist, item, section, field }) => ({ kind, checklist, item, section, field });
+      // 欄の、保存してある内容を追い始める。内容を変える前に呼ぶ
+      function track(key, e) {
+        if (fields.has(key)) return;
+        const last = valueOf(e);
+        fields.set(key, { at: partOf(e), last, marks: last === undefined ? [] : [{ seq: 0, text: last }] });
+      }
+      // 手順書が変わるたびに呼ぶ（保存を頼んだ後、描き直す前）
+      function follow() {
+        let changed = false;
+        for (const [k, f] of fields) {
+          const v = valueOf(f.at);
+          if (v === f.last) continue;
+          f.last = v;
+          const e = entries.get(k);
+          if (v === undefined) { if (e && e.seq === null && !e.ask) { lose(k, e); changed = true; } continue; }
+          f.marks.push({ seq: adapter.asked, text: v });
+          if (f.marks.length > 9) f.marks.splice(1, 1);
+          if (e && e.seq === null && same(e, v, e.text)) { e.seq = adapter.asked; changed = true; } // 打った字が手順書に入った。この後すぐに、ほかの変更が続いても、打っている途中とみなさない
+          else if (e && e.seq === null) changed = true; // 打っている途中の字は、そのまま残す
+          else if (e || store.stepping) { entries.set(k, Object.assign(e || partOf(f.at), { text: v, seq: adapter.asked })); changed = true; } // 確定した後の控えは、手順書と同じにする（元に戻す・やり直すの後も）
+        }
+        if (changed) write();
+        if (bar && bar.renew) bar.renew();
+      }
+      store.subscribe(follow);
+      // 打っている途中の欄が、手順書からなくなった時。字を残し、使い道を選んでもらう
+      function lose(k, e) {
+        e.ask = true;
+        asks.push({ k, e, live: true, sure: true, done: () => { forget(k); write(); }, undone: () => { entries.set(k, e); write(); } });
+        setTimeout(nextAsk);
+      }
+      function forget(k) {
+        const e = entries.get(k);
+        entries.delete(k);
+        if (e && e.from) e.from.splice(0).forEach((fn) => fn());
+      }
       const short = (t, n) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n)}…` : s; };
       function placeOf(e) {
         const c = M.findChecklist(store.state, e.checklist);
         const list = `「${short(c && c.title, 30) || '無題'}」`;
         if (e.field === 'title') return `${list}のタイトル`;
         const sec = c && sectionOf(c, e);
-        const item = sec && e.item && sec.items.find((i) => i.id === e.item);
-        if (item) return e.field === 'text' ? `${list}の手順の内容「${short(item.text, 20)}」` : `${list}の手順「${short(item.text, 20) || '内容なし'}」の${FIELDS[e.field]}`;
+        const items = c ? c.sections.flatMap((x) => x.items) : [];
+        const at = e.item ? items.findIndex((i) => i.id === e.item) : -1;
+        if (at >= 0) return `${list}の${stepWordOf(c)} ${at + 1}「${short(items[at].text, 20) || '内容なし'}」の${e.field === 'text' ? '内容' : FIELDS[e.field]}`; // 番号は手順一覧と同じ
         return e.field === 'section' && sec ? `${list}のフェーズ名「${short(sec.title, 20)}」` : `${list}の${FIELDS[e.field]}`;
       }
       function describe(el) {
@@ -12508,22 +12601,32 @@
         if (!ids.has(el)) ids.set(el, `w${count += 1}`);
         const head = box.id === 'cp-panel' ? null : box.querySelector('h3, h2');
         const name = el.getAttribute('aria-label') || el.dataset.placeholder || el.placeholder || '';
-        return { key: ids.get(el), kind: 'window', where: [short(head && head.textContent, 30), short(name, 30)].filter(Boolean).join(' の '), text: el.value === undefined ? htmlToPlainText(el.innerHTML) : el.value };
+        return { key: ids.get(el), kind: 'window', where: [short(head && head.textContent, 30), short(name, 30)].filter(Boolean).map((x) => `「${x}」`).join('の'), text: el.value === undefined ? htmlToPlainText(el.innerHTML) : el.value };
       }
+      const savedText = (k) => { const f = fields.get(k); return (f && f.marks.length && f.marks[0].text) || ''; }; // 保存してある内容
+      const keyOf = (el) => (describe(el) || {}).key;
       function typed(el) {
         const { key, ...now } = describe(el) || {};
         if (!key) return;
-        if (now.kind !== 'step' && !now.text.trim()) { if (entries.delete(key)) write(); return; }
-        const was = entries.get(key); // まだ保存できていない間は、保存してある内容（base）を変えない
-        entries.set(key, Object.assign(now, { el, seq: null, base: now.kind !== 'step' ? '' : was ? was.base : valueOf(now) }));
+        const was = entries.get(key);
+        if (now.kind !== 'step' && !now.text.trim()) { if (was) { forget(key); write(); } return; }
+        if (now.kind === 'step') track(key, now);
+        entries.set(key, Object.assign(now, { el, seq: null, from: was && was.from, old: was && was.old }));
         write();
       }
-      const record = () => (entries.size ? JSON.stringify({ at: Date.now(), entries: Object.fromEntries([...entries].map(([k, { el, seq, ...e }]) => [k, Object.assign(e, { place: e.kind === 'step' ? placeOf(e) : e.where })])) }) : null);
+      const record = () => (entries.size ? JSON.stringify({ at: Date.now(), entries: Object.fromEntries([...entries].map(([k, x]) => {
+        if (x.kind !== 'step') x.place = x.where; else if (valueOf(x) !== undefined) x.place = placeOf(x);
+        const { el, seq, from, ...e } = x;
+        return [k, e.kind === 'step' ? Object.assign(e, { bases: fields.get(k).marks.map((m) => m.text) }) : e];
+      })) }) : null);
+      // 前の画面から移した控えは、この画面の控えを書き終えた時に消す
+      const moved = () => entries.forEach((e) => { if (e.from) e.from.splice(0).forEach((fn) => fn()); });
       function write() {
         const text = record();
         hold(!!text);
         if (local) {
-          try { if (text) local.setItem(KEY + id, text); else local.removeItem(KEY + id); return; } catch (e) {
+          try { if (text) local.setItem(KEY + id, text); else local.removeItem(KEY + id); written = true; moved(); return; } catch (e) {
+            written = false;
             console.error('文字の控えを書けませんでした:', e);
             if (!remote) return;
             try { local.removeItem(KEY + id); } catch (_) { /* 使えないまま、保存先に書く */ }
@@ -12540,9 +12643,10 @@
         const rest = put.at + 200 - Date.now();
         if (rest > 0 && !now) { put.timer = setTimeout(send, rest); return; }
         Object.assign(put, { busy: put.busy + 1, dirty: false, at: Date.now() });
+        const text = record();
         let work;
-        try { work = Promise.resolve(remote.draftPut(id, record())); } catch (e) { work = Promise.reject(e); }
-        work.catch((e) => console.error('文字の控えを書けませんでした:', e)).then(() => { put.busy -= 1; send(); });
+        try { work = Promise.resolve(remote.draftPut(id, text)); } catch (e) { work = Promise.reject(e); }
+        work.then(() => true, (e) => { console.error('文字の控えを書けませんでした:', e); return false; }).then((ok) => { written = ok; put.busy -= 1; send(); });
       }
       const locks = (() => { try { return navigator.locks && navigator.locks.request ? navigator.locks : null; } catch (_) { return null; } })();
       // 控えがある間だけ、この画面が開いている印を持つ。ほかの窓が、打っている途中の控えを「閉じた画面の物」と間違えないため
@@ -12556,19 +12660,22 @@
       }
 
       // ---- 消す ----
-      const olds = []; // 戻した控え → 戻した内容の保存が終わったら消す { seq, done }
       let checking = false;
       function check() {
         if (checking) return;
         checking = true;
-        let changed = false;
-        for (const [k, e] of entries) {
-          if (e.kind === 'window' && e.seq === null && !e.el.isConnected) e.seq = adapter.asked; // 窓を閉じた時は、窓が保存した後か、利用者がやめた後
-          if (e.seq !== null && adapter.saved >= e.seq) { entries.delete(k); changed = true; }
-        }
-        for (const x of olds.filter((o) => adapter.saved >= o.seq)) { olds.splice(olds.indexOf(x), 1); x.done(); }
-        if (changed) write();
-        checking = false;
+        try {
+          let changed = false;
+          for (const [k, f] of fields) { // 保存してある内容を、書き終えた物に替える
+            const n = f.marks.filter((x) => x.seq <= adapter.saved).length;
+            if (n > 1) { f.marks.splice(0, n - 1); if (entries.has(k)) changed = true; }
+          }
+          for (const [k, e] of entries) {
+            if (e.kind === 'window' && e.seq === null && !e.el.isConnected) e.seq = adapter.asked; // 窓を閉じた時は、窓が保存した後か、利用者がやめた後
+            if (e.seq !== null && adapter.saved >= e.seq) { forget(k); changed = true; }
+          }
+          if (changed) write();
+        } finally { checking = false; }
       }
       // 欄の内容を確定した後。確定は、この後すぐに終わる（noteSaved の呼び出し元）
       function saved(el) {
@@ -12576,21 +12683,21 @@
         if (!d || !entries.has(d.key)) return;
         queueMicrotask(() => {
           const e = entries.get(d.key);
-          const v = e && valueOf(e);
-          if (!e || (v !== undefined && !same(e, v, e.text))) return; // 確定の後に、続けて打った
-          e.seq = adapter.asked;
-          check();
+          if (e && inBook(e)) settle(e);
         });
       }
-      window.addEventListener('input', (e) => typed(e.target), true);
-      window.addEventListener('focusout', (e) => { // 欄を離れた後は、保存してある内容が、最後の内容
+      const inBook = (e) => { const v = valueOf(e); return v !== undefined && same(e, v, e.text); }; // 打った字が、手順書に入ったか（確定の後に、続けて打った時は入っていない）
+      function settle(e) { e.seq = adapter.asked; e.text = valueOf(e); check(); }
+      window.addEventListener('input', (e) => {
+        typed(e.target);
+        if (bar && e.target === instrField) bar.renew(); // 通知の「今の内容」を直す（欄を離れた後）
+      }, true);
+      window.addEventListener('focusout', (e) => { // 欄を離れた後は、手順書に入った内容が、最後の内容。入っていない時は、控えを残す
         const d = describe(e.target);
         if (!d || d.kind !== 'step' || !entries.has(d.key)) return;
         setTimeout(() => {
           const x = entries.get(d.key);
-          if (!x || document.activeElement === x.el) return;
-          x.seq = adapter.asked;
-          check();
+          if (x && x.seq === null && keyOf(document.activeElement) !== d.key && inBook(x)) settle(x);
         });
       }, true);
 
@@ -12599,7 +12706,7 @@
       const instrs = [];
       let instrField = null;
       let bar = null;
-      const oldIds = () => { const out = []; for (let i = 0; i < local.length; i += 1) { const k = local.key(i); if (k.startsWith(KEY) && k !== KEY + id) out.push(k.slice(KEY.length)); } return out; };
+      const oldIds = () => { const out = []; for (let i = 0; i < disk.length; i += 1) { const k = disk.key(i); if (k.startsWith(KEY) && k !== KEY + id) out.push(k.slice(KEY.length)); } return out; };
       const parse = (text) => { try { const v = JSON.parse(text); return v && v.entries && typeof v.entries === 'object' ? v : null; } catch (_) { return null; } };
       // 閉じた画面の控えを受け取る。wait の間に受け取れない時（まだ開いている時）は null。窓が 1 つのデスクトップ版は、必ず受け取れる
       function claim(old, wait) {
@@ -12610,46 +12717,90 @@
           locks.request(LOCK + old, wait ? { signal: stop.signal } : { ifAvailable: true }, (lock) => (lock ? new Promise((end) => { done(end); }) : done(null))).catch(() => done(null));
         });
       }
-      // sure: 画面を閉じた後の控えだと確かめられた
-      function take(old, text, { sure, drop, early }) {
+      // sure: 画面を閉じた後の控えだと確かめられた。edit(fn): 控えの置き場所の中身を、fn で直す
+      function take(text, { sure, edit, early }) {
         const rec = parse(text);
-        if (!rec) { if (sure) drop(null); return; } // 確かめられない時は、ほかの窓が書いている途中のことがある
-        const left = Object.assign({}, rec.entries);
-        const done = (k) => { delete left[k]; drop(Object.keys(left).length ? JSON.stringify(Object.assign({}, rec, { entries: left })) : null); };
+        if (!rec) { if (sure) edit((left) => { for (const k of Object.keys(left)) delete left[k]; }); return; } // 確かめられない時は、ほかの窓が書いている途中のことがある
         const back = [];
+        const choose = (x, why) => {
+          x.why = why; // 選んでもらう。一度選んでもらう形にした控えは、次に開いた時も、自動では戻さない
+          if (!x.e.ask) { x.e.ask = true; if (sure) edit((left) => { if (left[x.k]) left[x.k].ask = true; }); }
+          asks.push(x);
+        };
+        const at = keyOf(document.activeElement);
         for (const [k, e] of Object.entries(rec.entries)) {
-          if (!e || typeof e.text !== 'string') { done(k); continue; }
-          const item = { e, sure, done: () => done(k) };
-          if (e.kind === 'instr') { instrs.push(item); continue; }
+          const drop = () => edit((left) => { if (left[k] && left[k].text === e.text) delete left[k]; }); // 同じ欄でその後に打った控えは、消さない
+          if (!e || typeof e.text !== 'string') { edit((left) => { delete left[k]; }); continue; }
+          const x = { k, e, sure, done: drop, undone: () => edit((left) => { left[k] = e; }) };
+          if (e.kind === 'instr') { if (sure && !e.ask) instrs.push(x); else choose(x); continue; }
           const v = e.kind === 'step' ? valueOf(e) : undefined;
-          if (v !== undefined && same(e, v, e.text)) done(k);
-          else if (v !== undefined && sure && typeof e.base === 'string' && same(e, v, e.base)) back.push(item);
-          else asks.push(item);
+          const kept = v !== undefined && Array.isArray(e.bases) && e.bases.some((b) => same(e, v, String(b))); // 打つ前か、この控えの画面が保存した内容のまま
+          const typing = k === at || (entries.has(k) && entries.get(k).seq === null); // 今、この欄に入力している。戻すと、打っている字とぶつかる
+          if (v !== undefined && same(e, v, e.text)) drop();
+          else if (v !== undefined && !typing && sure && !e.ask && kept) back.push(x);
+          else choose(x, typing ? 'この欄に入力していたため' : !kept ? '欄の内容が変わっているため' : !sure ? 'ほかの窓で入力している途中のことがあるため' : '前に開いた時に、まだ選んでいないため');
         }
         if (!back.length) return;
-        (early ? commitInPlace : (fn) => store.commit(fn))((s) => { back.forEach(({ e }) => putValue(s, e)); });
-        olds.push({ seq: adapter.asked, done: () => back.forEach((x) => x.done()) });
-        const where = back.length === 1 ? `${placeOf(back[0].e)}に` : `${back.length} か所の欄に`;
-        later(() => showToast(`前に開いていた画面で保存できていなかった文字を、${where}戻しました（Ctrl+Z で取り消せます）。`, { duration: 30000 }));
+        const put = enter(back, early ? commitInPlace : (fn) => store.commit(fn));
+        back.filter((x) => !put.includes(x)).forEach((x) => choose(x, '欄に入れられなかったため'));
+        if (!put.length) return;
+        later(() => tell(put));
+      }
+      // 自動で戻した事の通知。前の画面が 2 つ以上ある時も、1 件にまとめる（通知は 3 件までのため、分けると、古い物が読む前に消える）
+      let told = null; // 今の通知 { toast, places: 欄 → 控え }
+      function tell(put) {
+        const places = new Map(told && told.toast.isConnected ? told.places : []);
+        if (told) told.toast.remove();
+        for (const x of put) places.set(x.k, x.e);
+        const [first] = places.values();
+        const toast = showToast(`前に開いていた画面で保存できていなかった文字を、${placeOf(first)}${places.size > 1 ? ` ほか ${places.size - 1} か所` : ''}に戻しました（Ctrl+Z で取り消せます）。`,
+          { duration: 30000, action: { label: '表示', run: () => showPlace(first) } });
+        told = { toast, places };
+      }
+      // 控えの字を手順書に入れ、この画面の控えに移す。戻り値は、実際に入った物。前の控えは、この画面の控えを書けた時か、保存が終わった時に消す
+      function enter(list, commit) {
+        const was = list.map((x) => { track(x.k, x.e); return valueOf(x.e); });
+        commit((s) => list.forEach((x) => putValue(s, x.e)));
+        const put = list.filter((x, i) => { const v = valueOf(x.e); return v !== undefined && (same(x.e, v, x.e.text) || v !== was[i]); });
+        for (const x of put) entries.set(x.k, Object.assign(partOf(x.e), { text: valueOf(x.e), seq: adapter.asked, old: true, from: ((entries.get(x.k) || {}).from || []).concat(x.live ? [] : x.done) }));
+        if (put.length) write();
+        return put;
+      }
+      // 控えの欄がある所を表示する（通知の［表示］を押した時だけ）
+      function showPlace(e) {
+        if (valueOf(e) === undefined) { showToast('この欄は、今の手順書にありません。'); return; }
+        if (e.item) { window.__clmApp.showStep(e.checklist, e.item); return; }
+        const route = parseHash();
+        const here = route.name === 'editor' && route.id === e.checklist;
+        if (e.section && here) setDetail({ section: e.section });
+        else if (e.section) openAt(e.checklist, { section: e.section });
+        else if (!here) goEditor(e.checklist);
       }
       let ready = false;
       const waits = [];
       const later = (fn) => { if (ready) fn(); else waits.push(fn); };
       // 最初に画面を描く前に呼ぶ。控えがない時は、待たない
       function recover() {
-        if (!local) return null;
+        if (!disk) return null;
         const list = oldIds();
         if (!list.length) return null;
-        return Promise.all(list.map(async (old) => { if (!(await takeLocal(old, 0, true))) slow.push(old); }));
+        return Promise.all(list.map(async (old) => { if (!(await takeLocal(old, 0, true).catch((e) => { console.error('文字の控えを戻せませんでした:', e); return true; }))) slow.push(old); }));
       }
       const slow = [];
       async function takeLocal(old, wait, early) {
         const end = await claim(old, wait);
-        const text = local && local.getItem(KEY + old);
+        const text = disk.getItem(KEY + old);
         if (end === null && (locks || !text)) return false;
-        if (text) {
-          take(old, text, { sure: !!end, early, drop: (rest) => { if (rest) local.setItem(KEY + old, rest); else { local.removeItem(KEY + old); if (end) end(); } } });
-        } else end();
+        if (!text) { end(); return true; }
+        take(text, { sure: !!end, early, edit: (fn) => {
+          const left = (parse(disk.getItem(KEY + old)) || {}).entries || {};
+          fn(left);
+          try {
+            if (Object.keys(left).length) { disk.setItem(KEY + old, JSON.stringify({ at: Date.now(), entries: left })); return; }
+            disk.removeItem(KEY + old);
+          } catch (e) { console.error('文字の控えを書けませんでした:', e); return; } // 前の控えのまま残る
+          if (end) end();
+        } });
         return true;
       }
       // 画面ができてから呼ぶ
@@ -12661,48 +12812,91 @@
         slow.splice(0).forEach((old) => takeLocal(old, 3000).then(nextAsk));
         if (!remote) return;
         const list = await Promise.resolve().then(() => remote.draftList()).catch((e) => { console.error('文字の控えを読めませんでした:', e); return []; });
-        for (const x of list) if (x.id !== id) take(x.id, x.text, { sure: false, drop: (rest) => { remote.draftPut(x.id, rest).catch(nothing); } });
+        for (const x of list) if (x.id !== id) take(x.text, { sure: false, edit: (fn) => remoteEdit(x.id, fn) });
         nextAsk();
       }
-      // 指示欄ができた時に呼ぶ（claude-panel.js）。空の時だけ戻す
+      // 手順書の保存先にある控えを直す。ほかの窓が続けて書いていることがあるため、読み直してから書く
+      let queue = Promise.resolve();
+      function remoteEdit(old, fn) {
+        queue = queue.then(async () => {
+          const left = (parse(((await remote.draftList()).find((x) => x.id === old) || {}).text) || {}).entries || {};
+          fn(left);
+          await remote.draftPut(old, Object.keys(left).length ? JSON.stringify({ at: Date.now(), entries: left }) : null);
+        }).catch((e) => console.error('文字の控えを直せませんでした:', e));
+      }
+      // 指示欄ができた時に呼ぶ（claude-panel.js）。空で、入力先でない時だけ戻す
       function instr(el) {
         if (el) instrField = el;
         if (!instrField) return;
         for (const x of instrs.splice(0)) {
-          if (instrField.value.trim() || CLMInput.composing()) { asks.push(x); continue; }
+          if (instrField.value.trim() || document.activeElement === instrField || CLMInput.composing()) { asks.push(x); continue; }
           instrField.value = x.e.text;
-          instrField.dispatchEvent(new Event('input', { bubbles: true })); // この画面の控えにもなる
-          x.done();
+          entries.set('instr', { kind: 'instr', seq: null, from: ((entries.get('instr') || {}).from || []).concat(x.done) });
+          instrField.dispatchEvent(new Event('input', { bubbles: true })); // この画面の控えに移す
           showToast('前に開いていた画面の指示内容を、指示欄に戻しました。', { duration: 30000 });
         }
         if (el) nextAsk();
       }
       function nextAsk() {
         instr();
-        const x = !bar && asks.shift();
+        if (bar) { bar.renew(); return; } // 残りの件数が増えた時
+        const x = asks.shift();
         if (!x) return;
         const { e } = x;
         const text = plain(e);
         const v = e.kind === 'step' ? valueOf(e) : undefined;
-        const place = e.kind === 'instr' ? '指示内容' : e.kind === 'step' && v !== undefined ? placeOf(e) : e.place || '窓の欄';
-        const why = e.kind !== 'step' ? '' : v === undefined ? 'この欄は、今の手順書にありません。' : x.sure ? '欄の内容が変わっているため、戻していません。' : 'ほかの窓で入力している途中のことがあるため、戻していません。';
+        const place = () => (e.kind === 'instr' ? '指示内容' : e.kind === 'step' && valueOf(e) !== undefined ? placeOf(e) : e.place || '窓の欄');
+        const why = e.kind !== 'step' || x.live ? '' : v === undefined ? 'この欄は、今の手順書にありません。' : `${x.why || '欄の内容が変わっているため'}、戻していません。`;
         const button = (label, run) => { const b = document.createElement('button'); b.className = 'btn'; b.type = 'button'; b.textContent = label; b.addEventListener('click', () => run(b)); return b; };
         const close = () => { CLMNotice.drop(bar); bar = null; nextAsk(); };
         const msg = document.createElement('span');
         msg.className = 'app-notice-text';
-        const say = (shown, note) => CLMNotice.text(msg, [`前に開いていた画面で、保存できていなかった文字があります（${place}）。${why}`, `文字: ${shown || '（空）'}`].concat(note || []).join('\n'));
+        const now = () => { // 今の内容。欄がない時は null
+          if (e.kind === 'instr') return instrField && instrField.value;
+          const t = e.kind === 'step' ? valueOf(e) : undefined;
+          return t === undefined ? null : e.field === 'body' ? htmlToPlainText(t) : t;
+        };
+        const head = x.live ? '入力していた欄がなくなったため、手順書に入っていない文字があります' : '前に開いていた画面で、保存できていなかった文字があります';
+        let said = [];
+        let was = '';
+        const say = (...args) => {
+          said = args;
+          const [shown, note] = args;
+          const left = asks.length ? `（残り ${asks.length + 1} 件）` : '';
+          const cur = now();
+          const lines = [`${head}${left}（${place()}）。${why}`, `文字: ${shown || '（空）'}`]
+            .concat(cur === null || cur === undefined ? [] : `今の内容: ${short(cur, 80) || '（なし）'}`, note || []).join('\n');
+          if (lines !== was) { was = lines; CLMNotice.text(msg, lines); }
+        };
         say(short(text, 80));
         bar = document.createElement('div');
+        // 今の内容・場所・残りの件数を書き直す。欄がなくなった時と、戻った時は、ボタンも変わるため、出し直す
+        bar.renew = () => {
+          const self = bar;
+          CLMNotice.when(self, () => {
+            if (bar !== self) return;
+            if (e.kind !== 'step' || (valueOf(e) === undefined) === (v === undefined)) { say(...said); return; }
+            asks.unshift(x);
+            CLMNotice.drop(self);
+            bar = null;
+            nextAsk();
+          });
+        };
+        const retake = () => { // ［消す］の後の［元に戻す］。ほかの件を表示している時は、その前に出す
+          x.undone();
+          asks.unshift(x);
+          if (bar) { asks.splice(1, 0, bar.item); CLMNotice.drop(bar); bar = null; }
+          nextAsk();
+        };
+        bar.item = x;
         bar.className = 'app-notice-bar warn draft-bar';
         bar.setAttribute('role', 'alert');
         bar.append(msg);
         if (v !== undefined) {
           bar.append(button('この文字に替える', () => {
-            if (valueOf(e) !== undefined) {
-              store.commit((s) => putValue(s, e));
-              olds.push({ seq: adapter.asked, done: x.done });
-              showToast(`${placeOf(e)}を替えました（Ctrl+Z で取り消せます）。`);
-            }
+            saveActiveField(); // 欄に打っている途中の字があると、この後の描き直しで、打っている字が残る
+            if (valueOf(e) !== undefined && enter([x], (fn) => store.commit(fn)).length) showToast(`${placeOf(e)}を替えました（Ctrl+Z で取り消せます）。`);
+            else { say(short(text, 80), 'この文字に替えられませんでした。'); return; }
             close();
           }));
         }
@@ -12711,7 +12905,7 @@
             if (await copyText(text)) b.textContent = 'コピーしました'; else say(text, 'コピーできませんでした。上の文字を選んで、Ctrl+C を押してください。');
           }));
         }
-        bar.append(button('消す', () => { x.done(); close(); }));
+        bar.append(button('消す', () => { x.done(); close(); showToast('保存できていなかった文字を消しました。', { duration: 30000, action: { label: '元に戻す', run: retake } }); }));
         CLMNotice.show(bar, { rank: 'urgent' });
       }
       async function copyText(text) {
@@ -12730,8 +12924,12 @@
         typed, saved, check, recover, recoverLater, instr,
         hurry() { if (!local) send(true); },
         waiting: () => !local && (put.dirty || put.busy > 0) && entries.size > 0,
-        kept: () => (!!local || (!put.dirty && !put.busy)) && [...entries.values()].some((e) => e.kind !== 'window'), // 窓の欄の文字は、戻さずに表示するだけなので、数えない
-        forgetSteps() { for (const [k, e] of entries) if (e.kind === 'step') entries.delete(k); write(); },
+        // 次に開いた時に戻せる文字があるか。最後の控えを書けていない時と、空の欄・打つ前の内容に戻した欄だけの時は false。窓の欄の文字は、戻さずに表示するだけなので、数えない
+        kept: () => written && (!!local || (!put.dirty && !put.busy)) && [...entries].some(([k, e]) => e.kind !== 'window' && !!plain(e).trim() && (e.kind !== 'step' || !same(e, savedText(k), e.text))),
+        forgetSteps() { // この画面で打った字だけを消す。前の画面から戻した字は、次に開いた時に選んでもらう
+          for (const [k, e] of entries) { if (e.kind !== 'step') continue; if (e.old) e.ask = true; else forget(k); }
+          write();
+        },
       };
     })();
     // Alt+←・Alt+→（ブラウザの「戻る」「進む」）を、文字の欄では働かせない。日本語の入力中に触れても、打っている画面を移さない。
@@ -12754,7 +12952,7 @@
         try { res = await window.fileAPI.pickImage(); }
         catch (_) { res = { error: '画像の選択に失敗しました' }; }
         if (!res || res.canceled) return;
-        if (res.error) { appAlert(res.error); return; }
+        if (res.error) { appAlert(/[ぁ-ん]/.test(res.error) ? res.error : `画像を読み込めませんでした: ${reasonText(res.error)}`); return; }
         if (res.dataUrl) addImageFromDataUrl(c, sectionId, itemId, res.dataUrl);
         return;
       }
@@ -16215,34 +16413,34 @@
         if (tool === 'crop') selectTool('select');
         clearSelection();
         flushStyle();
-        // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
-        // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
-        const out = document.createElement('canvas');
-        out.width = canvas.width; out.height = canvas.height;
-        const og = out.getContext('2d');
-        og.drawImage(baseCanvas, 0, 0);
-        og.drawImage(annoCanvas, 0, 0);
-        drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
-        // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
-        const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
-        const composite = out.toDataURL('image/jpeg', fullQuality);
-        // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
-        // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
-        const strokesBlank = isCanvasBlank(annoCanvas);
-        const cleanObjects = JSON.parse(JSON.stringify(objects));
-        cleanObjects.forEach((o) => delete o.hidden);
-        const edit = {
-          v: 1,
-          // 線もオブジェクトも無ければ base は合成と同一なので '' で節約
-          //（ロード時に原寸→サムネへフォールバックする）
-          base: (strokesBlank && !cleanObjects.length) ? '' : baseCanvas.toDataURL('image/jpeg', fullQuality),
-          strokes: strokesBlank ? '' : annoCanvas.toDataURL('image/png'),
-          objects: cleanObjects,
-        };
-        // 図の元の SVG は、図の絵を変えていない間（図形と線だけを描いた時）だけ引き継ぐ。モザイク・トリミングの後は外す
-        const figure = isV1 && !losesFigure() ? cleanFigure(savedEdit.figure) : null;
-        if (figure) edit.figure = figure;
         try {
+          // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
+          // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
+          const out = document.createElement('canvas');
+          out.width = canvas.width; out.height = canvas.height;
+          const og = out.getContext('2d');
+          og.drawImage(baseCanvas, 0, 0);
+          og.drawImage(annoCanvas, 0, 0);
+          drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
+          // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
+          const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
+          const composite = canvasUrl(out, 'image/jpeg', fullQuality);
+          // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
+          // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
+          const strokesBlank = isCanvasBlank(annoCanvas);
+          const cleanObjects = JSON.parse(JSON.stringify(objects));
+          cleanObjects.forEach((o) => delete o.hidden);
+          const edit = {
+            v: 1,
+            // 線もオブジェクトも無ければ base は合成と同一なので '' で節約
+            //（ロード時に原寸→サムネへフォールバックする）
+            base: (strokesBlank && !cleanObjects.length) ? '' : canvasUrl(baseCanvas, 'image/jpeg', fullQuality),
+            strokes: strokesBlank ? '' : canvasUrl(annoCanvas, 'image/png'),
+            objects: cleanObjects,
+          };
+          // 図の元の SVG は、図の絵を変えていない間（図形と線だけを描いた時）だけ引き継ぐ。モザイク・トリミングの後は外す
+          const figure = isV1 && !losesFigure() ? cleanFigure(savedEdit.figure) : null;
+          if (figure) edit.figure = figure;
           if (edit.base) edit.base = await storeImage(edit.base);
           if (edit.strokes) edit.strokes = await storeImage(edit.strokes);
           let storedThumb, storedFull;
@@ -16261,7 +16459,7 @@
           if (saved) { openedSig = ieImageSig(findItemLive(c.id, sectionId, itemId), index); rememberPlace(); }
           return saved;
         } catch (e) {
-          appAlert('画像の保存に失敗しました: ' + (e.message || e));
+          appAlert(`画像の保存に失敗しました: ${reasonText(e)}`);
           return false;
         }
       }
@@ -17293,7 +17491,7 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.drawImage(img, 0, 0, cv.width, cv.height);
-        return { url: cv.toDataURL('image/jpeg', 0.85), width: w, height: h };
+        return { url: canvasUrl(cv, 'image/jpeg', 0.85), width: w, height: h };
       } catch (_) {
         return { url, width: 0, height: 0 };
       }
@@ -17358,7 +17556,7 @@
         for (const [v, x] of xs) label(String(v), x + 1, 0);
         for (const [v, y] of ys) label(String(v), 0, y + 1);
       }
-      return { url: cv.toDataURL('image/jpeg', 0.9), width: W, height: H, area: area ? real : null };
+      return { url: canvasUrl(cv, 'image/jpeg', 0.9), width: W, height: H, area: area ? real : null };
     }
     function requireOps() {
       if (!CLMOps) throw new Error('この画面では AI 連携の部品（checklist-ops.js）を読み込めていません。');
@@ -17603,16 +17801,16 @@
       objects.forEach((o) => R.drawObject(out.ctx, o));
       for (const o of drawn) boxes.push(R.objAabb(o), ...(o.tip ? [{ x: o.tip.x, y: o.tip.y, w: 0, h: 0 }] : []));
       const quality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
-      const composite = out.cv.toDataURL('image/jpeg', quality);
+      const composite = canvasUrl(out.cv, 'image/jpeg', quality);
       const strokesBlank = canvasBlank(strokes.cv);
       objects.forEach((o) => delete o.hidden);
       const rec = { v: 1, base: '', strokes: '', objects: clone(objects) };
       if (src.figure && !edit.mosaic.length && !edit.crop) rec.figure = src.figure; // 図の絵を変えていない間だけ、元の SVG を引き継ぐ
       // 元画像と手描きの線は、画素が変わらない時は今の参照をそのまま使う（直すたびに JPEG に書き直すと、画質が落ちるため）
       if (!strokesBlank || objects.length) {
-        rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(base.cv.toDataURL('image/jpeg', quality)) : src.baseRef;
+        rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(canvasUrl(base.cv, 'image/jpeg', quality)) : src.baseRef;
       }
-      if (!strokesBlank) rec.strokes = edit.crop ? await ctx.saveImage(strokes.cv.toDataURL('image/png')) : src.strokesRef;
+      if (!strokesBlank) rec.strokes = edit.crop ? await ctx.saveImage(canvasUrl(strokes.cv, 'image/png')) : src.strokesRef;
       let thumb, full;
       if (fileImages()) {
         full = await ctx.saveImage(composite);
@@ -17650,7 +17848,7 @@
       const drop = (kind, imageId, err, made = null) => {
         const at = r.changes.indexOf(changeOf(kind, imageId));
         if (at >= 0) r.changes.splice(at, 1);
-        r.undrawn.push({ op: kind, imageId, made, why: String(err.message || err) });
+        r.undrawn.push({ op: kind, imageId, made, why: reasonText(err) });
       };
       for (const m of r.imageRemakes || []) {
         const c = M.findChecklist(r.state, m.checklistId);
@@ -17664,7 +17862,7 @@
           drawn.push({ from, ref: out.thumb, stepId: m.stepId, area: null, made: m.made, base: out.base, objects: (out.edit && out.edit.objects) || [], change: changeOf('remakeImage', m.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
-          r.rejected.push(requireOps().plain(`画像「${m.imageId}」を作り直せませんでした: ${err.message || err}`, 400));
+          r.rejected.push(requireOps().plain(`画像「${m.imageId}」を作り直せませんでした: ${reasonText(err)}`, 400));
           drop('remakeImage', m.imageId, err);
         }
       }
@@ -17683,7 +17881,7 @@
             change: changeOf('editImage', e.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
-          r.rejected.push(requireOps().plain(`画像「${e.imageId}」を編集できませんでした: ${err.message || err}`, 400));
+          r.rejected.push(requireOps().plain(`画像「${e.imageId}」を編集できませんでした: ${reasonText(err)}`, 400));
           drop('editImage', e.imageId, err);
         }
       }
@@ -17708,7 +17906,7 @@
           if (err && err.stop) throw err;
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
           failedAdds.push(a);
-          r.rejected.push(requireOps().plain(`画像を追加できませんでした: ${err.message || err}`, 400));
+          r.rejected.push(requireOps().plain(`画像を追加できませんでした: ${reasonText(err)}`, 400));
           drop('addImage', a.imageId, err, a.made);
         }
       }
@@ -17719,6 +17917,11 @@
         if (!a) continue;
         const shift = failedAdds.filter((f) => f.stepId === a.stepId && f.index < a.index).length;
         ch.imageId = `${a.stepId}#${a.index - shift}`;
+      }
+      if (failedAdds.length && r.moves) for (const [id, to] of r.moves.images) {
+        const [, stepId, at] = /^(.*)#(\d+)$/.exec(to || '') || [];
+        const lost = failedAdds.filter((f) => f.stepId === stepId);
+        if (lost.length) r.moves.images.set(id, lost.some((f) => f.imageId === id) ? null : `${stepId}#${at - lost.filter((f) => f.index < at).length}`);
       }
       return drawn;
     }
@@ -18067,14 +18270,14 @@
       const rangeImages = () => (limit ? theGuard().spots(limit, ctx.state.checklists) : []);
       // whole: 受け付けない操作が 1 件でもあれば、何も適用しない（プログラムの結果。docs/design-ai-editing.md 8 章）
       // denied: 下書きに入れる前に、範囲の外の変更として断った物（claude-range.js の cut）。missing: 同じ返事に、ほかの検査で断った操作がある（手本の写しなど）
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, denied = [], missing = false } = {}) {
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, later = false, denied = [], missing = false } = {}) {
         if (closed) throw stopError();
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
         const was = whole && within ? theGuard().copy() : null; // 何も適用しない時は、範囲の置き換えの記録も戻す
         const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], log: r.log || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
-          const kept = within ? await inRanges(operations, within, { partly, whole, denied, missing }) : { operations, rejected: [], refused: [], held: '', outside: [] };
+          const kept = within ? await inRanges(operations, within, { partly, whole, later, denied, missing }) : { operations, rejected: [], refused: [], held: '', outside: [] };
           if (whole && kept.rejected.length) { guard = was || guard; return refused(kept); }
           const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, steps: [...mine], originOf, fullTitles: true });
           if (whole && r.rejected.length) { guard = was || guard; return refused(r); }
@@ -18131,7 +18334,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {}, moves: r.moves,
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made, figureGone }) => Object.assign({ ref, from, stepId, area, edit }, made && { made }, figureGone && { figureGone })) };
         } finally {
           making.clear();
@@ -18179,8 +18382,9 @@
         sweepDraftImages();
         return { dropped: r.unapplied };
       }
-      // 下書きの変更のうち、unitIds の物を今の手順書に入れる。手順書を変えるのは store.commit の 1 回だけで、それより前の失敗と中止では何も変えない
-      async function commit({ request, unitIds = [], ready = null, signal = null } = {}) {
+      // 下書きの変更のうち、unitIds の物を今の手順書に入れる。手順書を変えるのは store.commit の 1 回だけで、それより前の失敗と中止では何も変えない。
+      // whole: 入れられない変更が 1 件でもある時は、何も変えずに { ok: false, code: 'dropped' } を返す（残りだけを入れてよいかを、確かめるため）
+      async function commit({ request, unitIds = [], ready = null, signal = null, whole = false } = {}) {
         const urls = new Map(draftImages);
         const stored = new Map(); // 下書きの参照 → 保存した画像の参照
         const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -18197,6 +18401,7 @@
             const keep = limit ? window.CLMRange.keepUnits(request, unitIds, limit, store.state.checklists, (currentChecklist() || { id: '' }).id) : { unitIds, lost: [], lostIds: [], dropped: [] };
             const { lost, lostIds } = keep; // 元の内容が変わった範囲の表示文と ID
             const r = Changes.carry(JSON.parse(beforeJson), request, keep.unitIds);
+            if (whole && r.unapplied.concat(keep.dropped).length) return { ok: false, code: 'dropped', message: '' };
             if (!r.done.length || JSON.stringify(r.checklists) === beforeJson) {
               return { ok: true, record: null, request: Changes.build([]), changes: [], created: [], deleted: [], unapplied: r.unapplied.concat(keep.dropped), lost, lostIds };
             }
@@ -18275,7 +18480,7 @@
           return run;
         },
         texts: (ranges) => (guard ? guard.texts(ranges, ctx.state.checklists) : ranges.map((range) => ({ range, now: range.quote }))), // 範囲ごとの今の文字（置き換えの記録から決める）
-        imageIdOf, rangeImages, preview, rebase, mark, back, commit, stepIds: () => [...mine],
+        imageIdOf, rangeImages, imageKey: (imageId) => (limit ? theGuard().imageKey(imageId, limit, ctx.state.checklists) : null), preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;
           making.clear();

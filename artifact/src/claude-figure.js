@@ -561,7 +561,9 @@
   // 拡大と印刷で文字がぼやけないよう、2 倍の細かさで描く（長辺は 2560px まで）
   async function toPng(svg, width, height) {
     const { cv } = await draw(svg, width, height, Math.min(2, LIMITS.outEdge / Math.max(width, height)));
-    return { dataUrl: cv.toDataURL('image/png'), imageWidth: cv.width, imageHeight: cv.height };
+    const dataUrl = cv.toDataURL('image/png');
+    if (!/^data:image\/[^,]*,./.test(dataUrl)) throw new Error('中身のない画像になりました'); // 大きすぎる時など
+    return { dataUrl, imageWidth: cv.width, imageHeight: cv.height };
   }
   // ---- 読めない文字の直し ----------------------------------------------------
   // どの書き方でも同じように確かめるため、実際に描いた画像で、文字の色と後ろの色を比べる。

@@ -3,6 +3,11 @@
 // 本物のキーで打ちながら、欄の位置と、入った字を確かめる
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { buildRecorder } = require('../tools/build-artifact');
 const H = require('./keyboard-harness');
 const { until, wait } = H;
 
@@ -21,11 +26,24 @@ const DESKTOP = `(() => {
   let rec; Object.defineProperty(window, 'CLMRecorder', { configurable: true, get: () => rec, set: () => { rec = { create: (o) => { window.__rec = o; return { __active: () => false, __idle: async () => {} }; } }; } });
   window.CLMRecorder = {};
 })();`;
+// 組み立てた本物の recorder.js を使う版。起動するプログラムだけを偽物にする
+async function withRecorder() {
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'clm-recjs-')), 'recorder.js');
+  await buildRecorder(out);
+  const js = fs.readFileSync(out, 'utf8');
+  fs.rmSync(path.dirname(out), { recursive: true, force: true });
+  const desktop = DESKTOP.replace(/  let rec;[\s\S]*window\.CLMRecorder = \{\};\n/, `  window.__spawned = []; window.__files = files;
+  desktop.childProcess.spawn = (file, args) => { const on = {}; window.__spawned.push({ at: performance.now(), args, say: (o) => on.data(JSON.stringify(o) + '\\n') });
+    return { stdout: { on: (e, f) => { on.data = f; } }, stderr: { on() {} }, stdin: { write: async () => {} }, on() {}, kill: async () => {} }; };
+`);
+  return (src, name) => (name === 'index.html' && src.includes('window.__reply = []') ? src.replace('</head>', () => `<script>${desktop}</script><script>${js}</script></head>`) : src);
+}
 const installed = (src, name) => (name === 'index.html' && src.includes('window.__reply = []') ? src.replace('</head>', () => `<script>${DESKTOP}</script></head>`) : src);
 
 let started = null;
 test.after(async () => { const s = started && await started; if (s && s.browser) await s.browser.close(); });
 const withApp = (name, options, fn) => test(name, async (t) => {
+  if (typeof options === 'function') options = { edit: await options() };
   started = started || H.launch();
   const { browser, reason } = await started;
   if (!browser) { t.skip(reason); return; }
@@ -94,13 +112,48 @@ withApp('上の案内: 録画ガジェットの知らせは、打っている欄
   // 上に出ている案内を、打っている間に消す時も、欄を動かさない。欄を離れると、場所も詰める
   await leave(page);
   await app.evaluate(() => window.__rec.onPreparing(true, false));
-  assert.deepEqual(await bars(app), [['top', 'visible', '録画ガジェットを準備しています。表示されるまで、数秒かかります。']]);
+  assert.deepEqual(await bars(app), [['top', 'visible', '録画ガジェットを準備しています。']]);
   const open = await top(app, note);
   await typeAround(s, note, () => app.evaluate(() => window.__rec.onPreparing(false)));
   assert.equal((await bars(app))[0][1], 'hidden');
   await leave(page);
   await until(async () => !(await bars(app)).length, '欄を離れた後');
   assert.ok(await top(app, note) < open);
+});
+
+// ［キャプチャ撮影］を押した時に、ファイルの読み書きを待たずに、準備中の表示と起動の指示が済む（仕様 11.6）
+withApp('上の案内: ［キャプチャ撮影］を押すと、すぐに準備中と表示して起動を始める。コンパイルから始める時だけ、数秒かかると表示する', withRecorder, async (s) => {
+  const { app, page, ids } = s;
+  await until(() => app.evaluate(() => !!window.recorderAPI), '録画の準備');
+  for (const from of ['欄で打っていた時', '欄を離れていた時']) {
+    if (from === '欄で打っていた時') await app.click(NOTE(ids)); else await leave(page);
+    await app.evaluate(() => {
+      window.__spawned.length = 0;
+      window.__t = null;
+      const b = document.querySelector('[data-action="record"]');
+      b.addEventListener('click', () => { // 画面の処理の後に動く
+        const from = performance.now();
+        setTimeout(() => { window.__t = { bar: !!document.querySelector('.artifact-recorder-preparing'), spawned: window.__spawned.length }; });
+        requestAnimationFrame(() => requestAnimationFrame(() => { window.__painted = Math.round(performance.now() - from); }));
+      }, { once: true, capture: true });
+    });
+    await page.click('[data-action="record"]');
+    assert.deepEqual(await until(() => app.evaluate(() => window.__painted != null && window.__t), '押した後'), { bar: true, spawned: 1 }, from);
+    console.log(`  ${from}: 押してから、準備中と表示されるまで ${await app.evaluate(() => { const t = window.__painted; window.__painted = null; return t; })} ミリ秒`);
+    const [[, shown, text]] = await bars(app);
+    assert.deepEqual([shown, text], ['visible', '録画ガジェットを準備しています。']);
+    await shot(page, 'notice-recorder');
+    // 組み立てた物に入れたハッシュは、書き出す Recorder.cs の中身と合う
+    await app.evaluate(() => window.__spawned[0].say({ ev: 'compile' }));
+    await until(async () => /表示されるまで、数秒かかります。$/.test((await bars(app))[0][2]), 'コンパイルの表示');
+    await shot(page, 'notice-recorder-compile');
+    const [script, source] = await until(() => app.evaluate(() => { const cs = [...window.__files.keys()].find((x) => x.endsWith('claude-recorder\\Recorder.cs')); return cs && [window.__spawned[0].args.at(-1), window.__files.get(cs)]; }), 'ソースの書き出し');
+    const key = /\$key = '([0-9A-F]{16})'/.exec(Buffer.from(script, 'base64').toString('utf16le'))[1];
+    assert.equal(key, crypto.createHash('sha256').update(source).digest('hex').slice(0, 16).toUpperCase());
+    await app.evaluate(() => { window.__files.clear(); window.__spawned[0].say({ ev: 'fatal', b64: '' }); });
+    await until(async () => (await bars(app)).every((x) => !/準備/.test(x[2])), '準備中の表示が消える');
+    await app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop));
+  }
 });
 
 withApp('上の案内: 保存を止めた時は、打っている間も画面に重ねてすぐに出し、欄を離れてから一番上に入れる。検索欄で打っている時は、下に出す', { edit: installed }, async (s) => {

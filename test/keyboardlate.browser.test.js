@@ -168,11 +168,11 @@ lateTest('打った直後に画面が移っても、手順書の題とフェー�
     if (sel !== '.title-input') await app.evaluate(() => window.__test__.setDetail({ section: window.__clmApp.currentChecklist().sections[0].id }));
     await app.click(sel);
     await page.keyboard.press('End');
-    await type(page, 'abc');
+    await type(page, 'xyz');
     await app.evaluate(() => { const A = window.__clmApp; A.goEditor(A.store.state.checklists.find((c) => c.id !== A.currentChecklist().id).id); });
     await wait(300);
     const all = await app.evaluate((c) => window.__clmApp.store.state.checklists.map((x) => [x.id === c, `${x.title}/${x.sections[0].title}`]), cid);
-    assert.deepEqual(all.map(([mine, x]) => x.includes('abc') === mine), [true, true], JSON.stringify(all));
+    assert.deepEqual(all.map(([mine, x]) => x.includes('xyz') === mine), [true, true], JSON.stringify(all));
     await app.evaluate((c) => window.__clmApp.goEditor(c), cid);
     await app.evaluate((c) => window.__clmApp.store.commit((st) => { const x = st.checklists.find((y) => y.id === c); x.title = '月次締め'; x.sections[0].title = '準備'; }), cid);
     await wait(200);
@@ -589,17 +589,17 @@ lateTest('画面が移る時・隠れる時・閉じる時の保存は、二重�
   });
   await app.click(noteOf(ids));
   await page.keyboard.press('Control+End');
-  await type(page, 'abc', 10);
+  await type(page, 'xyz', 10); // ID に出ない字にする
   const a = await leave();
-  assert.deepEqual([a.ok, a.saving, a.commits, a.n, a.last.includes('abc')], [true, false, 1, 1, true]);
+  assert.deepEqual([a.ok, a.saving, a.commits, a.n, a.last.includes('xyz')], [true, false, 1, 1, true]);
   await app.evaluate((id) => { window.__clmApp.goEditor(window.__clmApp.store.state.checklists.find((c) => c.sections[0].items.some((x) => x.id === id)).id); window.__ok = false; window.__json = []; }, ids[0]);
   await app.waitForSelector(noteOf(ids));
   await app.click(noteOf(ids));
   await page.keyboard.press('Control+End');
-  await type(page, 'def', 10);
+  await type(page, 'stu', 10);
   const b = await leave();
   assert.deepEqual([b.ok, b.saving, b.late, b.commits], [false, true, false, 1], '失敗のまま終わり、閉じるのを止めない');
-  assert.ok(b.n <= 2 && b.last.includes('def'), `書いた回数 ${b.n}`);
+  assert.ok(b.n <= 2 && b.last.includes('stu'), `書いた回数 ${b.n}`);
 });
 test('一番上の案内は、すべて CLMNotice で出し入れする（打っている欄を動かさないため）', () => {
   const read = (f) => require('fs').readFileSync(require('path').join(H.ROOT, f), 'utf8');

@@ -233,6 +233,8 @@ test('受け付けなかった理由: 選んだ範囲の理由も、画面では
   await run2([up({ body: BODY.replace('前', '後') })], ['前', '氏名']);
   await run2([up({ note: 'メモの紙' })], ['メモ', 'メモ']);
   await run2([put({ html: '<br>' })], ['前']);
+  await run2([put({ html: '<svg><text>x</text></svg>' }), up({ body: BODY.replace('前', '<img src="x">') })], ['前']);
+  assert.equal(Text.rejection(raw.at(-1)), '手順の変更: 画像や図は、本文に入れられません');
   await run2([put({ html: '<p>x</p>' })], ['氏']);
   await run2([put({ html: '<p>x</p>' })], ['前\n氏']);
   await run2([put({ text: 'x' })], ['甲\n乙']);

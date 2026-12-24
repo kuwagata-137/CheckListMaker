@@ -541,6 +541,7 @@
     }
     state.checklists.forEach(track);
 
+    const moves = { images: new Map([...recs.values()].flatMap((list) => list.map((r) => [r.id, null]))), refs: null }; // images: 初めの画像の ID → 最後の ID（なくなった時は null）。refs: 付けた名前 → 実際の ID
     let addCount = 0; // addImage の数（仮の画像の ID new#1 … に使う）
     const refs = new Map(); // 変更案の中で付けた ref → 実際の ID
     const real = (id) => (refs.has(id) ? refs.get(id) : id);
@@ -1191,6 +1192,7 @@
       for (const s of c.sections) {
         for (const it of s.items) {
           (recs.get(it.id) || []).forEach((r, idx) => {
+            moves.images.set(r.id, `${it.id}#${idx}`);
             if (r.aiEdit) imageEdits.push({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id, edit: r.aiEdit });
             if (r.aiMade) imageRemakes.push({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id, made: r.aiMade });
             if (r.aiAdd) imageAdds.push(Object.assign({ checklistId: c.id, sectionId: s.id, stepId: it.id, index: idx, imageId: r.id }, r.aiAdd));
@@ -1201,7 +1203,7 @@
       }
     }
     for (const c of state.checklists) if (touched.has(c.id)) c.updatedAt = now;
-    return { state, changes, rejected, reasons, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds, imageRemakes };
+    return { state, changes, rejected, reasons, created, deleted, touched: [...new Set([...touched, ...relabeled])], imageEdits, imageAdds, imageRemakes, moves: Object.assign(moves, { refs }) };
   }
 
   // ---- Claude に送った後の編集の検出（docs/spec-ai-panel.md 4 章） ----

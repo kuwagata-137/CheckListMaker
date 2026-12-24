@@ -184,6 +184,21 @@
     .cp-panel .ck-bar { flex-wrap: nowrap; gap: 3px; padding: 5px 8px; }
     .cp-panel .ck-bar .btn { min-width: 0; padding: 3px 5px; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; }
   }
+  /* 一番上の案内が 2 つ出て、指示欄がとても低い時: ボタンの行を 1 行にし、履歴を縮め、入力の部分の中で送る。［Claudeに送る］を画面の外に出さない */
+  @container clm-panel (max-height: 560px) { .cp-panel.is-range:not(.is-empty):not(.is-busy) .cp-log { min-height: 116px; } } /* 断った時の赤い文 2 行と、その下のボタンが見える高さ */
+  @container clm-panel (max-height: 400px) {
+    .cp-panel .cp-head { padding-block: 6px; }
+    .cp-panel .ck-bar { flex-wrap: nowrap; gap: 4px; padding: 5px 10px; }
+    .cp-panel .ck-bar .btn { padding: 3px 6px; font-size: 0.75rem; }
+    .cp-panel.cp-panel.cp-panel .cp-log { min-height: 44px; padding-block: 6px; }
+    .cp-panel.is-empty.is-empty.is-empty .cp-log { min-height: 0; }
+    .cp-panel.cp-panel:not(.is-busy) .cp-foot { flex: 0 1 auto; max-height: none; }
+    .cp-panel.cp-panel:not(.is-busy) .cp-form { gap: 4px; padding-top: 6px; }
+    .cp-panel.cp-panel.cp-panel .cp-target-row > .cp-note { display: none; }
+    .cp-panel.cp-panel.cp-panel textarea { min-height: 44px; padding-block: 4px; }
+    .cp-panel .cp-send { padding-bottom: 8px; }
+    .cp-foot > .cs-row:not(:has(.cs-run)) { display: none; } /* 登録した指示がない間は、［登録・編集…］だけの行を隠し、「指示内容」の欄を見せる */
+  }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
   .cc-card > * { min-width: 0; }
   .cc-card:focus { outline: none; }
@@ -447,10 +462,11 @@
     else { // 何も反映しなかった時は、その理由を先頭に書く
       const { text, places, asked, first } = entry.outside;
       const wider = act.wider(entry, entry.outside);
-      result.append(first ? '' : notice, el('p', { class: 'cp-msg is-error cp-outside', text }), ...(places ? [el('p', { class: 'cp-note', text: places })] : []),
-        el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider && act.missing(entry) ? el('span', { class: 'cp-note', text: act.missing(entry) }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), first ? notice : '');
+      result.append(first ? '' : notice, el('p', { class: 'cp-msg is-error cp-outside', text }),
+        el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider && act.missing(entry) ? el('span', { class: 'cp-note', text: act.missing(entry) }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), ...(places ? [el('p', { class: 'cp-note', text: places })] : []), first ? notice : ''); // ボタンは、低い画面でも見えるよう、場所の一覧の前に置く
     }
     if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
+    if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
     if (entry.alert) result.append(el('p', { class: 'cp-msg is-error cp-alert', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
     result.append(...entry.missed.map((t) => el('p', { class: 'cp-msg is-error cp-missed', text: t }))); // できなかった事は、要約より先に書く
     const rest = act.rest(entry); // 登録した指示を途中まで反映した時
@@ -458,11 +474,8 @@
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     result.append(...notesNode(entry));
     const elapsed = entry.elapsed ? el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }) : '';
-    const failed = entry.isError && !!entry.message; // 失敗した時は、手順書が変わったかと理由を、処理時間より先に書く
-    if (!failed) result.append(elapsed);
+    result.append(elapsed);
     result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)), ...act.knowledgeNodes(entry));
-    if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
-    if (failed) result.append(elapsed);
     return el('div', { class: 'cp-entry' }, ask, entry.question ? el('p', { class: 'cp-note cp-answer', text: window.CLMCards.answerText(entry.question) }) : null, entry.card || null, result, ...cannotNodes(entry, act));
   }
 

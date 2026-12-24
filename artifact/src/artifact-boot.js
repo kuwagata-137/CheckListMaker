@@ -21,6 +21,7 @@
   const runtime = () => (window.claude && typeof window.claude.use === 'function' ? window.claude : null);
   const use = (name) => (runtime() ? runtime().use(name) : Promise.resolve(null));
   const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+  const reason = (e) => (window.clmReason ? window.clmReason(e) : errText(e)); // 画面に出す理由（index.html の reasonText）
   const errText = (e) => String((e && (e.message || e.code)) || e);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const { CONFLICT_TEXT } = D;
@@ -769,7 +770,7 @@
           if (st === 'granted' || st === 'denied' || st === 'unavailable') return done(st);
           err.textContent = '許可を確かめられませんでした。もう一度、［許可する］を押してください。';
         } catch (e) {
-          err.textContent = `許可を確かめられませんでした（${errText(e)}）。もう一度、［許可する］を押してください。`;
+          err.textContent = `許可を確かめられませんでした（${reason(e)}）。もう一度、［許可する］を押してください。`;
         }
         ok.disabled = skip.disabled = false;
         ok.removeAttribute('aria-busy');
@@ -819,7 +820,8 @@
   let recorderPlan = null;
   let preparingBar = null; // 録画ガジェットの準備の間の通知
   let windowBar = null; // 準備の間に別の窓が出たことの通知
-  const PREPARING = '録画ガジェットを準備しています。表示されるまで、数秒かかります。';
+  const PREPARING = '録画ガジェットを準備しています。';
+  const PREPARING_LONG = `${PREPARING}表示されるまで、数秒かかります。`; // 保存した物がなく、コンパイルから始める時（11.6）
   const PREPARING_WINDOW = '録画ガジェットを準備しているため、表示されるまで、文字を打たないでください（別の窓が一瞬手前に出ることがあります）。';
   const WINDOW_NOTE = '録画ガジェットの準備中に、別の窓が手前に出ました。その間に打った文字は、入っていないことがあります。';
   const WINDOW_NOTE_SECONDS = 10; // 画面が見えている間だけ数える（録画ガジェットを開くと、この画面を最小化するため）
@@ -854,7 +856,7 @@
         await D.createFiles(desktop.fs, '\\').update(file, (v) => Object.assign(v, { dataDir: real }));
       } catch (e) {
         b.disabled = false;
-        n.say(text(`切り替えられませんでした（${errText(e)}）。`));
+        n.say(text(`切り替えられませんでした（${reason(e)}）。`));
         return;
       }
       reloadWhenIdle((why) => { b.disabled = false; n.say(text(`画面を読み込み直していません（${why}）。`)); });
@@ -901,6 +903,7 @@
           windowBar = null;
           preparingBar = on ? noticeBar(shown ? PREPARING_WINDOW : PREPARING, { closable: false, urgent: true, cls: 'artifact-recorder-preparing' }) : null;
         },
+        onCompiling: () => { if (preparingBar && preparingBar.msg.textContent === PREPARING) preparingBar.say(PREPARING_LONG); },
         onShownWindow: () => {
           const { bar } = windowBar = noticeBar(WINDOW_NOTE, { urgent: true, cls: 'artifact-recorder-window' });
           let left = WINDOW_NOTE_SECONDS;
@@ -1014,7 +1017,7 @@
   // 一部が欠けた手順書。読める部分を JSON に出力するか、このまま残すかを選んでもらう。どちらでも、データベースからは消さない
   function showLacking(lists, kept) {
     const steps = (x) => (x.rescued ? x.rescued.count : 0);
-    const names = lists.map((x) => (x.title ? `「${x.title}」` : '（手順書名は読めません）') + `: 読める手順 ${steps(x)} 件`).join('\n');
+    const names = lists.map((x) => (x.title ? `「${x.title}」` : '（手順書名は読めません）') + (steps(x) ? `: 読める手順 ${steps(x)} 件` : ': 読める手順はありません')).join('\n');
     const n = noticeBar(`手順書 ${lists.length} 件は、保存したデータの一部が欠けているため、読み込めませんでした。データベースからは消していません。\n${names}\n［このまま残す］を押すと、次からは知らせません。`, { warn: true, closable: false, urgent: true, cls: 'artifact-damaged-notice' });
     const text = n.msg.textContent;
     n.add('このまま残す', async (b) => { // 次に開いた時は、知らせない
@@ -1027,7 +1030,7 @@
         window.CLMNotice.drop(n.bar);
       } catch (e) {
         b.disabled = false;
-        n.say(`${text}\n選んだことを保存できませんでした（${errText(e)}）。もう一度押してください。`);
+        n.say(`${text}\n選んだことを保存できませんでした（${reason(e)}）。もう一度押してください。`);
       }
     });
     const found = lists.filter((x) => steps(x));
@@ -1046,14 +1049,14 @@
       const r = await download('読める部分.json', JSON.stringify({ checklists, settings: { theme: 'auto' } }, null, 2));
       b.disabled = false;
       if (r.canceled) return;
-      n.say(`${text}\n${r.error ? `出力できませんでした（${r.error}）。` : '読める部分を出力しました。［インポート］で読み込むと、別の手順書として追加できます。'}`);
+      n.say(`${text}\n${r.error ? `出力できませんでした（${reason(r.error)}）。` : '読める部分を出力しました。［インポート］で読み込むと、別の手順書として追加できます。'}`);
     });
   }
   document.addEventListener('clm:ready', () => {
     if (damaged) showDamaged(damaged);
     // データベースも使えなかった時（本体は localStorage で続ける。6.2）
     if (loadFailed) {
-      noticeBar(`${DB_UNAVAILABLE}（${loadFailed}）この画面で編集した内容は、このブラウザの中にだけ残ります。`, { warn: true, closable: false, urgent: true, cls: 'artifact-db-warning' });
+      noticeBar(`${DB_UNAVAILABLE}（${reason(loadFailed)}）この画面で編集した内容は、このブラウザの中にだけ残ります。`, { warn: true, closable: false, urgent: true, cls: 'artifact-db-warning' });
     }
     if (!notice) return;
     const { kind, desktop } = notice;
@@ -1071,7 +1074,7 @@
     } else if (kind === 'unavailable') {
       noticeBar('この画面では、パソコンのファイルを使う許可を設定できません（組織の設定などによる）。デスクトップ版のデータを読めません。' + DB_NOTE, { warn: true });
     } else if (kind === 'error') {
-      noticeBar(`デスクトップ版のデータのフォルダを読み書きできませんでした（${notice.detail}）。` + DB_NOTE, { warn: true });
+      noticeBar(`デスクトップ版のデータのフォルダを読み書きできませんでした（${reason(notice.detail)}）。` + DB_NOTE, { warn: true });
     }
   });
 
@@ -1129,7 +1132,7 @@
     const r = await download(filename, data);
     if (r.error) {
       const app = window.__clmApp;
-      if (app && app.showToast) app.showToast('保存できませんでした: ' + r.error, { type: 'error' });
+      if (app && app.showToast) app.showToast(`保存できませんでした: ${reason(r.error)}`, { type: 'error' });
     }
     return r;
   };
