@@ -191,13 +191,21 @@ function spawnPowerShell({ desktop, csSource, csHash, workDir, sep, onMessage, o
     onExit(code, err);
   };
   // 起動部がコンパイルする時だけ、C# のソースを書き出す（保存した物を使う時は、書き出しを待たない）
+  // 起動部が前のファイルを読んでいる瞬間は書けない（EBUSY）ため、少し待って書き直す
   async function writeSource() {
-    try {
-      await desktop.fs.mkdir(workDir, { recursive: true });
-      await desktop.fs.writeFile(workDir + sep + 'Recorder.cs', csSource, 'utf8');
-    } catch (e) {
-      end(null, e);
-      proc.kill().catch(() => {});
+    for (let left = 20; !ended; left--) {
+      try {
+        await desktop.fs.mkdir(workDir, { recursive: true });
+        await desktop.fs.writeFile(workDir + sep + 'Recorder.cs', csSource, 'utf8');
+        return;
+      } catch (e) {
+        if (!left) {
+          end(null, e);
+          proc.kill().catch(() => {});
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
     }
   }
   function onLine(line) {
