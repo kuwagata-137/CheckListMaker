@@ -39,6 +39,9 @@
     const list = F.journal.map((x, no) => Object.assign({ no, at: x.op && typeof x.op === 'object' ? targets(x) : [] }, x, faded(x) ? { ok: false, why: TEXT.faded } : null));
     function cured(e) {
       const op = e.op && typeof e.op === 'object' ? e.op : {};
+      // 同じ手順の画像に囲みが 2 つ以上ある時は、どの囲みの編集が直ったかを決められないため、直ったと数えない
+      const pictured = String(op.imageId || '').replace(/#\d+$/, '');
+      if (pictured && ranges.filter((x) => x.kind === 'image' && x.stepId === pictured).length > 1) return false;
       const later = list.filter((x) => x.ok && (e.dead || (usable(x) && x.no > e.no)));
       const same = (x) => (op.op ? x.op.op === op.op || (e.broken && String(x.op.op).startsWith(op.op)) : true);
       if (e.command || ['plan', 'cannot'].includes(op.op)) return later.some((x) => x.command && same(x) && (!op.place || x.op.place === op.place));
