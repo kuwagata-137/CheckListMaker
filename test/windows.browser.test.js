@@ -345,7 +345,7 @@ winTest('登録した指示: 指示を足し、順番を変え、外しても、
   assert.equal(await app.evaluate(() => window.__one === document.getElementById('cs-step-1')), true);
   await app.evaluate(() => window.__clmApp.store.commit((s) => { s.checklists[0].title = '別の題'; })); // 保存が済むと、なくなった欄の控えが消える
   await wait(900);
-  assert.deepEqual((await kept()).map((x) => x.replace(/^.*の /, '')).sort(), ['ボタンの名前: namae', '指示 1: futatsume', '指示 2: hitotsume', '指示 3: mittsume'].sort(), JSON.stringify(await kept()));
+  assert.deepEqual((await kept()).map((x) => x.replace(/^.*の「(.+?)」: /, '$1: ')).sort(), ['ボタンの名前: namae', '指示 1: futatsume', '指示 2: hitotsume', '指示 3: mittsume'].sort(), JSON.stringify(await kept()));
   await app.click('.cs-form button:has-text("外す") >> nth=2');
   await app.click('.cs-dialog .btn:has-text("キャンセル")');
   await app.evaluate(() => window.__clmApp.store.commit((s) => { s.checklists[0].title = '元の題'; }));

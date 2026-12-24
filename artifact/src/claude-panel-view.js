@@ -185,7 +185,7 @@
     .cp-panel .ck-bar .btn { min-width: 0; padding: 3px 5px; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; }
   }
   /* 一番上の案内が 2 つ出て、指示欄がとても低い時: ボタンの行を 1 行にし、履歴を縮め、入力の部分の中で送る。［Claudeに送る］を画面の外に出さない */
-  @container clm-panel (max-height: 560px) { .cp-panel.is-range:not(.is-empty):not(.is-busy) .cp-log { min-height: 116px; } } /* 断った時の赤い文 2 行と、その下のボタンが見える高さ */
+  @container clm-panel (max-height: 560px) { .cp-panel.is-range:not(.is-empty):not(.is-busy) .cp-log:not(:has(~ .cp-foot .cs-run)) { min-height: 116px; } } /* 断った時の赤い文 2 行と、その下のボタンが見える高さ。登録した指示がある時は、「指示内容」の欄を先に見せる */
   @container clm-panel (max-height: 400px) {
     .cp-panel .cp-head { padding-block: 6px; }
     .cp-panel .ck-bar { flex-wrap: nowrap; gap: 4px; padding: 5px 10px; }
