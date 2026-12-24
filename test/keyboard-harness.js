@@ -108,6 +108,22 @@ const inApp = (app, back = async () => {}) => ({
 });
 const plan = (no, title, op) => ({ op: 'plan', place: 'p1', plan: no, title, operations: [op] });
 const PLANS = (id) => lines(plan(1, '短く', { op: 'updateStep', stepId: id, note: '短いメモ' }), plan(2, '例を付ける', { op: 'updateStep', stepId: id, note: '例のあるメモ' }), DONE);
+// 図を描く・画像を合成する・まとめて編集する指示の返事。打っている手順（ids[0]）への変更は、利用者の入力を優先して反映しないため、ids[1] と ids[2] で確かめる。
+// プログラムは 1.2 秒かけ、その間も打ち続ける。画像は、合成できる大きさにする（bigImage）
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" width="640" height="200"><rect x="20" y="60" width="240" height="80" fill="#e3f2fd" stroke="#1565c0"/><text x="140" y="108" font-size="24" text-anchor="middle" fill="#111111">申請</text></svg>';
+const bigImage = (app, id) => app.evaluate((stepId) => {
+  const c = Object.assign(document.createElement('canvas'), { width: 1200, height: 800 });
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 1200, 800); g.fillStyle = '#0000ff'; g.fillRect(600, 400, 120, 80);
+  window.__clmApp.store.commit((s) => { Object.assign(s.checklists.flatMap((x) => x.sections.flatMap((y) => y.items)).find((x) => x.id === stepId), { images: [c.toDataURL('image/png')], imagesFull: [null], imageEdits: [null] }); });
+}, id);
+const MAKES = (ids) => [
+  lines({ op: 'figure', stepId: ids[1], title: '流れ図', svg: SVG }, { op: 'compose', kind: 'pad', image: `${ids[2]}#0`, right: 20, stepId: ids[2] }, { op: 'run', title: '時間の割り当て', code: 'const end = Date.now() + 1200; while (Date.now() < end); return data.checklists.flatMap((c) => c.sections.flatMap((s) => s.steps)).map((s) => ({ op: "updateStep", stepId: s.id, time: "5" }));' }),
+  lines({ done: true, whole: true, summary: '作りました。' }),
+  lines({ image: `${ids[1]}#0`, ok: true }, { image: `${ids[2]}#1`, ok: true }, { done: true }),
+];
+// 作った物がそろったか（作れずに終わると、打ち続けた試験の意味がないため）
+const made = (app, ids) => app.evaluate(([, b, c]) => { const by = (id) => window.__clmApp.store.state.checklists.flatMap((c) => c.sections.flatMap((s) => s.items)).find((x) => x.id === id); return [by(b).images.length, by(c).images.length, by(b).time, by(c).time]; }, ids).then((v) => { if (JSON.stringify(v) !== '[1,2,"5","5"]') throw new Error(`作れなかった: ${JSON.stringify(v)}`); });
 const FLOWS = {
   async 指示の結果({ x, ids }) { await x.go('メモを直して', lines({ op: 'updateStep', stepId: ids[1], note: '直した' }, DONE)); await x.idle(); },
   async 質問({ x, ids }) { await x.go('古い手順を消して', lines({ op: 'ask', question: 'どれですか。', options: [{ label: 'A' }, { label: 'B' }] }), lines({ op: 'updateStep', stepId: ids[1], note: '回答' }, DONE)); await wait(600); await x.press('.cc-question', '回答して編集を始める'); await x.idle(); },
@@ -125,12 +141,13 @@ const FLOWS = {
   },
   async 失敗({ app, x }) { await app.evaluate(() => { window.__reply = [{ error: 'boom' }, { error: 'boom' }, { error: 'boom' }]; }); await x.go('直して'); await wait(900); await app.evaluate(() => { const b = [...document.querySelectorAll('.cc-card button')].filter((y) => y.textContent.trim() === '反映しない').pop(); if (b) b.click(); }); await until(() => app.evaluate(() => document.querySelector('.cp-status').hidden), '失敗の終わり', 20000); await app.evaluate(() => { window.__reply = []; }); },
   async 画像({ x, ids }) { await x.go('画像に枠を付けて', lines(frame(ids[0], 30), DONE), lines({ image: `${ids[0]}#0`, ok: true }, { done: true })); await x.idle(); },
+  async 図と合成とまとめて編集({ app, x, ids }) { await bigImage(app, ids[2]); await x.go('図と、余白を付けた画像と、時間を入れて', ...MAKES(ids)); await x.idle(); await made(app, ids); },
   async 点検({ app, x }) { await wait(100); await app.evaluate(() => { window.__reply = Array.from({ length: 6 }, () => '{"done":true}'); }); await x.press('#cp-panel', '手順書点検'); await wait(300); await x.idle(); await app.evaluate(() => { window.__reply = []; }); },
   async 止める({ x, app }) { await x.go('直して', lines(DONE)); await wait(60); await x.press('.cp-status', '止める'); await x.idle(); await app.evaluate(() => { window.__reply = []; }); },
   async 辞書({ app, x }) { await app.evaluate(() => { [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent.startsWith('名寄せ辞書')).click(); }); await until(() => app.evaluate(() => { const b = document.querySelector('#toast-host .toast-action'); if (b && b.textContent === '開く') b.click(); return !!document.querySelector('.modal-overlay'); }), '辞書の窓'); await wait(150); await app.evaluate(() => { [...document.querySelectorAll('.modal-overlay button')].pop().click(); }); await wait(150); void x; },
   async 確認の窓({ app }) { await app.evaluate(() => { window.__clmApp.store.adapter.lastError = null; [...document.querySelectorAll('[data-action="reset"], [data-action="reset-checklist"]')].forEach((b) => b.click()); }); await wait(200); await app.evaluate(() => { document.querySelectorAll('.modal-overlay').forEach((m) => { const b = m.querySelector('[data-dlg="cancel"], [data-close]'); if (b) b.click(); }); }); await wait(100); },
 };
-const SENDS = ['指示の結果', '質問', '確認', '案の比較', '失敗', '画像', '止める'];
+const SENDS = ['指示の結果', '質問', '確認', '案の比較', '失敗', '画像', '図と合成とまとめて編集', '止める'];
 // 会話欄で打ち続けながら、すべての流れを動かす。戻り値は、流れごとの { name, typed（打った字）, got（会話欄に入った字）, error }
 async function typeOutside({ page, app, ids }, names = Object.keys(FLOWS)) {
   const out = [];
@@ -147,7 +164,7 @@ async function typeOutside({ page, app, ids }, names = Object.keys(FLOWS)) {
   return out;
 }
 
-Object.assign(module.exports, { FLOWS, inApp, typeOutside, lines, DONE, frame, PLANS });
+Object.assign(module.exports, { FLOWS, inApp, typeOutside, lines, DONE, frame, PLANS, MAKES, bigImage, made });
 // 失われる字数を測る: CLM_MEASURE=1 CLM_ROOT=<版のフォルダ> node test/keyboard-harness.js（npm test は test/ の全ファイルを動かすため、CLM_MEASURE がない時は何もしない）
 if (require.main === module && process.env.CLM_MEASURE) {
   (async () => {

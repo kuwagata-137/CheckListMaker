@@ -73,6 +73,46 @@ for (const field of ['メモ', '手順の内容', '注意', '所要時間', '本
     assert.deepEqual([/ぬゎ/.test(await value()), await s.notes()], [false, []], '2 回は戻さない');
   });
 }
+draftTest('控え: 保存できないまま閉じる時の確認の窓に、控えがあるかを渡す。保存が終わると、ないと答える', {}, async (s) => {
+  const kept = () => s.app.evaluate(() => { const u = window.clmUnsaved(); return u && u.kept; });
+  await s.app.evaluate(() => { const real = window.storageAPI.save; window.storageAPI.save = (...a) => new Promise((done) => { window.__go = () => { window.storageAPI.save = real; done(real(...a)); }; }); });
+  await s.app.evaluate(() => window.__clmApp.store.commit((x) => { x.checklists[0].category = '試験'; }));
+  await until(async () => (await kept()) === false, '打った字がない時');
+  await s.type('メモ', '続き');
+  await s.app.evaluate(() => { window.clmFlushBeforeUnload(); });
+  assert.equal(await kept(), true);
+  await s.app.evaluate(() => window.__go());
+  await until(async () => (await kept()) === null, '保存の終わり');
+});
+// 「次に開いた時に戻せます。」は、最後の控えを書けていて、戻す字がある時だけ、書く
+for (const desktop of [true, false]) {
+  draftTest(`控え: 最後の控えを書けなかった時と、打った字を全部消した時は、戻せるとは答えない（${desktop ? 'デスクトップ版' : 'Claude 版'}）`, { desktop }, async (s) => {
+    const kept = async () => { await wait(300); return s.app.evaluate(() => { const u = window.clmUnsaved(); return u && u.kept; }); };
+    const full = (on) => s.app.evaluate((x) => { // 画面の保存領域も、手順書の保存先も、控えを書けない
+      const w = window;
+      w.__real = w.__real || { set: Storage.prototype.setItem, put: w.storageAPI.draftPut };
+      Storage.prototype.setItem = x ? function (k, v) { if (String(k).startsWith('clm.draft.')) throw new DOMException('容量', 'QuotaExceededError'); return w.__real.set.call(this, k, v); } : w.__real.set;
+      if (w.__real.put) w.storageAPI.draftPut = x ? async () => { throw new Error('容量'); } : w.__real.put;
+    }, on);
+    await s.hold();
+    await s.app.evaluate(() => window.__clmApp.store.commit((x) => { x.checklists[0].category = '試験'; }));
+    assert.equal(await kept(), false, '打った字がない');
+    await full(true);
+    await s.type('メモ', 'あ');
+    assert.equal(await kept(), false, '1 回も書けていない');
+    await full(false);
+    await s.page.keyboard.type('い');
+    assert.equal(await kept(), true, '書けた');
+    await full(true);
+    await s.page.keyboard.type('う');
+    assert.equal(await kept(), false, '古い控えだけがある');
+    await full(false);
+    await s.page.keyboard.type('え');
+    assert.equal(await kept(), true);
+    for (let i = 0; i < 4; i++) await s.page.keyboard.press('Backspace');
+    assert.equal(await kept(), false, '打つ前と同じ内容に戻った');
+  });
+}
 draftTest('控え: 離れた欄の保存が終わる前と、打っている途中の、両方の字が戻る。まとめて 1 回で元に戻る', {}, async (s) => {
   await s.hold();
   await s.type('メモ', 'かきくけこ');

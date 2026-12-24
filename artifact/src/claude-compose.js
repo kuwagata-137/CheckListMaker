@@ -143,6 +143,7 @@
         urls.push(String(url));
       } catch (_) { return bad('image', `画像「${id.slice(0, 80)}」を読み込めませんでした。`); }
     }
+    if (images.some((m) => !m.naturalWidth || !m.naturalHeight)) return bad('image', '画像の大きさを読み取れないため、合成できませんでした。');
     const p = plan(spec, images.map((m) => ({ width: m.naturalWidth, height: m.naturalHeight })));
     if (!p.ok) return p;
     try {
@@ -161,7 +162,9 @@
       }
       // 元がすべて JPEG の時は JPEG、ほかは PNG（文字と線がにじまないように）
       const jpeg = urls.every((u) => /^data:image\/jpeg/i.test(u));
-      return { ok: true, dataUrl: jpeg ? cv.toDataURL('image/jpeg', 0.92) : cv.toDataURL('image/png'), imageWidth: cv.width, imageHeight: cv.height, notes: p.notes };
+      const dataUrl = jpeg ? cv.toDataURL('image/jpeg', 0.92) : cv.toDataURL('image/png');
+      if (!/^data:image\/[^,]*,./.test(dataUrl)) return bad('image', '合成した画像を作れませんでした。'); // 大きすぎる時などは、中身のない画像になる
+      return { ok: true, dataUrl, imageWidth: cv.width, imageHeight: cv.height, notes: p.notes };
     } catch (_) { return bad('start', 'この画面では画像を合成できません。'); }
   }
 

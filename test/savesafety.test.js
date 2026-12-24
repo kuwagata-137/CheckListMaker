@@ -94,7 +94,7 @@ test('右上の表示は、どの道筋で保存できても「保存できて�
   change();
   await answer({ ok: false, error: 'EBUSY' });
   assert.equal(saved(), NG);
-  assert.deepEqual(JSON.parse(JSON.stringify(x.w.clmUnsaved())), { conflict: false, why: 'ほかのプログラムが、データのファイルを使用中です。ほかのプログラムで開いている時は、閉じてください。' });
+  assert.deepEqual(JSON.parse(JSON.stringify(x.w.clmUnsaved())), { conflict: false, why: 'ほかのプログラムが、データのファイルを使用中です。ほかのプログラムで開いている時は、閉じてください。', kept: false });
   const flushed = x.w.clmFlushBeforeUnload();
   await answer({ ok: true });
   assert.equal(await flushed, true);

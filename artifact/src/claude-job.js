@@ -790,9 +790,10 @@
   }
   // 操作を適用する。base（snapshot の戻り値）の後に編集された手順は変更しない。変更前後の内容は records に残す
   // （［元に戻す］と変更箇所の表示に使う。docs/spec-ai-panel.md 3・4 章）。適用できない時は error を入れて null を返す
-  async function applyBatch(o, res, operations, base, checklistId, attachments) {
+  // more: 下書きの apply に加える引数（プログラムの結果の whole など）
+  async function applyBatch(o, res, operations, base, checklistId, attachments, more = null) {
     try {
-      const r = await o.bridge.apply(operations, { checklistId, attachments, base, only: o.only || null, ready: o.ready || null, record: true });
+      const r = await o.bridge.apply(operations, Object.assign({ checklistId, attachments, base, only: o.only || null, ready: o.ready || null, record: true }, more));
       if (r.record) (res.records = res.records || []).push(r.record);
       return r;
     } catch (e) {
@@ -1021,7 +1022,7 @@
     const base = (extra, first = true) => ops.editPrompt(Object.assign({
       outline: { checklists: [], others: [] }, instruction: o.instruction, today: o.today,
       scope: { checklistId: defaultId(), selectedStepIds: sc.selectedStepIds || [], shownStepId: sc.shownStepId || null, label: sc.label },
-      attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: lastLineRule(first), mark: o.mark || '',
+      attachedImages: o.attachedNames || [], lineFormat: true, revise: o.revise || null, reportRule: lastLineRule(first), mark: o.mark || '', drawing: o.commands && o.commands.drawing ? o.commands.drawing() : '',
     }, extra)) + (o.commands ? `\n\n${o.commands.rules({ round: extra.round || 1, first: extra.first !== false })}` : '') + (o.knowledge ? `\n\n${o.knowledge}` : '');
     const attachAll = o.attachmentSection(o.attachments || []);
     // 1 回で送れるか（12.2）
@@ -1072,12 +1073,13 @@
           const editIds = (oneShot ? editAll : imageIdsOf([...stepSet])).filter((id) => editSet.has(id));
           const looked = (extra && extra.images) || { blobs: [], ids: [], notes: [] };
           notes.push(...looked.notes);
+          const idsText = (ids) => ids.map((x) => ops.plain(x)).join(', ');
           const edit = await o.prepareImages(editIds, Math.max(0, room - looked.blobs.length), o.editEdge || 1024);
           if (edit.ids.length) {
-            notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${edit.ids.join(', ')}`);
+            notes.push(`画像の中身を見られるよう、次の画像を、この順に添付しています: ${idsText(edit.ids)}`);
           }
           const hidden = editIds.filter((id) => !edit.ids.includes(id) && !looked.ids.includes(id));
-          if (hidden.length && (edit.ids.length || looked.ids.length)) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${hidden.join(', ')}`);
+          if (hidden.length && (edit.ids.length || looked.ids.length)) notes.push(`次の画像は、添付できる枚数を超えたため添付していません（中身が見えないため、editImage で図形を描かないでください）: ${idsText(hidden)}`);
           if (edit.ids.length || looked.blobs.length) notes.push('添付資料の画像は、その後ろに添付しています。');
           const job = rounds > 1 ? [
             `手順書が長いため、依頼を ${rounds} 回に分けて送っています。これは ${k} 回目です。`,
@@ -1111,9 +1113,13 @@
             for (const id of res.created.splice(from.created)) created.delete(id);
             applied.length = 0;
           };
-          const applyAll = async (operations) => {
-            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || []);
-            if (!r) return null;
+          // whole: プログラムの結果。受け付けない操作があれば何も適用されないため、その理由は結果に入れない（Claude に直させる）。
+          // 変えた手順は多いことがあるため、続きの依頼の「手順書」には加えない
+          // denied: 下書きに入れる前に、選んだ範囲の外の変更として断った物
+          // later: 同じ返事の操作を分けて入れる途中。文が消えるだけになるかは、返事の終わりに調べる（claude-flow.js の handle）
+          const applyAll = async (operations, { whole = false, denied = null, later = false } = {}) => {
+            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || [], Object.assign({}, whole && { whole }, denied && { denied }, later && { later }));
+            if (!r || (whole && r.rejected.length)) return r;
             res.changes.push(...r.changes);
             res.rejected.push(...r.rejected);
             res.deleted.push(...(r.deleted || []));
@@ -1121,7 +1127,7 @@
             for (const id of r.created || []) { created.add(id); res.created.push(id); }
             for (const ch of r.changes) {
               applied.push(ch);
-              if (ch.stepId) stepSet.add(ch.stepId); // この回で追加した手順も、続きの回で見せる
+              if (ch.stepId && !whole) stepSet.add(ch.stepId); // この回で追加した手順も、続きの回で見せる
             }
             return r;
           };

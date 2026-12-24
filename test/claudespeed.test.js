@@ -129,7 +129,9 @@ test('件数: 場面ごとの、変更の一覧の行', () => {
   const move = { op: 'moveImage', imageId: 'a#0', toStepId: 'e' };
   const merge = { op: 'mergeSteps', stepId: 'b', intoStepId: 'a' };
   const note = (stepId) => ({ op: 'updateStep', stepId, note: '新しいメモ' });
-  assert.deepEqual(go(note('a'), { op: 'updateStep', stepId: 'a', time: '5' }, { op: 'removeImage', imageId: 'a#0' }), ['手順 1「領収書を集める」のメモ・所要時間を変更、画像を 1 枚削除'], '手順 1 件の変更は、何か所でも 1 行');
+  assert.deepEqual(go(note('a'), { op: 'updateStep', stepId: 'a', time: '5' }, { op: 'removeImage', imageId: 'a#0' }), ['手順 1「領収書を集める」のメモ・所要時間を変更（所要時間 なし → 5 分）、画像を 1 枚削除'], '手順 1 件の変更は、何か所でも 1 行。手順の名前は 1 回だけ書く');
+  const timed = (tail, time, more) => ({ kind: 'updateStep', stepId: 'd', time, label: `手順 4「入力する」${tail}${more}`, parts: [{ id: 'd', text: '入力する' }, tail] });
+  assert.equal(Approval.rowText({ changes: [timed('の所要時間を変更', '5 分 → 14 分', '（5 分 → 14 分）'), timed('の注意を変更', undefined, ''), timed('を移動', undefined, '')] }), '手順 4「入力する」の所要時間・注意を変更（所要時間 5 分 → 14 分）、移動', '欄を 1 つの文にまとめた時も、値を書く');
   // 1 つの文で書く変更は 1 件。関わる手順にほかの変更もある時は、その分の行を分ける
   assert.deepEqual(go(move), ['手順 1「領収書を集める」の画像を手順 5「申請する」へ移動']);
   assert.deepEqual(go(move, note('e')), ['手順 1「領収書を集める」の画像を手順 5「申請する」へ移動／手順 5「申請する」のメモを変更']);

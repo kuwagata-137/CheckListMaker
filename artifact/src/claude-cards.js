@@ -119,6 +119,7 @@
     const gone = new Set(deletes.filter((d) => !d.merged && !d.emptied).map((d) => d.stepId).concat(goneSections.map((s) => s.id)));
     const deleting = new Set(measure.deletingUnitIds);
     const units = request.units.filter((u) => u.keys.length && (!deleting.has(u.id) || measure.byUnit[u.id] > goneSections.filter((s) => s.unitId === u.id).length)); // 削除だけの物は、上の一覧に出している
+    const groups = window.CLMChanges.programs(request.units);
     const rows = window.CLMApproval.rowsOf(request, measure);
     // 変更前と変更後を並べて表示する。並べる物がない変更（手順の移動など）は、変更の名前だけを表示する
     const unitNode = (u) => {
@@ -146,6 +147,7 @@
     acts.push(button('反映しない', () => done('discard')));
     const box = card(`cc-approval${removed ? ' is-delete' : ''}`, '手順書へ反映する前に、確認してください',
       ...(loss ? lossNodes(loss, live) : []), loss && !measure.needs ? null : el('p', null, removed ? el('span', { class: 'cc-delete', text: removed }) : null, removed ? (text ? `・${text}` : 'します。') : text),
+      ...groups.flatMap((p) => [el('p', { class: 'cp-note', text: `${p.n} 件をまとめて編集します（${p.title}）。` }), canExclude && removed && !loss && p.mixed ? el('p', { text: '［削除以外を反映する］を選ぶと、番号や時間が合わなくなることがあります。' }) : null]),
       ...lists, changed && units.length ? el('div', null, toggle) : null, more,
       removed && !canExclude && !loss ? el('p', { class: 'cp-note', text: '変更はすべて削除に関わるため、［削除以外を反映する］は使えません。' }) : null,
       removed && canExclude && !loss && measure.emptiedSections ? el('p', { class: 'cp-note', text: '手順を移して空になったフェーズは、［削除以外を反映する］でも削除します。' }) : null,

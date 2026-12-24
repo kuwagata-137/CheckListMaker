@@ -23,14 +23,17 @@
   .cp-panel .btn { padding: 5px 11px; font-size: 0.86rem; }
   .cp-panel .btn:disabled, .cp-tools .btn:disabled { opacity: .5; cursor: default; }
   .cp-log { flex: 1; min-height: 90px; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 14px; }
-  .cp-empty { color: var(--muted); font-size: 0.86rem; line-height: 1.7; }
+  .cp-empty { color: var(--muted); font-size: 0.84rem; line-height: 1.5; display: grid; gap: 6px; }
+  .cp-empty ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
   .cp-entry { display: grid; gap: 8px; }
   .cp-entry > *, .cp-result > * { min-width: 0; }
   .cp-ask { justify-self: end; max-width: 92%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 11px; display: grid; gap: 4px; }
   .cp-ask-text { white-space: pre-line; overflow-wrap: anywhere; max-height: 9.5em; overflow-y: auto; }
   .cp-result { display: grid; gap: 8px; }
   .cp-note { color: var(--muted); font-size: 0.82rem; overflow-wrap: anywhere; }
+  .cp-note.cp-extra { color: inherit; font-size: inherit; } /* 利用者が確かめる事は、本文と同じ色と大きさにする */
   .cp-notice { font-weight: 700; }
+  .cp-missed { font-weight: 600; overflow-wrap: anywhere; }
   .cp-summary, .cp-errors { white-space: pre-line; overflow-wrap: anywhere; }
   .cp-errors, .cp-msg.is-error { color: var(--danger); }
   .cp-errors { font-size: 0.85rem; }
@@ -275,11 +278,33 @@
       el('div', { class: 'cp-head' }, el('h2', { id: 'cp-title', text: 'Claudeに指示する' }), u.reviewBtn, u.closeBtn), knowledgeBar, u.log, foot);
     return u;
   }
-  const emptyNote = () => el('div', { class: 'cp-empty' },
-    el('p', { text: '指示を送ると、Claude が手順書を変更します。手順を削除する時と、変更が 20 件以上の時は、反映の前に確認を表示します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
-    el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }),
-    el('p', { text: '例: 添付した議事メモの内容を、各手順の本文に反映してください。' }),
-    el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }));
+  // 履歴が空の時の説明と例。needs の働きをすべて使える画面だけに出す（使えるかを確かめ終わるまでは、出さない）
+  const EXAMPLES = [
+    { text: '添付した議事メモの内容を、本文に反映してください。' },
+    { text: '手順 3 に、承認までの流れ図を入れてください。', needs: ['figure'] },
+    { text: '手順 2 の画像の［申請する］を拡大してください。', needs: ['compose', 'images'] }, // 合成する範囲は、画像を見て決める
+    { text: '所要時間を、合計 60 分に割り当ててください。', needs: ['run'] },
+  ];
+  function emptyNote() {
+    const items = EXAMPLES.map((x) => el('li', { text: `例: ${x.text}`, hidden: !!x.needs }));
+    const note = el('div', { class: 'cp-empty' }, el('p', { text: '変更した所は、手順ごとに元に戻せます。削除がある時と、変更が 20 件以上の時は、反映の前に確認します。' }),
+      el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }), el('ul', null, ...items));
+    // 使える働きの例だけを表示する。高さが足りない時は、欠けないよう、後ろの例から減らす
+    let usable = items.filter((_, i) => !EXAMPLES[i].needs);
+    const fit = () => {
+      const log = note.parentNode;
+      if (!log || !log.clientHeight) return; // 指示欄を閉じている間
+      items.forEach((x) => { x.hidden = !usable.includes(x); });
+      for (let n = usable.length; n > 0 && log.scrollHeight > log.clientHeight; n--) usable[n - 1].hidden = true;
+    };
+    note.show = (caps) => {
+      usable = items.filter((_, i) => (EXAMPLES[i].needs || []).every((name) => caps[name] && caps[name].ok));
+      items.forEach((x) => { x.hidden = !usable.includes(x); });
+      fit();
+    };
+    note.watch = () => { if (window.ResizeObserver) new ResizeObserver(() => { if (note.isConnected) fit(); }).observe(note.parentNode); };
+    return note;
+  }
 
   // ---- 変更箇所 ---------------------------------------------------------------------
   const sideText = (label, parts, tag) => el('div', { class: 'cp-side-text' }, el('span', { text: label }),
@@ -313,6 +338,12 @@
       return row;
     }), ...(rows.length ? [] : [el('p', { class: 'cp-note', text: '変更前と同じ内容です。' })]));
   }
+  // まとめて編集した変更の名前。すべての変更が 1 つのまとまりの時は、結果の文だけで分かるため、行には出さない
+  function groupNames(entry, unit) {
+    const C = window.CLMChanges;
+    const { units } = entry.request;
+    return C.programs(units).length > 1 || units.some((u) => u.changes.some((c) => !c.program)) ? C.programs([unit]).map((p) => p.title) : [];
+  }
   const LONG = 50; // 行がこの件数を超える変更の一覧は、見えている行だけを配置する
   function changeNode(entry, unit, act) {
     const undone = entry.undone.has(unit.id);
@@ -327,7 +358,7 @@
     // 1 行を 1 件とする。行の数は、一番上の件数と同じ（claude-approval.js の rowsOf）。分けて戻せない変更は、1 つの枠に 2 行以上ある
     const rows = entry.result && entry.result.rows && entry.result.rows.get(unit.id);
     const texts = rows ? rows.map(window.CLMApproval.rowText) : unit.labels;
-    return el('li', { class: undone ? 'is-undone' : null }, ...texts.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
+    return el('li', { class: undone ? 'is-undone' : null }, ...texts.map((t) => el('p', { class: 'cp-label-line', text: t })), ...groupNames(entry, unit).map((t) => el('p', { class: 'cp-note cp-group', text: `「${t}」としてまとめて編集` })), acts,
       failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
   }
 
@@ -377,7 +408,7 @@
   const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x), wider: act.wider(entry, x), stop: act.missing(entry) })))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
   // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
-  //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文）,
+  //   alert（一部だけを反映した理由）, missed（できなかった事と、反映していない事の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文）,
   //   sentNote（選んだ文が変わったため、場所だけを送った時の文）, outside（範囲の外の変更を断った時の { text, places, asked }） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
@@ -395,7 +426,7 @@
     if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
     if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
     if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
-    if (entry.skipped) result.append(el('p', { class: 'cp-msg is-error cp-skipped', text: entry.skipped }));
+    result.append(...entry.missed.map((t) => el('p', { class: 'cp-msg is-error cp-missed', text: t }))); // できなかった事は、要約より先に書く
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     result.append(...notesNode(entry));
     if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));

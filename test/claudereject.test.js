@@ -41,6 +41,7 @@ const CASES = [
   [{ op: 'mergeSteps', stepId: 'zz', intoStepId: 'a' }], [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'a' }], [{ op: 'mergeSteps', stepId: 'a', intoStepId: 'p' }],
   [{ op: 'removeImage', imageId: 'zz' }], [{ op: 'moveImage', imageId: 'zz', toStepId: 'a' }], [{ op: 'copyImage', imageId: 'a#0', toStepId: 'zz' }],
   [{ op: 'editImage', imageId: 'zz' }], [{ op: 'editImage', imageId: 'a#0' }], [[shape(Object.assign({ type: 'rect' }, box)), shape(Object.assign({ type: 'rect' }, box))]],
+  [{ op: 'remakeImage', imageId: 'a#0', made: { kind: 'figure' } }],
   [[{ op: 'addImage', stepId: 'b', data: PX }, { op: 'editImage', imageId: 'new#1', clear: true }]],
   [shape(5)], [shape({ type: 'zz' })], [change('num', { w: 5, h: 5, zz: 1 })], [change('arr', {})], [shape({ type: 'rect', x: 1, y: 1, w: 5 })], [shape({ type: 'arrow', x1: 'q', y1: 1, x2: 2, y2: 2 })], [shape({ type: 'rect', x: 1, y: 1, w: 0, h: 5 })],
   [shape({ type: 'polygon', points: [] })], [shape({ type: 'polygon', points: [[1, 1], ['q', 2]] })], [shape({ type: 'text', x: 1, y: 1, text: 5 })], [shape({ type: 'text', x: 1, y: 1, text: ' ' })],
@@ -59,7 +60,7 @@ const CASES = [
   [{ op: 'addRevision', checklistId: 'zz' }], [{ op: 'addRevision', checklistId: 'c2' }], [{ op: 'addRevision', version: 5 }], [{ op: 'addRevision', date: 'zz' }], [{ op: 'updateRevision', revisionId: 'zz' }],
   [{ op: 'deleteStep', stepId: 'a' }, { only: { steps: ['a'], ops: ['updateStep'] } }], [up({ stepId: 'b', note: 'x' }), { only: { steps: ['a'], ops: ['updateStep'] } }], [up({ note: 'x', text: 'y' }), { only: { ops: ['updateStep'], fields: ['text'] } }],
   [change('old', { color: '#ff0000' }), { only: { ops: ['editImage'], edits: ['update'], own: true } }], [{ op: 'editImage', imageId: 'a#0', clear: true }, { only: { ops: ['editImage'], edits: ['add'] } }],
-  [up({ stepId: 'p', note: 'x' }), { lists: ['c1'] }],
+  [up({ stepId: 'p', note: 'x' }), { lists: ['c1'] }], [{ op: 'copyImage', imageId: 'a#0', toStepId: 'p' }, { lists: ['c2'] }], [{ op: 'duplicateChecklist', checklistId: 'c1' }, { lists: ['c2'] }],
   [up({ note: 'x' }), guard((l) => { l[0].sections[0].items[0].note = '利'; })], [{ op: 'moveStep', stepId: 'a', sectionId: 's2' }, guard((l) => { l[0].sections[1].items.push(l[0].sections[0].items.shift()); })],
   [{ op: 'removeImage', imageId: 'a#0', keepStepId: 'b' }, guard((l) => { l[0].sections[0].items[1].note = '利'; })], [{ op: 'renameSection', sectionId: 's1', title: 'x' }, guard((l) => { l[0].sections[0].title = '利'; })],
   [{ op: 'updateChecklist', title: 'x' }, guard((l) => { l[0].title = '利'; })],
@@ -96,7 +97,7 @@ function reasonsInSource() {
 }
 const asRegExp = (s) => new RegExp(s.split('\0').map((x) => x.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('[^]*'));
 // 画面に出てもよい英字。画像の形式と、製品の名前だけ
-const WORDS = /Claude|ToDo|PNG|JPEG|GIF|WebP|BMP/g;
+const WORDS = /Claude|ToDo|Word|PNG|JPEG|GIF|WebP|BMP/g;
 const names = (text) => text.replace(WORDS, '').replace(/所要時間「zz」|日付「zz」/g, '').match(/[A-Za-z_#{}]+/g);
 
 test('受け付けなかった理由: すべての操作のすべての理由を、画面では日本語で書き、英語の操作名・ID・項目名を出さない', () => {
@@ -124,6 +125,33 @@ test('受け付けなかった理由: すべての操作の名前を日本語で
   assert.equal(Text.rejection('手順 2「x」のメモを変更: Claude に送った後に編集されたため、反映しませんでした。'), '手順 2「x」のメモを変更: Claude に送った後に編集されたため、反映しませんでした。');
   assert.equal(Text.rejection('画像「a#0」を編集できませんでした: 画像を読み込めませんでした'), '画像の編集: 画像を読み込めませんでした');
   assert.equal(Text.rejection('画像を追加できませんでした: Failed to fetch'), '画像の追加: 画像を追加できませんでした');
+});
+
+// 図・合成・まとめて編集・案を比べる指示で、画面に出る文（checklist-ops.js の外にある理由）
+test('画面の文: 図・合成・まとめて編集・案の比較・範囲の文に、英語の操作名と「プログラム」を出さない', () => {
+  const src = (n) => require(path.join(ROOT, 'artifact', 'src', n));
+  const Plans = src('claude-plans.js');
+  const Make = src('claude-flow-make.js');
+  const Protocol = src('claude-protocol.js');
+  const Range = src('claude-range.js');
+  const said = [];
+  const say = (s) => { said.push(s); return s; };
+  // 案の中で使えない操作
+  const planned = (c) => { const why = Plans.check(c); return why && Text.rejection(`編集案の一部を作れませんでした: plan: ${why}`); };
+  const plan = (op) => planned({ place: 'p1', plan: 1, title: '案', operations: [{ op }] });
+  assert.equal(say(plan('run')), '編集案の一部を作れませんでした: まとめて編集は、案を比べる指示では使えません');
+  for (const op of ['look', 'ask', 'plan', 'cannot']) { assert.ok(plan(op), op); say(plan(op)); }
+  for (const c of [{}, { place: 'p' }, { place: 'p', plan: 1 }, { place: 'p', plan: 1, title: 'x' }]) say(planned(c));
+  // できなかった事
+  for (const kind of ['figure', 'compose', 'run']) for (const why of Object.keys(Make.WHY)) for (const fix of [false, true]) for (const maybe of [false, true]) Make.missedTexts([{ kind, title: '題', fix, why, maybe }]).forEach(say);
+  // 使えない働き
+  for (const name of ['look', 'editImage', 'run', 'figure', 'compose', 'plan']) for (const more of [{}, { part: true }, { none: true }]) say(Protocol.unavailable(name, { ok: false, reason: 'unsupported' }, more));
+  assert.equal(Protocol.unavailable('run', { ok: false, reason: 'range' }), '', '範囲の指示で使えない理由は、できなかった事の文に書く');
+  // 選んだ範囲の理由と、操作の名前
+  for (const why of Object.values(Range.TEXT).filter((x) => typeof x === 'string')) for (const op of ['figure', 'compose', 'removeImage', 'editImage', 'replaceRange']) say(Text.rejection(`1 件目（${op}）: ${why}`));
+  assert.equal(Text.rejection(`1 件目（compose）: ${Range.TEXT.beside}`), '画像の合成: 合成した画像は、選んだ画像のすぐ後ろにだけ追加できます');
+  assert.ok(said.length > 100);
+  for (const s of said) { assert.equal(names(s), null, s); assert.doesNotMatch(s, /プログラム|\{V\}|undefined/, s); }
 });
 
 test('変更の一覧: 図形で使えない項目は、画面の言葉で書く', () => {

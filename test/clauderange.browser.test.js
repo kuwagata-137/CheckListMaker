@@ -153,7 +153,7 @@ browserTest('画像の範囲を囲む: 画像の幅・高さの割合で記録�
   const place = await page.evaluate(() => { const w = document.querySelectorAll('.item.is-open .thumb-wrap')[1]; const [a, d, i] = ['[data-range-image]', '.thumb-del', '.thumb'].map((q) => w.querySelector(q).getBoundingClientRect()); return [Math.abs(a.left - i.left) < 2, Math.abs(d.right - i.right) < 2, a.bottom <= i.top && d.bottom <= i.top, Math.abs(a.top - d.top) < 6]; });
   assert.deepEqual(place, [true, true, true, true], '画像の上の行の左に［範囲を指示に加える］、右に［画像を削除］');
   await btn.click();
-  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.getClientRects().length > 0; });
   assert.equal(await page.locator('.crv-dialog .btn.primary').isDisabled(), true);
   const b = await page.locator('.crv-stage img').boundingBox();
   const at = (x, y) => [b.x + b.width * x / 100, b.y + b.height * y / 100];
@@ -370,7 +370,7 @@ browserTest('幅の狭い画面: 範囲を加えても指示欄を開かず、�
     assert.equal(await page.locator('#cp-panel').isVisible(), false);
   }
   await page.click('.item.is-open [data-range-image]');
-  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.complete && i.naturalWidth; });
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.getClientRects().length > 0; });
   const b = await page.locator('.crv-dialog').boundingBox();
   assert.ok(b.x >= 0 && b.x + b.width <= 800, `窓が画面に収まる: ${JSON.stringify(b)}`);
   // 窓の中だけを Tab で移り、フォーカスが外れても Esc で閉じる

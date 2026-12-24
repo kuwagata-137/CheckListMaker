@@ -658,6 +658,31 @@ test('2-7: 保存できない時は、描いた内容が画面に残っている
   assert.equal(ed.objects('i1').length, 1);
 });
 
+test('2-7: 保存する画像を作れない時と、中身のない画像になった時は、手順の画像を変えず、描いた内容を画面に残す', async (t) => {
+  for (const broken of [() => 'data:,', () => '', () => { throw new Error('描画の失敗'); }]) {
+    const ed = await boot(t);
+    await ed.open();
+    ed.tool('number');
+    ed.click(100, 100);
+    const lists = () => JSON.stringify(ed.api.store.state.checklists);
+    const before = lists();
+    const proto = ed.win.HTMLCanvasElement.prototype;
+    const { toDataURL } = proto;
+    proto.toDataURL = broken;
+    const told = [];
+    ed.win.alert = (m) => told.push(m);
+    ed.$('.ie-next').click();
+    await waitFor(() => told.length, { label: '失敗の知らせ' });
+    assert.match(told[0], /^画像の保存に失敗しました: ./);
+    await wait(10);
+    assert.equal(lists(), before);
+    assert.match(ed.$('.ie-count').textContent, /^1 /, '前の画像のまま');
+    proto.toDataURL = toDataURL;
+    await ed.save();
+    assert.equal(ed.objects('i1').length, 1, 'もう一度保存できる');
+  }
+});
+
 const gone = /編集している間に手順書から削除されたため、保存できません/;
 test('2-7: 編集中に画像や手順が消された時は、保存・移動の時に理由を知らせ、描いた内容の扱いを選べる', async (t) => {
   const ed = await boot(t);

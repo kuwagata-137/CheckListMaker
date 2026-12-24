@@ -26,8 +26,6 @@ async function start(s) {
       document.querySelector('.cp-send .btn.primary').click();
     }, [text, answers]);
   };
-  // 窓は自動では開かない。会話の履歴のカードのボタンを、マウスで押して開く
-  t.window = async () => { await t.card('.cc-offer'); assert.equal(await t.run(() => !!document.querySelector('.cmp-dialog')), false); await t.press('編集案を比べる'); return t.page.waitForSelector('.cmp-dialog'); };
   t.gone = () => t.page.waitForFunction(() => !document.querySelector('.cmp-dialog'));
   t.pick = (no) => realClick(t.page, (n) => document.querySelector(`.cmp-dialog input[value="${n}"]`), no);
   t.go = () => realClick(t.page, () => document.querySelector('.cmp-dialog .btn.primary'));
@@ -199,7 +197,7 @@ browserTest('案の比較: 比べている間に手順書が変わった時は�
   await t.go();
   await t.go();
   const text = await t.idle();
-  assert.match(text, /1 件を変更しました。[\s\S]*選んだ案を反映しました（反映していない変更があります）。/);
+  assert.match(text, /1 件を変更しました。Claude に送った後に手順書が編集されたため、変更 1 件は反映していません。[\s\S]*選んだ案を反映しました。/);
   assert.match(text, /手順 3「旧システムを開く」のメモ[\s\S]*Claude に送った後に編集されたため、反映しませんでした。/);
   assert.equal((await t.items())[2].note, '別の画面で直したメモ');
   await t.page.close();

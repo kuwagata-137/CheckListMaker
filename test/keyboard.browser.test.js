@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const H = require('./keyboard-harness');
-const { until, wait, lines, DONE, PLANS, frame } = H;
+const { until, wait, lines, DONE, PLANS, frame, MAKES, bigImage, made } = H;
 
 let started = null;
 test.after(async () => { const s = started && await started; if (s && s.browser) await s.browser.close(); });
@@ -92,6 +92,7 @@ const EVENTS = {
   async 確認({ app, ids }) { await send(app, '消して', lines({ op: 'deleteStep', stepId: ids[2] }, DONE)); await appear(app, '.cc-approval'); await wait(1600); await answer(app, '.cc-approval', '反映しない'); await idle(app); },
   async 上限({ app, ids }) { await send(app, '直して', JSON.stringify({ op: 'updateStep', stepId: ids[1], note: '途中' }), ...Array(3).fill({ error: 'boom' })); await appear(app, '.cc-limit'); await wait(1600); await answer(app, '.cc-limit', '反映しない'); await idle(app); await app.evaluate(() => { window.__reply = []; }); },
   async 画像({ app, ids }) { await send(app, '画像に枠を付けて', lines(frame(ids[0], 30), DONE), lines({ image: `${ids[0]}#0`, ok: true }, { done: true })); await idle(app); },
+  async 図と合成とまとめて編集({ app, ids }) { await bigImage(app, ids[2]); await send(app, '図と、余白を付けた画像と、時間を入れて', ...MAKES(ids)); await idle(app); await made(app, ids); },
   async 点検({ app }) { await app.evaluate(() => { window.__reply = Array(6).fill('{"done":true}'); [...document.querySelectorAll('#cp-panel button')].find((b) => b.textContent === '手順書点検').click(); }); await idle(app); await app.evaluate(() => { window.__reply = []; }); },
   async 案の比較({ app, ids }) { await compareOn(app); await send(app, '比べたい', PLANS(ids[1])); await appear(app, '.cc-offer'); await wait(6000); assert.equal(await app.evaluate(() => !!document.querySelector('.cmp-dialog')), false, '手を止めても、窓を開かない'); await answer(app, '.cp-status', '止める'); await idle(app); await compareOn(app, false); },
   async 元に戻す({ app }) { await app.evaluate(() => { window.__clmApp.store.undo(); window.__clmApp.store.redo(); }); },
@@ -105,7 +106,7 @@ async function typeInside(s, name, events) {
   const body = await f.value();
   return { want: `あい${typed}うえお`, got: body.replace(/\u00a0/g, ' '), focused: await f.focused(), stored: await s.app.evaluate(([n, id]) => { document.activeElement.blur(); const it = window.__step(id); return (n === '本文' ? it.body.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ') : it[n === 'メモ' ? 'note' : 'text']); }, [name, s.ids[0]]) };
 }
-for (const [name, events] of [['メモ', Object.keys(EVENTS)], ['本文', ['結果', '質問', '確認', '画像', '案の比較', '保存の失敗', '描き直し']], ['手順の内容', ['結果', '確認', '上限', '描き直し']]]) {
+for (const [name, events] of [['メモ', Object.keys(EVENTS)], ['本文', ['結果', '質問', '確認', '画像', '図と合成とまとめて編集', '案の比較', '保存の失敗', '描き直し']], ['手順の内容', ['結果', '確認', '上限', '図と合成とまとめて編集', '描き直し']]]) {
   withApp(`${name}を打っては手を止めるのを繰り返す間に、${events.join('・')}が起きても、文字もカーソルの位置も変わらない`, {}, async (s) => {
     const r = await typeInside(s, name, events);
     assert.equal(r.got, r.want);
@@ -114,10 +115,10 @@ for (const [name, events] of [['メモ', Object.keys(EVENTS)], ['本文', ['結�
     assert.deepEqual(s.errors, []);
   });
 }
-withApp('上の検索欄を打っては手を止めるのを繰り返す間に、結果・確認・案の比較・描き直しが起きても、文字が失われない', {}, async (s) => {
+withApp('上の検索欄を打っては手を止めるのを繰り返す間に、結果・確認・図・合成・まとめて編集・案の比較・描き直しが起きても、文字が失われない', {}, async (s) => {
   const sel = '.tb-search input';
   await s.app.click(sel);
-  const typed = await typeWhile(s, async () => { for (const e of ['結果', '確認', '案の比較', '描き直し']) await EVENTS[e](s); });
+  const typed = await typeWhile(s, async () => { for (const e of ['結果', '確認', '図と合成とまとめて編集', '案の比較', '描き直し']) await EVENTS[e](s); });
   assert.deepEqual(await s.app.evaluate((x) => { const e = document.querySelector(x); return [e.value, document.activeElement === e]; }, sel), [typed, true]);
   assert.deepEqual(s.errors, []);
 });

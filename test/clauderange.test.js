@@ -187,6 +187,59 @@ test('画像の範囲: 囲んだ範囲から 2% を超えて出る図形・モ�
   assert.deepEqual((await cut({ clear: true }))[0], null);
 });
 
+test('画像の範囲と、図・合成: 選んだ図の直しと、すぐ後ろの合成だけを通す。この下書きで作った画像だけを、直すか消せる', async () => {
+  const lists = book();
+  const ranges = [pickImage(lists, 'r1', 'c', 0)];
+  const item = find(lists, 'c');
+  const g = Range.guard(Object.assign({}, plain, { made: (op) => op.kind || '', boxes: async () => ({}) }));
+  const why = async (op, on = ranges, o) => (await g.cut([op], on, lists, o)).rejected.map((x) => x.replace(/^.*?: /, '')).join();
+  const compose = (stepId, index) => ({ op: 'addImage', kind: 'compose', stepId, index, data: 'x' });
+  const remake = (imageId, kind = 'figure') => ({ op: 'remakeImage', kind, imageId });
+  assert.equal(await why(compose('c', 1)), '');
+  assert.equal(await why(remake('c#0')), '');
+  for (const op of [compose('c', 0), compose('c', 2), compose('a', 1), compose('c')]) assert.equal(await why(op), Range.TEXT.beside);
+  for (const op of [remake('c#1'), remake('a#0'), { op: 'remakeImage', imageId: 'c#0' }, { op: 'addImage', stepId: 'c', index: 1, attachment: 1 }, { op: 'addImage', kind: 'figure', stepId: 'c', index: 1 }, { op: 'removeImage', imageId: 'c#0' }, { op: 'removeImage', imageId: 'c#1' }, { op: 'moveImage', imageId: 'c#0', toStepId: 'a' }]) assert.equal(await why(op), Range.TEXT.outside, JSON.stringify(op));
+  // 合成した画像が加わった後
+  item.images.splice(1, 0, 'draft:1');
+  assert.deepEqual(g.spots(ranges, lists), [{ stepId: 'c', index: 0 }]);
+  for (const op of [remake('c#1', 'compose'), { op: 'editImage', imageId: 'c#1', add: [{}] }, { op: 'removeImage', imageId: 'c#1' }]) assert.equal(await why(op), '', JSON.stringify(op));
+  assert.equal(await why({ op: 'removeImage', imageId: 'c#2' }), Range.TEXT.outside);
+  // 選んだ画像を直した後（draft: になる）も、消せない
+  item.images[0] = 'draft:2';
+  assert.equal(await why({ op: 'removeImage', imageId: 'c#0' }), Range.TEXT.outside);
+  assert.equal(await why({ op: 'removeImage', imageId: 'c#1' }), '');
+  // 選んだ画像の位置が分からない時は、作った画像と見分けられないため、すべて断る
+  const fresh = Range.guard(Object.assign({}, plain, { made: () => 'compose', boxes: async () => ({}) }));
+  assert.deepEqual((await fresh.cut([{ op: 'removeImage', imageId: 'c#1' }, compose('c', 1)], ranges, lists)).operations, []);
+  // 文章の範囲だけの時
+  assert.equal(await why(compose('c', 1), [pick(lists, 'r2', 'a', 'note', '情報システム課')]), Range.TEXT.beside);
+  // 全体を断る時は、元と同じ内容を、断る理由に数えない
+  const same = { op: 'updateStep', stepId: 'b', text: '金額を入力する' };
+  assert.equal(await why(same), Range.TEXT.same);
+  assert.equal(await why(same, ranges, { whole: true }), '');
+  assert.equal(await why({ op: 'updateStep', stepId: 'b', text: '別' }, ranges, { whole: true }), Range.TEXT.outside);
+  // 下書きに入れる前に断った物も、範囲の外の変更として、ほかの操作と一緒に止める
+  const denied = [{ op: 'figure', stepId: 'c', fields: null, reason: '1 件目（figure）: 新しい図は追加できません' }];
+  for (const ops of [[], [remake('c#0')]]) {
+    const r = await g.cut(ops, ranges, lists, { denied });
+    assert.deepEqual([r.held, r.operations, r.outside, r.rejected], ['outside', [], denied, [denied[0].reason]]);
+  }
+  assert.equal((await g.cut([compose('a', 1)], ranges, lists)).held, 'outside', '選んだ画像のすぐ後ろではない合成');
+});
+
+test('修正指示の範囲: 選んだ画像のすぐ後ろに合成した画像が加わっても、同じ画像を選び続ける。決められない時は選び直してもらう', () => {
+  const lists = book();
+  const item = find(lists, 'c');
+  item.images = ['i1', 'i2', 'i3'];
+  const at = (images, ...picked) => { const ranges = picked.map((i) => pickImage(lists, `r${i}`, 'c', i)); const old = item.images; item.images = images; const r = Range.follow(ranges, lists, (v) => v); item.images = old; return ranges.map((x) => { const y = r instanceof Map ? r.get(x.id) : (r.ranges || r).find((z) => z.id === x.id); return y ? [y.index, y.src] : null; }); };
+  assert.deepEqual(at(['i1', 'new', 'i2', 'i3'], 0), [[0, 'i1']]);
+  assert.deepEqual(at(['draw', 'new', 'i2', 'i3'], 0), [[0, 'draw']]);
+  assert.deepEqual(at(['i1', 'i2', 'i3', 'n1', 'n2'], 2), [[2, 'i3']]);
+  assert.deepEqual(at(['i1', 'new', 'i2', 'draw'], 0, 2), [[0, 'i1'], [3, 'draw']]);
+  assert.deepEqual(at(['i1', 'new', 'draw', 'i3'], 0, 1), [null, null], '続く 2 枚を選び、どれが加わった画像か分からない');
+  for (const images of [['new', 'i1', 'i2', 'i3'], ['i1', 'i2', 'new', 'i3'], ['i1', 'i3'], ['i1', 'new', 'i3', 'i2']]) assert.deepEqual(at(images, 0), [null], images.join());
+});
+
 test('移す・分ける・写すを、範囲の中を消すだけの操作で返した時は、何も入れない。範囲の中だけの削除は入れる', async () => {
   const lists = book();
   const ranges = [pick(lists, 'r1', 'a', 'note', '情報システム課'), pick(lists, 'r2', 'b', 'caution', '税込み')];

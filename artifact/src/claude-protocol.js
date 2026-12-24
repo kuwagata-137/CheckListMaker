@@ -5,7 +5,9 @@
 //
 // 関数一覧
 //   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx), end(F, ctx) } を登録する（14.10）。同じ op は入れ替える
-//                       run の戻り値 { feedback, again }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
+//                       inOrder: true の命令（まとめて編集）は、同じ返事の操作と、書いた順に行う。ほかの命令は、操作の後に行う
+//                       edit: true の命令（図・合成）は、操作の並びの中に残し、下書きに適用する直前に、画像の追加に替える（claude-flow-make.js）
+//                       run の戻り値 { feedback（文か、文を返す関数。返事の処理が終わる時に呼ぶ）, moves（適用で変わった画像の ID と、手順に付けた名前。下書きの apply の戻り値）, again, stuck（直させる誤りがある）, stop（処理を続けられない） }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
 //                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
 //   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
@@ -16,17 +18,20 @@
 //   areaText(area)      範囲を依頼文に書く形（横 40〜95、縦 50〜95）
 //   errorLine(no, op, text)   誤りの通知文の 1 行
 //   fence(mark, name, text)   データを、依頼ごとに変わる区切り記号の行で囲む（6-10）
+//   plain(v, max)       手順書や返事から来た短い文字を、依頼文に入れる形（1 行）にする。長い文は fence で囲む
 //   unavailable(name, cap)    使えない働きの、利用者への表示文。表示しない時は空
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.CLMProtocol = factory();
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(() => require('../../checklist-ops.js'));
+  else root.CLMProtocol = factory(() => root.CLMOps);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (ops) {
   'use strict';
   const LIMITS = { question: 200, label: 40, detail: 80, options: 4, cannot: 5, cannotText: 300, minArea: 2 };
   const table = new Map();
   const filters = [];
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-  const clip = (v, max) => { const s = (typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim(); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
+  // 依頼文に入れる短い文字は、すべて checklist-ops.js の plain を通す（改行と見出しの記号をなくし、長さを切る）
+  const plain = (v, max) => ops().plain(v, max);
+  const clip = (v, max) => (typeof v === 'string' ? plain(v, max) : '');
 
   const register = (command) => { table.set(command.op, command); };
   function split(operations) {
@@ -34,7 +39,7 @@
     (operations || []).forEach((cmd, i) => {
       const op = isObj(cmd) ? cmd.op : null;
       if (op === 'ask') { out.ask = out.ask || cmd; return; }
-      if (table.has(op)) out.commands.push({ no: i + 1, cmd, command: table.get(op) });
+      if (table.has(op) && !table.get(op).edit) out.commands.push({ no: i + 1, cmd, command: table.get(op) });
       else out.edits.push(cmd);
     });
     return out;
@@ -98,7 +103,7 @@
     op: 'look',
     cap: 'images',
     rule: () => ['- {"op":"look","images":[{"id":"画像の ID"},{"id":"画像の ID","area":{"x":..,"y":..,"w":..,"h":..}}]}',
-      '  画像の中身を見る。編集に必要な画像が、この依頼に添付されていない時に書く。手順書のどの画像も見られる。次の依頼で、求めた画像を添付する。',
+      '  画像の中身を見る。編集に必要な画像が、この依頼に添付されていない時に書く。対象の手順書のどの画像も見られる。次の依頼で、求めた画像を添付する。',
       '  area を書くと、その範囲を拡大し、位置の目盛りを付けて添付する（画像の左上を (0, 0)、右下を (100, 100) とした割合）。小さい文字やボタンの位置を確かめる時に使う。',
       '  見なくても編集できる手順の操作は、look と同じ返事に書いてよい。添付された画像を見れば足りる時は、書かない。'].join('\n'),
     check(cmd) {
@@ -107,8 +112,10 @@
       return list.some((x) => readArea(x.area) === undefined) ? 'area は、x・y・w・h を 0〜100 の数で書き、w と h は 2 以上にしてください' : '';
     },
     run: async (cmd, F) => {
-      for (const x of lookList(cmd)) F.looks.push({ id: x.id, area: readArea(x.area), grid: !!x.area });
-      return { again: true };
+      // 対象の手順書だけを扱うと画面に示しているため、ほかの手順書の画像は渡さない
+      const [out, list] = [true, false].map((v) => lookList(cmd).filter((x) => (!!F.draft.imageState && F.draft.imageState(x.id) === 'outside') === v));
+      for (const x of list) F.looks.push({ id: x.id, area: readArea(x.area), grid: !!x.area });
+      return { again: true, stuck: !list.length, feedback: out.length ? `対象の手順書にない画像です。見られるのは、下の「手順書」にある画像だけです: ${out.map((x) => plain(x.id, 80)).join(', ')}` : '' };
     },
   });
 
@@ -130,8 +137,15 @@
 
   // ---- 使える命令の説明 ---------------------------------------------------------------
   const usable = (command, caps) => !command.cap || !!(caps[command.cap] && caps[command.cap].ok);
-  // 使えない働きのうち、その版にはある物（reason が none の働きは、説明にも表示にも出さない）
-  const blockedOps = (caps) => [...table.values()].filter((c) => c.cap && !usable(c, caps) && caps[c.cap] && caps[c.cap].reason !== 'none');
+  // 使えない働きのうち、その版にはある物（reason が none と range の働きは、説明にも表示にも出さない）
+  const quiet = (cap) => ['none', 'range'].includes(cap.reason); // range: 選んだ範囲が文章だけのため、使わせない
+  const blockedOps = (caps) => [...table.values()].filter((c) => c.cap && !usable(c, caps) && caps[c.cap] && !quiet(caps[c.cap]));
+  const BLOCKED = {
+    look: '- この画面では、画像の中身を見られません。画像の中身が必要な変更（枠・矢印・番号・モザイクを付けるなど）はしないでください。',
+    run: '- この画面では、プログラム（run）を使えません。計算や規則に沿う一括の書き換えも、操作を 1 件ずつ書いてください。',
+    figure: '- この画面では、図（figure）を作れません。図を頼まれた時は、本文の箇条書きか表で、順序や関係を表してください。',
+    compose: '- この画面では、画像の合成（compose）を使えません。',
+  };
   function rules(caps, { canAsk = false, answer = null } = {}) {
     const lines = ['# 命令',
       '操作のほかに、次の命令も、1 行に 1 件の JSON で書けます。必要な時だけ使ってください。',
@@ -140,8 +154,8 @@
     for (const c of table.values()) if (usable(c, caps)) lines.push(c.rule(caps));
     const blocked = blockedOps(caps);
     if (blocked.length) {
-      lines.push('- この画面では、画像の中身を見られません。画像の中身が必要な変更（枠・矢印・番号・モザイクを付けるなど）はしないでください。'
-        + `そのような変更を頼まれた時は、最後の行に "wanted":${JSON.stringify(blocked.map((c) => c.op))} を加えてください。`);
+      lines.push(...blocked.map((c) => BLOCKED[c.op]).filter(Boolean),
+        `  使えない働きが必要な変更を頼まれた時は、最後の行に "wanted":${JSON.stringify(blocked.map((c) => c.op))} を加えてください（必要だった物だけを書く）。`);
     }
     if (answer) lines.push('', answerRules(answer));
     return lines.join('\n');
@@ -150,12 +164,19 @@
   // ---- 使えない働きの表示（6-9） ---------------------------------------------------------
   const UNAVAILABLE = {
     look: 'この画面では画像を Claude に送れないため、画像の編集は行いませんでした。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
+    run: '計算をまとめて行えないため、Claude が 1 件ずつ書き換えました。計算の結果を確かめてください。',
+    figure: 'この画面では図を作れません。Word などで作った図は、画像として手順に貼れます。',
+    compose: 'この画面では画像を合成できません。画像は、1 つの手順に何枚も貼れます。',
   };
   // 途中で使えなくなり、それまでの編集は反映した時の文
   const UNAVAILABLE_PART = {
-    look: '途中から画像を Claude に送れなくなったため、画像の編集の一部は行っていない場合があります。',
+    look: '途中から画像を Claude に送れなくなったため、画像の編集の一部は行っていない場合があります。画像の枠や矢印は、画像を押すと開く画像編集画面で描けます。',
   };
-  const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part ? UNAVAILABLE_PART : UNAVAILABLE)[name] || '' : '');
+  // 何も変更しなかった時の文
+  const UNAVAILABLE_NONE = {
+    run: 'この画面では、計算をまとめて行えません。対象の手順を減らして、もう一度指示してください。',
+  };
+  const unavailable = (name, cap, { part = false, none = false } = {}) => (cap && !cap.ok && !quiet(cap) ? (part && UNAVAILABLE_PART[name]) || (none && UNAVAILABLE_NONE[name]) || UNAVAILABLE[name] || '' : '');
 
   // ---- 画像の中身を見せるか（docs/spec-ai-panel.md 2.2） ------------------------------------
   // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。2.2）
@@ -185,5 +206,5 @@
     return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
   }
 
-  return { LIMITS, aboutImages, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
+  return { LIMITS, aboutImages, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, plain, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });

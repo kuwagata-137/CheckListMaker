@@ -2337,7 +2337,8 @@
     //   グローバルエラー → console＋ローカルログ（Electron のみ・外部送信なし）
     //   保存失敗 → 右下トースト（30秒に1回まで。force は必ず表示）＋ローカルログ
     // =========================================================================
-    // action（{ label, run }）を渡すと、通知の右にボタンを付ける（v1.2.0。削除後の［元に戻す］）
+    // action（{ label, run, stay }）を渡すと、通知の右にボタンを付ける（v1.2.0。削除後の［元に戻す］）。
+    // マウスで押しても、打っている欄から入力先を移さない（v1.3.0）。ボタンの働きが、窓を開くか画面を移す時だけ、欄を確定してから行う。stay は、どちらもしない働き
     // keep: 利用者が打っている間に終わった処理の入口。ボタンか［閉じる］を押すまで消えない（v1.3.0）。onClose は、押さずに閉じた時に呼ぶ
     function showToast(message, { type = 'info', duration = 10000, action = null, keep = false, onClose = null } = {}) {
       let host = document.getElementById('toast-host');
@@ -2346,6 +2347,7 @@
         host.id = 'toast-host';
         document.body.appendChild(host);
         new MutationObserver(() => placeToasts()).observe(host, { childList: true });
+        host.addEventListener('mousedown', (e) => { if (CLMInput.inField()) e.preventDefault(); });
       }
       const el = document.createElement('div');
       el.className = 'toast' + (type === 'error' ? ' error' : '');
@@ -2363,7 +2365,7 @@
         btn.type = 'button';
         btn.className = 'toast-action';
         btn.textContent = action.label;
-        btn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); action.run(); });
+        btn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); if (!action.stay && CLMInput.inField()) document.activeElement.blur(); action.run(); });
         el.append(text, btn);
       }
       if (keep) {
@@ -2390,27 +2392,38 @@
       }
       placeToasts();
     }
-    // 消えない通知は、新しい 2 件だけを表示し、残りは［ほか N 件を表示］にまとめる（v1.3.0）。打っている欄に重なる時は、［通知 N 件を表示］だけにし、
+    // 消えない通知は、新しい 2 件だけを表示し、残りは［ほか N 件を表示］にまとめる（v1.3.0）。打っている欄か、画面のボタンに重なる時は、［通知 N 件を表示］だけにし、
     // 画面の下の端の、ボタンにも欄にも重ならない所に置く。窓を開いている間は、窓のボタンと欄に重ならない隅へ移す。
     // 押している途中で動かさないよう、マウスが通知の上にある間は、そのままにする
     const KEPT_MAX = 2;
     const CORNERS = ['', 'is-top', 'is-left', 'is-top is-left'];
     const PRESSABLE = 'button, a[href], input, select, textarea, label, [contenteditable="true"], [role="button"]';
+    const BUTTONS = 'button, a[href], select, input[type="checkbox"], input[type="radio"], [role="button"]';
     let keptOpen = false; // まとめた通知を、すべて表示している
+    let tightFor = ''; // ボタンに重なったため、小さくした時の、通知の件数と画面の大きさ。画面を送るたびに大きさを変えないよう、同じ間は小さいままにする
     let toastFrame = 0;
-    // 通知を除いて一番手前にある物を、16px ごとに調べ、押せる物か欄があるかを返す
-    function pressableAt(host, { left, top, right, bottom }) {
+    let toastLook = false;
+    // 通知の、止まった後の位置。出てくる途中（toast-in）は、動いている分だけ下にずれているため、その分を引く
+    function restRect(el) {
+      const r = el.getBoundingClientRect();
+      const t = getComputedStyle(el).transform;
+      const dy = t && t !== 'none' && window.DOMMatrix ? new DOMMatrix(t).m42 : 0;
+      return { left: r.left, right: r.right, top: r.top - dy, bottom: r.bottom - dy };
+    }
+    // 通知を除いて一番手前にある物を、16px ごとに調べ、押せる物（what）があるかを返す
+    function pressableAt(host, { left, top, right, bottom }, what = PRESSABLE) {
       if (!document.elementsFromPoint) return false;
       for (let y = top + 1; ; y = Math.min(y + 16, bottom - 1)) {
         for (let x = left + 1; ; x = Math.min(x + 16, right - 1)) {
           const el = document.elementsFromPoint(x, y).find((n) => !host.contains(n));
-          if (el && el.closest(PRESSABLE)) return true;
+          if (el && el.closest(what)) return true;
           if (x >= right - 1) break;
         }
         if (y >= bottom - 1) return false;
       }
     }
-    function placeToasts() {
+    // typed: 字を打っただけの時。ボタンの位置は変わらないため、調べ直さない
+    function placeToasts(typed = false) {
       const host = document.getElementById('toast-host');
       if (!host) return;
       const kept = [...host.children].filter((x) => x.classList.contains('is-kept') && !x.classList.contains('is-aside'));
@@ -2428,14 +2441,14 @@
         const shown = keptOpen ? kept.length : small ? 0 : KEPT_MAX;
         const rest = Math.max(0, kept.length - shown);
         kept.forEach((x, i) => { x.hidden = i < rest; });
-        more.hidden = keptOpen ? kept.length <= KEPT_MAX : rest <= 0;
+        more.hidden = !keptOpen && rest <= 0;
         more.textContent = more.hidden ? '' : keptOpen ? 'まとめて表示' : shown ? `ほか ${rest} 件を表示` : `通知 ${kept.length} 件を表示`;
       };
       const modal = !!document.querySelector('.modal-overlay');
       if (!modal && host.matches(':hover')) { show(!keptOpen && kept.length > 0 && kept.every((x) => x.hidden)); return; }
       const low = parseFloat(document.documentElement.style.getPropertyValue('--notice-low')) || 0; // 画面の下に重ねた案内の高さ
       const was = host.style.left ? host.getBoundingClientRect().left : null; // 小さくして置いた所
-      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${8 + low}px`; };
+      const put = (c, left = '') => { host.className = c; host.style.left = left; host.style.right = left && 'auto'; host.style.bottom = left && `${16 + low}px`; };
       const bottom = (el) => (el && !modal ? el.getBoundingClientRect().bottom + 8 : 16);
       host.style.setProperty('--toast-top', `${Math.max(16, bottom(document.getElementById('topbar')), bottom(document.querySelector('#notice-float:not(.is-low)')))}px`);
       if (modal) {
@@ -2448,12 +2461,18 @@
       }
       put('');
       show(false);
-      const field = kept.length && !keptOpen && CLMInput.inField() ? document.activeElement.getBoundingClientRect() : null;
+      const field = kept.length && CLMInput.inField() ? document.activeElement.getBoundingClientRect() : null;
       const over = (a) => !!field && a.width > 0 && a.left < field.right + 4 && a.right > field.left - 4 && a.top < field.bottom + 4 && a.bottom > field.top - 4;
-      if (!over(host.getBoundingClientRect())) return;
+      if (keptOpen && typed && over(host.getBoundingClientRect())) { keptOpen = false; show(false); } // すべて表示したまま、重なっている欄で打ち始めた
+      const size = `${kept.length}/${window.innerWidth}x${window.innerHeight}`;
+      if (tightFor !== size && !typed) tightFor = '';
+      const seen = [more, ...kept].filter((x) => x && !x.hidden).map(restRect); // すぐ消える通知は、数えない
+      const box = seen.length && { left: Math.min(...seen.map((r) => r.left)), top: seen[0].top, right: Math.max(...seen.map((r) => r.right)), bottom: seen[seen.length - 1].bottom };
+      if (box && !keptOpen && !typed && !tightFor && pressableAt(host, box, BUTTONS)) tightFor = size;
+      if (!kept.length || keptOpen || (!tightFor && !over(host.getBoundingClientRect()))) return;
       show(true);
       const { width, height, right } = host.getBoundingClientRect();
-      const top = window.innerHeight - 8 - low - height;
+      const top = window.innerHeight - 16 - low - height;
       const spots = [was, right - width].filter((x) => x !== null && x <= right - width);
       for (let x = right - width; x > 8; x -= 24) spots.push(x);
       const rect = (left) => ({ left, top, right: left + width, bottom: top + height, width });
@@ -2461,10 +2480,13 @@
       const left = free === undefined ? spots.find((x) => !over(rect(x))) : free;
       if (left !== undefined) put('', `${left}px`);
     }
-    for (const type of ['focusin', 'input', 'scroll', 'resize', 'clm-notice']) window.addEventListener(type, (e) => {
-      if (toastFrame || !document.querySelector('#toast-host > *')) return;
-      if (type === 'focusin' && CLMInput.inField()) keptOpen = false; // 欄へ戻った時は、またまとめる
-      toastFrame = requestAnimationFrame(() => { toastFrame = 0; placeToasts(); });
+    // 通知のボタンを押しても入力先は欄に残るため、欄へ戻ったかは、欄を押した時（pointerdown）にも調べる
+    for (const type of ['focusin', 'pointerdown', 'input', 'scroll', 'resize', 'clm-notice']) window.addEventListener(type, (e) => {
+      if (!document.querySelector('#toast-host > *')) return;
+      if (type === 'pointerdown' && !(keptOpen && e.target.closest && e.target.closest('textarea, input, [contenteditable="true"]'))) return;
+      if (type === 'pointerdown' || (type === 'focusin' && CLMInput.inField())) keptOpen = false; // 欄へ戻った時は、またまとめる
+      toastLook = toastLook || type !== 'input';
+      if (!toastFrame) toastFrame = requestAnimationFrame(() => { const typed = !toastLook; toastFrame = 0; toastLook = false; placeToasts(typed); });
     }, true);
 
     // ローカルログへの記録（Electron のみ。エラーループ対策で1セッション最大50件）
@@ -2662,6 +2684,18 @@
     const isSafeSrc = (v) => isSafeDataImage(v) || (typeof v === 'string' && /^img:[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?$/.test(v));
     // 画像編集の元データ（元の画像・手描きの線）。どちらかが正しくない時は、編集の元データだけを外す（貼った画像は残る）
     const isSafeEdit = (ed) => !ed || (typeof ed === 'object' && [ed.base, ed.strokes].every((v) => !v || isSafeSrc(v)));
+    // Claude が作った図の、元の SVG（imageEdits[i].figure。docs/design-ai-editing.md 9.1）。この画面では、保存するだけで表示も実行もしない。
+    // 形と長さだけを確かめ、正しくない時は外す（図の画像は残る）。使う時に、毎回 claude-figure.js で無害化する
+    const FIGURE_MAX = 100 * 1024;
+    function cleanFigure(f) {
+      if (!f || typeof f !== 'object' || f.v !== 1 || typeof f.svg !== 'string' || !f.svg.startsWith('<svg') || f.svg.length > FIGURE_MAX) return null;
+      return { v: 1, title: (typeof f.title === 'string' ? f.title : '').slice(0, 200), svg: f.svg };
+    }
+    function tidyFigure(ed) {
+      if (!ed || !('figure' in ed)) return;
+      const figure = cleanFigure(ed.figure);
+      if (figure) ed.figure = figure; else delete ed.figure;
+    }
     function tidyChecklist(checklist) {
       const c = checklist;
       if (!c || typeof c !== 'object') return c;
@@ -2690,6 +2724,7 @@
             if (isSafeSrc(it.images[i])) {
               if (Array.isArray(it.imagesFull) && it.imagesFull[i] != null && !isSafeSrc(it.imagesFull[i])) it.imagesFull[i] = null;
               if (Array.isArray(it.imageEdits) && !isSafeEdit(it.imageEdits[i])) it.imageEdits[i] = null;
+              if (Array.isArray(it.imageEdits)) tidyFigure(it.imageEdits[i]);
               continue;
             }
             for (const key of ['images', 'imagesFull', 'imageEdits']) if (Array.isArray(it[key])) it[key].splice(i, 1);
@@ -3583,7 +3618,7 @@
         note.remove();
         if (res && res.error) throw new Error(res.error);
         if (res && res.saved && res.ticket) {
-          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', run: async () => {
+          showToast(`「${res.name}」を保存しました。`, { duration: 20000, action: { label: '開く', stay: true, run: async () => {
             const r = await window.saveAPI.open(res.ticket);
             if (r && r.error) showToast(`ファイルを開けませんでした: ${reasonText(r.error)}`, { type: 'error' });
           } } });
@@ -6333,7 +6368,8 @@
       box.scrollTop += spots[0].top < view.top ? spots[0].top - view.top : Math.max(0, last.bottom + 12 - view.bottom);
     }
     // 元に戻す・やり直す。1 件だけを表示しているので、変わった手順を表示して、何が戻ったかを確認できるようにする
-    function travelHistory(kind) {
+    // stay: 打っている欄をそのまま使えるよう、表示する手順・一覧の選択と位置を変えない（v1.3.0）
+    function travelHistory(kind, { stay = false } = {}) {
       const before = currentChecklist();
       const shown = detailTarget(before);
       const top = listScroll();
@@ -6347,7 +6383,7 @@
       notifyHiddenChange(kind, from, after);
       const seen = viewBefore.get(store.state);
       if (kind === 'undo' && seen && (!after || after.id !== seen.list)) detailTargets.set(seen.list, seen.shown); // 別の画面で戻した時は、次に開いた時に表示する
-      if (!before || !after || before.id !== after.id) return;
+      if (stay || !before || !after || before.id !== after.id) return;
       const was = kind === 'undo' && seen && seen.list === after.id ? seen : null;
       // 変わった手順が、手順一覧で見えるようにする（v1.3.0。docs/spec-split-view.md 2.2）
       const op = was || (kind === 'redo' && left && left.list === after.id ? left : {});
@@ -6403,8 +6439,18 @@
     function notifyDeleted(message) {
       const version = store.version;
       const entry = store.undoStack[store.undoStack.length - 1]; // 変更する前の状態。元に戻すと、これが今の状態になる
-      const el = showToast(message, { action: { label: '元に戻す', run: () => {
-        if (store.version === version) travelHistory('undo');
+      const el = showToast(message, { action: { label: '元に戻す', stay: true, run: () => {
+        if (store.version !== version) return;
+        // 欄に入力先がある時は、その欄を残したまま戻す。戻すと欄がなくなる時（複製した手順の欄など）は、打った字があれば、失わないよう、保存して戻さない
+        const a = document.activeElement;
+        const field = CLMInput.inField() && fieldPath(a) ? a.dataset.item || a.dataset.section || '' : null;
+        const gone = !!field && !JSON.stringify(entry.checklists).includes(JSON.stringify(field));
+        if (gone) saveActiveField();
+        if (store.version !== version) {
+          showToast('入力している欄がなくなるため、元に戻していません。欄を離れてから、メニューバーの「元に戻す」を使ってください。', { type: 'error' });
+          return;
+        }
+        travelHistory('undo', { stay: field !== null && !gone });
       } } });
       const off = store.subscribe(() => {
         if (store.version === version) return;
@@ -8385,7 +8431,7 @@
               ctx.fillStyle = '#fff';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              resolve(canvas.toDataURL('image/png'));
+              resolve(canvasUrl(canvas, 'image/png'));
             } catch (e) { reject(e); }
           };
           img.onload = () => {
@@ -8883,7 +8929,7 @@
       const { adapter } = store;
       if (!adapter.unsaved || !adapter.unsaved()) return null;
       const e = adapter.lastError;
-      return { conflict: !!adapter.conflict, why: e && !adapter.conflict ? saveFailureHelp({ code: e.code, error: e.message }) : '' };
+      return { conflict: !!adapter.conflict, why: e && !adapter.conflict ? saveFailureHelp({ code: e.code, error: e.message }) : '', kept: CLMDrafts.kept() }; // kept: 打っている途中の欄の文字が、控えに残っているか
     };
     // 閉じる前の確認の窓の［JSON で出力する］。戻り値は、出力できた時に true
     window.clmExportAll = async () => { const r = await exportAllToJson(); return !!(r && r.saved); };
@@ -12075,44 +12121,49 @@
         r.readAsDataURL(blob);
       });
     }
-    // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
-    function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
+    // canvas の内容を画像にする。大きすぎるなどで中身のない画像（data:, など）になった時は、誤りにする。そのまま使うと、手順の画像が空になるため
+    function canvasUrl(cv, type, quality) {
+      const url = cv.width > 0 && cv.height > 0 ? cv.toDataURL(type, quality) : '';
+      if (!/^data:image\/[^,]*,./.test(url)) throw new Error('画像を描けませんでした');
+      return url;
+    }
+    // 読み込んだ画像を make で変える。make の中の誤りも、Promise の失敗にする（onload の中で投げると、待つ側が終わらない）
+    function redrawImage(srcDataUrl, make) {
       return new Promise((res, rej) => {
         const img = new Image();
         img.onload = () => {
-          let w = img.naturalWidth, h = img.naturalHeight;
-          const scale = Math.min(1, maxEdge / Math.max(w, h));
-          w = Math.max(1, Math.round(w * scale));
-          h = Math.max(1, Math.round(h * scale));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          res(cv.toDataURL('image/jpeg', quality));
+          try {
+            if (!img.naturalWidth || !img.naturalHeight) throw new Error('画像の大きさを読み取れませんでした');
+            res(make(img, img.naturalWidth, img.naturalHeight));
+          } catch (e) { rej(e); }
         };
         img.onerror = () => rej(new Error('画像の解析に失敗しました'));
         img.src = srcDataUrl;
       });
     }
+    // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
+    function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
+      return redrawImage(srcDataUrl, (img, w0, h0) => {
+        const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        return canvasUrl(cv, 'image/jpeg', quality);
+      });
+    }
     // 原寸用 dataURL を作る（形式維持・上限2560px・PNG/JPEG以外はJPEG化）。
     // 上限以内かつ PNG/JPEG は元 dataURL を無変換で返す（真の無損失）。
     function makeFullImage(srcDataUrl, maxEdge = IMG_FULL_MAX_EDGE, quality = IMG_FULL_QUALITY) {
-      return new Promise((res, rej) => {
-        const mime = imageMime(srcDataUrl);
-        const img = new Image();
-        img.onload = () => {
-          const w0 = img.naturalWidth, h0 = img.naturalHeight;
-          const plan = fullImagePlan(mime, Math.max(w0, h0), maxEdge);
-          if (!plan.reencode) { res(srcDataUrl); return; }
-          const scale = Math.min(1, maxEdge / Math.max(w0, h0));
-          const w = Math.max(1, Math.round(w0 * scale));
-          const h = Math.max(1, Math.round(h0 * scale));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          res(plan.mime === 'image/png' ? cv.toDataURL('image/png') : cv.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = () => rej(new Error('画像の解析に失敗しました'));
-        img.src = srcDataUrl;
+      return redrawImage(srcDataUrl, (img, w0, h0) => {
+        const plan = fullImagePlan(imageMime(srcDataUrl), Math.max(w0, h0), maxEdge);
+        if (!plan.reencode) return srcDataUrl;
+        const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        return plan.mime === 'image/png' ? canvasUrl(cv, 'image/png') : canvasUrl(cv, 'image/jpeg', quality);
       });
     }
     // 原寸＋表示サムネの2枚を保存し {thumb, full} 参照を返す（3-B）。
@@ -12452,7 +12503,7 @@
       const disk = local; // 前の画面の控えの置き場所。この画面の控えを書けなくなっても、読む・消す
       const remote = on && api && api.draftPut ? api : null;
       const nothing = () => {};
-      if (!local && !remote) return { typed: nothing, saved: nothing, check: nothing, hurry: nothing, waiting: () => false, recover: nothing, recoverLater: nothing, instr: nothing, forgetSteps: nothing };
+      if (!local && !remote) return { typed: nothing, saved: nothing, check: nothing, hurry: nothing, waiting: () => false, kept: () => false, recover: nothing, recoverLater: nothing, instr: nothing, forgetSteps: nothing };
 
       // ---- 書く ----
       // 欄 → { kind, …, text, seq（確定した内容の保存の番号。確定する前は null）, el, from（この控えに移した、前の画面の控えを消す関数）, ask・old }
@@ -12461,6 +12512,7 @@
       const fields = new Map();
       let release = null; // この画面が開いている印（鍵）を外す関数
       const put = { dirty: false, busy: 0, timer: 0, at: 0 }; // 手順書の保存先に書く時の状態
+      let written = true; // 最後の控えを書けたか
       const FIELDS = { text: '手順の内容', note: 'メモ', caution: '注意', time: '所要時間', body: '本文', section: 'フェーズ名', title: 'タイトル' };
       const WINDOWS = '.modal-overlay, .ie-overlay, .player-overlay, #cp-panel';
       const TYPED = 'textarea:not([readonly]), input[type="text"], input:not([type]), [contenteditable="true"]';
@@ -12551,6 +12603,7 @@
         const name = el.getAttribute('aria-label') || el.dataset.placeholder || el.placeholder || '';
         return { key: ids.get(el), kind: 'window', where: [short(head && head.textContent, 30), short(name, 30)].filter(Boolean).map((x) => `「${x}」`).join('の'), text: el.value === undefined ? htmlToPlainText(el.innerHTML) : el.value };
       }
+      const savedText = (k) => { const f = fields.get(k); return (f && f.marks.length && f.marks[0].text) || ''; }; // 保存してある内容
       const keyOf = (el) => (describe(el) || {}).key;
       function typed(el) {
         const { key, ...now } = describe(el) || {};
@@ -12572,7 +12625,8 @@
         const text = record();
         hold(!!text);
         if (local) {
-          try { if (text) local.setItem(KEY + id, text); else local.removeItem(KEY + id); moved(); return; } catch (e) {
+          try { if (text) local.setItem(KEY + id, text); else local.removeItem(KEY + id); written = true; moved(); return; } catch (e) {
+            written = false;
             console.error('文字の控えを書けませんでした:', e);
             if (!remote) return;
             try { local.removeItem(KEY + id); } catch (_) { /* 使えないまま、保存先に書く */ }
@@ -12589,9 +12643,10 @@
         const rest = put.at + 200 - Date.now();
         if (rest > 0 && !now) { put.timer = setTimeout(send, rest); return; }
         Object.assign(put, { busy: put.busy + 1, dirty: false, at: Date.now() });
+        const text = record();
         let work;
-        try { work = Promise.resolve(remote.draftPut(id, record())); } catch (e) { work = Promise.reject(e); }
-        work.catch((e) => console.error('文字の控えを書けませんでした:', e)).then(() => { put.busy -= 1; send(); });
+        try { work = Promise.resolve(remote.draftPut(id, text)); } catch (e) { work = Promise.reject(e); }
+        work.then(() => true, (e) => { console.error('文字の控えを書けませんでした:', e); return false; }).then((ok) => { written = ok; put.busy -= 1; send(); });
       }
       const locks = (() => { try { return navigator.locks && navigator.locks.request ? navigator.locks : null; } catch (_) { return null; } })();
       // 控えがある間だけ、この画面が開いている印を持つ。ほかの窓が、打っている途中の控えを「閉じた画面の物」と間違えないため
@@ -12869,6 +12924,8 @@
         typed, saved, check, recover, recoverLater, instr,
         hurry() { if (!local) send(true); },
         waiting: () => !local && (put.dirty || put.busy > 0) && entries.size > 0,
+        // 次に開いた時に戻せる文字があるか。最後の控えを書けていない時と、空の欄・打つ前の内容に戻した欄だけの時は false。窓の欄の文字は、戻さずに表示するだけなので、数えない
+        kept: () => written && (!!local || (!put.dirty && !put.busy)) && [...entries].some(([k, e]) => e.kind !== 'window' && !!plain(e).trim() && (e.kind !== 'step' || !same(e, savedText(k), e.text))),
         forgetSteps() { // この画面で打った字だけを消す。前の画面から戻した字は、次に開いた時に選んでもらう
           for (const [k, e] of entries) { if (e.kind !== 'step') continue; if (e.old) e.ask = true; else forget(k); }
           write();
@@ -16356,31 +16413,34 @@
         if (tool === 'crop') selectTool('select');
         clearSelection();
         flushStyle();
-        // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
-        // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
-        const out = document.createElement('canvas');
-        out.width = canvas.width; out.height = canvas.height;
-        const og = out.getContext('2d');
-        og.drawImage(baseCanvas, 0, 0);
-        og.drawImage(annoCanvas, 0, 0);
-        drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
-        // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
-        const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
-        const composite = out.toDataURL('image/jpeg', fullQuality);
-        // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
-        // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
-        const strokesBlank = isCanvasBlank(annoCanvas);
-        const cleanObjects = JSON.parse(JSON.stringify(objects));
-        cleanObjects.forEach((o) => delete o.hidden);
-        const edit = {
-          v: 1,
-          // 線もオブジェクトも無ければ base は合成と同一なので '' で節約
-          //（ロード時に原寸→サムネへフォールバックする）
-          base: (strokesBlank && !cleanObjects.length) ? '' : baseCanvas.toDataURL('image/jpeg', fullQuality),
-          strokes: strokesBlank ? '' : annoCanvas.toDataURL('image/png'),
-          objects: cleanObjects,
-        };
         try {
+          // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
+          // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
+          const out = document.createElement('canvas');
+          out.width = canvas.width; out.height = canvas.height;
+          const og = out.getContext('2d');
+          og.drawImage(baseCanvas, 0, 0);
+          og.drawImage(annoCanvas, 0, 0);
+          drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
+          // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
+          const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
+          const composite = canvasUrl(out, 'image/jpeg', fullQuality);
+          // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
+          // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
+          const strokesBlank = isCanvasBlank(annoCanvas);
+          const cleanObjects = JSON.parse(JSON.stringify(objects));
+          cleanObjects.forEach((o) => delete o.hidden);
+          const edit = {
+            v: 1,
+            // 線もオブジェクトも無ければ base は合成と同一なので '' で節約
+            //（ロード時に原寸→サムネへフォールバックする）
+            base: (strokesBlank && !cleanObjects.length) ? '' : canvasUrl(baseCanvas, 'image/jpeg', fullQuality),
+            strokes: strokesBlank ? '' : canvasUrl(annoCanvas, 'image/png'),
+            objects: cleanObjects,
+          };
+          // 図の元の SVG は、図の絵を変えていない間（図形と線だけを描いた時）だけ引き継ぐ。モザイク・トリミングの後は外す
+          const figure = isV1 && !losesFigure() ? cleanFigure(savedEdit.figure) : null;
+          if (figure) edit.figure = figure;
           if (edit.base) edit.base = await storeImage(edit.base);
           if (edit.strokes) edit.strokes = await storeImage(edit.strokes);
           let storedThumb, storedFull;
@@ -16410,8 +16470,20 @@
         overlay.classList.add('is-busy');
         try { await fn(); } finally { busy = false; overlay.classList.remove('is-busy'); }
       }
+      // 図の絵を変えたか。モザイクとトリミングは画像に描き込むため、図の元の SVG と合わなくなる
+      const losesFigure = () => isV1 && baseRev !== openedBaseRev && !!cleanFigure(savedEdit.figure);
+      // 図の元を外して保存する前に確かめる。［編集に戻る］の時は false
+      async function settleFigure() {
+        if (!losesFigure()) return true;
+        return (await ask(IS_ARTIFACT
+          ? 'モザイクかトリミングをした図は、保存した後は、Claude への指示で文字や形を直せません。直す所がある時は、先に直してください。'
+          : 'モザイクかトリミングをした図は、保存した後は、Claude 版で Claude に指示しても、文字や形を直せません。直す所がある時は、先に Claude 版で直してください。', [
+          { value: 'save', label: '保存する', cls: 'primary' },
+          { value: 'back', label: '編集に戻る', dismiss: true },
+        ])) === 'save';
+      }
       async function saveAndClose() {
-        if (busy || asking || !(await settleCrop())) return;
+        if (busy || asking || !(await settleCrop()) || !(await settleFigure())) return;
         await whileBusy(async () => { if (await saveEdits()) close(); });
       }
       overlay.querySelector('.ie-save').addEventListener('click', saveAndClose);
@@ -16433,7 +16505,7 @@
       if (at === images.length - 1) { nextBtn.disabled = true; nextBtn.title = '最後の画像です'; }
       // 変更がある時だけ自動で保存してから、dir（-1・1）の画像を開く
       async function goImage(dir) {
-        if (busy || asking || !(await settleCrop())) return;
+        if (busy || asking || !(await settleCrop()) || !(await settleFigure())) return;
         await whileBusy(() => moveImage(dir));
       }
       async function moveImage(dir) {
@@ -17419,7 +17491,7 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.drawImage(img, 0, 0, cv.width, cv.height);
-        return { url: cv.toDataURL('image/jpeg', 0.85), width: w, height: h };
+        return { url: canvasUrl(cv, 'image/jpeg', 0.85), width: w, height: h };
       } catch (_) {
         return { url, width: 0, height: 0 };
       }
@@ -17484,7 +17556,7 @@
         for (const [v, x] of xs) label(String(v), x + 1, 0);
         for (const [v, y] of ys) label(String(v), 0, y + 1);
       }
-      return { url: cv.toDataURL('image/jpeg', 0.9), width: W, height: H, area: area ? real : null };
+      return { url: canvasUrl(cv, 'image/jpeg', 0.9), width: W, height: H, area: area ? real : null };
     }
     function requireOps() {
       if (!CLMOps) throw new Error('この画面では AI 連携の部品（checklist-ops.js）を読み込めていません。');
@@ -17599,7 +17671,7 @@
       const strokes = strokesUrl ? await loadImageEl(strokesUrl) : null;
       const objects = isV1 && Array.isArray(saved.objects) ? clone(saved.objects).filter((o) => o && typeof o === 'object') : [];
       normalizeObjColors(objects);
-      return { base, baseRef, strokes, strokesRef: strokes ? saved.strokes : '', objects, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
+      return { base, baseRef, strokes, strokesRef: strokes ? saved.strokes : '', objects, figure: isV1 ? cleanFigure(saved.figure) : null, W: base.naturalWidth || base.width, H: base.naturalHeight || base.height };
     }
     // outline の画像の情報（大きさと図形）。canvas を使えない時は何も付けない
     // stepIds（Set）を渡すと、その手順の画像だけを読む（長い手順書を分けて送る時。仕様 12.2）
@@ -17729,16 +17801,16 @@
       objects.forEach((o) => R.drawObject(out.ctx, o));
       for (const o of drawn) boxes.push(R.objAabb(o), ...(o.tip ? [{ x: o.tip.x, y: o.tip.y, w: 0, h: 0 }] : []));
       const quality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
-      const composite = out.cv.toDataURL('image/jpeg', quality);
-      if (!/^data:image\//.test(composite)) throw new Error('画像を描けませんでした'); // 大きすぎる画像では、誤りにならず、空の結果が返る
+      const composite = canvasUrl(out.cv, 'image/jpeg', quality);
       const strokesBlank = canvasBlank(strokes.cv);
       objects.forEach((o) => delete o.hidden);
       const rec = { v: 1, base: '', strokes: '', objects: clone(objects) };
+      if (src.figure && !edit.mosaic.length && !edit.crop) rec.figure = src.figure; // 図の絵を変えていない間だけ、元の SVG を引き継ぐ
       // 元画像と手描きの線は、画素が変わらない時は今の参照をそのまま使う（直すたびに JPEG に書き直すと、画質が落ちるため）
       if (!strokesBlank || objects.length) {
-        rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(base.cv.toDataURL('image/jpeg', quality)) : src.baseRef;
+        rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(canvasUrl(base.cv, 'image/jpeg', quality)) : src.baseRef;
       }
-      if (!strokesBlank) rec.strokes = edit.crop ? await ctx.saveImage(strokes.cv.toDataURL('image/png')) : src.strokesRef;
+      if (!strokesBlank) rec.strokes = edit.crop ? await ctx.saveImage(canvasUrl(strokes.cv, 'image/png')) : src.strokesRef;
       let thumb, full;
       if (fileImages()) {
         full = await ctx.saveImage(composite);
@@ -17747,19 +17819,53 @@
         thumb = await ctx.saveImage(composite);
         full = null;
       }
-      return { thumb, full, edit: rec, area: drawnArea(boxes, W, H) };
+      return { thumb, full, edit: rec, area: drawnArea(boxes, W, H), figureGone: src.figure && !rec.figure ? src.figure.title || '図' : '' };
+    }
+    // アプリが作った画像（図・合成。docs/design-ai-editing.md 9.3）。made は { kind, title, svg, data }
+    const NO_EDIT = { add: [], update: [], remove: [], mosaic: [], crop: null, clear: false };
+    const figureEdit = (made) => { const figure = made.kind === 'figure' ? cleanFigure({ v: 1, title: made.title, svg: made.svg }) : null; return figure ? { v: 1, base: '', strokes: '', objects: [], figure } : null; };
+    // 図・合成の作り直し。絵だけを新しい画像に替え、上に描いた図形と手描きの線は残す。戻り値 { thumb, full, edit, base }
+    async function remakeImage(item, index, made, ctx) {
+      const src = await loadEditSource(item, index);
+      const pair = await storeImagePair(made.data, ctx.saveImage);
+      const fresh = figureEdit(made);
+      const base = pair.full || pair.thumb;
+      if (!src.strokes && !src.objects.length) return { thumb: pair.thumb, full: pair.full, edit: fresh, base };
+      const img = await loadImageEl(await resolveImageAsync(base));
+      const [w, h] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
+      if (Math.abs(w - src.W) > 1 || Math.abs(h - src.H) > 1) throw new Error(`上に図形が描いてあるため、大きさを変えられません（今は ${src.W}×${src.H}、作り直した画像は ${w}×${h}）`);
+      const edit = Object.assign(fresh || { v: 1 }, { base, strokes: src.strokesRef, objects: src.objects });
+      const out = await renderAiImageEdit({ images: [pair.thumb], imagesFull: [pair.full], imageEdits: [edit] }, 0, NO_EDIT, ctx);
+      return { thumb: out.thumb, full: out.full, edit: out.edit, base };
     }
     // applyOperations の結果 r の、画像の編集（editImage。仕様 3.5）と追加（addImage。仕様 3.6）を行い、ctx.saveImage で保存する。
     // 描けなかった画像・保存できなかった画像は、受け付けなかった操作にする。下書きを続けられない誤り（stop が付いた物）だけは投げる。
     // 戻り値は、編集した画像 [{ from, ref, stepId, area, redo, change }]（from・ref は、編集の前と後の縮小した画像の参照）
     async function drawImages(ctx, r, attachments) {
       const drawn = [];
-      r.undrawn = []; // 作れなかった画像の操作 [{ op, imageId, why }]
-      const drop = (kind, imageId, err) => {
-        const at = r.changes.findIndex((x) => x.kind === kind && x.imageId === imageId);
+      const changeOf = (kind, imageId) => r.changes.find((x) => x.kind === kind && x.imageId === imageId) || null;
+      r.undrawn = []; // 作れなかった画像の操作 [{ op, imageId, made（図・合成の内容。画像の追加の時）, why }]
+      const drop = (kind, imageId, err, made = null) => {
+        const at = r.changes.indexOf(changeOf(kind, imageId));
         if (at >= 0) r.changes.splice(at, 1);
-        r.undrawn.push({ op: kind, imageId, why: reasonText(err) });
+        r.undrawn.push({ op: kind, imageId, made, why: reasonText(err) });
       };
+      for (const m of r.imageRemakes || []) {
+        const c = M.findChecklist(r.state, m.checklistId);
+        const sec = c && c.sections.find((x) => x.id === m.sectionId);
+        const it = sec && sec.items.find((x) => x.id === m.stepId);
+        try {
+          if (!it) throw new Error('手順が見つかりません');
+          const from = it.images[m.index];
+          const out = await remakeImage(it, m.index, m.made, ctx);
+          M.replaceItemImage(c, m.sectionId, m.stepId, m.index, out.thumb, out.edit, out.full);
+          drawn.push({ from, ref: out.thumb, stepId: m.stepId, area: null, made: m.made, base: out.base, objects: (out.edit && out.edit.objects) || [], change: changeOf('remakeImage', m.imageId) });
+        } catch (err) {
+          if (err && err.stop) throw err;
+          r.rejected.push(requireOps().plain(`画像「${m.imageId}」を作り直せませんでした: ${reasonText(err)}`, 400));
+          drop('remakeImage', m.imageId, err);
+        }
+      }
       for (const e of r.imageEdits || []) {
         const c = M.findChecklist(r.state, e.checklistId);
         const sec = c && c.sections.find((x) => x.id === e.sectionId);
@@ -17767,14 +17873,15 @@
         try {
           if (!it) throw new Error('手順が見つかりません');
           const from = it.images[e.index];
-          const first = e.edit.restore ? ctx.originOf(from) : null;
+          const origin = e.edit.restore ? ctx.originOf(from) : null;
+          const first = origin && !origin.remade ? origin : null; // 作り直した図は、絵が指示の前と違うため、描き直す
           const out = first ? { thumb: first.src, full: first.full, edit: clone(first.edit), area: null } : await renderAiImageEdit(it, e.index, e.edit, ctx);
           M.replaceItemImage(c, e.sectionId, e.stepId, e.index, out.thumb, out.edit, out.full);
-          drawn.push({ from, ref: out.thumb, stepId: e.stepId, area: out.area, redo: !!e.edit.redo, restored: !!first, edit: e.edit, objects: (out.edit && out.edit.objects) || [],
-            change: r.changes.find((x) => x.kind === 'editImage' && x.imageId === e.imageId) || null });
+          drawn.push({ from, ref: out.thumb, stepId: e.stepId, area: out.area, figureGone: out.figureGone || '', redo: !!e.edit.redo, restored: !!first, edit: e.edit, objects: (out.edit && out.edit.objects) || [],
+            change: changeOf('editImage', e.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
-          r.rejected.push(`画像「${e.imageId}」を編集できませんでした: ${reasonText(err)}`);
+          r.rejected.push(requireOps().plain(`画像「${e.imageId}」を編集できませんでした: ${reasonText(err)}`, 400));
           drop('editImage', e.imageId, err);
         }
       }
@@ -17792,13 +17899,15 @@
           }
           if (!/^data:image\//.test(url)) throw new Error('画像ではありません');
           const pair = await storeImagePair(url, ctx.saveImage);
-          M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, null, pair.full);
+          const edit = a.made ? figureEdit(a.made) : null;
+          M.replaceItemImage(c, a.sectionId, a.stepId, a.index, pair.thumb, edit, pair.full);
+          if (a.made) drawn.push({ from: null, ref: pair.thumb, stepId: a.stepId, area: null, made: a.made, objects: [], change: changeOf('addImage', a.imageId) });
         } catch (err) {
           if (err && err.stop) throw err;
           if (c) M.removeItemImage(c, a.sectionId, a.stepId, a.index);
           failedAdds.push(a);
-          r.rejected.push(`画像を追加できませんでした: ${reasonText(err)}`);
-          drop('addImage', a.imageId, err);
+          r.rejected.push(requireOps().plain(`画像を追加できませんでした: ${reasonText(err)}`, 400));
+          drop('addImage', a.imageId, err, a.made);
         }
       }
       // 変更の一覧の imageId は、仮の ID（new#1 …）から追加した後の ID（手順の ID#位置）に直す。次の呼び出しで、読み直さずに指せるように
@@ -17809,8 +17918,16 @@
         const shift = failedAdds.filter((f) => f.stepId === a.stepId && f.index < a.index).length;
         ch.imageId = `${a.stepId}#${a.index - shift}`;
       }
+      if (failedAdds.length && r.moves) for (const [id, to] of r.moves.images) {
+        const [, stepId, at] = /^(.*)#(\d+)$/.exec(to || '') || [];
+        const lost = failedAdds.filter((f) => f.stepId === stepId);
+        if (lost.length) r.moves.images.set(id, lost.some((f) => f.imageId === id) ? null : `${stepId}#${at - lost.filter((f) => f.index < at).length}`);
+      }
       return drawn;
     }
+    // 指示で合成して反映した画像（保存した参照）→ 使った画像の参照（並べ替えて、つないだ文字）。合成し直しと、前の画像の削除を、1 つの変更にまとめるため。
+    // アプリを開いている間だけ覚える。覚えていない画像は、まとめずに、追加と削除の 2 つで書く
+    const composedFrom = new Map();
     const aiUndo = new Map(); // ［元に戻す］の記録: 番号 → { before（変更前の checklists）, after（変更後の JSON）}
     let aiUndoSeq = 0;
     // pdf.js（vendor/pdfjs/。デスクトップ版の MCP の get_page_image で使う）を、初めて使う時に読み込む
@@ -17912,7 +18029,7 @@
         await new Promise((done) => setTimeout(done, 150));
         return WAIT_FIELD;
       }
-      const slow = (r.imageEdits || []).length || (r.imageAdds || []).length;
+      const slow = (r.imageEdits || []).length || (r.imageAdds || []).length || (r.imageRemakes || []).length;
       if (slow) restoreFocus(); // 絵を描いている間は、入力を続けられるようにする
       if (slow) await drawImages(liveCtx, r, attachments);
       if (slow) {
@@ -17937,6 +18054,13 @@
       restoreFocus();
       const out = { changes: r.changes, rejected: r.rejected, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId, updatedAt };
       return rec ? Object.assign(out, { record: rec }) : out;
+    }
+    // 画像を読んでよい手順書か。canRead は、Claude の下書きだけが持つ（対象の手順書と、この指示で作った手順書だけを読ませる。docs/design-ai-editing.md 6-2）
+    const canRead = (ctx, c) => !ctx.canRead || ctx.canRead(c.id);
+    function readableImage(imageId, ctx) {
+      const f = findImageById(imageId, ctx);
+      if (f && !canRead(ctx, f.checklist)) throw new Error('対象の手順書にない画像です。');
+      return f;
     }
     // 手順書を読む関数（aiBridge と下書きで共用する）
     const bridgeReaders = (ctx) => ({
@@ -17970,7 +18094,7 @@
       // 画像 1 枚（長辺 maxEdge に縮める）。戻り値 { mimeType, data（base64）, width, height, area }
       // area は切り出す範囲（画像の幅・高さを 100 とした割合）、grid は位置の目盛り（docs/design-ai-editing.md 14.7）。どちらもない時は、画像の全体を返す
       async image(imageId, maxEdge = 1024, { area = null, grid = false } = {}) {
-        const f = findImageById(imageId, ctx);
+        const f = readableImage(imageId, ctx);
         if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
         const url = await resolveImageAsync(f.full || f.src);
         if (!url) throw new Error('画像を読み込めませんでした。');
@@ -17979,11 +18103,37 @@
         if (!m) throw new Error('画像の形式が正しくありません。');
         return { mimeType: m[1], data: m[2], width: r.width, height: r.height, area: r.area || null };
       },
+      // 図形を描き込んだ後の、原寸の画像（合成の元。docs/design-ai-editing.md 9.2）。ref は、作り直す時に urlOf で読む参照
+      async fullImage(imageId) {
+        const f = readableImage(imageId, ctx);
+        if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
+        return { ref: f.full || f.src, url: await resolveImageAsync(f.full || f.src) };
+      },
+      urlOf: (ref) => resolveImageAsync(ref),
+      // Claude が作った図の元 { title, svg, marked（上に図形か線を描いてあるか） }。図でない画像は null
+      figureOf(imageId) {
+        const f = findImageById(imageId, ctx);
+        const edit = f && canRead(ctx, f.checklist) && Array.isArray(f.item.imageEdits) ? f.item.imageEdits[f.index] : null;
+        const figure = edit && edit.v === 1 ? cleanFigure(edit.figure) : null;
+        return figure && { title: figure.title, svg: figure.svg, marked: !!(edit.strokes || (edit.objects || []).length) };
+      },
+      // 図の元がない画像の種類: edited（画像編集の記録がある。モザイクかトリミングで図の元が外れた図を含む）・other（ほかの画像）・outside（対象の手順書にない画像）・''（画像がない）
+      imageState(imageId) {
+        const f = findImageById(imageId, ctx);
+        return !f ? '' : !canRead(ctx, f.checklist) ? 'outside' : Array.isArray(f.item.imageEdits) && f.item.imageEdits[f.index] ? 'edited' : 'other';
+      },
+      hasStep: (stepId) => ctx.state.checklists.some((c) => (c.sections || []).some((s) => (s.items || []).some((it) => it.id === stepId))),
+      // 手順にある図の元の一覧 [{ imageId, title, svg, marked }]
+      figuresIn(stepIds) {
+        const ids = new Set(stepIds);
+        return ctx.state.checklists.flatMap((c) => (c.sections || []).flatMap((s) => (s.items || []).filter((it) => ids.has(it.id))))
+          .flatMap((it) => (it.images || []).map((_, i) => { const f = this.figureOf(`${it.id}#${i}`); return f && Object.assign({ imageId: `${it.id}#${i}` }, f); }).filter(Boolean));
+      },
       // 重複の整理で画像を比べるための原寸の画素（Claude 版の仕様 12.7.2）。原寸の画像がない時は表示用の画像を使う。
       // 縮めず、形式も変えない（圧縮のずれを入れない）。canvas を使えない時は null。
       // 戻り値 { width, height, data（RGBA）, edited（画像の編集をした画像）, source（full・thumb） }
       async pixels(imageId) {
-        const f = findImageById(imageId, ctx);
+        const f = readableImage(imageId, ctx);
         if (!f) throw new Error(`画像「${imageId}」が見つかりません。`);
         if (!canvas2d(1, 1)) return null;
         const url = await resolveImageAsync(f.full || f.src);
@@ -18055,10 +18205,13 @@
       const making = new Set(); // 適用の途中で作った画像
       const origins = new Map(); // 描いた画像（縮小した方）→ 下書きを開いた時（途中で追加した画像は、追加した時）の { src, full, edit }
       const trails = new Map(); // 描いた画像（縮小した方）→ その画像を作った editImage の変更
+      const makes = new Map(); // アプリが作った画像（図・合成）→ その画像を追加したか作り直した変更
+      const parents = new Map(); // 合成した画像 → 使った画像の参照の並び
       const originOf = (src) => origins.get(src) || null;
       const ctx = {
         state: { checklists: clone(base) },
         originOf,
+        canRead: (id) => !allowed || allowed.includes(id) || !base.some((c) => c.id === id),
         async saveImage(url) {
           if (closed) throw stopError();
           let total = url.length;
@@ -18084,14 +18237,14 @@
       openDrafts.add(refsInUse);
       // 範囲の外の変更を断った時に、それより前の返事の変更も取り消すための控え。rebase の後は使えない
       let marked = null;
-      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.slice(), origins: new Map(origins), trails: new Map(trails), allowed: allowed && allowed.slice(), guard: guard && guard.copy() }; };
+      const mark = () => { marked = { lists: clone(ctx.state.checklists), changes: changes.map((c) => [c, c.parts && c.parts.slice()]), maps: [origins, trails, makes, parents].map((map) => [map, new Map(map)]), allowed: allowed && allowed.slice(), guard: guard && guard.copy() }; };
       // 控えた時の内容に戻す
       function back() {
         if (!marked) return;
         ctx.state = { checklists: marked.lists };
-        changes = marked.changes;
+        changes = marked.changes.map(([c, parts]) => { if (parts) c.parts.splice(0, c.parts.length, ...parts); return c; }); // 作り直しで、前の変更の文が書き換わることがある
         guard = marked.guard;
-        for (const [map, was] of [[origins, marked.origins], [trails, marked.trails]]) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
+        for (const [map, was] of marked.maps) { map.clear(); was.forEach((v, k) => map.set(k, v)); }
         if (allowed) allowed.splice(0, allowed.length, ...marked.allowed);
         marked = null;
         shown = null;
@@ -18109,19 +18262,28 @@
       const imageIdOf = (ref) => { const f = isDraftRef(ref) ? imageOf(ref) : null; return f && f.id; };
       // 選んだ範囲（docs/design-ai-editing.md 6 章）。範囲の外の変更を外す。redo の時は、描く前の画像で図形の位置を調べる
       let guard = null;
-      const inRanges = async (operations, ranges, partly) => {
-        guard = guard || window.CLMRange.guard(Object.assign({}, rangeTools, { boxes: (item, index, op) => aiEditBoxes(item, index, op, op.redo === true ? originOf(item.images[index]) : null) }));
-        return guard.cut(operations, ranges, ctx.state.checklists, { partly });
+      const theGuard = () => {
+        guard = guard || window.CLMRange.guard(Object.assign({}, rangeTools, { made: (op) => (op[ops.MADE] ? op[ops.MADE].kind : ''), madeOf: (op) => op[ops.MADE], boxes: (item, index, op) => aiEditBoxes(item, index, op, op.redo === true ? originOf(item.images[index]) : null) }));
+        return guard;
       };
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false } = {}) {
+      const inRanges = (operations, ranges, more) => theGuard().cut(operations, ranges, ctx.state.checklists, more);
+      const rangeImages = () => (limit ? theGuard().spots(limit, ctx.state.checklists) : []);
+      // whole: 受け付けない操作が 1 件でもあれば、何も適用しない（プログラムの結果。docs/design-ai-editing.md 8 章）
+      // denied: 下書きに入れる前に、範囲の外の変更として断った物（claude-range.js の cut）
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, later = false, denied = [] } = {}) {
         if (closed) throw stopError();
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
+        const was = whole && within ? theGuard().copy() : null; // 何も適用しない時は、範囲の置き換えの記録も戻す
+        const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], log: r.log || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
-          const kept = within ? await inRanges(operations, within, partly) : { operations, rejected: [], refused: [], held: '', outside: [] };
+          const kept = within ? await inRanges(operations, within, { partly, whole, later, denied }) : { operations, rejected: [], refused: [], held: '', outside: [] };
+          if (whole && kept.rejected.length) { guard = was || guard; return refused(kept); }
           const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, steps: [...mine], originOf, fullTitles: true });
+          if (whole && r.rejected.length) { guard = was || guard; return refused(r); }
           const drawn = await drawImages(ctx, r, attachments);
           if (closed) throw stopError();
+          if (whole && r.rejected.length) { guard = was || guard; return refused(r); }
           dropEmptyImageKeys(r.state.checklists, base);
           // ここから下は、最後まで一度に行う（途中で誤りが出た時は、下書きを呼ぶ前のまま残す）
           const left = new Set(r.state.checklists.flatMap((c) => c.sections.flatMap((s) => s.items.flatMap((it) => it.images || []))));
@@ -18131,7 +18293,24 @@
             const gone = !left.has(d.from); // 描く前の画像が、ほかの手順に残っていない
             if (d.redo && gone) old.forEach((x) => replaced.add(x.change));
             if (d.restored) { if (d.change) replaced.add(d.change); continue; }
+            const add = makes.get(d.from);
+            // この指示で作った画像を作り直した時は、初めの変更にまとめる
+            const join = d.made && add && gone && add.stepId === d.stepId && d.change;
+            if (join) { add.parts.splice(-1, 1, ops.madeLabel(d.made, add.kind !== 'addImage')); replaced.add(d.change); }
+            if (d.made || add) makes.set(d.ref, join || !d.made ? add : d.change);
+            const from = d.made ? d.made.kind === 'compose' && d.made.refs && [...new Set(d.made.refs.values())] : parents.get(d.from);
+            if (from) parents.set(d.ref, from);
+            if (d.made && !d.from) continue;
             const first = originOf(d.from) || imageOf(d.from);
+            if (d.made) {
+              // redo（指示の前の画像からの描き直し）は、作り直した絵に、指示の前の図形を重ねた所から始める
+              const { strokes = '', objects = [] } = (first && first.edit) || {};
+              const now = r.state.checklists.flatMap((c) => c.sections.flatMap((s) => s.items)).find((it) => (it.images || []).includes(d.ref));
+              const edit = now && now.imageEdits[now.images.indexOf(d.ref)];
+              origins.set(d.ref, { src: first ? first.src : d.from, full: d.base, remade: true, edit: Object.assign({ v: 1, base: d.base, strokes, objects: clone(objects) }, edit && edit.figure ? { figure: edit.figure } : null) });
+              trails.set(d.ref, old);
+              continue;
+            }
             origins.set(d.ref, first);
             const trail = (d.redo ? [] : old).concat(d.change ? { change: d.change, edit: d.edit } : []);
             // 同じ画像を続けて直した時は、変更を 1 件にまとめる（追加した枠を動かした時は、追加だけを書く）
@@ -18144,12 +18323,19 @@
             }
             trails.set(d.ref, trail);
           }
+          // この指示で作り、完成した画像に使った後で消した画像は、追加も削除も書かない
+          for (const c of r.changes) {
+            const src = c.kind === 'removeImage' && !c.by && c.image && c.image.src;
+            const add = src && makes.get(src);
+            if (!add || add.kind !== 'addImage' || add.stepId !== c.stepId || left.has(src)) continue;
+            [c, add, ...(trails.get(src) || []).map((x) => x.change)].forEach((x) => replaced.add(x));
+          }
           ctx.state = { checklists: r.state.checklists };
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
-            drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit }) => ({ ref, from, stepId, area, edit })) };
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {}, moves: r.moves,
+            drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made, figureGone }) => Object.assign({ ref, from, stepId, area, edit }, made && { made }, figureGone && { figureGone })) };
         } finally {
           making.clear();
           sweepDraftImages();
@@ -18157,10 +18343,25 @@
       }
       // 描いた画像 → 元の画像（コピーした後に描いた画像のつながりを保つため）。to は、参照の置き換え（使わない画像は undefined）
       const sourcesOf = (to, links = [...origins].map(([ref, o]) => [ref, o.src])) => Object.fromEntries(links.map(([ref, src]) => [to(ref), to(src)]).filter(([ref, src]) => ref && src));
+      const keyOf = (refs) => refs.slice().sort().join('\n');
+      // 前の指示で合成した画像の削除 → 同じ手順で、同じ画像から合成し直した画像の追加。1 対 1 に決まる時だけ
+      function pairs(after) {
+        const out = new Map();
+        const refs = new Set(after.flatMap((c) => c.sections.flatMap((s) => s.items.flatMap((it) => it.images || []))));
+        const adds = [...parents].filter(([ref]) => refs.has(ref) && makes.get(ref) && makes.get(ref).kind === 'addImage').map(([ref, from]) => ({ add: makes.get(ref), key: keyOf(from) }));
+        const removed = changes.filter((c) => c.kind === 'removeImage' && !c.by && c.image && composedFrom.has(c.image.src) && !refs.has(c.image.src));
+        for (const c of removed) {
+          const same = (x) => x.stepId === c.stepId;
+          const mine = adds.filter((x) => same(x.add) && x.key === composedFrom.get(c.image.src));
+          const rivals = removed.filter((x) => same(x) && composedFrom.get(x.image.src) === composedFrom.get(c.image.src));
+          if (mine.length === 1 && rivals.length === 1) out.set(c, mine[0].add);
+        }
+        return out;
+      }
       function preview() {
         if (!shown) {
           const after = clone(ctx.state.checklists);
-          const given = Changes.tidy(changes, base, after);
+          const given = Changes.remade(Changes.tidy(changes, base, after), pairs(after));
           shown = { request: Changes.build([{ before: base, after, changes: given, sources: sourcesOf((ref) => ref) }]), before: base, after, changes: given };
         }
         return shown;
@@ -18257,6 +18458,7 @@
             const used = new Set();
             eachImageRef(r.record ? r.record.after : [], (ref) => { used.add(ref); });
             await discard(used);
+            for (const [ref, from] of parents) if (r.ok && isImgRef(stored.get(ref)) && used.has(stored.get(ref))) composedFrom.set(stored.get(ref), keyOf(from.map((x) => stored.get(x) || x)));
             return r;
           }
           throw fail('busy', '反映する間に手順書が変更され続けたため、反映しませんでした。もう一度お試しください。');
@@ -18278,7 +18480,7 @@
           return run;
         },
         texts: (ranges) => (guard ? guard.texts(ranges, ctx.state.checklists) : ranges.map((range) => ({ range, now: range.quote }))), // 範囲ごとの今の文字（置き換えの記録から決める）
-        imageIdOf, preview, rebase, mark, back, commit, stepIds: () => [...mine],
+        imageIdOf, rangeImages, imageKey: (imageId) => (limit ? theGuard().imageKey(imageId, limit, ctx.state.checklists) : null), preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;
           making.clear();

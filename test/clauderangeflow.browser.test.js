@@ -10,6 +10,7 @@ const browserTest = browserPage(test, []);
 const put = (range, text) => ({ op: 'replaceRange', range, text });
 const plan = (place, no, title, ...operations) => ({ op: 'plan', place, plan: no, title, operations });
 const ASK = { op: 'ask', question: 'どちらにしますか', options: [{ label: '短く' }, { label: '長く' }] };
+const shot = (t, name) => (process.env.SHOT_DIR ? t.page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` }) : null);
 const NEEDS = '範囲の外の変更が必要な指示です。「対象」を「この手順書」に変えて送ってください。';
 const WIDER = '対象を「この手順書」に変えて依頼';
 const HELD = /範囲の外の変更が含まれていたため、この返事の操作は、範囲の中の物も含めて、まだ何も適用していません。/;
@@ -491,5 +492,76 @@ browserTest('範囲の行の配置: 1366×768 で、一覧・整理・比較の�
   assert.ok(await t.run(() => document.querySelector('.cp-log').clientHeight) >= 80);
   await realClick(t.page, () => document.querySelector('.crv-list .cp-x'));
   assert.equal((await t.chips()).length, 3);
+  await t.page.close();
+});
+
+// ---- 図・合成・まとめて編集との組み合わせ（6 章） ------------------------------------------
+const FIGURE = (word) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200" width="400" height="200"><rect x="20" y="40" width="360" height="120" fill="#ffffff" stroke="#333333"/><text x="200" y="110" font-size="32" text-anchor="middle" fill="#111111">${word}</text></svg>`;
+const COMPOSE = { op: 'compose', kind: 'inset', image: 'a#0', from: { x: 48, y: 48, w: 14, h: 14 }, to: { x: 5, y: 20, w: 30 } };
+const code = (body) => ({ op: 'run', title: 'まとめて直す', code: `const out = []; for (const c of data.checklists) for (const s of c.sections) for (const x of s.steps) { ${body} } return out;` });
+const done = (t, n) => t.page.waitForFunction((k) => document.querySelectorAll('.cp-entry').length === k && document.querySelector('.cp-status').hidden, n);
+
+browserTest('範囲と、図・合成・まとめて編集: 文章だけの範囲では断り、理由と、次にする事を結果に書く', async (s) => {
+  const t = await start(s);
+  const before = await t.state();
+  await t.pick('.rb-body', '払った');
+  await t.order('図を付けて、メモに番号も付けて', row({ op: 'figure', stepId: 'a', title: '流れ', svg: FIGURE('申請') }, COMPOSE, code('out.push({ op: "updateStep", stepId: x.id, note: "1" });'), DONE), row(DONE));
+  await done(t, 1);
+  const text = await t.last();
+  assert.ok(text.includes(NEEDS), text);
+  assert.ok(text.includes('反映していない、範囲の外の変更: まとめて編集、手順 1「申請する」の図の作成、手順 1「申請する」の画像の合成'), text);
+  assert.doesNotMatch(text, /作れませんでした|まとめて編集できませんでした/, '同じ事を 2 回書かない');
+  await shot(t, 'range-make-none');
+  assert.equal((await t.state()).json, before.json);
+  assert.doesNotMatch((await t.sent())[0].prompt, /"op":"(?:figure|compose|run)"/);
+  await t.page.close();
+});
+
+browserTest('範囲と、図・合成・まとめて編集: 画像の範囲では、すぐ後ろに合成し、続けて直せる。外を変えるまとめて編集は、全体を断る', async (s) => {
+  const t = await start(s);
+  const [a0, b0] = [await t.step('a'), await t.step('b')];
+  await t.circle('a', 0, CIRCLE);
+  await t.order('拡大した画像を付けて', row(COMPOSE, { op: 'figure', stepId: 'a', title: '流れ', svg: FIGURE('申請') }, code('out.push({ op: "updateStep", stepId: x.id, note: "1" });'), DONE), row(COMPOSE, DONE), row({ image: 'a#1', ok: true }, { done: true }));
+  await done(t, 1);
+  let a = await t.step('a');
+  assert.deepEqual([a.images.length, a.images[0], a.note], [2, a0.images[0], '']);
+  assert.ok((await t.last()).includes('反映していない、範囲の外の変更: 手順 1「申請する」の図の作成'), await t.last());
+  await shot(t, 'range-make-left');
+  assert.match((await t.sent())[0].prompt, /compose で作った画像は、選んだ画像のすぐ後ろにだけ追加できる/);
+  // 修正指示でも、元の画像を選び続ける。ほかの手順の画像の編集と、前の指示で合成した画像の削除は断る
+  const only = frame({ x: 50, y: 50, w: 10, h: 10 });
+  const end = Object.assign({ reviseReport: [{ request: '枠', result: 'done', detail: '' }] }, DONE);
+  await t.order('枠も付けて', row(only, { op: 'removeImage', imageId: 'a#1' }, { op: 'editImage', imageId: 'b#0', add: [{ type: 'rect', x: 50, y: 50, w: 10, h: 10 }] }, end), row(only, end), row({ image: 'a#0', ok: true }, { done: true }));
+  await done(t, 2);
+  a = await t.step('a');
+  assert.deepEqual([a.images.length, a.imageEdits[0].objects.length, JSON.stringify(await t.step('b'))], [2, 1, JSON.stringify(b0)]);
+  assert.match(await t.last(), /反映していない、範囲の外の変更: 手順 1「申請する」の画像の削除、手順 2「[^」]*」の画像の編集/);
+  // 範囲の外を変えるまとめて編集は、前の操作の変更も含めて取り消し、書き直させる
+  const before = await t.state();
+  const wide = row(frame({ x: 45, y: 45, w: 6, h: 6 }), code('out.push({ op: "updateStep", stepId: x.id, note: "1" });'), end);
+  await t.order('メモに番号も付けて', wide, wide);
+  await done(t, 3);
+  assert.ok((await t.last()).includes(NEEDS), await t.last());
+  assert.equal((await t.state()).json, before.json);
+  assert.match((await t.sent())[1].prompt, /まだ何も適用していません[^]*updateStep/);
+  assert.deepEqual(s.errors, []);
+  await t.page.close();
+});
+
+browserTest('範囲と図: 選んだ画像が Claude の作った図の時は、その図だけを直せる', async (s) => {
+  const t = await start(s);
+  await t.send('図を付けて', row({ op: 'figure', stepId: 'c', title: '流れ', svg: FIGURE('申請') }, { op: 'figure', stepId: 'c', title: '別の図', svg: FIGURE('経理') }, DONE), row({ image: 'c#0', ok: true }, { image: 'c#1', ok: true }, { done: true }));
+  await t.idle();
+  await t.run(() => { const m = document.getElementById('cp-revise-mode'); if (m.checked) m.click(); });
+  await t.show('c');
+  const before = await t.step('c');
+  await t.circle('c', 0, { x: 10, y: 10, w: 80, h: 80 });
+  const good = { op: 'figure', imageId: 'c#0', title: '流れ', svg: FIGURE('請求') };
+  await t.order('文字を直して', row(good, { op: 'figure', imageId: 'c#1', title: '別の図', svg: FIGURE('変更') }, DONE), row(good, DONE), row({ image: 'c#0', ok: true }, { done: true }));
+  await done(t, 2);
+  const c = await t.step('c');
+  assert.match(c.imageEdits[0].figure.svg, /請求/);
+  assert.deepEqual([c.images.length, c.images[1], JSON.stringify(c.imageEdits[1])], [2, before.images[1], JSON.stringify(before.imageEdits[1])]);
+  assert.match(await t.last(), /範囲の外の変更は、反映していません。[^]*反映していない、範囲の外の変更: 手順 3「旧システムを開く」の図の変更/);
   await t.page.close();
 });

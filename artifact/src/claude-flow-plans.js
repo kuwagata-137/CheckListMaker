@@ -50,11 +50,13 @@
       here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
-        const { operations: edits, rejected } = sender.screen(operations);
-        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null });
-        sender.record(r, operations, edits, rejected, draft);
+        const screened = await sender.screen(operations, draft);
+        const { operations: edits, rejected, failed, denied, originalOf } = screened;
+        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null, denied });
+        sender.record(r, operations, screened, draft);
         if (r.held) { const x = { kind: r.held, reasons: r.rejected, outside: r.outside || [] }; heldNow.push(x); F.refused.push(x); }
-        return Object.assign({}, r, { rejected: rejected.concat(r.rejected), refused: operations.filter((x) => !edits.includes(x)).concat(r.refused || []) });
+        const kept = new Set(r.held ? [] : edits.map(originalOf));
+        return Object.assign({}, r, { rejected: rejected.concat(failed.map((x) => x.short), r.rejected), refused: operations.filter((x) => !kept.has(x)).concat((r.refused || []).map(originalOf)) });
       },
     });
     // 案の下に書く注意。反映していない操作がある指示で、その案では選んだ文が消えるか短くなるだけの時
@@ -78,10 +80,11 @@
         }
       }
     }
+    const plain = (text) => Protocol.plain(text, 500); // 案の題と、場所の名前（手順書の文字）が入る文
     // 受け取った案の一覧。返事が続く時に、同じ案を繰り返させないため
     const received = () => {
       const list = plans.places();
-      return list.length ? ['次の編集案を受け取りました。同じ案を繰り返さず、残りの案だけを書いてください。', ...list.map((p) => `- ${p.name}: ${p.plans.map((x) => `案 ${x.no}「${x.title}」`).join('、')}`)].join('\n') : '';
+      return list.length ? ['次の編集案を受け取りました。同じ案を繰り返さず、残りの案だけを書いてください。', ...list.map((p) => plain(`- ${p.name}: ${p.plans.map((x) => `案 ${x.no}「${x.title}」`).join('、')}`))].join('\n') : '';
     };
 
     F.compare = {
@@ -98,9 +101,9 @@
         const old = (outside.get(round) || { hidden: [] }).hidden;
         outside.set(round, r.failed.length ? { hidden: old, failed: heldNow.slice() } : { hidden: old.concat(heldNow), failed: [] });
         const full = round < rounds && !r.failed.length && r.places >= Plans.LIMITS.places;
-        if (full && !result.notices.includes(TEXT.full)) result.notices.push(TEXT.full);
+        if (full && !result.unable.includes(TEXT.full)) result.unable.push(TEXT.full);
         return { ok: r.plans > before, stop: full, again: r.failed.length > 0,
-          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.join('\n')}` : '', r.failed.length && heldNow.length ? TEXT.outside : '', received()].filter(Boolean).join('\n') };
+          feedback: [r.failed.length ? `次の編集案は使えません。直して書き直してください。\n${r.failed.map(plain).join('\n')}` : '', r.failed.length && heldNow.length ? TEXT.outside : '', received()].filter(Boolean).join('\n') };
       },
     };
 
@@ -116,7 +119,7 @@
           const r = await plans.replace(id, this.commands.splice(0), { signal });
           done = r.ok;
           reason = r.reason;
-          return { ok: done, stop: done, again: !done, feedback: done ? '' : `編集案は使えません（${reason}）。直して書き直してください。` };
+          return { ok: done, stop: done, again: !done, feedback: done ? '' : `編集案は使えません（${plain(reason)}）。直して書き直してください。` };
         },
       };
       const steps = plans.stepIds(id);
@@ -137,7 +140,7 @@
 
     return {
       caps: { plan: { ok: true, reason: null, ranges: !!(o.draft && o.draft.ranges) } }, // 変更できる所を範囲の中に限る時だけ、範囲ごとに案を分けさせる
-      rules: (S) => (S.compare.place ? plans.moreText(S.compare.place) : ['# 編集案で答える',
+      rules: (S) => (S.compare.place ? plans.moreText(S.compare.place, (o.common || {}).mark) : ['# 編集案で答える',
         'この指示では、利用者が案を比べて選んだ後に、手順書へ反映します。手順書の変更は、すべて命令 plan で書いてください。',
         !S.mayAsk ? '' : '仕上がりが 2 通り以上に分かれる時は、質問せず、それぞれを別の案にしてください。削除や統合の対象が分からない時だけ、質問してください。'].filter(Boolean).join('\n')),
       // plan の外の編集。初めは書き直させ、それでも残る時は、案 1 つとして扱う（黙って捨てない）
@@ -169,6 +172,7 @@
         if (!picked.length) F.discard();
         for (const plan of picked) F.dropped.push(...plan.lost, ...plan.notes.slice(0, plan.notes.length - plan.lost.length)); // lost の分の文は、notes の後ろにある
         F.draft = plans.choose(choice);
+        for (const id of picked.flatMap((plan) => [...Flow.tools.redrawnIn(plan.draft)])) Flow.tools.redrawnIn(F.draft).add(id);
         chosen = true;
       },
       finish(r) {

@@ -27,6 +27,8 @@ const HUNG_MS = 3000;
 const UNSAVED_SCRIPT = "typeof window.clmUnsaved === 'function' ? window.clmUnsaved() : null";
 const EXPORT_SCRIPT = "typeof window.clmExportAll === 'function' ? window.clmExportAll() : false";
 const WORDS = { close: '閉じる', reload: '再読み込みする' };
+// 打っている途中の欄の文字が控えに残っている時に、確認の窓の補足に書く
+const KEPT = { close: '打っている途中の欄の文字は、次に開いた時に戻せます。', reload: '打っている途中の欄の文字は、再読み込みの後に戻せます。' };
 const STAY = { close: '閉じるのをやめる', reload: '再読み込みをやめる' };
 
 // ms の間に終わらない時は null
@@ -82,7 +84,7 @@ async function saveOrAsk(win, { kind = 'close', ask = null, pressed = () => new 
         type: 'warning',
         title: 'CheckListMaker',
         message: `保存できていません。${go}と、最後に保存した後の変更は消えます。`,
-        detail: [note, why, conflict ? '' : `${STAY[kind]}時は、Esc キーを押してください。`].filter(Boolean).join('\n'),
+        detail: [note, why, left && left.kept ? KEPT[kind] : '', conflict ? '' : `${STAY[kind]}時は、Esc キーを押してください。`].filter(Boolean).join('\n'),
         buttons: [conflict ? '画面に戻って選ぶ' : 'もう一度保存する', 'JSON で出力する', `保存せずに${go}`],
         defaultId: 0,
         cancelId: 3, // Esc・窓の✕は、進まずに画面に戻る
