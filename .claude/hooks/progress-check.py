@@ -55,7 +55,7 @@ def main():
         pass
     text = (
         "進み具合の点検: %.1f 時間、main へのマージがありません（マージしていないコミット %d 件）。"
-        "次の作業を頼む前に、CLAUDE.md の第 4 章に従って、マージできる分を先にマージするか、PR を分けてください。"
+        "今の作業が時間に見合うかを考え、ユーザーに今の状況を報告してください（CLAUDE.md の第 4 章）。"
         % (found[0] / 3600, found[1])
     )
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}))
