@@ -8409,7 +8409,7 @@
               ctx.fillStyle = '#fff';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              resolve(canvas.toDataURL('image/png'));
+              resolve(canvasUrl(canvas, 'image/png'));
             } catch (e) { reject(e); }
           };
           img.onload = () => {
@@ -12099,44 +12099,49 @@
         r.readAsDataURL(blob);
       });
     }
-    // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
-    function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
+    // canvas の内容を画像にする。大きすぎるなどで中身のない画像（data:, など）になった時は、誤りにする。そのまま使うと、手順の画像が空になるため
+    function canvasUrl(cv, type, quality) {
+      const url = cv.width > 0 && cv.height > 0 ? cv.toDataURL(type, quality) : '';
+      if (!/^data:image\/[^,]*,./.test(url)) throw new Error('画像を作れませんでした');
+      return url;
+    }
+    // 読み込んだ画像を make で変える。make の中の誤りも、Promise の失敗にする（onload の中で投げると、待つ側が終わらない）
+    function redrawImage(srcDataUrl, make) {
       return new Promise((res, rej) => {
         const img = new Image();
         img.onload = () => {
-          let w = img.naturalWidth, h = img.naturalHeight;
-          const scale = Math.min(1, maxEdge / Math.max(w, h));
-          w = Math.max(1, Math.round(w * scale));
-          h = Math.max(1, Math.round(h * scale));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          res(cv.toDataURL('image/jpeg', quality));
+          try {
+            if (!img.naturalWidth || !img.naturalHeight) throw new Error('画像の大きさを読み取れませんでした');
+            res(make(img, img.naturalWidth, img.naturalHeight));
+          } catch (e) { rej(e); }
         };
         img.onerror = () => rej(new Error('画像の解析に失敗しました'));
         img.src = srcDataUrl;
       });
     }
+    // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
+    function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
+      return redrawImage(srcDataUrl, (img, w0, h0) => {
+        const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        return canvasUrl(cv, 'image/jpeg', quality);
+      });
+    }
     // 原寸用 dataURL を作る（形式維持・上限2560px・PNG/JPEG以外はJPEG化）。
     // 上限以内かつ PNG/JPEG は元 dataURL を無変換で返す（真の無損失）。
     function makeFullImage(srcDataUrl, maxEdge = IMG_FULL_MAX_EDGE, quality = IMG_FULL_QUALITY) {
-      return new Promise((res, rej) => {
-        const mime = imageMime(srcDataUrl);
-        const img = new Image();
-        img.onload = () => {
-          const w0 = img.naturalWidth, h0 = img.naturalHeight;
-          const plan = fullImagePlan(mime, Math.max(w0, h0), maxEdge);
-          if (!plan.reencode) { res(srcDataUrl); return; }
-          const scale = Math.min(1, maxEdge / Math.max(w0, h0));
-          const w = Math.max(1, Math.round(w0 * scale));
-          const h = Math.max(1, Math.round(h0 * scale));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          res(plan.mime === 'image/png' ? cv.toDataURL('image/png') : cv.toDataURL('image/jpeg', quality));
-        };
-        img.onerror = () => rej(new Error('画像の解析に失敗しました'));
-        img.src = srcDataUrl;
+      return redrawImage(srcDataUrl, (img, w0, h0) => {
+        const plan = fullImagePlan(imageMime(srcDataUrl), Math.max(w0, h0), maxEdge);
+        if (!plan.reencode) return srcDataUrl;
+        const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        return plan.mime === 'image/png' ? canvasUrl(cv, 'image/png') : canvasUrl(cv, 'image/jpeg', quality);
       });
     }
     // 原寸＋表示サムネの2枚を保存し {thumb, full} 参照を返す（3-B）。
@@ -16242,34 +16247,34 @@
         if (tool === 'crop') selectTool('select');
         clearSelection();
         flushStyle();
-        // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
-        // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
-        const out = document.createElement('canvas');
-        out.width = canvas.width; out.height = canvas.height;
-        const og = out.getContext('2d');
-        og.drawImage(baseCanvas, 0, 0);
-        og.drawImage(annoCanvas, 0, 0);
-        drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
-        // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
-        const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
-        const composite = out.toDataURL('image/jpeg', fullQuality);
-        // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
-        // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
-        const strokesBlank = isCanvasBlank(annoCanvas);
-        const cleanObjects = JSON.parse(JSON.stringify(objects));
-        cleanObjects.forEach((o) => delete o.hidden);
-        const edit = {
-          v: 1,
-          // 線もオブジェクトも無ければ base は合成と同一なので '' で節約
-          //（ロード時に原寸→サムネへフォールバックする）
-          base: (strokesBlank && !cleanObjects.length) ? '' : baseCanvas.toDataURL('image/jpeg', fullQuality),
-          strokes: strokesBlank ? '' : annoCanvas.toDataURL('image/png'),
-          objects: cleanObjects,
-        };
-        // 図の元の SVG は、図の絵を変えていない間（図形と線だけを描いた時）だけ引き継ぐ。モザイク・トリミングの後は外す
-        const figure = isV1 && !losesFigure() ? cleanFigure(savedEdit.figure) : null;
-        if (figure) edit.figure = figure;
         try {
+          // 合成結果（crop オーバーレイ無し）を別 canvas に作って書き出す。
+          // baseSrc を原寸で読んでいるため、合成 out も原寸解像度になる（3-B）。
+          const out = document.createElement('canvas');
+          out.width = canvas.width; out.height = canvas.height;
+          const og = out.getContext('2d');
+          og.drawImage(baseCanvas, 0, 0);
+          og.drawImage(annoCanvas, 0, 0);
+          drawObjects(og); // ベクター注釈も焼き込んだ合成を書き出す
+          // 原寸合成（注釈付き）。ファイル保存モードは q0.92、ブラウザは従来 q0.85。
+          const fullQuality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
+          const composite = canvasUrl(out, 'image/jpeg', fullQuality);
+          // 編集ソースは焼き込まずに分離保存する。次回開いたときに手描き線は
+          // 消しゴムで消せて、図形・テキスト・吹き出しは再編集できる。base は原寸。
+          const strokesBlank = isCanvasBlank(annoCanvas);
+          const cleanObjects = JSON.parse(JSON.stringify(objects));
+          cleanObjects.forEach((o) => delete o.hidden);
+          const edit = {
+            v: 1,
+            // 線もオブジェクトも無ければ base は合成と同一なので '' で節約
+            //（ロード時に原寸→サムネへフォールバックする）
+            base: (strokesBlank && !cleanObjects.length) ? '' : canvasUrl(baseCanvas, 'image/jpeg', fullQuality),
+            strokes: strokesBlank ? '' : canvasUrl(annoCanvas, 'image/png'),
+            objects: cleanObjects,
+          };
+          // 図の元の SVG は、図の絵を変えていない間（図形と線だけを描いた時）だけ引き継ぐ。モザイク・トリミングの後は外す
+          const figure = isV1 && !losesFigure() ? cleanFigure(savedEdit.figure) : null;
+          if (figure) edit.figure = figure;
           if (edit.base) edit.base = await storeImage(edit.base);
           if (edit.strokes) edit.strokes = await storeImage(edit.strokes);
           let storedThumb, storedFull;
@@ -17320,7 +17325,7 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.drawImage(img, 0, 0, cv.width, cv.height);
-        return { url: cv.toDataURL('image/jpeg', 0.85), width: w, height: h };
+        return { url: canvasUrl(cv, 'image/jpeg', 0.85), width: w, height: h };
       } catch (_) {
         return { url, width: 0, height: 0 };
       }
@@ -17385,7 +17390,7 @@
         for (const [v, x] of xs) label(String(v), x + 1, 0);
         for (const [v, y] of ys) label(String(v), 0, y + 1);
       }
-      return { url: cv.toDataURL('image/jpeg', 0.9), width: W, height: H, area: area ? real : null };
+      return { url: canvasUrl(cv, 'image/jpeg', 0.9), width: W, height: H, area: area ? real : null };
     }
     function requireOps() {
       if (!CLMOps) throw new Error('この画面では AI 連携の部品（checklist-ops.js）を読み込めていません。');
@@ -17630,16 +17635,16 @@
       objects.forEach((o) => R.drawObject(out.ctx, o));
       for (const o of drawn) boxes.push(R.objAabb(o), ...(o.tip ? [{ x: o.tip.x, y: o.tip.y, w: 0, h: 0 }] : []));
       const quality = fileImages() ? IMG_FULL_QUALITY : IMG_QUALITY;
-      const composite = out.cv.toDataURL('image/jpeg', quality);
+      const composite = canvasUrl(out.cv, 'image/jpeg', quality);
       const strokesBlank = canvasBlank(strokes.cv);
       objects.forEach((o) => delete o.hidden);
       const rec = { v: 1, base: '', strokes: '', objects: clone(objects) };
       if (src.figure && !edit.mosaic.length && !edit.crop) rec.figure = src.figure; // 図の絵を変えていない間だけ、元の SVG を引き継ぐ
       // 元画像と手描きの線は、画素が変わらない時は今の参照をそのまま使う（直すたびに JPEG に書き直すと、画質が落ちるため）
       if (!strokesBlank || objects.length) {
-        rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(base.cv.toDataURL('image/jpeg', quality)) : src.baseRef;
+        rec.base = edit.mosaic.length || edit.crop ? await ctx.saveImage(canvasUrl(base.cv, 'image/jpeg', quality)) : src.baseRef;
       }
-      if (!strokesBlank) rec.strokes = edit.crop ? await ctx.saveImage(strokes.cv.toDataURL('image/png')) : src.strokesRef;
+      if (!strokesBlank) rec.strokes = edit.crop ? await ctx.saveImage(canvasUrl(strokes.cv, 'image/png')) : src.strokesRef;
       let thumb, full;
       if (fileImages()) {
         full = await ctx.saveImage(composite);
