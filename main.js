@@ -1715,7 +1715,7 @@ const saveXlsx = ({ ticket, data } = {}) => saveTargets.write(ticket, () => {
 // レンダラー側で #print-root に印刷ビューを流し込んだ状態で呼ばれる。
 // printToPDF は @media print の CSS で描画されるため、画面と同じ見た目で
 // 印刷ビューだけが出力される。
-// 保存した PDF は自動では開かない（打っている途中に、PDF のアプリが入力先を奪うため。v1.3.0）。画面の通知の［開く］で開く。
+// 保存した PDF は、画面の側から saveAPI.open で開く（文字の入力中は開かず、通知の［開く］で開く。v1.3.1）。
 const savePdfFile = (event, { ticket, scale, pageRanges } = {}) => saveTargets.write(ticket, () => {
   // preferCSSPageSize で CSS の @page（本文=A4/余白 上下15mm・左右25mm、表紙=A4/余白0）を尊重する。
   // これを付けないと printToPDF は既定余白を全ページに強制し、@page coverpage の

@@ -59,7 +59,6 @@
     .card.zoomed .shot.is-large img { position: static; height: auto; max-width: none; margin: auto; }
     .card.zoomed .shot.is-drag { cursor: grabbing; }
     .card.zoomed .body { flex: 0 1 auto; max-height: 130px; }
-    .card.zoomed .detail, .card.zoomed .note { display: none; }
     .card .shot[hidden], .imgbar[hidden], .imgbar .imgnav[hidden] { display: none; }
     /* 画像の下のボタン。画像が 2 枚以上ある時は、前後の切り替えも表示する（v1.3.0） */
     .imgbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; font-size: 0.76rem; color: #cbd5e1; }
@@ -178,6 +177,7 @@
       window.addEventListener('keydown', (e) => { if (e.key === 'Tab') tabFocus = true; }, true);
       window.addEventListener('pointerdown', () => { tabFocus = false; }, true);
       let seconds = 0; // 実測表示（ペイロードの秒を種にローカルで進める）
+      let zoomNext = false; // 次に画像がある手順へ移った時に、画像を拡大するか
       let mode = 'normal'; // normal / mini（1 行にたたむ）/ zoomed（画像を拡大）
       let keepTop = null; // たたむ前・拡大する前に読んでいた位置（文章の部分のスクロール）
 
@@ -263,8 +263,12 @@
         $('title').title = cur.title || '';
         $('counter').innerHTML = word + ' <b>' + cur.index + '</b> / ' + cur.total;
         $('bar').style.width = Math.round(((cur.done || 0) / (cur.total || 1)) * 100) + '%'; // 完了した件数で伸ばす（全画面と同じ）
-        if (!sameStep && mode === 'zoomed') setMode('normal'); // 手順を移った時は、元の大きさに戻す
         const hasImg = !!cur.image;
+        // 手順を移っても、画像の拡大を続ける（v1.3.1。v1.1.1 までと同じ）。画像がない手順では元の大きさに戻し、次に画像がある手順で、また拡大する
+        if (!sameStep && mode === 'zoomed') {
+          if (hasImg) image.setLarge(false);
+          else { setMode('normal'); zoomNext = true; }
+        } else if (!sameStep && zoomNext && hasImg && mode === 'normal') setMode('zoomed');
         $('shot').hidden = !hasImg;
         if (hasImg && $('img').src !== cur.image) $('img').src = cur.image; // 同じ画像を読み込み直すと、見ていた場所が変わる
         $('imgbar').hidden = !hasImg && !(cur.imageCount > 1);
@@ -326,6 +330,7 @@
         const at = document.activeElement;
         if (mode === 'normal') keepTop = $('body').scrollTop;
         mode = next;
+        zoomNext = false;
         elCard.classList.toggle('mini', mode === 'mini');
         elCard.classList.toggle('zoomed', mode === 'zoomed');
         image.setLarge(false);
