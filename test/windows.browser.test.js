@@ -304,6 +304,13 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
     await app.click(note);
     await wait(80);
     assert.ok((await look()).shown.length <= 2, '欄へ戻ると、またまとめる');
+    await app.click('.toast-more');
+    await page.keyboard.type('c');
+    await page.mouse.move(2, 2);
+    await page.keyboard.type('d');
+    await wait(80);
+    assert.equal((await look()).over, false, 'すべて表示したまま打ち始めても、打っているメモに重ならない');
+    await app.click(note);
     await app.evaluate(() => document.activeElement.blur());
     await wait(80);
     for (let i = 3; i >= 0; i -= 1) {
@@ -317,15 +324,15 @@ winTest('消えない通知は 2 件までを表示し、残りをまとめる�
   }
 });
 // 画面のボタンに重なる時は、［通知 N 件を表示］の形にする。2 件でも同じ
-for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1366, 768], [1920, 1080]]) {
+for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1100, 768], [1200, 768], [1200, 1000], [1280, 768], [1366, 768], [1920, 1080]]) {
   winTest(`消えない通知は、画面のボタンに重ならない（${width}×${height}）`, {}, async ({ app, page }) => {
     await page.setViewportSize({ width, height });
     await app.click('#app [data-action="edit-note"]');
-    for (const open of [true, false]) {
+    for (const [open, text] of [[true, '録画の画像を取り込めます。続きは、ボタンを押すと表示します。'], [false, '録画の画像を取り込めます。続きは、ボタンを押すと表示します。'], [true, 'ファイルができました。']]) {
       await app.evaluate((o) => { window.__clmClaudePanel.setOpen(o); document.activeElement.blur(); }, open);
       for (const n of [1, 2, 3]) {
-        await app.evaluate((i) => window.__clmApp.showToast(`知らせ ${i}。録画の画像を取り込めます。続きは、ボタンを押すと表示します。`, { keep: true, action: { label: '開く', run() {} } }), n);
-        await wait(120);
+        await app.evaluate(([i, x]) => window.__clmApp.showToast(`知らせ ${i}。${x}`, { keep: true, action: { label: '保存する', run() {} } }), [n, text]);
+        await wait(350); // せり上がりが終わるまで待ち、止まった位置を調べる
         const got = await app.evaluate(() => {
           const h = document.getElementById('toast-host');
           const seen = [...h.children].filter((x) => x.offsetWidth).map((x) => x.getBoundingClientRect());
@@ -350,6 +357,74 @@ for (const [width, height] of [[1024, 768], [1000, 700], [1024, 650], [1366, 768
     }
   });
 }
+// 通知のボタンをマウスで押しても、打っている欄から入力先を移さない。変換中も同じ
+winTest('通知のボタンを、欄で打っている途中と変換中にマウスで押しても、続けて打てる。キーボードでは、ボタンへ移って押せる', {}, async (s) => {
+  const { app, page, ids } = s;
+  const cdp = await page.context().newCDPSession(page);
+  const shown = (id) => app.evaluate((x) => { const A = window.__clmApp; A.showStep(A.currentChecklist().id, x); }, id);
+  const steps = () => app.evaluate(() => window.__clmApp.currentChecklist().sections.flatMap((x) => x.items).length);
+  const all = await steps();
+  let used = 0;
+  for (const field of ['[data-action="edit-note"]', '.rb-body']) {
+    const q = `#app .item[data-item="${ids[0]}"] ${field}`;
+    const value = () => app.evaluate((x) => { const e = document.querySelector(x); return e.value === undefined ? e.textContent : e.value; }, q);
+    for (const composing of [false, true]) for (const label of ['を表示', '閉じる', '元に戻す', '開く']) {
+      await app.evaluate(() => { document.activeElement.blur(); document.querySelectorAll('#toast-host > *').forEach((x) => x.remove()); window.__opened = 0; });
+      if (label === '元に戻す') {
+        await shown(ids[1]);
+        await app.evaluate(() => document.querySelector('#app .item.is-open [data-action="delete-item"]').click());
+        assert.equal(await steps(), all - 1);
+      } else {
+        await app.evaluate((n) => { for (let i = 0; i < n; i++) window.__clmApp.showToast(`知らせ ${i}`, { keep: true, action: { label: '開く', run() { window.__opened += 1; } } }); }, label === 'を表示' ? 4 : 1);
+      }
+      await shown(ids[0]);
+      await app.click(q);
+      await page.keyboard.press('Control+End');
+      const was = await value();
+      await page.keyboard.type('abc');
+      if (composing) await cdp.send('Input.imeSetComposition', { text: 'へんかん', selectionStart: 4, selectionEnd: 4 });
+      await wait(350);
+      const name = `${field} ${composing ? '変換中' : '打鍵'} ${label}`;
+      const at = await app.evaluate((t) => { const b = [...document.querySelectorAll('#toast-host button')].find((x) => x.textContent.includes(t) && x.offsetWidth); if (!b) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, label);
+      if (!at) { if (composing) await cdp.send('Input.insertText', { text: '変換' }); continue; } // 狭くて［通知 N 件を表示］の形の時は、そのボタンだけを試す
+      used += 1;
+      await page.mouse.click(...at);
+      if (label === '開く') { // 別の画面や窓を開くボタンは、欄を確定してから動く
+        await until(() => app.evaluate(() => window.__opened === 1), name);
+        assert.ok((await value()).startsWith(`${was}abc`), name);
+        continue;
+      }
+      assert.equal(await app.evaluate((x) => document.activeElement === document.querySelector(x), q), true, `${name}: 入力先は動かない`);
+      if (composing) { assert.equal(await app.evaluate(() => window.CLMInput.composing()), true, `${name}: 変換は続く`); await cdp.send('Input.insertText', { text: '変換' }); }
+      await page.keyboard.type('def');
+      assert.equal(await value(), `${was}abc${composing ? '変換' : ''}def`, name);
+      if (label === '元に戻す') assert.equal(await steps(), all, `${name}: 手順が戻る`);
+    }
+  }
+  assert.ok(used >= 14, `押した回数 ${used}`);
+  // 打った字を失う［元に戻す］は、行わずに知らせる。欄がなくなる手順（複製した手順）の欄で打っている時
+  await app.evaluate(() => { document.activeElement.blur(); document.querySelectorAll('#toast-host > *').forEach((x) => x.remove()); });
+  await shown(ids[0]);
+  await app.evaluate(() => document.querySelector('#app .item.is-open [data-action="duplicate-item"]').click());
+  const copy = '#app .item.is-open [data-action="edit-note"]';
+  assert.notEqual(await app.evaluate(() => document.querySelector('#app .item.is-open').dataset.item), ids[0]);
+  await app.click(copy);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('xyz');
+  await wait(350);
+  const undo = await app.evaluate(() => { const b = [...document.querySelectorAll('#toast-host button')].find((x) => x.textContent === '元に戻す' && x.offsetWidth); if (!b) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  assert.ok(undo, '複製の通知');
+  await page.mouse.click(...undo);
+  await page.keyboard.type('w');
+  assert.equal(await steps(), all + 1, '元に戻さない');
+  assert.match(await app.evaluate((x) => document.querySelector(x).value, copy), /xyzw$/);
+  assert.match(await app.evaluate(() => document.getElementById('toast-host').textContent), /入力している欄がなくなるため、元に戻していません。/);
+  // キーボード: Tab で移って Enter で押せる
+  await app.evaluate(() => { document.activeElement.blur(); document.querySelectorAll('#toast-host > *').forEach((x) => x.remove()); window.__opened = 0; window.__clmApp.showToast('知らせ', { keep: true, action: { label: '開く', run() { window.__opened += 1; } } }); });
+  await app.evaluate(() => document.querySelector('#toast-host .toast-action').focus());
+  await page.keyboard.press('Enter');
+  assert.equal(await app.evaluate(() => window.__opened), 1);
+});
 winTest('置換の窓を開いても、消えない通知は消えない', {}, async ({ app }) => {
   await app.evaluate(() => { window.__clmApp.whenAsked('知らせ', '保存する'); window.__clmApp.showToast('すぐ消える'); });
   await app.evaluate(() => { document.activeElement.blur(); });
