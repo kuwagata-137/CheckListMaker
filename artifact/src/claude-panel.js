@@ -138,8 +138,10 @@
   const toggle = () => { if (!app().overlayOpen()) setOpen(!st.open, { focus: true }); };
 
   // ---- 入力欄 -----------------------------------------------------------------------
+  // 履歴を送った後は、それまでの利用者の操作（handling）を、終わったとみなす
+  const letGo = () => { st.moved = null; st.picked = false; };
   // 履歴を、node の先頭が見える位置へ送る（docs/design-ai-editing.md 15 章の 2）
-  const toTop = (node) => { view.log.scrollTop += node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; st.logTop = view.log.scrollTop; };
+  const toTop = (node) => { view.log.scrollTop += node.getBoundingClientRect().top - view.log.getBoundingClientRect().top - 8; letGo(); };
   const revising = () => !!st.last && !view.reviseRow.hidden && view.revise.checked;
   // ほかの AI のボタンを押せない理由（押せる時は空）
   const busyWhy = () => (st.busy ? (st.wait ? st.wait.off : TEXT.toolsBusy) : '');
@@ -207,7 +209,8 @@
     st.last = entry;
     view.reviseRow.hidden = !entry;
     // 次の指示をすでに入力している時は、修正指示に変えない。変更できる手順を限った依頼（5・6 章）の後も、ほかの手順への指示を送れるように変えない
-    view.revise.checked = !!entry && !entry.only && !view.instr.value.trim() && !features.some((x) => x.count && x.count()); // 次の指示の範囲を選んである時も変えない
+    // 選んだ文を消した後など、前回の範囲を決められない時は、修正指示として送れない
+    view.revise.checked = !!entry && !entry.only && !!rangesAfter(entry) && !view.instr.value.trim() && !features.some((x) => x.count && x.count()); // 次の指示の範囲を選んである時も変えない
     syncForm();
   }
   function showMsg(text, error) {
@@ -262,7 +265,7 @@
     entry.node = nodeOf(entry);
     view.log.append(entry.node);
     view.log.scrollTop = view.log.scrollHeight;
-    st.logTop = view.log.scrollTop;
+    letGo();
     return entry;
   }
   // カードの中に入力先がある時は、カードを動かさず、まわりだけを書き直す（回答を打っている途中の文字と、日本語の変換を失わないため）
@@ -499,17 +502,46 @@
     view.time.textContent = wait ? '' : timeText();
     syncForm();
   }
-  // 利用者が、会話の履歴を操作しているか（中のボタンや欄に入力先がある、マウスのボタンを押している、ほかの結果を読むために動かした）。この間は、表示する位置も入力先も動かさない
+  // 利用者が、会話の履歴を操作しているか（中のボタンや欄に入力先がある、マウスのボタンを押している、中の文字を選んでいる、ほかの結果を読むために動かした）。この間は、表示する位置も入力先も動かさない。
+  // 動かしたかは、位置ではなく、利用者の操作（ホイール・キー・スクロールバー・指）で決める。処理の状況の行数やカードの有無が変わるだけでも、位置はずれるため（docs/design-ai-editing.md 15 章）
   function handling() {
     const a = document.activeElement;
-    if (st.pressing || (a !== view.log && view.log.contains(a))) return true;
-    const { scrollTop, scrollHeight, clientHeight } = view.log;
-    return st.logTop != null && Math.abs(scrollTop - st.logTop) > 4 && scrollHeight - scrollTop - clientHeight > 4;
+    return !!st.pressing || !!st.moved || (st.picked && picking()) || (a !== view.log && view.log.contains(a));
+  }
+  const picking = () => { const sel = document.getSelection(); return !!sel && !sel.isCollapsed && view.log.contains(sel.anchorNode); };
+  const sizeOfLog = () => `${view.log.clientHeight}/${view.log.scrollHeight}`;
+  const atEnd = () => view.log.scrollHeight - view.log.scrollTop - view.log.clientHeight <= 4;
+  // 利用者が履歴を上（up）か下へ送ろうとした。その向きに送れる時だけ、動かしたと数える
+  function moveLog(up) { if (up ? view.log.scrollTop > 0 : !atEnd()) st.moved = { size: sizeOfLog(), left: !atEnd() }; }
+  function watchLog() {
+    const { log } = view;
+    let [finger, from] = [0, 0];
+    log.addEventListener('wheel', (e) => { if (e.deltaY && !e.ctrlKey) moveLog(e.deltaY < 0); }, { passive: true });
+    log.addEventListener('keydown', (e) => {
+      if (e.target !== log || e.ctrlKey || e.altKey || e.metaKey) return;
+      const up = { ArrowUp: true, PageUp: true, Home: true, ArrowDown: false, PageDown: false, End: false, ' ': e.shiftKey }[e.key];
+      if (up !== undefined) moveLog(up);
+    });
+    log.addEventListener('touchstart', (e) => { finger = e.touches[0].clientY; }, { passive: true });
+    log.addEventListener('touchmove', (e) => { const y = e.touches[0].clientY; if (y !== finger) moveLog(y > finger); finger = y; }, { passive: true });
+    log.addEventListener('pointerdown', (e) => {
+      from = log.scrollTop;
+      const bar = e.target === log && e.clientX >= log.getBoundingClientRect().left + log.clientLeft + log.clientWidth;
+      if ((bar && log.scrollHeight > log.clientHeight) || e.button === 1) moveLog(from > 0); // スクロールバーと中央のボタンは、離した後も送り続けることがある
+    });
+    window.addEventListener('pointerup', () => { if (st.pressing && log.contains(st.pressing) && log.scrollTop !== from) moveLog(log.scrollTop < from); }, true); // 文字を選びながらの移動
+    document.addEventListener('selectionchange', () => { st.picked = picking(); });
+    log.addEventListener('scroll', () => {
+      if (!st.moved) return;
+      if (!atEnd()) st.moved.left = true; // 上へ送り始めた直後は、まだ最後の近くにある
+      else if (st.moved.left && st.moved.size === sizeOfLog()) st.moved = null; // 利用者が最後まで戻した
+    }, { passive: true });
   }
   // make(done) でカードを作り、答えを Promise で返す。待っている間は、処理の状況と［Claudeに指示する］に、待っていることを表示する（wait は WAIT の 1 つ）
   // direct: 窓を開くボタンのカード（hold）。指示欄を開いていても通知を出し、通知のボタンで、そのまま窓を開く。入力先は、カードへ移さない
   function present(entry, wait, make, direct = false) {
     const { signal } = st.ctrl;
+    if (wait === WAIT.approve) entry.approved = true; // 確認のカードを見せた（process が、結果の見せ方を決める）
     return new Promise((resolve) => {
       const close = () => {
         const focused = entry.card && entry.card.contains(document.activeElement);
@@ -535,7 +567,7 @@
       redraw(entry);
       view.statusText.textContent = wait.status;
       if (free) toTop(card);
-      if (!st.open) notifyWait();
+      if (!st.open || (!free && !direct)) notifyWait(); // 履歴の上の方を読んでいる時は動かさず、通知の［表示］で移れるようにする
       else if (direct) notifyWait({ label: wait.offer.label, run: () => answered() });
       else if (mine) card.focus({ preventScroll: true }); // 手順書を編集している時は、フォーカスを動かさない
     });
@@ -630,7 +662,7 @@
     // ［指示内容］の欄は残し、続けて打った文字を、次の指示の書きかけとして受け取る。ほかの部分は隠すため、そこにある入力先だけを移す
     if (typed && document.activeElement !== view.instr) view.statusText.focus({ preventScroll: true });
     view.log.scrollTop = view.log.scrollHeight;
-    st.logTop = view.log.scrollTop;
+    letGo();
     const t0 = Date.now();
     Object.assign(st, { t0, waited: 0 });
     view.time.textContent = timeText();
@@ -656,8 +688,10 @@
     recordCannot(entry);
     if (entry.afterShown) entry.afterShown();
     if (typed && inStatus && (view.status.contains(document.activeElement) || document.activeElement === document.body)) view.instr.focus({ preventScroll: true });
-    if (free) toTop(entry.node.querySelector(entry.cannot.length ? '.cc-cannot' : '.cp-result') || entry.node); // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる
-    if (!st.open && !(entry.result && entry.result.wider)) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.missed[0] || '', entry.missed.length > 1 ? 'ほかにも、反映していない物があります。' : '', targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.missed.length ? 'error' : 'info', action: { label: '結果を表示', run: () => setOpen(true) } });
+    // 結果の先頭から読めるようにする。対応できなかった要望がある時は、そのカードを見せる。確認のカードで反映した後は、要望を確認の時に読んでいるため、何が変わったかを先に見せる
+    const show = () => toTop(entry.node.querySelector(entry.cannot.length && !(entry.approved && entry.notice) ? '.cc-cannot' : '.cp-result') || entry.node);
+    if (free) show(); // 利用者が前の結果を読んでいる時は動かさず、下の通知で知らせる
+    if ((!st.open || !free) && !(entry.result && entry.result.wider)) app().showToast([entry.alert || entry.notice || entry.message || (entry.report && entry.report.notice) || '処理が終わりました。', entry.missed[0] || '', entry.missed.length > 1 ? 'ほかにも、反映していない物があります。' : '', targetText(entry) ? `（${targetText(entry)}）` : ''].join(''), { type: entry.isError || entry.alert || entry.missed.length ? 'error' : 'info', action: { label: '結果を表示', run: () => { setOpen(true); show(); } } });
   }
   // ---- 結果を表示する -------------------------------------------------------------------
   // 結果の文は、反映した内容と、画像で確かめた記録だけから作る（claude-result-text.js）
@@ -682,7 +716,7 @@
     if (r.outside) entry.outside = Object.assign({ asked: false, outside: r.outside.kind === 'outside', first: r.ended !== 'applied' }, outsideOf(entry, r));
     if (r.ended === 'cancelled' || r.ended === 'failed') {
       entry.isError = true;
-      entry.message = r.ended === 'cancelled' ? TEXT.cancelled : `${errorOf(r.error)}${TEXT.unchanged}`.replace(TEXT.unchanged + TEXT.unchanged, TEXT.unchanged);
+      entry.message = r.ended === 'cancelled' ? TEXT.cancelled : `${TEXT.unchanged}${errorOf(r.error).split(TEXT.unchanged).join('')}`; // 低い画面でも、変更していない事を先に読めるようにする
       return false;
     }
     if (r.ended === 'discarded') { entry.message = TEXT.discarded; return false; }
@@ -1019,8 +1053,9 @@
     });
     const files = (dt) => [...(dt && dt.files) || []];
     const hasFiles = (e) => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
-    p.addEventListener('pointerdown', () => { st.pressing = true; });
-    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { st.pressing = false; }, true);
+    p.addEventListener('pointerdown', (e) => { st.pressing = e.target; });
+    watchLog();
+    for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { st.pressing = null; }, true);
     p.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); p.classList.add('is-drag'); });
     p.addEventListener('dragleave', (e) => { if (!p.contains(e.relatedTarget)) p.classList.remove('is-drag'); });
     p.addEventListener('drop', (e) => { p.classList.remove('is-drag'); const f = files(e.dataTransfer); if (!f.length) return; e.preventDefault(); e.stopPropagation(); attach.add(f); });

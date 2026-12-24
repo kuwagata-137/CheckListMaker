@@ -15,7 +15,7 @@
 //   probes            自己診断の関数の表（働きの名前 → 関数。14.10。PR 8 で登録する）
 //   parts             進行に差し込む働きの並び（14.10）。part(F) が、その指示で使う関数の表を返す。使わない指示では null
 //     caps（使える命令）・rules(F)（依頼文に加える節）・reply(F, { edits, commands })（返事の読み替え）・made()（選ばせる案がある場所の数）・
-//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing({ draft, preview, unitIds, all })（反映していない操作が残り、反映すると、文が消えるか短くなるだけの範囲がある時に { items: [{ range, now }], missed: [反映していない操作], cannots: [対応できない要望 { request, reason }] }。ない時は null）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
+//     choose(F)（反映する内容を選ばせる）・ready(F)（確認の前に、反映する変更を減らす）・losing({ draft, preview, unitIds })（反映していない操作が残り、反映すると、文が消えるか短くなるだけの範囲がある時に { items: [{ range, now }], missed: [反映していない操作], cannots: [対応できない要望 { request, reason }] }。ない時は null）・limited（範囲の外を変えない指示か）・committed(r)（draft.commit の戻り値を受け取る）・redrawn(draft, drawn)（位置を直した画像）・finish(result)・dispose()
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-job.js'), require('./claude-approval.js'), require('./claude-protocol.js'), require('./claude-verify.js'));
   else root.CLMFlow = factory(root.CLMJob, root.CLMApproval, root.CLMProtocol, root.CLMVerify);
@@ -179,7 +179,7 @@
     const t0 = clock.now();
     let waiting = null; // 上限と失敗の選択を表示している間の Promise
     let extraTime = 0;
-    const F = { o, limits, openDraft, draft, main: draft, told: false, caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), figuresGone: new Map(), wanted: new Set(),
+    const F = { o, limits, openDraft, draft, main: draft, told: new Set(), caps: o.caps, result, drawn: new Map(), looks: [], decision: null, job: null, jobAt: 0, unitIds: null, answer: null, dropped: [], reflected: new Set(), figuresGone: new Map(), wanted: new Set(),
       held: null, refused: [], journal: [], cannots: [], blank: false, region: null, viewing: null, regions: 1, retracted: [], alongside: 0, goals: new WeakMap(), replies: 0, applyOptions: {}, known: new Set(o.now ? o.common.ops.stepNumbers(o.now()).keys() : []) };
     F.imagesOf = (other) => (typeof o.images.on === 'function' ? o.images.on(other) : o.images);
     // 下書きに操作を入れるのは、すべてここを通す。applyOptions は、差し込んだ働きが加える条件（選んだ範囲など）
@@ -879,8 +879,7 @@
     return ['look', 'ask'].includes(op.op) ? null : op;
   }
   // 反映していない操作（claude-flow-range.js の missedOf）が残っている指示で、draft の unitIds を反映すると、選んだ文が消えるか短くなるだけの範囲 { items, missed, cannots }。対応できない要望（cannot）だけがある時は、消える範囲だけを返す。ない時は null。
-  // all: 反映していない操作がなくても返す
-  const losses = (F, draft, preview, unitIds, all = false) => F.parts.map((p) => (p.losing ? p.losing({ draft, preview, unitIds, all }) : null)).find(Boolean) || null;
+  const losses = (F, draft, preview, unitIds) => F.parts.map((p) => (p.losing ? p.losing({ draft, preview, unitIds }) : null)).find(Boolean) || null;
 
   // 反映の前の確認（基準 6-5）
   // again: 確認の判定の後に、反映の直前で、もう一度調べる時
@@ -896,14 +895,15 @@
     if (again && result.excluded) F.unitIds = Approval.withoutDeletion(preview.request, measure).unitIds;
     // 選んだ文が消えるだけの時。「短くして」のように正しい時もあるため、断らずに確かめる。返事の順番や、途中で切れたかに関係なく、最後の下書きで判定する
     const loss = losses(F, draft, preview, F.unitIds);
-    if (again ? !loss : !measure.needs && !loss) return;
-    F.told = !!loss;
+    const lossKey = (x) => JSON.stringify([x.range.id, x.now]);
+    if (again ? !loss || loss.items.every((x) => F.told.has(lossKey(x))) : !measure.needs && !loss) return; // 一度確かめた文は、もう一度は確かめない
     const kept = Approval.withoutDeletion(preview.request, measure);
     F.progress({ phase: 'approve' });
     const a = await F.wait(Promise.resolve(F.o.ui.approve({ measure, request: preview.request, canExclude: kept.unitIds.length > 0, loss, unitText: (u) => unappliedText(F, u) })));
     if (a === 'wider') { result.wider = true; F.stopped = true; throw flowEnd(); }
     if (a === 'withoutDeletion') { F.unitIds = kept.unitIds; result.excluded = kept.excluded; return; }
     if (a !== 'all') { F.decision = 'discard'; throw flowEnd(); }
+    if (loss) loss.items.forEach((x) => F.told.add(lossKey(x)));
   }
 
   // 反映。手順書を変えるのは、ここの 1 回だけ
@@ -911,14 +911,23 @@
     const { o, draft, result } = F;
     if (!F.unitIds.length) return;
     // 利用者が欄に入力していて反映を待つ間に、変更の一部が外れることがある。外れて、選んだ文が消えるだけになる時は、確かめてから反映する
-    if (!F.told && o.ready && losses(F, draft, F.preview, F.unitIds, true)) {
+    const limited = F.parts.some((p) => p.limited);
+    if (limited && o.ready) {
       await F.wait(Promise.resolve(o.ready()));
       await approve(F, true);
       if (!F.unitIds.length) return;
     }
-    for (;;) {
+    for (let tries = 0; ; tries++) {
       F.progress({ phase: 'commit' });
-      const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal });
+      // 画像を保存する間などに利用者が直すと、変更の一部だけが外れることがある。選んだ範囲の指示では、外さずに戻り、文が消えるだけにならないかを、もう一度確かめる
+      // （ほかの範囲へ移した文は、消える文に数えないため、消える文が今あるかでは決めない）
+      const whole = limited && tries < 5;
+      const r = await draft.commit({ request: F.preview.request, unitIds: F.unitIds, ready: o.ready, signal: o.signal, whole });
+      if (r.code === 'dropped') {
+        await approve(F, true);
+        if (!F.unitIds.length) return;
+        continue;
+      }
       if (r.ok) {
         F.dropped.push(...(r.unapplied || []));
         for (const p of F.parts) if (p.committed) p.committed(r);

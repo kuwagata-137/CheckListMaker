@@ -101,3 +101,24 @@ test('errors — localStorage 保存失敗（容量上限相当）でもトー�
     proto.setItem = orig;
   }
 });
+
+test('errors — 画面に出す失敗の理由: よく起きる物は日本語、日本語の文はそのまま、ほかの英語は符号だけを括弧に入れる', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  await app.api();
+  const { clmReason: reason, Error: E } = app.window;
+  const coded = (code, text) => Object.assign(new E(text), { code });
+  for (const [e, want] of [
+    [coded('ENOSPC', 'ENOSPC: no space left on device, write'), 'ディスクの空き容量が足りません'],
+    ['EDQUOT: disk quota exceeded', 'ディスクの空き容量が足りません'],
+    [coded('EPERM', 'EPERM: operation not permitted'), 'ファイルかフォルダのアクセス権がありません'],
+    ['EBUSY: resource busy or locked', 'ほかのプログラムが使用中です'],
+    ['ENOENT: no such file or directory', 'ファイルかフォルダがありません'],
+    ['EISDIR: illegal operation on a directory, read', '分かりませんでした（EISDIR）'],
+    [coded('unavailable', 'The service is currently unavailable.'), '分かりませんでした（unavailable）'],
+    [new app.window.TypeError("Cannot read properties of undefined (reading 'a')"), '分かりませんでした（TypeError）'],
+    ['Something went wrong', '分かりませんでした'],
+    [undefined, '分かりませんでした'],
+    ['画像を読み込めませんでした', '画像を読み込めませんでした'],
+  ]) assert.equal(reason(e), want);
+});

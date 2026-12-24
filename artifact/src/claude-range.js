@@ -38,6 +38,7 @@
     sameField: '同じ欄が変更されました。もう一度選んでください。', // 選んだ文は残っていて、同じ欄の別の場所が変わった時
     blank: '選んだ段落に、記入欄（下線などの付いた空白）があり、この文では記入欄が消えます。記入欄も消す時は、同じ操作に "dropBlank":true を加えてください',
     outside: '選んだ範囲の外の変更のため、反映しませんでした',
+    media: '画像や図は、本文に入れられません。文だけを書いてください',
     many: '同じ本文に範囲が 2 つ以上ある時は、replaceRange で範囲ごとに書き換えてください',
     gone: 'この範囲の文字は、先に削除したため、変更しませんでした',
     noRange: '範囲が見つかりません',
@@ -51,6 +52,7 @@
   const NEAR = 20; // 依頼文に書く、範囲の前後の文字数
   const QUOTE = 34; // 表示名に書く文字数
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const MEDIA = /<(?:img|svg|picture|canvas|video|audio|iframe|object|embed)\b/i; // 本文に入れる時に、知らせずに捨てられるタグ
   const flat = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
   const clip = (v, max) => { const s = [...flat(v)]; return s.length > max ? `${s.slice(0, max).join('')}…` : s.join(''); };
   const editKey = (v) => JSON.stringify(v == null ? null : v);
@@ -305,6 +307,7 @@
       if (x.bad) return TEXT.changed;
       const isHtml = typeof op.html === 'string' && !(op.html.trim() === '' && typeof op.text === 'string' && op.text.trim()); // html が空で、text に文がある時は text を使う
       if (!isHtml && typeof op.text !== 'string') return 'text（新しい文）がありません';
+      if (isHtml && MEDIA.test(op.html)) return TEXT.media;
       if (isHtml && range.field !== 'body') return 'html は、本文の範囲だけで使えます。text に書いてください';
       const span = x.spans.find((s) => s.id === range.id);
       if (span.end <= span.start) return isHtml || op.text.trim() ? refill(x, range, op, isHtml) : TEXT.same;
@@ -373,6 +376,7 @@
         };
         if (gone && equal(k, x.value, op[k])) { x.changed = true; ok(); continue; } // 元の文に戻した時
         if (live.length > 1) { note(k === 'body' ? TEXT.many : TEXT.many.replace('本文', '欄'), k); continue; } // どこまでが、どの範囲の文かを決められない
+        if (k === 'body' && MEDIA.test(op.body)) { note(TEXT.media, k); back(); continue; }
         if (k === 'body') {
           const was = x.value;
           if (op.dropBlank !== true && tools.sameOutside(was, live[0].start, live[0].end, op[k]) && tools.fillIns(op[k]) < tools.fillIns(was)) { note(TEXT.blank, k); back(); continue; }

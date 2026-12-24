@@ -94,7 +94,7 @@ test('右上の表示は、どの道筋で保存できても「保存できて�
   change();
   await answer({ ok: false, error: 'EBUSY' });
   assert.equal(saved(), NG);
-  assert.deepEqual(JSON.parse(JSON.stringify(x.w.clmUnsaved())), { conflict: false, why: '理由: EBUSY', kept: false });
+  assert.deepEqual(JSON.parse(JSON.stringify(x.w.clmUnsaved())), { conflict: false, why: 'ほかのプログラムが、データのファイルを使用中です。ほかのプログラムで開いている時は、閉じてください。', kept: false });
   const flushed = x.w.clmFlushBeforeUnload();
   await answer({ ok: true });
   assert.equal(await flushed, true);
@@ -590,4 +590,17 @@ test('見つからない画像を HTML に出力して取り込み直しても�
   assert.doesNotMatch((await t.materializeChecklist(A.store.state.checklists[0])).sections[0].items[0].images[0], /#img:/, 'ほかの出力には付けない');
   app.close();
   st.cleanup();
+});
+
+test('データベース: 読める手順が 1 件もない手順書は、「読める手順はありません」と書く', async () => {
+  const db = fakeDb();
+  const text = JSON.stringify(checklist('p', '欠けた手順書'));
+  db.docs.set('checklists/p', { id: 'p', n: 2, updatedAt: 1, c0: text.slice(0, text.indexOf('"sections"')) });
+  db.docs.set('meta/state', { order: ['p'], settings: { theme: 'auto' } });
+  const a = bootArtifact(fakeClaude({ db }));
+  await a.api();
+  const bar = await waitFor(() => a.document.querySelector('.artifact-damaged-notice'), { label: '知らせ' });
+  assert.match(bar.textContent, /: 読める手順はありません\n/);
+  assert.deepEqual([...bar.querySelectorAll('button')].map((b) => b.textContent).filter((x) => /出力/.test(x)), []);
+  a.close();
 });
