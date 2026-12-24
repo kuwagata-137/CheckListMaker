@@ -233,7 +233,7 @@ browserTest('同じ手順の画像 2 枚で、1 枚だけを範囲の中に描�
     await wait(t, 1);
     const text = await t.last();
     assert.match(text, /Claude が 1 件を変更しました。/, name);
-    if (left) assert.ok(text.includes(`${OUT}${left}対象を`), `${name}: ${text}`); else assert.doesNotMatch(text, /範囲の外/, name);
+    if (left) assert.ok(text.includes(`${OUT}${left}直しました。`), `${name}: ${text}`); else assert.doesNotMatch(text, /範囲の外/, name);
     if (name === '1 枚目だけ') await shot(t, 'two-images');
     await t.page.close();
   }
@@ -247,7 +247,7 @@ browserTest('同じ画像の 2 か所の範囲で、1 か所だけを描き直�
   await t.order('枠を付けて', row(rect('a#0', 10, 80), rect('a#0', 70, 80), DONE), row(rect('a#0', 10, 45), DONE), oks('a#0'));
   await wait(t, 1);
   const text = await t.last();
-  assert.ok(text.includes(`${OUT}画像 1 で囲んだ範囲 2 の編集対象を`), text);
+  assert.ok(text.includes(`${OUT}画像 1 で囲んだ範囲 2 の編集直しました。`), text);
   assert.deepEqual(s.errors, []);
 });
 
