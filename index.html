@@ -529,6 +529,7 @@
   .is-all .section-head :is(.detail-no, .detail-label) { display: none; }
   .is-all .section-head .section-title { font-size: 1.05rem; padding: 4px 8px; border-color: transparent; background: transparent; }
   .is-all .section-head .section-title:is(:hover, :focus) { border-color: var(--border-strong); background: var(--surface); }
+  .editor.is-all { padding-bottom: 130px; } /* 右下の通知（2 件まで）が、最後の手順のボタンに重ならない余白 */
   .is-all .items { padding: 0 0 2px; }
   .is-all .item { border: 0; border-left: 4px solid transparent; border-radius: 0; background: transparent; padding: 6px 18px 6px 8px; }
   .is-all .item.is-open, .is-all .section.show-head > .section-head { border-left: 4px solid var(--primary); }
@@ -2484,6 +2485,8 @@
     const CORNERS = ['', 'is-top', 'is-left', 'is-top is-left'];
     const PRESSABLE = 'button, a[href], input, select, textarea, label, [contenteditable="true"], [role="button"]';
     const BUTTONS = 'button, a[href], select, input[type="checkbox"], input[type="radio"], [role="button"]';
+    // 全件表示の手順のボタン。画面を送れば通知の下から出るため、重なっても通知を小さくしない（末尾には、通知の高さの余白がある。v1.3.1）
+    const SCROLLED = '.editor.is-all';
     let keptOpen = false; // まとめた通知を、すべて表示している
     let tightFor = ''; // ボタンに重なったため、小さくした時の、通知の件数と画面の大きさ。画面を送るたびに大きさを変えないよう、同じ間は小さいままにする
     let toastFrame = 0;
@@ -2496,12 +2499,12 @@
       return { left: r.left, right: r.right, top: r.top - dy, bottom: r.bottom - dy };
     }
     // 通知を除いて一番手前にある物を、16px ごとに調べ、押せる物（what）があるかを返す
-    function pressableAt(host, { left, top, right, bottom }, what = PRESSABLE) {
+    function pressableAt(host, { left, top, right, bottom }, what = PRESSABLE, except = null) {
       if (!document.elementsFromPoint) return false;
       for (let y = top + 1; ; y = Math.min(y + 16, bottom - 1)) {
         for (let x = left + 1; ; x = Math.min(x + 16, right - 1)) {
           const el = document.elementsFromPoint(x, y).find((n) => !host.contains(n));
-          if (el && el.closest(what)) return true;
+          if (el && el.closest(what) && !(except && el.closest(except))) return true;
           if (x >= right - 1) break;
         }
         if (y >= bottom - 1) return false;
@@ -2552,8 +2555,8 @@
       const size = `${kept.length}/${window.innerWidth}x${window.innerHeight}`;
       if (tightFor !== size && !typed) tightFor = '';
       const seen = [more, ...kept].filter((x) => x && !x.hidden).map(restRect); // すぐ消える通知は、数えない
-      const box = seen.length && { left: Math.min(...seen.map((r) => r.left)), top: seen[0].top, right: Math.max(...seen.map((r) => r.right)), bottom: seen[seen.length - 1].bottom };
-      if (box && !keptOpen && !typed && !tightFor && pressableAt(host, box, BUTTONS)) tightFor = size;
+      const box = seen.length && { left: Math.min(...seen.map((r) => r.left)), top: seen[0].top - 2, right: Math.max(...seen.map((r) => r.right)), bottom: seen[seen.length - 1].bottom };
+      if (box && !keptOpen && !typed && !tightFor && pressableAt(host, box, BUTTONS, SCROLLED)) tightFor = size;
       if (!kept.length || keptOpen || (!tightFor && !over(host.getBoundingClientRect()))) return;
       show(true);
       const { width, height, right } = host.getBoundingClientRect();

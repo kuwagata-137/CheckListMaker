@@ -69,7 +69,7 @@ async function typeAround({ page, app }, sel, fn) {
   assert.equal(await app.evaluate((q) => document.querySelector(q).value, sel), 'maenakaato');
   assert.equal(await app.evaluate((q) => document.activeElement === document.querySelector(q), sel), true);
 }
-const leave = (page) => page.mouse.click(700, 780); // 何もない所を押す
+const leave = ({ app }) => app.click('.item.is-open .detail-no'); // 押しても何も起きない所（手順の番号）を押す
 
 withApp('上の案内: デスクトップ版のデータの場所は、打っている間は出さず、欄を離れてから出す。欄から欄へ移っただけでは出さない', { edit: installed }, async (s) => {
   const { app, page, ids } = s;
@@ -79,7 +79,7 @@ withApp('上の案内: デスクトップ版のデータの場所は、打って
   await page.keyboard.press('Shift+Tab');
   await wait(500);
   assert.deepEqual(await bars(app), []);
-  await leave(page);
+  await leave(s);
   const [[at, , text]] = await until(async () => { const b = await bars(app); return b.length && b; }, '案内');
   assert.deepEqual([at, text], ['top', `デスクトップ版のデータは、別の場所にあります。開いても、今のデータは消えません。\n今開いているデータ: ${USUAL}\nデスクトップ版のデータ: ${REAL}`]);
   await shot(page, 'notice-place');
@@ -110,13 +110,13 @@ withApp('上の案内: 録画ガジェットの知らせは、打っている欄
   await until(async () => !(await bars(app)).length, '10 秒で消える');
   assert.ok(Date.now() - from > 8500 && Date.now() - from < 13500, `${Date.now() - from} ミリ秒`);
   // 上に出ている案内を、打っている間に消す時も、欄を動かさない。欄を離れると、場所も詰める
-  await leave(page);
+  await leave(s);
   await app.evaluate(() => window.__rec.onPreparing(true, false));
   assert.deepEqual(await bars(app), [['top', 'visible', '録画ガジェットを準備しています。']]);
   const open = await top(app, note);
   await typeAround(s, note, () => app.evaluate(() => window.__rec.onPreparing(false)));
   assert.equal((await bars(app))[0][1], 'hidden');
-  await leave(page);
+  await leave(s);
   await until(async () => !(await bars(app)).length, '欄を離れた後');
   assert.ok(await top(app, note) < open);
 });
@@ -126,7 +126,7 @@ withApp('上の案内: ［キャプチャ撮影］を押すと、すぐに準備
   const { app, page, ids } = s;
   await until(() => app.evaluate(() => !!window.recorderAPI), '録画の準備');
   for (const from of ['欄で打っていた時', '欄を離れていた時']) {
-    if (from === '欄で打っていた時') await app.click(NOTE(ids)); else await leave(page);
+    if (from === '欄で打っていた時') await app.click(NOTE(ids)); else await leave(s);
     await app.evaluate(() => {
       window.__spawned.length = 0;
       window.__t = null;
@@ -164,7 +164,7 @@ withApp('上の案内: 保存を止めた時は、打っている間も画面に
   assert.equal(at, 'notice-float');
   assert.match(text, /保存を止めました/);
   await shot(page, 'notice-conflict');
-  await leave(page);
+  await leave(s);
   await until(async () => (await bars(app))[0][0] === 'top', '一番上に入る');
   await app.evaluate(() => document.querySelectorAll('.app-notice-bar').forEach(window.CLMNotice.drop));
   await typeAround(s, '#tb-search', () => app.evaluate(() => window.__rec.notify('録画を続けられません。')));
@@ -186,10 +186,10 @@ withApp('上の案内: 壊れたデータと読めないデータの知らせも
     assert.deepEqual([at, seen], ['notice-float', 'visible'], name);
     assert.match(text, /壊れて|欠けて/);
     if (name === '手順書のファイル') await shot(page, 'notice-damaged');
-    await leave(page);
+    await leave(s);
     await until(async () => (await bars(app))[0][0] === 'top', '一番上に入る');
     await typeAround(s, NOTE(ids), () => app.evaluate(() => document.querySelector('.app-notice-bar .btn').click()));
-    await leave(page);
+    await leave(s);
     await until(async () => !(await bars(app)).length, '閉じる');
   }
 });
@@ -245,7 +245,7 @@ withApp('保存の帯: 打っている間は 1 行目とボタンだけを重ね
       const hidden = await app.evaluate(() => [...document.querySelectorAll('#topbar button[data-action]')].filter((b) => b.offsetHeight && !b.closest('.topbar-brand-row')).filter((b) => { const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.left + r.width / 2, r.top + 3); return r.left > 0 && r.right < window.innerWidth && !b.disabled && !(t && b.contains(t)); }).map((b) => b.dataset.action));
       assert.deepEqual(hidden, [], `${kind} ${w}: 隠れるツール`);
       assert.equal(await app.evaluate(() => document.querySelector('#notice-float .app-notice-rest').offsetHeight), 0);
-      await leave(page);
+      await leave({ app });
       await until(() => app.evaluate((q) => !!document.querySelector(`body > ${q}`), cls), '上の帯');
       await wait(150);
       await shot(page, `dock-${kind}-${w}`);
