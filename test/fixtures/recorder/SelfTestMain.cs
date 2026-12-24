@@ -1,6 +1,7 @@
 // Entry point for running ClmRecorder.Program.SelfTest with Mono (development machine only).
 //   selftest.exe <dir>  the self test (prints SELFTEST OK)
 //   selftest.exe keys   the classification of every key, compared with keys.js by the Node test
+//   selftest.exe clean <dir> <name> <file>   deletes the saved results that will not be used again
 //   selftest.exe plan   reads "t1 tk hasBase lag gaveUp te now" lines, prints "kind at" (InputTiming.Plan)
 using System;
 
@@ -39,6 +40,11 @@ public static class SelfTestMain
                 int kind = ClmRecorder.InputTiming.Plan(b, unchecked((int)uint.Parse(p[5])), unchecked((int)uint.Parse(p[6])), out at);
                 Console.WriteLine(kind + " " + unchecked((uint)at));
             }
+            return 0;
+        }
+        if (args[0] == "clean")
+        {
+            ClmRecorder.Program.CleanSaved(args[1], args[2], args[3]);
             return 0;
         }
         return ClmRecorder.Program.SelfTest(args[0]);
