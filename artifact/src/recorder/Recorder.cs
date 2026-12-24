@@ -1,7 +1,8 @@
 // Recorder.cs - Claude edition capture helper (docs/spec-claude-edition-mcp.md chapter 11).
 //
-// The installed Claude edition page starts Windows PowerShell, which compiles this file with
-// Add-Type and calls ClmRecorder.Program.Run(). This program:
+// The installed Claude edition page starts Windows PowerShell, which compiles this file (or loads the
+// result it saved the last time, see launcherScript in recorder-page.js) and calls ClmRecorder.Program.Run.
+// This program:
 //   - shows the recording gadget (same items as gadget.html of the desktop edition),
 //   - watches mouse clicks and keys with low-level hooks,
 //   - captures the monitor at the moment of the press (before the click reaches the target app),
@@ -805,7 +806,7 @@ namespace ClmRecorder
             }
         }
 
-        // It appears a few seconds after the button was pressed (the compile). By then the user may be typing
+        // It appears some time after the button was pressed. By then the user may be typing
         // in another window, so it never takes the keyboard focus on its own.
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -1398,8 +1399,11 @@ namespace ClmRecorder
         static bool dpiAware;
         static volatile bool exiting;
 
-        public static void Run()
+        // launch: what the launcher did until now, as JSON (null: unknown). It goes back to the page with "ready"
+        // dir, name, file: the folder of the saved results, the start of their name for this source, and the one in use ("": none)
+        public static void Run(string launch, string dir, string name, string file)
         {
+            WarmUp(delegate { new JavaScriptSerializer().DeserializeObject("{}"); }); // for the first command ("init"), while the window is made
             try { dpiAware = Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (Exception) { }
             if (!dpiAware) { try { dpiAware = Native.SetProcessDPIAware(); } catch (Exception) { } }
             Application.EnableVisualStyles();
@@ -1425,12 +1429,49 @@ namespace ClmRecorder
                 reader.Start();
                 Out.Line("{\"ev\":\"ready\",\"pictures\":" + Json.Str(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)) +
                     ",\"appData\":" + Json.Str(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)) +
-                    ",\"window\":" + Json.Str(Native.LaunchWindow()) + ",\"dpiAware\":" + Json.Bool(dpiAware) + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
+                    ",\"window\":" + Json.Str(Native.LaunchWindow()) + ",\"dpiAware\":" + Json.Bool(dpiAware) + ",\"pid\":" + Process.GetCurrentProcess().Id +
+                    ",\"launch\":" + (launch ?? "null") + ",\"ms\":" + SinceStart() + "}");
+                WarmUp(LoadUia); // for the first click
             };
             gadget.FormClosed += delegate { StopInput(); };
             Application.Run(gadget);
             StopInput();
             Out.Line("{\"ev\":\"exit\"}");
+            CleanSaved(dir, name, file);
+        }
+
+        // Deletes the saved results that will not be used again (another source, another .NET, broken ones). One that another
+        // window is using cannot be deleted: it stays until the next time. A "build-" file may belong to a compile that is running now
+        public static void CleanSaved(string dir, string name, string file)
+        {
+            string[] all;
+            try { all = Directory.GetFiles(dir); } catch (Exception) { return; }
+            foreach (string f in all)
+            {
+                try
+                {
+                    string n = Path.GetFileName(f);
+                    bool old = n.StartsWith("recorder-") ? (n.EndsWith(".dll") && f != file) || (n.EndsWith(".skip") && n != name + ".skip")
+                        : n.StartsWith("build-") && n.EndsWith(".dll") && (DateTime.Now - File.GetLastWriteTime(f)).TotalDays > 1;
+                    if (old) File.Delete(f);
+                }
+                catch (Exception) { }
+            }
+        }
+
+        // Loads a part on another thread. A failure here is not an error: the part is loaded again when it is needed
+        static void WarmUp(Action load)
+        {
+            ThreadPool.QueueUserWorkItem(delegate { try { load(); } catch (Exception) { } });
+        }
+
+        static void LoadUia() { typeof(System.Windows.Automation.AutomationElement).Assembly.GetName(); }
+
+        // ms since this process (powershell.exe) was started
+        static int SinceStart()
+        {
+            try { return (int)(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds; }
+            catch (Exception) { return -1; }
         }
 
         static void ReadLoop()
@@ -1504,6 +1545,8 @@ namespace ClmRecorder
                         else gadget.SetOnTop(true); // sets the title for the taskbar
                         gadget.Count = (int)Json.GetNum(cmd, "count", 0);
                         gadget.Invalidate();
+                        gadget.Update(); // draw the texts now
+                        Out.Line("{\"ev\":\"shown\",\"ms\":" + SinceStart() + "}");
                         break;
                     case "state":
                         string mode = Json.GetStr(cmd, "mode");

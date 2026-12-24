@@ -9,8 +9,9 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync, spawnSync } = require('child_process');
-const { createRecorder, launcherScript, asciiJson } = require('../artifact/src/recorder/recorder-page');
+const crypto = require('crypto');
+const { execFileSync, spawn, spawnSync } = require('child_process');
+const { createRecorder, launcherScript, asciiJson, spawnPowerShell } = require('../artifact/src/recorder/recorder-page');
 const session = require('../session');
 
 const ROOT = path.join(__dirname, '..');
@@ -121,16 +122,17 @@ function setup() {
   const preparing = [];
   const shown = []; // 準備を始めた時に渡した「前に窓が表示されたか」と、窓が表示された知らせ
   const appData = [];
+  const compiling = [];
   const open = () => createRecorder({
     desktop, sep: '\\', userDataDir: WIN_HOME + '\\AppData\\Roaming\\CheckListMaker', homeDir: WIN_HOME,
-    csSource: '// cs', notify: (s) => notices.push(s), onPreparing: (on, w) => { preparing.push(on); if (on) shown.push(w); }, onShownWindow: () => shown.push('今回'), onAppData: (p) => appData.push(p), spawnHost: host.spawn, now: clock.now,
+    csSource: '// cs', notify: (s) => notices.push(s), onPreparing: (on, w) => { preparing.push(on); if (on) shown.push(w); }, onShownWindow: () => shown.push('今回'), onAppData: (p) => appData.push(p), onCompiling: () => compiling.push(1), spawnHost: host.spawn, now: clock.now,
   });
   const api = open();
   const states = [];
   const done = [];
   api.onState((d) => states.push(d));
   api.onDone((d) => done.push(d));
-  return { root, desktop, host, clock, api, open, states, done, notices, preparing, shown, appData };
+  return { root, desktop, host, clock, api, open, states, done, notices, preparing, shown, appData, compiling };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 15));
@@ -536,18 +538,116 @@ test('録画中にプログラムが終わった時は、セッションを確�
   assert.equal(desktop.calls.show, 0, '利用者の操作でない時は、画面を手前に出さない（ほかの窓で打っている文字を奪わない）');
 });
 
-test('起動部: Recorder.cs をコンパイルして動かし、失敗は fatal の行で返す', () => {
-  const s = launcherScript("C:\\Users\\o'neil\\AppData\\Roaming\\CheckListMaker\\claude-recorder\\Recorder.cs");
-  assert.match(s, /ReadAllText\('C:\\Users\\o''neil\\AppData/);
+test('起動部: 保存した物を使い、なければコンパイルして動かし、失敗は fatal の行で返す', () => {
+  const s = launcherScript("C:\\Users\\o'neil\\AppData\\Roaming\\CheckListMaker\\claude-recorder", '\\', '0123456789ABCDEF');
+  assert.match(s, /\$d = 'C:\\Users\\o''neil\\AppData\\Roaming\\CheckListMaker\\claude-recorder\\'; \$key = '0123456789ABCDEF'/);
   assert.match(s, /Add-Type -TypeDefinition \$src -Language CSharp -ReferencedAssemblies \$refs/);
-  assert.match(s, /\[ClmRecorder\.Program\]::Run\(\)/);
   assert.match(s, /"ev":"fatal","b64":"/);
+  assert.doesNotMatch(s, /New-Object|Import-Module/, '速い道では、部品の読み込みが増えるコマンドを使わない');
+  // cmd.exe を通して起動された時も、命令の長さの上限（8191 字）に収まる
+  assert.ok(Math.ceil(s.length * 2 / 3) * 4 + 120 < 8191, `${s.length} 字`);
   const pwsh = spawnSync('pwsh', ['-NoProfile', '-Command', '$null'], { encoding: 'utf8' });
   if (pwsh.error) return; // pwsh が無い環境では文法の確認を省く
   const parse = spawnSync('pwsh', ['-NoProfile', '-Command',
     '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); $e.Count'],
   { input: s, encoding: 'utf8' });
   assert.equal(parse.stdout.trim(), '0', parse.stdout + parse.stderr);
+});
+
+// 起動部を、本物の PowerShell 7 で動かす。録画のプログラムの代わりに、起動部から受け取った値を返すだけの物を使う。
+// PowerShell 7 には、保存用のコンパイル（CSharpCodeProvider）がないため、そこは「保存できない計算機」と同じになる（Windows PowerShell 5.1 は recorder-windows.test.js）
+const STUB = 'namespace ClmRecorder { public static class Program { public static void Run(string launch, string dir, string name, string file) { System.Console.WriteLine("{\\"ev\\":\\"ready\\",\\"launch\\":" + launch + ",\\"name\\":\\"" + name + "\\",\\"file\\":\\"" + System.IO.Path.GetFileName(file) + "\\"}"); } } }';
+const sha = (x) => crypto.createHash('sha256').update(x).digest('hex').slice(0, 16).toUpperCase();
+function runLauncher(workDir, { source = STUB, write = null } = {}) {
+  return new Promise((resolve) => {
+    const got = { events: [], wrote: 0 };
+    const desktop = {
+      fs: { mkdir: (p, o) => fs.promises.mkdir(p, o), writeFile: async (p, d) => { got.wrote += 1; if (write) throw write; await fs.promises.writeFile(p, d); } },
+      childProcess: { spawn(file, args) {
+        assert.equal(file, 'powershell.exe');
+        // PowerShell 7 では、文字を出力する部品（System.Console）が別のファイルにあるため、Add-Type の参照に加える
+        const script = Buffer.from(args[args.length - 1], 'base64').toString('utf16le').replace("$names = @('System',", "$names = @('System.Console', 'System',");
+        const c = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]);
+        return { stdout: c.stdout, stderr: c.stderr, on: (...a) => c.on(...a), kill: async () => c.kill(), stdin: { write: async (x) => { c.stdin.write(x); } } };
+      } },
+    };
+    spawnPowerShell({ desktop, csSource: source, csHash: sha(source), workDir, sep: path.sep, onMessage: (m) => got.events.push(m), onExit: (code, err) => { got.code = code; got.err = err; got.last = got.events[got.events.length - 1]; resolve(got); } });
+  });
+}
+test('起動部: 壊れた物・読み込めない物・保存できない時は、必ずコンパイルに戻る。失敗を繰り返さない（pwsh と Mono がある時だけ）', async (t) => {
+  if (spawnSync('pwsh', ['-NoProfile', '-Command', '$null']).error || spawnSync('mcs', ['--version']).error) { t.skip('pwsh か mcs がない'); return; }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-launch-'));
+  const dir = path.join(root, "録画 o'neil"); // まだない
+  const list = () => fs.readdirSync(dir).sort();
+  try {
+    const first = await runLauncher(dir);
+    assert.deepEqual([first.events.map((x) => x.ev), first.last.launch.from, first.wrote, first.code], [['compile', 'ready'], 'addtype', 1, 0], JSON.stringify(first));
+    for (const k of ['script', 'source', 'code']) assert.ok(first.last.launch[k] >= 0, k);
+    const { name } = first.last;
+    assert.match(name, new RegExp(`^recorder-${sha(STUB)}-[\\d.,]+$`));
+    assert.deepEqual(list(), ['Recorder.cs', `${name}.skip`], '保存できなかった印を残す');
+    // 印がある間は、保存した物があっても使わず、これまでどおりに動く。7 日たつと、もう一度試す
+    fs.writeFileSync(path.join(root, 'a.cs'), STUB);
+    execFileSync('mcs', ['-target:library', '-out:' + path.join(root, 'a.dll'), path.join(root, 'a.cs')]);
+    const dll = fs.readFileSync(path.join(root, 'a.dll'));
+    const good = `${name}-${sha(dll)}.dll`;
+    fs.writeFileSync(path.join(dir, good), dll);
+    assert.equal((await runLauncher(dir)).last.launch.from, 'addtype');
+    const old = Date.now() / 1000 - 8 * 86400;
+    fs.utimesSync(path.join(dir, `${name}.skip`), old, old);
+    const saved = await runLauncher(dir);
+    assert.deepEqual([saved.events.map((x) => x.ev), saved.last.launch.from, saved.last.file, saved.wrote], [['ready'], 'saved', good, 0], 'コンパイルもソースの書き出しもしない');
+    fs.rmSync(path.join(dir, `${name}.skip`));
+    // 途中までの物・名前と中身が違う物は、読み込まない
+    fs.writeFileSync(path.join(dir, good), dll.subarray(0, dll.length / 2));
+    const broken = await runLauncher(dir);
+    assert.deepEqual([broken.events.map((x) => x.ev), broken.last.launch.from], [['compile', 'ready'], 'addtype']);
+    for (const f of list()) if (f !== 'Recorder.cs') fs.rmSync(path.join(dir, f));
+    fs.writeFileSync(path.join(dir, `${name}-${sha('別の物')}.dll`), dll);
+    assert.equal((await runLauncher(dir)).last.launch.from, 'addtype', '読み込める物でも、名前と違えば使わない');
+    // 中身は書いた時のままでも、読み込めない物（会社の設定で止められた時と同じ）
+    for (const f of list()) if (f !== 'Recorder.cs') fs.rmSync(path.join(dir, f));
+    fs.writeFileSync(path.join(dir, `${name}-${sha('junk')}.dll`), 'junk');
+    assert.equal((await runLauncher(dir)).last.launch.from, 'addtype');
+    assert.ok(list().includes(`${name}.skip`));
+    // Recorder.cs が変わった時は、前の物を使わない
+    const next = await runLauncher(dir, { source: `${STUB} // 2` });
+    assert.notEqual(next.last.name, name);
+    assert.equal(next.last.launch.from, 'addtype');
+    // ソースを書き出せない時・C# の誤りは、理由を返して終わる
+    const denied = await runLauncher(dir, { source: `${STUB} // 3`, write: new Error('EACCES') });
+    assert.equal(denied.err.message, 'EACCES');
+    const wrong = await runLauncher(dir, { source: 'x' });
+    assert.equal(wrong.last.ev, 'fatal');
+    assert.equal(wrong.code, 1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('準備の間の通知: コンパイルから始める時だけ、数秒かかることを知らせる', async () => {
+  const { host, api, compiling } = setup();
+  await api.startRecording('手順');
+  host.ready();
+  assert.equal(compiling.length, 0);
+  host.emit({ ev: 'button', id: 'close' });
+  await settle(api);
+  await api.startRecording('手順');
+  host.emit({ ev: 'compile' });
+  assert.equal(compiling.length, 1);
+  host.emit({ ev: 'fatal', b64: '' }); // 起動の時間切れのタイマーを残さない
+});
+
+test('Recorder.cs: 使わなくなった保存物だけを片付ける（Mono がある時だけ）', (t) => {
+  const exe = compileSelfTest();
+  if (!exe) { t.skip('mcs がない'); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-clean-'));
+  const put = (n, days = 0) => { fs.writeFileSync(path.join(dir, n), 'x'); const at = Date.now() / 1000 - days * 86400; fs.utimesSync(path.join(dir, n), at, at); };
+  for (const n of ['Recorder.cs', 'recorder-A-4.8-1.dll', 'recorder-A-4.8-2.dll', 'recorder-B-4.8-1.dll', 'recorder-A-4.8.skip', 'recorder-B-4.8.skip', 'build-1.dll', 'ほかのファイル.dll']) put(n);
+  put('build-2.dll', 2);
+  const clean = (d, keep) => execFileSync('mono', [exe, 'clean', d, 'recorder-A-4.8', keep], { encoding: 'utf8', timeout: 60000 });
+  clean(dir, path.join(dir, 'recorder-A-4.8-1.dll'));
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['Recorder.cs', 'build-1.dll', 'recorder-A-4.8-1.dll', 'recorder-A-4.8.skip', 'ほかのファイル.dll']);
+  clean(path.join(dir, 'none'), ''); // フォルダがない時も、誤りにしない
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 // Recorder.cs を Mono でコンパイルする（mcs がない時は null）。1 回だけ作って使い回す。
@@ -559,8 +659,9 @@ function compileSelfTest() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'clm-cs-'));
   const fx = path.join(ROOT, 'test', 'fixtures', 'recorder');
   execFileSync('mcs', ['-langversion:5', '-target:library', '-out:' + path.join(work, 'UIAutomationClient.dll'), '-r:WindowsBase', path.join(fx, 'UiaStub.cs')]);
-  execFileSync('mcs', ['-langversion:5', '-warnaserror+', '-nowarn:618', '-out:' + path.join(work, 'selftest.exe'),
-    '-r:System.Windows.Forms', '-r:System.Drawing', '-r:System.Web.Extensions', '-r:WindowsBase', '-r:' + path.join(work, 'UIAutomationClient.dll'),
+  // -noconfig: 初めから付く参照を使わず、起動部と同じ参照だけで通ることも確かめる
+  execFileSync('mcs', ['-noconfig', '-langversion:5', '-warnaserror+', '-nowarn:618', '-out:' + path.join(work, 'selftest.exe'),
+    '-r:System', '-r:System.Core', '-r:System.Windows.Forms', '-r:System.Drawing', '-r:System.Web.Extensions', '-r:WindowsBase', '-r:' + path.join(work, 'UIAutomationClient.dll'),
     path.join(ROOT, 'artifact', 'src', 'recorder', 'Recorder.cs'), path.join(fx, 'SelfTestMain.cs')]);
   selftestExe = path.join(work, 'selftest.exe');
   return selftestExe;

@@ -35,10 +35,12 @@ const desktop = {
 
 function host() {
   const { spawnPowerShell } = require(path.join(SRC, 'recorder', 'recorder-page'));
+  const { recorderHash } = require('../../../tools/build-artifact');
+  const csSource = fs.readFileSync(path.join(SRC, 'recorder', 'Recorder.cs'), 'utf8');
+  const begin = performance.now();
   const h = spawnPowerShell({
-    desktop, sep: path.sep, workDir: dir,
-    csSource: fs.readFileSync(path.join(SRC, 'recorder', 'Recorder.cs'), 'utf8'),
-    onMessage: (msg) => say({ msg }),
+    desktop, sep: path.sep, workDir: dir, csSource, csHash: recorderHash(csSource),
+    onMessage: (msg) => say({ msg: Object.assign(msg, { at: Math.round(performance.now() - begin) }) }), // at: 起動を始めてから、ページに届くまで
     onStderr: (t) => say({ stderr: t }),
     onExit: (code, err) => { say({ exit: code, error: err ? String(err.message || err) : '' }); process.stdin.unref(); },
   });
