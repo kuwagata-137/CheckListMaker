@@ -150,7 +150,7 @@ function validateItem(item, where, isTodo, seenIds) {
           `許可: ${[...ALLOWED_BODY_TAGS].join(', ')}`);
       }
       if (isTodo) {
-        warn(`${where}.body`, 'type が "todo" のチェックリストでは body（詳細）は Word/Excel に出力されません');
+        warn(`${where}.body`, 'type が "todo" のチェックリストでは body（本文）は Word/Excel に出力されません');
       }
     }
   }
