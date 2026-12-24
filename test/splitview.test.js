@@ -178,7 +178,7 @@ test('保存時刻 — 保存に成功した時だけ表示する', async (t) =>
   T.store.commit((s) => { s.checklists[0].title = '変更'; });
   await T.store.flushPending();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(saved.textContent, '', '失敗した時は時刻を更新しない');
+  assert.equal(saved.textContent, '保存できていません', '失敗した時は時刻を更新しない');
 });
 
 test('キーボード操作 — Ctrl+Enter・Alt+↑↓・Ctrl+F。確認の窓を表示している間は働かない', async (t) => {
@@ -285,7 +285,7 @@ test('書き出した HTML — 検索欄と手順一覧があり、保存時刻�
   await waitFor(() => app.document.querySelector('#thumbs .tsb-card'), { label: '単体 HTML' });
   assert.ok(app.document.querySelector('#tb-search'));
   T.store.commit((s) => { s.checklists[0].title = '変更'; });
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => app.document.querySelector('.title-input').value === '変更', { label: '題の表示' });
   assert.equal(app.document.querySelector('.tb-saved').textContent, '');
   assert.equal(app.document.querySelector('.title-input').value, '変更');
 });

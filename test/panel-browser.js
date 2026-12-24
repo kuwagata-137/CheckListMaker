@@ -1,6 +1,7 @@
 'use strict';
 // 指示欄を Chromium で動かす試験の共通部分。Claude 版の画面を開き、偽の Claude とデータベースをつなぐ
 const { LIMIT, fakeDb } = require('./artifact-harness');
+const { realClick } = require('./browser-harness');
 
 const row = (...x) => x.map((v) => JSON.stringify(v)).join('\n');
 const DONE = { done: true, summary: '直しました。' };
@@ -15,11 +16,12 @@ async function open({ url, browser }) {
     window.testDb = (${fakeDb})();
     window.sent = [];
     window.answers = [];
-    // 返事: 文字、{ code }（失敗）、{ hang: true }（返事をしない）。図形の ID は __SHAPE__ と書く
+    // 返事: 文字、{ code }（失敗）、{ hang: true }（返事をしない）。window.slow は、返事までのミリ秒。図形の ID は __SHAPE__ と書く
     const sample = async (prompt, o) => {
       window.sent.push({ prompt, images: (o.images || []).length });
       const a = window.answers.shift();
       if (!a) throw new Error('返事を用意していない送信');
+      if (window.slow) await new Promise((r) => setTimeout(r, window.slow));
       if (a.hang) await new Promise((_, no) => o.signal.addEventListener('abort', () => no(Object.assign(new Error('x'), { code: 'cancelled' }))));
       if (a.code) throw Object.assign(new Error('x'), { code: a.code });
       const shape = /"shapes":\\[\\{"id":"([^"]+)"/.exec(prompt);
@@ -53,7 +55,7 @@ async function open({ url, browser }) {
   const run = (fn, ...a) => page.evaluate(fn, ...a);
   const t = {
     page, run,
-    press: (label, root = '.cp-panel') => run(([l, r]) => { [...document.querySelectorAll(`${r} button`)].filter((b) => b.textContent === l && !b.disabled).pop().click(); }, [label, root]),
+    press: (label, root = '.cp-panel') => realClick(page, ([l, r]) => [...document.querySelectorAll(`${r} button`)].filter((b) => b.textContent === l && !b.disabled).pop(), [label, root]),
     async send(text, ...answers) {
       await run(([v, list]) => {
         window.answers.push(...list);

@@ -44,7 +44,7 @@ test('errors — ログは1セッション最大50件で打ち切る', async (t)
   assert.ok(logs.length <= 50, `記録は50件以下（実際: ${logs.length}）`);
 });
 
-test('errors — ファイル保存の失敗でトーストが出る（表示はスロットル）', async (t) => {
+test('errors — ファイル保存に失敗した時は、画面の上に理由を表示する。通知のトーストは、同じ物を続けて出さない', async (t) => {
   // storage:save だけ失敗する Electron モードのスタブ
   const seed = JSON.stringify({ checklists: [], settings: { theme: 'auto' } });
   const failingStorage = {
@@ -59,16 +59,16 @@ test('errors — ファイル保存の失敗でトーストが出る（表示は
   const api = await app.api();
 
   api.store.commit((s) => { s.settings.theme = 'dark'; });
-  const toast = await waitFor(
-    () => app.document.querySelector('.toast.error'),
-    { label: '保存失敗トースト' }
-  );
-  assert.match(toast.textContent, /ファイル保存に失敗/);
-  assert.match(toast.textContent, /ディスク書き込み拒否/);
-
-  // 30秒スロットル: 続けて失敗してもトーストは増えない
+  const bar = await waitFor(() => app.document.querySelector('.save-retry-bar'), { label: '保存できていない事の表示' });
+  assert.match(bar.textContent, /保存できていません。もう一度保存しています。\n理由: ディスク書き込み拒否/);
   api.store.commit((s) => { s.settings.theme = 'auto'; });
   await new Promise((r) => setTimeout(r, 150));
+  assert.equal(app.document.querySelectorAll('.save-retry-bar').length, 1, '表示を増やさない');
+  api.notifySaveError('失敗 1');
+  const toast = app.document.querySelector('.toast.error');
+
+  // 30秒スロットル: 続けて失敗してもトーストは増えない
+  api.notifySaveError('失敗 2');
   assert.equal(app.document.querySelectorAll('.toast.error').length, 1, '連打されない');
 
   // force は必ず表示される
@@ -100,4 +100,25 @@ test('errors — localStorage 保存失敗（容量上限相当）でもトー�
   } finally {
     proto.setItem = orig;
   }
+});
+
+test('errors — 画面に出す失敗の理由: よく起きる物は日本語、日本語の文はそのまま、ほかの英語は符号だけを括弧に入れる', async (t) => {
+  const app = bootApp();
+  t.after(() => app.close());
+  await app.api();
+  const { clmReason: reason, Error: E } = app.window;
+  const coded = (code, text) => Object.assign(new E(text), { code });
+  for (const [e, want] of [
+    [coded('ENOSPC', 'ENOSPC: no space left on device, write'), 'ディスクの空き容量が足りません'],
+    ['EDQUOT: disk quota exceeded', 'ディスクの空き容量が足りません'],
+    [coded('EPERM', 'EPERM: operation not permitted'), 'ファイルかフォルダのアクセス権がありません'],
+    ['EBUSY: resource busy or locked', 'ほかのプログラムが使用中です'],
+    ['ENOENT: no such file or directory', 'ファイルかフォルダがありません'],
+    ['EISDIR: illegal operation on a directory, read', '分かりませんでした（EISDIR）'],
+    [coded('unavailable', 'The service is currently unavailable.'), '分かりませんでした（unavailable）'],
+    [new app.window.TypeError("Cannot read properties of undefined (reading 'a')"), '分かりませんでした（TypeError）'],
+    ['Something went wrong', '分かりませんでした'],
+    [undefined, '分かりませんでした'],
+    ['画像を読み込めませんでした', '画像を読み込めませんでした'],
+  ]) assert.equal(reason(e), want);
 });

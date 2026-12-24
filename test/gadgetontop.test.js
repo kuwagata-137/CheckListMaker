@@ -10,7 +10,7 @@ const { JSDOM } = require('jsdom');
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'gadget.html'), 'utf8');
 
-function boot() {
+function boot(t) {
   const calls = [];
   let init = null;
   const dom = new JSDOM(HTML, {
@@ -25,11 +25,12 @@ function boot() {
       };
     },
   });
+  t.after(() => dom.window.close()); // 途中で不合格になっても、画面を閉じる
   return { dom, d: dom.window.document, calls, init: (v) => init(v) };
 }
 
-test('gadget.html: 常に手前に表示する は既定でチェックあり。届いた状態を表示し、変えると setOnTop を呼ぶ', () => {
-  const g = boot();
+test('gadget.html: 常に手前に表示する は既定でチェックあり。届いた状態を表示し、変えると setOnTop を呼ぶ', (t) => {
+  const g = boot(t);
   const box = g.d.getElementById('ontop');
   assert.equal(box.checked, true);
   assert.equal(box.closest('label').textContent.trim(), '常に手前に表示する');
@@ -41,5 +42,4 @@ test('gadget.html: 常に手前に表示する は既定でチェックあり。
   box.checked = true;
   box.dispatchEvent(new g.dom.window.Event('change'));
   assert.deepEqual(g.calls, [['onTop', true]]);
-  g.dom.window.close();
 });

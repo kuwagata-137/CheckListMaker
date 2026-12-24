@@ -6,7 +6,7 @@
 // デスクトップ版の index.html をそのまま使い、次を加える:
 //   - <title> を「CheckListMaker（Claude 版）v1.1.0」（版は package.json の version）にし、直後に <meta name="claude:search"> と、
 //     パソコンのファイルを使う許可の宣言（claude-artifacts-manifest）を置く
-//   - checklist-ops.js より前に recorder.js（キャプチャ撮影）・artifact-pdf.js（PDF に保存。v1.1.1）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
+//   - checklist-ops.js より前に recorder.js（キャプチャ撮影）・artifact-pdf.js（PDF に保存。v1.1.1）・data-files.js（保存の共用の処理）と artifact-boot.js（保存先をパソコンのファイルか Artifact の db にする・出力の代わり）を読み込む
 //   - </body> の前に、DX-TaskManager から転記した部品（artifact/src/dxtm）と、［Claudeに指示する］の処理（PANEL）を読み込む
 // Word・Excel の出力の部品（html-to-docx・exceljs）は esbuild でブラウザ用にまとめ、lib/clm-export.js にする。
 'use strict';
@@ -33,10 +33,10 @@ const DXTM = [
 // ［Claudeに指示する］の処理。この順で読み込む（後の処理が前の処理を使う。docs/spec-ai-panel.md 8 章）
 const PANEL = [
   'claude-memory.js', 'claude-dictionary.js', 'claude-learning.js', 'claude-records.js', 'claude-knowledge.js',
-  'claude-job.js', 'claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js', 'claude-result-text.js',
-  'claude-change-rows.js', 'claude-review.js', 'claude-step-edit.js',
-  'claude-images.js', 'claude-sandbox.js', 'claude-figure.js', 'claude-compose.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-cards.js', 'claude-requests.js',
-  'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel.js',
+  'claude-range.js', 'claude-job.js', 'claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js', 'claude-result-text.js',
+  'claude-change-rows.js', 'claude-plans.js', 'claude-flow-plans.js', 'claude-flow-range.js', 'claude-review.js', 'claude-step-edit.js',
+  'claude-images.js', 'claude-sandbox.js', 'claude-figure.js', 'claude-compose.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-compare.js', 'claude-cards.js', 'claude-requests.js',
+  'claude-range-view.js', 'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel-plans.js', 'claude-panel-range.js', 'claude-panel.js',
 ];
 
 function replaceOnce(text, find, repl, label) {
@@ -56,7 +56,7 @@ function buildHtml() {
   html = replaceOnce(html, '<title>CheckListMaker</title>',
     `<title>${TITLE}</title>\n  <meta name="claude:search" content="${escapeAttr(SEARCH)}" />\n  ${MANIFEST}`, 'title');
   html = replaceOnce(html, '<script src="checklist-ops.js"></script>',
-    '<script src="recorder.js"></script>\n  <script src="artifact-pdf.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
+    '<script src="recorder.js"></script>\n  <script src="artifact-pdf.js"></script>\n  <script src="data-files.js"></script>\n  <script src="artifact-boot.js"></script>\n  <script src="checklist-ops.js"></script>', 'checklist-ops.js の読み込み');
   const tail = DXTM.map((f) => `  <script src="dxtm/${f}"></script>`).concat(PANEL.map((f) => `  <script src="${f}"></script>`)).join('\n');
   // アプリ本体の </body> は最後の 1 つ（本体の中の文字列にも '</body>' がある）
   const at = html.lastIndexOf('</body>');
@@ -110,7 +110,7 @@ async function main() {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT, 'dxtm'), { recursive: true });
   fs.writeFileSync(path.join(OUT, 'index.html'), buildHtml());
-  fs.copyFileSync(path.join(ROOT, 'checklist-ops.js'), path.join(OUT, 'checklist-ops.js'));
+  for (const f of ['checklist-ops.js', 'data-files.js']) fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f));
   for (const f of ['artifact-pdf.js', 'artifact-boot.js', ...PANEL]) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   for (const f of DXTM) fs.copyFileSync(path.join(SRC, 'dxtm', f), path.join(OUT, 'dxtm', f));
   await buildExportLib();

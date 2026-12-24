@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { ROOT, PX_JPEG, bootApp, waitFor } = require('./harness');
+const { ROOT, PX_JPEG, bootApp, waitFor, settle } = require('./harness');
 const { fakeClaude, bootArtifact } = require('./artifact-harness');
 
 const KEY = 'checklistmaker.v1';
@@ -169,7 +169,7 @@ async function bootTools(t, { y = 400, body = '<p>一行目</p><p>二行目</p>'
   } });
   const el = (s) => b.$(`.item.is-open ${s}`);
   const fire = (target, type, more = {}) => target.dispatchEvent(Object.assign(new b.win.MouseEvent(type, { bubbles: true, buttons: 1 }), more));
-  const tick = () => new Promise((res) => setTimeout(res, 5));
+  const tick = () => settle();
   return { ...b, el, fire, tick, open: () => b.all('.is-tools').length, top: (s) => el(s).getBoundingClientRect().top, y: (v) => { if (v !== undefined) scroll = v; return scroll; },
     press: async (s) => { fire(el(s), 'pointerdown'); el(s).focus(); }, release: async (s) => { fire(el(s), 'pointerup'); await tick(); } };
 }
@@ -304,7 +304,10 @@ test('書式ボタン — 描き直しの後も、入力中の行の高さを変
   b.T.store.commit((s) => { s.checklists[0].sections[0].items[1].text = '別の手順を変えた'; });
   assert.deepEqual([b.open(), b.top('.rb-body p')], [1, at]);
   await b.tick();
-  assert.equal(b.open(), 0, 'フォーカスが戻らなければ閉じる');
+  assert.equal(b.open(), 1, '描き直しても、本文から入力先が外れない（v1.3.0）');
+  b.el('.rb-body').ownerDocument.activeElement.blur();
+  await b.tick();
+  assert.equal(b.open(), 0, '本文を離れれば閉じる');
   assert.equal(b.top('.rb-body p'), at);
 });
 

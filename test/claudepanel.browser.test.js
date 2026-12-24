@@ -3,9 +3,10 @@
 // 偽物は Claude とデータベースだけ。画像の描画を含むため、Chromium で動かす
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { browserPage } = require('./browser-harness');
+const { browserPage, realClick } = require('./browser-harness');
 const { open, row, DONE, GOOD, note } = require('./panel-browser');
 
+const { start } = require('./range-browser');
 const browserTest = browserPage(test, []);
 const isRed = ([r, g, b]) => r > 200 && g < 130 && b < 130;
 const frame = (area, id = 'a') => ({ op: 'editImage', imageId: `${id}#0`, add: [Object.assign({ type: 'rect' }, area)] });
@@ -81,7 +82,7 @@ browserTest('指示欄と本物の下書き: 途中で失敗した時の、続�
   await t.press('できた所までを反映する', '.cc-limit');
   const half = await t.idle();
   assert.match(half, /できた所までを反映しました。/);
-  assert.match(half, /手順 1 の画像は、付けた枠の位置が合っていることを確かめられませんでした。/);
+  assert.match(half, /手順 1「[^」]+」の画像は、付けた枠の位置が合っていることを確かめられませんでした。/);
   assert.equal((await t.state()).depth, before.depth + 1);
   await t.undo();
   await start();
@@ -139,6 +140,33 @@ browserTest('指示欄と本物の下書き: 確認のカードと結果の件�
   await t.page.close();
 });
 
+browserTest('処理の終わりの入力先: 送った後に何もしていない時だけ、［指示内容］へ戻す。空いた所を押した時と、別の欄へ移った時は動かさない', async (s) => {
+  const at = () => { const x = document.activeElement; return x === document.body ? '（なし）' : x.id || x.dataset.action || x.className; };
+  const blank = () => { // 手順書の中の、押しても何も起きない所
+    for (let y = 80; y < 760; y += 7) for (let x = 20; x < 900; x += 13) { const e = document.elementFromPoint(x, y); if (e && e.closest('#app') && !e.closest('button, input, textarea, img, a, label, summary, [tabindex], [data-action], [contenteditable], .item')) return [x, y]; }
+    return null;
+  };
+  for (const [name, act, want] of [
+    ['何もしない', async () => {}, 'cp-instr'],
+    ['空いた所を押す', async (t) => t.page.mouse.click(...await t.run(blank)), '（なし）'],
+    ['手順書の欄へ移る', (t) => realClick(t.page, () => document.querySelector('#app .item.is-open [data-action="edit-note"]')), 'edit-note'],
+    ['［指示内容］へ移る', (t) => realClick(t.page, () => document.getElementById('cp-instr')), 'cp-instr'],
+  ]) {
+    const t = await start(s);
+    await t.order('直して', { hang: true });
+    await t.page.waitForFunction(() => window.sent.length === 1);
+    await act(t);
+    const before = await t.run(at);
+    if (name !== '何もしない') assert.equal(before, want, name);
+    await t.run(() => { window.moved = []; document.addEventListener('focusin', (e) => window.moved.push(e.target.id || e.target.className), true); [...document.querySelectorAll('.cp-status button')].find((b) => b.textContent === '止める').click(); });
+    await t.page.waitForFunction(() => document.querySelector('.cp-status').hidden);
+    await t.page.waitForTimeout(300);
+    assert.deepEqual([await t.run(at), await t.run(() => window.moved)], [want, name === '何もしない' ? ['cp-instr'] : []], name);
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});
+
 browserTest('結果の文: 確認の返事と終わり方のどの組み合わせでも、反映していない枠と、確かめていない位置に触れない', async (s) => {
   let t = await open(s);
   const keepFirst = () => t.run(() => { window.first = JSON.stringify(window.__test__.store.state.checklists); });
@@ -181,4 +209,76 @@ browserTest('結果の文: 確認の返事と終わり方のどの組み合わ�
   }
   assert.equal(seen.length, 36);
   await t.page.close();
+});
+
+browserTest('変更の一覧: 行の数が、一番上の件数と同じになる。画像を移した先にほかの変更もある時は、同じ枠の別の行に書く。前後で変わらない操作は書かない', async (s) => {
+  const t = await open(s);
+  const before = await t.state();
+  await t.send('画像を移して', row({ op: 'moveImage', imageId: 'a#0', toStepId: 'c' }, note('c', '起動に 1 分かかる'), note('d', 'メモ'), { op: 'moveStep', stepId: 'b', sectionId: 's1', afterStepId: 'a' }, DONE));
+  assert.match(await t.idle(), /Claude が 3 件を変更しました。/);
+  const rows = await t.run(() => [...document.querySelectorAll('.cp-changes > li')].map((li) => [...li.querySelectorAll('p')].map((p) => p.textContent)));
+  assert.deepEqual(rows, [['手順 1「申請する」の画像を手順 3「旧システムを開く」へ移動', '手順 3「旧システムを開く」のメモを変更'], ['手順 4「旧システムで印刷する」のメモを変更']]);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/count-rows.png` });
+  await t.press('すべて元に戻す');
+  assert.equal((await t.state()).json, before.json);
+  await t.page.close();
+});
+
+browserTest('変更の一覧: 50 件を超える時も、見えていない行へ送ると表示し、［該当手順へ移動］と［元に戻す］を使える', async (s) => {
+  const t = await open(s);
+  const n = 120;
+  await t.run((k) => window.__test__.store.commit((st) => { const it = st.checklists[0].sections[0].items; for (let i = 0; i < k; i++) it.push({ id: `L${i}`, text: `手順 ${i}`, done: false, caution: '', note: '', time: '', body: '', images: [] }); }), n);
+  await t.send('メモを付けて', row(...Array.from({ length: n }, (_, i) => note(`L${i}`, `メモ ${i}`)), DONE));
+  await t.card('.cc-approval');
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-card.png` });
+  await t.press(`${n} 件の変更を表示`, '.cc-approval');
+  assert.equal(await t.run(() => document.querySelectorAll('.cc-more.is-long > .cc-unit').length), n);
+  await t.page.waitForTimeout(100);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-card-open.png` });
+  await t.press('すべて反映する');
+  assert.match(await t.idle(), /Claude が 120 件を変更しました。/);
+  // 結果の先頭が見えている
+  const top = await t.run(() => { const [a, b] = ['.cp-result', '.cp-log'].map((q) => document.querySelector(q).getBoundingClientRect().top); return a - b; });
+  assert.ok(top >= 0 && top < 60, `結果の先頭の位置 ${top}`);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-list-top.png` });
+  await t.run(() => document.querySelectorAll('.cp-changes > li')[99].scrollIntoView({ block: 'center' }));
+  await t.page.waitForTimeout(200);
+  if (process.env.SHOT_DIR) await t.page.screenshot({ path: `${process.env.SHOT_DIR}/long-list-middle.png` });
+  const seen = await t.run(() => { const li = document.querySelectorAll('.cp-changes > li')[99]; const [r, log] = [li, document.querySelector('.cp-log')].map((x) => x.getBoundingClientRect()); const b = [...li.querySelectorAll('button')].pop().getBoundingClientRect(); return { inside: r.top >= log.top && r.bottom <= log.bottom, hit: document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2).textContent }; });
+  assert.deepEqual(seen, { inside: true, hit: '元に戻す' });
+  await t.run(() => [...document.querySelectorAll('.cp-changes > li')[99].querySelectorAll('button')].pop().click());
+  assert.deepEqual(await t.run(() => { const it = window.__test__.store.state.checklists[0].sections[0].items; return [it[102].note, it[103].note, it[104].note]; }), ['メモ 98', '', 'メモ 100']);
+  await t.page.close();
+});
+
+browserTest('低い画面: 一番上の案内が 2 つ出ても、［Claudeに送る］と［指示内容］が画面の中に見える', async (s) => {
+  const seen = (t) => t.run(() => {
+    const box = (q) => document.querySelector(q).getBoundingClientRect();
+    const [send, form, instr] = [box('.cp-send .btn.primary'), box('.cp-form'), box('#cp-instr')];
+    return [send.bottom <= innerHeight, Math.round(Math.min(instr.bottom, form.bottom) - Math.max(instr.top, form.top)) >= 20];
+  });
+  const bars = (t) => t.run(() => {
+    for (const name of ['一', '二']) {
+      const b = Object.assign(document.createElement('div'), { className: 'app-notice-bar warn' });
+      b.innerHTML = `<span class="app-notice-text">案内${name}。保存できていなかった文字があります（「経費精算」の手順 1「申請する」のメモ）。\n文字: あ\n今の内容: い</span><button class="btn">この文字に替える</button><button class="btn">文字をコピーする</button><button class="btn">消す</button>`;
+      if (document.activeElement) document.activeElement.blur();
+      window.CLMNotice.show(b, { rank: 'urgent' });
+    }
+    scrollTo(0, 0);
+  });
+  for (const [w, h] of [[1366, 768], [1366, 650], [1024, 650]]) {
+    for (const range of [false, true]) {
+      const t = await start(s);
+      if (range) await t.pick('.rb-body', '金額は', '入れる。');
+      await t.page.setViewportSize({ width: w, height: h });
+      await bars(t);
+      await t.page.waitForTimeout(400);
+      assert.equal(await t.run(() => document.querySelectorAll('body > .app-notice-bar').length), 2);
+      assert.deepEqual(await seen(t), [true, true], `履歴なし ${w}×${h} ${range ? '選んだ範囲' : ''}`);
+      await t.order('直して', row(range ? { op: 'replaceRange', range: 'r1', text: '払った合計を入れる。' } : { op: 'updateStep', stepId: 'a', note: '直した' }, DONE));
+      await t.page.waitForFunction(() => document.querySelector('.cp-entry') && document.querySelector('.cp-status').hidden);
+      assert.deepEqual(await seen(t), [true, true], `履歴あり ${w}×${h} ${range ? '選んだ範囲' : ''}`);
+      await t.page.close();
+    }
+  }
 });

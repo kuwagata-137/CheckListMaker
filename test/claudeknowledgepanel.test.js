@@ -27,7 +27,9 @@ async function start({ memory, names, steps = [{ text: '請求書を集める' }
   const ask = async (text, answer, n) => { fake.answers.push(answer); setValue(d.getElementById('cp-instr'), text); d.getElementById('cp-dedupe').checked = false; click(panel.querySelector('.btn.primary')); return idle(n); };
   const saved = (name) => (fake.db.docs.get(`meta/${name}`) || { entries: [] }).entries;
   const bar = () => [...panel.querySelectorAll('.ck-bar button')].map((b) => b.textContent);
-  const press = async (root, text, until) => { click(buttonOf(root(), text)); await waitFor(until, { label: text }); };
+  const press = async (root, text, until) => { click(buttonOf(root(), text)); await waitFor(until, { label: text }); await stored(); };
+  // 書いた後の読み直しと、結果の描き直しが終わるのを待つ
+  const stored = async () => { await waitFor(() => ![...fake.db.docs.keys()].some((k) => k.startsWith('locks/')), { label: '保存' }); await new Promise((r) => setTimeout(r, 30)); };
   const learned = () => waitFor(() => last().textContent.includes('学習した内容'), { label: '学習した内容' });
   const last = () => entries()[entries().length - 1];
   return { fake, app, d, A, panel, entries, last, learned, idle, ask, saved, bar, press, ids: idsOf(A) };
@@ -158,7 +160,7 @@ test('手順書点検: ルールを送り、名寄せ辞書の誤表記を指摘
 test('管理画面: 名寄せ辞書は、誤りのある行があると保存しない。保存・キャンセル・Esc が仕様どおりに動く', async () => {
   const t = await start({ names: [PAIR] });
   const dialog = () => t.d.querySelector('.ck-dialog');
-  const open = async (label) => { click([...t.panel.querySelectorAll('.ck-bar button')].find((b) => b.textContent.startsWith(label))); await waitFor(dialog, { label: '管理画面' }); };
+  const open = async (label) => { click([...t.panel.querySelectorAll('.ck-bar button')].find((b) => b.textContent.startsWith(label))); assert.match(dialog().textContent, /一覧を読み込んでいます/, '押した時に、すぐ開く'); await waitFor(() => dialog().querySelector('tbody tr'), { label: '一覧の読み込み' }); };
   const esc = () => t.d.activeElement.dispatchEvent(new t.app.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await open('名寄せ辞書');
   assert.equal(t.A.overlayOpen(), true);

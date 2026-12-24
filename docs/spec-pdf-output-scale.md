@@ -61,7 +61,9 @@
 
 ## 実装
 
-- **倍率**: `printAPI.savePdf({ title, scale })` に倍率（1=100%）を渡し、main.js の
+- **保存先**（v1.3.0）: 保存先は、押した時にすぐ選んでもらい（`saveAPI.choose`）、その後でページを組む。`printAPI.savePdf` には、その番号（`ticket`）を渡す。
+  保存した PDF は自動で開かず、通知の［開く］で開く（`docs/spec-v1.3.0.md` の「時間がたってから動く処理」）。
+- **倍率**: `printAPI.savePdf({ ticket, title, scale })` に倍率（1=100%）を渡し、main.js の
   `printToPDF` に `scale` オプションとして与える（Chromium の対応範囲に合わせ
   0.3〜2.0 にクランプ）。
 - **用紙・向き**: `preferCSSPageSize:true` のため printToPDF の pageSize/landscape は

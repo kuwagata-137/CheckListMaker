@@ -9,6 +9,16 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dev-policy-gate.py\""
           }
         ]
+      },
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/progress-check.py\"",
+            "timeout": 15
+          }
+        ]
       }
     ]
   }

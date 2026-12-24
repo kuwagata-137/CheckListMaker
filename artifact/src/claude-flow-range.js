@@ -1,0 +1,134 @@
+// claude-flow-range.js — 範囲を選んだ指示の進め方（CLMFlow.parts に登録する。画面に依存しない処理）
+//
+// 仕様: docs/design-ai-editing.md 6 章・14.10。範囲の記録と判定は claude-range.js、指示欄は claude-panel-range.js
+//   範囲は CLMFlow.run の o.jobs[].ranges で受け取る。o.draft.ranges がある時は、変更できる所を範囲の中に限る（制限は、下書きが行う）。
+//   依頼文に範囲の節を加え、元の内容が変わった範囲を、反映の前と反映する時に調べて、結果に表示する
+//   o.textOf は、本文の HTML を文字に直す関数（rangeTools.text）
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./claude-flow.js'), require('./claude-protocol.js'), require('./claude-range.js'));
+  else factory(root.CLMFlow, root.CLMProtocol, root.CLMRange);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Flow, Protocol, Range) {
+  'use strict';
+  const TEXT = {
+    dropped: '書き直した返事に、含まれていませんでした',
+    faded: '描く前の画像に戻したため',
+    partial: '途中で終わったため、まだ受け取っていない変更',
+    inPlan: '編集案を書く時は、上の操作を plan の operations の中に書いてください。',
+    again: 'この依頼の前の返事で書き換えた範囲も、text には書き換える前の文字を載せています。今の文字は「手順書」で確かめ、もう一度直す時は、その範囲の新しい文の全体を書いてください。',
+  };
+
+  // この指示の間に反映していない操作 [{ out（範囲の外の変更か）, change: { op, stepId, fields }（場所。ない時は null）, why, text（文だけの時）, unit（利用者の編集で外れた変更） }]。
+  // 範囲の外・ほかの理由で断った物、失敗した物、途中で切れて読めなかった物、取り消した返事にあって書き直した返事にない物を含む。
+  // 後の操作で直った物（同じ範囲・同じ画像を、後で書き直した物）と、元と同じ内容の物は除く。draft は、反映する下書きか、案の下書き
+  function missedOf(F, ranges, draft) {
+    const mine = draft.drafts || (draft === F.main ? [null] : [draft]);
+    const plain = (v) => typeof v === 'string' && !!v.replace(/<[^>]*>|&nbsp;/g, '').trim();
+    const rangeOf = (op) => ranges.find((r) => r.id === op.range);
+    // 操作が変える所 [{ key, text: 文があるか }]
+    function targets({ op, fields }) {
+      const r = rangeOf(op);
+      if (r) return [{ key: r.id, text: plain(op.text) || plain(op.html) }];
+      if (op.imageId) return [{ key: `image:${op.imageId}`, text: false }];
+      if (!op.stepId) return [];
+      return ranges.filter((x) => x.kind === 'text' && x.stepId === op.stepId && (fields ? fields.includes(x.field) : typeof op[x.field] === 'string')).map((x) => ({ key: x.id, text: plain(op[x.field]) }));
+    }
+    const usable = (x) => (mine[0] === null ? !x.draft : !x.draft || mine.includes(x.draft));
+    // 受け付けた後で、下書きからなくなった画像の編集（描く前の画像に戻した時など）は、反映していない操作に数える
+    const drawn = new Set(draft.preview().changes.concat(F.dropped.flatMap((u) => (u && u.changes) || [])).map((c) => c.imageId).filter(Boolean));
+    const faded = (x) => x.ok && usable(x) && !!x.op && x.op.op === 'editImage' && !drawn.has(x.op.imageId);
+    const list = F.journal.map((x, no) => Object.assign({ no, at: x.op && typeof x.op === 'object' ? targets(x) : [] }, x, faded(x) ? { ok: false, why: TEXT.faded } : null));
+    function cured(e) {
+      const op = e.op && typeof e.op === 'object' ? e.op : {};
+      // 同じ手順の画像に囲みが 2 つ以上ある時は、どの囲みの編集が直ったかを決められないため、直ったと数えない
+      const pictured = String(op.imageId || '').replace(/#\d+$/, '');
+      if (pictured && ranges.filter((x) => x.kind === 'image' && x.stepId === pictured).length > 1) return false;
+      const later = list.filter((x) => x.ok && (e.dead || (usable(x) && x.no > e.no)));
+      const same = (x) => (op.op ? x.op.op === op.op || (e.broken && String(x.op.op).startsWith(op.op)) : true);
+      if (e.command || ['plan', 'cannot'].includes(op.op)) return later.some((x) => x.command && same(x) && (!op.place || x.op.place === op.place));
+      if (e.at.length) return e.at.every((t) => later.some((x) => x.op !== op && x.at.some((y) => y.key === t.key && (y.text || !t.text))));
+      if (e.broken) return later.some(same);
+      return plain(op.text) && later.some((x) => x.op.text === op.text); // 範囲の指定の誤りを直した物
+    }
+    const out = [];
+    for (const e of list) {
+      if (e.ok || e.same || (e.draft && !e.out && !e.dead && !mine.includes(e.draft))) continue;
+      const image = !!(e.op && e.op.imageId);
+      if ((!e.out || image || e.command) && cured(e)) continue;
+      const op = e.op && typeof e.op === 'object' ? e.op : {};
+      const r = rangeOf(op);
+      const fields = e.fields || (r && r.kind === 'text' ? [r.field] : op.op === 'updateStep' ? Object.keys(Range.FIELD_LABEL).filter((k) => typeof op[k] === 'string') : null);
+      out.push({ out: !!e.out, change: op.op === 'cannot' ? null : { op: op.op, stepId: String((r && r.stepId) || op.stepId || op.imageId || '').replace(/#\d+$/, ''), fields: fields && fields.length ? fields : null }, why: e.why || TEXT.dropped });
+    }
+    if (!out.some((x) => x.out) && F.result.cannot.some(Flow.tools.beyondWord)) out.push({ out: true, change: null, why: '' });
+    for (const u of F.dropped) if (u && typeof u === 'object') out.push({ out: false, change: null, unit: u, why: u.reason });
+    if (F.result.partial) out.push({ out: false, change: null, text: TEXT.partial, why: '' });
+    return out;
+  }
+
+  Flow.parts.push((F) => {
+    const ranges = F.o.jobs.flatMap((j) => j.ranges || []);
+    if (!ranges.length) return null;
+    const { o, result } = F;
+    const { ops } = o.common;
+    const limit = (o.draft && o.draft.ranges) || null;
+    const now = () => (o.now ? o.now() : F.draft.preview().before);
+    const lost = new Set(); // 元の内容が変わった範囲の ID
+    const titles = new Map((o.now ? o.now() : F.draft.preview().before).map((c) => [c.id, c.title])); // 指示を送った時の手順書の題（待つ間に削除された手順書の表示に使う）
+
+    // 反映しなかった範囲の文。手順の番号と手順書の題は、変更の一覧と同じ書き方にする
+    function lostText(x, lists) {
+      const r = x.range;
+      const step = Range.stepIn(lists, r.stepId, r.checklistId);
+      const c = step ? step.checklist : lists.find((y) => y.id === r.checklistId);
+      const list = { list: c ? c.id : r.checklistId, title: c ? c.title : titles.get(r.checklistId) || '', text: '' };
+      const where = r.kind === 'image' ? `の画像 ${r.index + 1} で囲んだ範囲${Range.nthOf(r, ranges) ? ` ${Range.nthOf(r, ranges)}` : ''}` : `の${Range.FIELD_LABEL[r.field]}「${Range.quoteText(r)}」`;
+      const say = { labels: [step ? [list, { id: r.stepId, text: ops.short(step.item.text), at: 'after' }, where] : [list, `削除された手順${where}`]], tail: `: ${Range.check([r], lists)[0].reason || Range.TEXT.changed}`, numbers: { before: [], after: [ops.stepNumbers(lists)] } };
+      const text = ops.reasonText(say, {});
+      result.reasons.set(text, say);
+      return text;
+    }
+    return {
+      limited: !!limit, // 範囲の外を変えない指示か（claude-flow.js の commit）
+      rules(S) {
+        const lists = S.draft.preview().before; // Claude に見せる内容の元
+        const mine = S.job.ranges || ranges;
+        const live = Range.check(mine, lists).filter((x) => x.ok).map((x) => x.range);
+        if (!live.length) { // 待つ間に、すべての範囲の元の内容が変わった。続けても反映できないため、送らない
+          if (limit) throw Object.assign(new Error(Range.TEXT.changed), { text: Range.TEXT.changed });
+          return '';
+        }
+        const text = Range.prompt(live, lists, { only: !!limit, fence: (name, data) => Protocol.fence(o.common.mark, name, data), textOf: o.textOf });
+        return [text, limit && F.compare ? TEXT.inPlan : '', limit && !F.compare && S.changed() ? TEXT.again : ''].filter(Boolean).join('\n');
+      },
+      // 反映できる変更がなくなると、下書きの commit を呼ばないため、ここでも調べる
+      ready() {
+        if (!limit) return;
+        const keep = Range.keepUnits(F.preview.request, F.unitIds, limit, now());
+        F.unitIds = keep.unitIds;
+        F.dropped.push(...keep.dropped);
+        keep.lostIds.forEach((id) => lost.add(id));
+      },
+      // 反映していない操作が残り、反映すると、選んだ文が消えるだけか、短くなるだけの範囲（claude-flow.js の losses）。範囲 1 つずつ、置き換えの記録（下書きの texts）から判定する
+      losing({ draft, preview, unitIds }) {
+        if (!limit) return null;
+        const steps = new Set(preview.request.units.filter((u) => unitIds.includes(u.id)).flatMap((u) => u.stepIds));
+        const items = Range.losses(draft.texts(limit.filter((r) => steps.has(r.stepId))));
+        if (!items.length) return null;
+        const missed = missedOf(F, limit, draft);
+        const { cannots } = F;
+        if (missed.length) return { items, missed, cannots };
+        // 対応できないと答えた要望だけがある時。移し先を作れずに、元の文だけが消えることがある。関係があるかは決められないため、消える時は確かめる。減るだけの時は、短くする指示と見分けられないため、含めない
+        const gone = items.filter((x) => Range.blank(x.now));
+        return cannots.length && gone.length ? { items: gone, missed, cannots } : null;
+      },
+      committed(r) { (r.lostIds || []).forEach((id) => lost.add(id)); },
+      finish(r) {
+        if (!lost.size || !['applied', 'nothing'].includes(r.ended)) return;
+        const lists = now();
+        r.rejected.push(...new Set(limit.filter((x) => lost.has(x.id)).map((range) => lostText({ range }, lists))));
+      },
+    };
+  });
+
+  return { TEXT };
+});

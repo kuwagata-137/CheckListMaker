@@ -10,7 +10,7 @@
 //
 // 関数一覧
 //   run(o)                 依頼を最後まで処理する。戻り値は下の「結果」
-//   parseLines(text)       返事を読む { operations, summary, reviseReport, done }
+//   parseLines(text)       返事を読む { operations, summary, reviseReport, done, broken: [途中で切れたなどで、読めなかった行] }
 //   splitSteps(list, maxBytes, maxImages)   手順を前から区切る（[[手順の ID]]）
 //   splitText(text, maxBytes)               文字を行の切れ目で区切る
 //   attachmentChunks(list, maxBytes)        添付資料を区切った組の並び
@@ -33,14 +33,14 @@
 
   // ---- 返事を読む（12.3） ----
   function parseLines(text) {
-    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null };
+    const out = { operations: [], summary: '', reviseReport: null, done: false, last: null, broken: [] };
     const lines = str(text).split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.trim();
       if (!line || line.startsWith('```')) continue;
       if (line[0] !== '{') continue;
       let v;
-      try { v = JSON.parse(line); } catch (_) { continue; } // 途中で切れた最後の行など
+      try { v = JSON.parse(line); } catch (_) { out.broken.push(line); continue; } // 途中で切れた最後の行など
       if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
       if (typeof v.op === 'string') { out.operations.push(v); continue; }
       out.last = Object.assign({}, out.last, v); // 学習の項目を、最後の行と別の行に書いた時も受け取る
@@ -66,6 +66,7 @@
             if (Array.isArray(v.reviseReport)) out.reviseReport = v.reviseReport;
             out.last = v;
             out.done = true;
+            out.broken = [];
           }
         } catch (_) { /* 読めない返事 */ }
       }
@@ -967,6 +968,7 @@
   //   revise（修正指示の節。ない時は null）, reportRule, onProgress({ round, rounds, again, changed, label }), notes（固定の注記）
   //   signal（［止める］の AbortSignal。中止になったら、次の回を送らずに止める）
   // }
+  // o に次も渡せる: focus（1 回で送れない時に、内容を送る手順。ほかの手順は目次だけを送る。選んだ範囲の指示で使う）
   // o に次も渡せる（docs/spec-ai-panel.md）: only（変更できる手順と操作）, ready()（適用してよい時まで待つ）, scope.shownStepId（表示中の手順）
   // knowledge（ルールと名寄せ辞書の節。docs/spec-ai-knowledge.md）, lastLine(first)（返事の最後の行に入れさせる項目の説明）
   // commands（返事の命令を処理する { begin, rules, handle }。docs/design-ai-editing.md 14.4。ない時は、操作だけを適用する）, mark（データを囲む区切り記号）
@@ -1025,6 +1027,7 @@
     // 1 回で送れるか（12.2）
     const whole = base({ outline: first, notes: o.notes || '', attachments: attachAll });
     const oneShot = bytes(whole) <= budget && editAll.length <= room;
+    if (!oneShot && !onlySteps && o.focus && o.focus.length) return run(Object.assign({}, o, { only: Object.assign({}, o.only, { steps: o.focus }), dedupe: false }));
     let parts;
     let chunks;
     let toc = onlySteps ? tocText(whole0, Math.floor(budget / 4)) : '';
@@ -1051,6 +1054,7 @@
         k += 1;
         const stepSet = new Set(parts[p]);
         const applied = []; // この区切りで適用した変更
+        const from = { rejected: res.rejected.length, deleted: res.deleted.length, created: res.created.length };
         let again = false;
         let extra = null; // 命令の結果（前の返事の通知文と、求められた画像。docs/design-ai-editing.md 14.4）
         if (o.commands) {
@@ -1099,6 +1103,14 @@
           }
           res.rounds += 1;
           const parsed = parseLines(answer && answer.text);
+          // この区切りの変更を、下書きから取り消した時。次の依頼文に「適用しました」と書かず、結果の理由にも残さない
+          const forget = () => {
+            res.changes.splice(res.changes.length - applied.length);
+            res.rejected.splice(from.rejected);
+            res.deleted.splice(from.deleted);
+            for (const id of res.created.splice(from.created)) created.delete(id);
+            applied.length = 0;
+          };
           const applyAll = async (operations) => {
             const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || []);
             if (!r) return null;
@@ -1117,7 +1129,7 @@
           let next = null;
           if (o.commands) {
             try {
-              next = await o.commands.handle(parsed, { round: k, rounds, first: k === 1 && !again, room, truncated: !!(answer && answer.truncated), apply: applyAll });
+              next = await o.commands.handle(parsed, { round: k, rounds, first: k === 1 && !again, room, truncated: !!(answer && answer.truncated), apply: applyAll, forget });
             } catch (e) { res.error = e; return res; }
             if (next.next === 'stop') { if (next.error) res.error = next.error; return res; }
             if (next.next === 'again') { again = true; extra = next; continue; }

@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { bootApp } = require('./harness');
+const { bootApp, waitFor } = require('./harness');
 
 const ROOT = path.join(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -147,8 +147,7 @@ test('本文の表の操作ボタンは、セルに重ならない位置に表�
     id = c.id;
   });
   window.location.hash = `#/c/${id}`;
-  await new Promise((r) => setTimeout(r, 50));
-  const table = doc.querySelector('.rb-body table');
+  const table = await waitFor(() => doc.querySelector('.rb-body table'), { label: '本文の表' });
   // 配置: 表の左上が (200, 200)、セルは幅 50・高さ 30
   const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top });
   const wire = () => {

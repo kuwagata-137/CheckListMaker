@@ -256,6 +256,15 @@ test('claude-changes: 作成した手順書へ画像を移した時・統合し�
   }
 });
 
+test('claude-changes: フェーズの追加・削除は見出しだけ、移動は移動先を書く', () => {
+  const rows = (...ops) => { const r = apply(sample(), ops); const req = Changes.build([r.record]); return req.units.flatMap((u) => Rows.describe(req, u.id)).filter((x) => /フェーズ/.test(x.title)).map((x) => [x.title, x.field, x.note]); };
+  assert.deepEqual(rows({ op: 'addSection', title: '後片付け' }), [['フェーズ「後片付け」を追加', '', undefined]]);
+  const [one, two] = sample()[0].sections;
+  assert.deepEqual(rows({ op: 'moveSection', sectionId: 's2' }), [[`フェーズ「${two.title}」`, '位置', '先頭へ移動しました。']]);
+  assert.deepEqual(rows({ op: 'moveSection', sectionId: 's1', afterSectionId: 's2' }), [[`フェーズ「${one.title}」`, '位置', `フェーズ「${two.title}」の後ろへ移動しました。`]]);
+  assert.deepEqual(rows({ op: 'deleteStep', stepId: 'd' }, { op: 'deleteStep', stepId: 'e' }, { op: 'deleteSection', sectionId: 's2' }), [[`フェーズ「${two.title}」を削除`, '', undefined]]);
+});
+
 test('claude-changes: 移動と削除は、どの順に戻しても元の並びになる', () => {
   const before = sample();
   const r1 = apply(before, [{ op: 'moveStep', stepId: 'b', sectionId: 's1' }, { op: 'deleteStep', stepId: 'c' }]);
@@ -510,8 +519,9 @@ test('claude-changes: 同じ指示の中で Claude が自分で直した分は�
   assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '事前の準備' }]), [['フェーズ名「準備」を「事前の準備」に変更']]);
   assert.deepEqual(run([{ op: 'renameSection', sectionId: 's1', title: '準備 1' }, { op: 'renameSection', sectionId: 's1', title: '準備' }]), []);
   assert.deepEqual(run([{ op: 'updateChecklist', checklistId: 'c1', title: '精算 1' }, { op: 'updateChecklist', checklistId: 'c1', title: '経費の精算' }]), [['手順書の題「経費精算」を「経費の精算」に変更']]);
-  // 統合は、内容が移るため、まとめない
-  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+  // 統合は、内容が移るため、まとめない。何も移らなかった時は、途中の変更なので書かない
+  assert.deepEqual(run([{ ...add, caution: '税込み' }, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]).flat().length, 2);
+  assert.deepEqual(run([add, { op: 'mergeSteps', stepId: '@x', intoStepId: 'a' }]), []);
 });
 
 // ---- 変わった物が、必ず変更の一覧のどれか 1 件に載ること（docs/spec-ai-panel.md 3.1） ----
@@ -734,6 +744,17 @@ test('claude-changes: 待つ間の利用者の編集は、手順書の作成・�
   // Claude もチェックを変えた手順は、利用者が触っていなければ Claude の結果にする
   const both = carry([...moves.作った手順書へ, { op: 'updateStep', stepId: 'p', done: true }], () => {});
   assert.equal(find(both.r.checklists, 'p').done, true);
+  // 反映した後に、利用者が移した手順は、［元に戻す］で黙って元の場所へ戻さない。手順書の削除を伴わない時と、同じ理由で断る
+  for (const [name, ops] of Object.entries(Object.assign({ 削除なし: [{ op: 'moveStep', stepId: 'p', sectionId: 's1' }] }, moves))) {
+    const x = tidied(R.twoBooks(), [ops]);
+    const later = R.clone(x.after);
+    const from = later.flatMap((c) => c.sections).find((s) => s.items.some((it) => it.id === 'p'));
+    later.find((c) => c.id === 'c1').sections[1].items.push(from.items.splice(from.items.findIndex((it) => it.id === 'p'), 1)[0]);
+    const back = Changes.undo(later, x.req, idsOf(x.req));
+    assert.deepEqual(back.failed.filter((f) => x.req.units.find((u) => u.id === f.id).changes.some((c) => c.stepId === 'p')).map((f) => f.reason), [Changes.TEXT.edited], name);
+    assert.equal(back.checklists.find((c) => c.id === 'c1').sections[1].items.at(-1).id, 'p', `${name} 利用者の移した先を残す`);
+    assert.equal(R.stepsIn(back.checklists).filter((it) => it.id === 'p').length, 1, name);
+  }
   // 利用者も同じ手順を移した時は、利用者の移した先を残す
   const moved = carry(moves.作った手順書へ, (now) => { now[0].sections[0].items.push(now[1].sections[0].items.shift()); }).r;
   assert.equal(homeOf(moved.checklists, 'p'), '経費精算');

@@ -15,6 +15,7 @@
 const { normalizeUia, stepText, dblClickText, inputText, keyStepText, dragText } = require('../../../steptext');
 const { classifyKeydown, keycodeFromScan, SNAP_KEY } = require('../../../keys');
 const { planShot } = require('../../../zoomcrop');
+const { createFiles } = require('../../../data-files');
 
 // main.js と同じ値（変えるときは両方を直す）
 const BTN_LEFT = 1;
@@ -63,6 +64,7 @@ const LABELS = {
 const WARN_SAVE = 'スクリーンショットを保存できません。保存先を確認してください。';
 const WARN_SHOOT = 'スクリーンショットを撮影できません。';
 const WARN_HOOK = '入力監視を開始できません。録画ガジェットを閉じて、開き直してください。';
+const WARN_HOTKEY = `${SNAP_KEY.label} キーを使えません（ほかのアプリが使っています）。「1枚撮影」ボタンで撮ってください。`;
 const WARN_FOLDER = '保存フォルダを作成できません。保存先を確認してください。';
 const START_FAILED = 'キャプチャ撮影を始められませんでした。会社の設定で Windows PowerShell が使えないことがあります。';
 const ENDED_TEXT = (n) => `録画ガジェットが終了しました。撮った画像（${n}枚）は保存しました。「画像インポート」から取り込めます。`;
@@ -188,6 +190,10 @@ function spawnPowerShell({ desktop, csSource, workDir, sep, onMessage, onExit, o
 //   homeDir     … ピクチャのフォルダを調べられない時に使う
 //   csSource    … Recorder.cs の中身
 //   notify(text)… 画面の上に通知を表示する（起動に失敗した時など）
+//   onPreparing(on, shown) … 録画ガジェットの準備を始めた時に true、表示した時・失敗した時に false で呼ぶ。
+//                 shown は、前に起動した時に PowerShell の窓が表示されたか
+//   onShownWindow() … 今の起動で、PowerShell の窓が表示された時に呼ぶ（録画ガジェットを表示した後）
+//   onAppData(dir) … 本物の %APPDATA% の場所が分かった時に呼ぶ
 //   spawnHost   … 試験用。spawnPowerShell と同じ形の関数
 //   now         … 試験用の時計
 function createRecorder(opts) {
@@ -218,25 +224,45 @@ function createRecorder(opts) {
   async function readGadgetSettings() {
     const p = settingsPath();
     if (!p) return {};
+    for (const file of [p, `${p}.bak`]) {
+      try {
+        const v = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      } catch (_) { /* ない・読めない時は、1 つ前の内容か既定 */ }
+    }
+    return {};
+  }
+  // 変わった項目だけを、ほかの項目を残して書く。デスクトップ版と、ほかの窓も同じファイルに書くため、鍵を取って読み直してから書く（data-files.js）。
+  // 読めない時（書いている途中・壊れた時）は、must の時だけ作り直す
+  const files = createFiles(fs, sep);
+  // 別の名前で書いてから置き換える（書いている途中で止まっても、前の内容が残る）
+  async function writeJson(file, value) {
+    const text = JSON.stringify(value, null, 2);
     try {
-      const v = JSON.parse(await fs.readFile(p, 'utf8'));
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      await fs.writeFile(`${file}.tmp`, text, 'utf8');
+      await fs.rename(`${file}.tmp`, file);
     } catch (_) {
-      return {}; // ない・読めない時は既定
+      await fs.rm(`${file}.tmp`).catch(() => {});
+      await fs.writeFile(file, text, 'utf8');
     }
   }
-  async function saveGadgetOnTop(on) {
+  let settingsChain = Promise.resolve();
+  function updateGadgetSettings(patch, must) {
     const p = settingsPath();
-    if (!p) return;
-    try {
-      const v = await readGadgetSettings();
-      v.alwaysOnTop = on;
-      await fs.mkdir(opts.userDataDir, { recursive: true });
-      await fs.writeFile(p, JSON.stringify(v, null, 2), 'utf8');
-    } catch (e) {
-      console.warn('[recorder] 録画ガジェットの設定を保存できませんでした', e);
-    }
+    if (!p) return Promise.resolve();
+    settingsChain = settingsChain.then(async () => {
+      try {
+        if (!must && await fs.exists(p)) {
+          try { JSON.parse(await fs.readFile(p, 'utf8')); } catch (_) { return; }
+        }
+        await files.update(p, (v) => (Object.keys(patch).every((k) => v[k] === patch[k]) ? null : Object.assign(v, patch)));
+      } catch (e) {
+        console.warn('[recorder] 録画ガジェットの設定を保存できませんでした', e);
+      }
+    });
+    return settingsChain;
   }
+  const saveGadgetOnTop = (on) => updateGadgetSettings({ alwaysOnTop: on }, true);
   let recordName = '記録';
   let sess = null; // { dir, name, startedAt(Date), seq, last }
   let sessionPending = false; // セッションフォルダを作っている間
@@ -257,13 +283,33 @@ function createRecorder(opts) {
   const doneCbs = [];
 
   // ── ピクチャのフォルダ ─────────────────────────────────────
-  async function getPicturesDir() {
-    if (picturesDir) return picturesDir;
+  // 場所は、録画ガジェットの起動の返事で分かる（onReady）。gadget-settings.json に覚え、次からはそれを使う。
+  // PowerShell を別に起動して調べるのは、覚えていない時だけにする。起動の間に PowerShell の窓が手前に出て、
+  // 利用者が打っている文字を奪う場合があるため（仕様 11.5）。呼ばれるのは、利用者が［画像インポート］などを押した時だけ
+  const winDir = (p) => (/^([A-Za-z]:\\|\\\\)/.test(p || '') ? String(p).replace(/[\\]+$/, '') : '');
+  let picturesAsk = null;
+  const tellAppData = (p) => { if (winDir(p) && opts.onAppData) opts.onAppData(winDir(p)); };
+  // 前に起動した時の窓の有無。準備の間の表示に使うため、先に読んでおく
+  let launchWindow = '';
+  readGadgetSettings().then((v) => { launchWindow = launchWindow || v.launchWindow || ''; });
+  function getPicturesDir() {
+    if (picturesDir) return Promise.resolve(picturesDir);
+    if (!picturesAsk) picturesAsk = findPicturesDir().finally(() => { picturesAsk = null; });
+    return picturesAsk;
+  }
+  async function findPicturesDir() {
+    const known = winDir((await readGadgetSettings()).picturesDir);
+    if (known && await fs.exists(known).catch(() => false)) return (picturesDir = picturesDir || known);
     try {
-      const cmd = 'powershell.exe -NoProfile -NonInteractive -Command "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath(\'MyPictures\')))"';
+      const cmd = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "[string]::Join(\'|\', @(\'MyPictures\', \'ApplicationData\' | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath($_))) }))"';
       const r = await desktop.childProcess.exec(cmd, { timeout: 20000 });
-      const p = decodeB64Utf8(String(r.stdout || '').trim());
-      if (/^([A-Za-z]:\\|\\\\)/.test(p)) picturesDir = p.replace(/[\\]+$/, '');
+      const [pictures, appData] = String(r.stdout || '').trim().split('|');
+      const p = winDir(decodeB64Utf8(pictures));
+      tellAppData(decodeB64Utf8(appData || ''));
+      if (p) {
+        picturesDir = p;
+        updateGadgetSettings({ picturesDir: p });
+      }
     } catch (_) { /* 下で決める */ }
     if (!picturesDir) picturesDir = join(opts.homeDir || '', 'Pictures');
     return picturesDir;
@@ -404,7 +450,7 @@ function createRecorder(opts) {
         onConfirmAnswer(msg.answer);
         break;
       case 'hookError':
-        warnGadget(WARN_HOOK);
+        warnGadget(msg.kind === 'hotkey' ? WARN_HOTKEY : WARN_HOOK);
         break;
       case 'log':
         console.warn('[recorder]', msg.msg);
@@ -423,12 +469,23 @@ function createRecorder(opts) {
     frameRefs.clear();
     if (!gadgetOpen) return;
     if (!wasReady) {
-      failStart(err ? String(err.message || err) : `終了コード ${code}`);
+      failStart(err ? (typeof window !== 'undefined' && window.clmReason ? window.clmReason(err) : String(err.message || err)) : `終了コード ${code}`);
       return;
     }
     // 想定外の終了（main.js の closed ハンドラと同じ）: セッションを確定して本体を戻す
     finishSession({ importNow: false, unexpected: true });
   }
+  // 画面が閉じた時は、録画ガジェットも終える（キーとマウスの監視と F9 キーの登録を残さないため）。終えられなかった時に備えて、
+  // 開いている間は 30 秒ごとに合図を送る。合図が 3 分届かないと、録画ガジェットは監視と登録を外す（Recorder.cs の CheckSilence）
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pagehide', () => { if (host) host.kill(); });
+  let aliveTimer = null;
+  function keepAlive(h) {
+    clearInterval(aliveTimer);
+    aliveTimer = setInterval(() => { if (host === h) h.send({ cmd: 'alive' }); else clearInterval(aliveTimer); }, 30000);
+    if (aliveTimer.unref) aliveTimer.unref();
+  }
+  // 準備の間（1〜3 秒ほど）に、利用者がこの画面の外（会話欄や、ほかのアプリ）へ移っていないか。移っていたら、窓を隠さない・手前に出さない
+  const inFront = () => typeof document === 'undefined' || document.hasFocus();
 
   function failStart(detail) {
     if (!gadgetOpen) return;
@@ -436,7 +493,6 @@ function createRecorder(opts) {
     hostReady = false;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
     if (host) { host.kill(); host = null; }
-    restoreMainWindow();
     notifyState();
     const d = String(detail || '').trim().split('\n').slice(0, 6).join(' ').slice(0, 400);
     notify(START_FAILED + (d ? `（詳細: ${d}）` : ''));
@@ -445,12 +501,18 @@ function createRecorder(opts) {
   function onReady(msg) {
     hostReady = true;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
-    if (msg.pictures && /^([A-Za-z]:\\|\\\\)/.test(msg.pictures)) picturesDir = String(msg.pictures).replace(/[\\]+$/, '');
+    picturesDir = winDir(msg.pictures) || picturesDir;
+    tellAppData(msg.appData);
+    // launchWindow は、PowerShell が窓を作って起動したか（'window'・'hidden'・'none'）。窓が表示された時は、次からの準備の間にも注意を表示する（仕様 11.5）
+    launchWindow = msg.window || '';
+    updateGadgetSettings(Object.assign({}, winDir(msg.pictures) ? { picturesDir } : null, msg.window ? { launchWindow: msg.window } : null));
+    keepAlive(host);
     send({ cmd: 'init', labels: LABELS, name: recordName, markerOn: clickMarkerOn, dragOn: dragRecordOn, onTop: gadgetOnTop, count: sessionShots });
     sendGadgetState();
     // 準備段階から本体を最小化して撮影対象から退ける（main.js の openGadget と同じ）
-    try { desktop.window.hide().catch(() => {}); } catch (_) { /* noop */ }
+    if (inFront()) try { desktop.window.hide().catch(() => {}); } catch (_) { /* noop */ }
     notifyState();
+    if (launchWindow === 'window' && opts.onShownWindow) opts.onShownWindow();
   }
 
   function onButton(msg) {
@@ -488,7 +550,12 @@ function createRecorder(opts) {
   }
 
   // ── 状態 ─────────────────────────────────────────────
+  let preparing = false; // 起動してから、録画ガジェットが表示されるまでの間か
   function notifyState() {
+    if (preparing !== (gadgetOpen && !hostReady)) {
+      preparing = !preparing;
+      if (opts.onPreparing) opts.onPreparing(preparing, launchWindow === 'window');
+    }
     const d = { recording, active: gadgetOpen, count: sessionShots };
     for (const cb of stateCbs) {
       try { cb(d); } catch (_) { /* noop */ }
@@ -518,7 +585,7 @@ function createRecorder(opts) {
     };
   }
   async function writeInfo(s, endedAt = null) {
-    await fs.writeFile(join(s.dir, 'session.json'), JSON.stringify(sessionInfo(s, endedAt), null, 2), 'utf8');
+    await writeJson(join(s.dir, 'session.json'), sessionInfo(s, endedAt));
   }
   async function startSession(name) {
     const parent = await screenshotDir();
@@ -552,7 +619,7 @@ function createRecorder(opts) {
   // 1 枚を保存する（session.recordShot と同じ）。画像は C# が書き、ここで NNN.json と session.json を書く。
   // meta.frame … 主画像の frame（render で marker を描く）/ meta.zoomRect … 拡大の範囲 / meta.end … ドラッグの終点
   async function recordShot(meta) {
-    if (!sess) throw new Error('録画セッションが開始されていません');
+    if (!sess) throw new Error('録画が開始されていません');
     const s = sess;
     s.seq += 1;
     const base = pad(s.seq, 3);
@@ -641,7 +708,7 @@ function createRecorder(opts) {
     if (!sess || !sess.last) return false;
     try {
       const next = mutate(sess.last.sidecar) || sess.last.sidecar;
-      await fs.writeFile(join(sess.dir, `${sess.last.base}.json`), JSON.stringify(next, null, 2), 'utf8');
+      await writeJson(join(sess.dir, `${sess.last.base}.json`), next);
       sess.last.sidecar = next;
       return true;
     } catch (err) {
@@ -740,7 +807,7 @@ function createRecorder(opts) {
     pauseRecording();
     gadgetOpen = false;
     if (startTimer) { clearTimeout(startTimer); startTimer = null; }
-    restoreMainWindow();
+    if (!unexpected) restoreMainWindow(); // 録画ガジェットが勝手に終わった時は、ほかの窓で打っている文字を奪わないよう、窓を出さずに通知だけにする
     notifyState();
     const h = host;
     persistChain.then(async () => {
@@ -1276,7 +1343,7 @@ function createRecorder(opts) {
     info.importedAt = new Date(now()).toISOString();
     if (!info.version || info.version < SESSION_VERSION) info.version = SESSION_VERSION;
     try {
-      await fs.writeFile(join(d, 'session.json'), JSON.stringify(info, null, 2), 'utf8');
+      await writeJson(join(d, 'session.json'), info);
       return true;
     } catch (_) {
       return false;
@@ -1325,7 +1392,9 @@ function createRecorder(opts) {
     markImported: (dir) => markImported(dir),
   };
   // 試験用: 保存の待ち行列が空になるまで待つ
-  Object.defineProperty(api, '__idle', { value: () => persistChain.then(() => persistChain), enumerable: false });
+  Object.defineProperty(api, '__idle', { value: () => persistChain.then(() => persistChain).then(() => settingsChain), enumerable: false });
+  // 録画ガジェットが開いているか（開いている間は、画面を読み込み直さない。artifact-boot.js）
+  Object.defineProperty(api, '__active', { value: () => gadgetOpen, enumerable: false });
   return api;
 }
 

@@ -15,6 +15,7 @@
 //   stampOf(checklist)                         手順書の更新の印（updatedAt の ISO 8601）
 //   normalizeImageEdit(op, shapes, { redo })   editImage の中身を確かめて { edit } か { error } を返す（3.5）
 //   summaryText(changes)                       「Claude が N 件を変更しました。」
+//   movedItems(was, is, given)                 移動の操作をした物のうち、実際に位置が変わった物の Set
 //   dhashFromGray(gray)                        9×8 の灰色（0〜255 の 72 個）から dHash（16 進 16 字）
 //   hamming(a, b)                              2 つの dHash のハミング距離
 //   findDuplicateImages(entries, opts)         画像の重複の候補（3.4）
@@ -38,6 +39,7 @@
   const STEP_FIELDS = ['text', 'caution', 'note', 'time', 'body'];
   // 操作が変更する、すでにある手順を指す項目（適用しない操作の判定に使う）
   const STEP_REFS = {
+    __proto__: null, // 「constructor」などの操作名で、Object の物を読まないようにする
     updateStep: ['stepId'], deleteStep: ['stepId'], moveStep: ['stepId'], mergeSteps: ['stepId', 'intoStepId'],
     addImage: ['stepId'], moveImage: ['toStepId'], copyImage: ['toStepId'],
   };
@@ -48,7 +50,9 @@
 
   const clone = (v) => JSON.parse(JSON.stringify(v));
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-  const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+  const str = (v) => (typeof v === 'string' ? v : v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  // 表にある名前だけを引く。Claude の書いた名前（操作名・項目名）には、constructor など、どの表にもある名前が来ることがある
+  const own = (table, key) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
   const defaultId = () => 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
   // 更新の印（3.7）。手順書の updatedAt を ISO 8601 の日時にしたもの（ない時は空）
   const stampOf = (c) => {
@@ -228,6 +232,11 @@
     };
     return Object.fromEntries(SHAPE_TYPES.map((t) => [t, [...SHAPE_COORDS[t], ...extra[t]]]));
   })();
+  // 図形の項目の、画面での呼び方。どの項目にもない名前は「ほかの項目」にする
+  const SHAPE_FIELD_LABEL = { x: '位置', y: '位置', x1: '位置', y1: '位置', x2: '位置', y2: '位置', w: '幅', h: '高さ', tipX: '吹き出しの先の位置', tipY: '吹き出しの先の位置',
+    points: '頂点の位置', closed: '線を閉じる指定', text: '文字', fontSize: '文字の大きさ', bold: '太字', textColor: '文字の色', color: '線の色', fill: '塗りの色',
+    width: '線の太さ', opacity: '透過率', rotation: '回転', n: '数字', type: '種類' };
+  const shapeFieldText = (keys) => [...new Set(keys.map((k) => own(SHAPE_FIELD_LABEL, k) || 'ほかの項目'))].join('・');
   const NUMBER_MAX = 999; // 番号の数の最大（画像編集画面と同じ）
   const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
   const pct = (v) => typeof v === 'number' && Number.isFinite(v) && v >= -100 && v <= 200;
@@ -243,7 +252,7 @@
     const usable = (k) => SHAPE_FIELDS[t].includes(k) || (t === 'number' && k === 'fill' && src.color === undefined);
     const written = Object.keys(src).filter((k) => src[k] !== undefined && k !== 'id' && !(k === 'type' && (full || src.type === t)));
     const refused = { rotation: ['arrow', 'line', 'number'] }; // 下で理由を書いて断る項目
-    const ignored = written.filter((k) => !usable(k) && !(refused[k] || []).includes(t));
+    const ignored = written.filter((k) => !usable(k) && !(own(refused, k) || []).includes(t));
     if (!full && ignored.length === written.length) {
       return { error: `${SHAPE_LABEL[t]}で使える項目がありません${written.length ? `（書かれた項目: ${written.join('・')}）` : ''}。${SHAPE_LABEL[t]}で使える項目は ${SHAPE_FIELDS[t].join('・')} です` };
     }
@@ -390,8 +399,9 @@
     if (!n && !redo) return { error: '画像に対する変更がありません（add・update・remove・clear・mosaic・crop のどれかを書いてください）' };
     return { edit };
   }
-  // 画像の編集の変更の一覧の文（「矢印を 2 つ追加・モザイク 1 か所・トリミング」）
-  function imageEditLabel(edit) {
+  // 画像の編集の変更の文の材料（「の画像を編集（矢印 2 つを追加・モザイク 1 か所・トリミング）」）。
+  // 使えない項目は、英語の名前（text）と画面の言葉（screen）を分けて渡す。画面では screen を使う（claude-changes.js の sayWith）
+  function imageEditParts(edit) {
     const parts = [];
     if (edit.clear) parts.push('図形とペン・マーカーの線をすべて削除');
     const count = {};
@@ -402,8 +412,10 @@
     if (edit.remove.length) parts.push(`図形 ${edit.remove.length} つを削除`);
     if (edit.mosaic.length) parts.push(`モザイク ${edit.mosaic.length} か所`);
     if (edit.crop) parts.push('トリミング');
-    const ignored = Object.entries(edit.ignored || {}).map(([t, keys]) => `${SHAPE_LABEL[t]}の ${keys.join('・')}`);
-    return parts.join('・') + (ignored.length ? `。使えない項目は反映していません: ${ignored.join('、')}` : '');
+    const ignored = Object.entries(edit.ignored || {});
+    const list = (write) => `。使えない項目は反映していません: ${ignored.map(([t, keys]) => `${SHAPE_LABEL[t]}の${write(keys)}`).join('、')}`;
+    return [`の画像を編集（${parts.join('・') || (ignored.length ? '' : 'この指示の前の画像に戻す')}`,
+      ...(ignored.length ? [{ text: list((keys) => ` ${keys.join('・')}`), screen: list(shapeFieldText) }] : []), '）'];
   }
 
   function checkText(v, max, name) {
@@ -419,6 +431,7 @@
   }
   const COVER_PRESETS = ['centered', 'left-top', 'top-band', 'side-band', 'framed', 'hero', 'logo-top', 'split', 'minimal', 'doc-header'];
   const COVER_TEXT = { title: '表紙の題', subtitle: '副題', author: '作成者', version: '版数', docNumber: '文書番号' };
+  const COVER_NAMES = { ...COVER_TEXT, enabled: '表紙の表示', includeToc: '目次', preset: 'デザイン', accent: '差し色', date: '日付' }; // 変更の一覧に書く名前
   const REV_TEXT = { version: '版数', author: '作成者', note: '改訂内容' };
   function toIsoDate(v) {
     const s = str(v).trim();
@@ -438,20 +451,22 @@
 
   // ---- 変更の一覧に書く手順の番号（docs/spec-ai-panel.md 3.1） ------------------------------
   // 手順の番号は、手順を削除・追加・移動するたびに変わる。1 つの指示の操作をすべて終えてから、文を作る。
-  // 変更には、文の材料 parts（文字と、手順 { id, text, at } と、どの手順書か { list, title, text } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
+  // 変更には、文の材料 parts（文字と、手順 { id, text, at } と、どの手順書か { list, title, text } と、画面では書き方を変える文 { text, screen } の並び）を付ける。at が 'before' の手順（削除・統合）は変更の前の番号、
   // 'after' の手順（追加・変更・移動）は変更の後の番号で書く。どちらにもない手順（同じ指示の中で追加して削除した手順）は、番号を書かない
   const stepNumbers = (checklists) => new Map((Array.isArray(checklists) ? checklists : []).flatMap((c) => (c.sections || []).flatMap((s) => s.items || []).map((it, i) => [it.id, i + 1])));
-  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）。say(部品) は、手順と手順書の書き方を変える時に使う（null の時は、ここの書き方）
+  // before・after は stepNumbers の戻り値の並び（先に書いた物から探す）。say(部品, 手順の ID, 番号) は、手順と手順書の書き方を変える時に使う（null の時は、ここの書き方。
+  // どの手順書かの部品には、すぐ後ろの手順の ID と、その番号を取った stepNumbers の戻り値も渡す）
   function labelText(parts, { before = [], after = [], say = null }) {
     const steps = parts.filter((p) => isObj(p) && p.id);
     const maps = steps.length && steps[0].at === 'before' ? [...before, ...after] : [...after, ...before];
     const both = maps.find((m) => steps.every((p) => m.has(p.id))); // 1 つの文の中の番号は、できるだけ同じ時点の物にする
-    return parts.map((p) => {
+    return parts.map((p, i) => {
       if (!isObj(p)) return p;
-      const own = say ? say(p) : null;
-      if (own != null) return own;
+      const { id } = p.id ? p : parts[i + 1] || {};
+      const from = id && (both || maps.find((m) => m.has(id)));
+      const said = say ? say(p, id, from) : null;
+      if (said != null) return said;
       if (!p.id) return p.text;
-      const from = both || maps.find((m) => m.has(p.id));
       return `手順${from ? ` ${from.get(p.id)}` : ''}「${p.text}」`;
     }).join('');
   }
@@ -476,11 +491,11 @@
   }
   // 下書きで同じ画像を何度か編集した時の、まとめた文。edits は editImage の編集（適用した順）、before・after は最初と最後の図形。
   // 追加した図形を後で動かした時は「追加」だけ、追加して削除した図形は何も書かない
-  function imageEditsLabel(edits, before, after) {
+  function imageEditsParts(edits, before, after) {
     const [was, is] = [before, after].map((list) => new Set(list.map((o) => o.id)));
     const typeOf = (o) => (o.type === 'freeform' ? 'polygon' : o.type);
     const cleared = edits.some((e) => e.clear);
-    return imageEditLabel({ clear: cleared, add: after.filter((o) => !was.has(o.id)).map((o) => ({ type: typeOf(o) })),
+    return imageEditParts({ clear: cleared, add: after.filter((o) => !was.has(o.id)).map((o) => ({ type: typeOf(o) })),
       update: [...new Set(edits.flatMap((e) => e.update.map((u) => u.id)))].filter((id) => was.has(id) && is.has(id)),
       remove: cleared ? [] : before.filter((o) => !is.has(o.id)), mosaic: edits.flatMap((e) => e.mosaic), crop: edits.some((e) => e.crop),
       ignored: Object.assign({}, ...edits.map((e) => e.ignored)) });
@@ -664,12 +679,14 @@
     }
 
     // opts.lists: 変更できる手順書の ID の配列（省略か null は全部）。この変更案の中で作った手順書は、いつも変更できる。
+    // opts.steps: 今どの手順書にあっても変更できる手順の ID（Claude が処理する間に、利用者がほかの手順書へ移した手順）
     // 戻り値は、この操作が変更する、対象外の手順書（なければ null）。コピーと複製の元は、変更しないため含めない
     const allowed = Array.isArray(opts.lists) ? new Set(opts.lists) : null;
+    const always = new Set(opts.steps || []);
     function outsideList(op, im) {
       if (!allowed) return null;
-      const stepList = (id) => { const f = findStep(id); return f && f.checklist; };
-      const hits = (STEP_REFS[op.op] || []).map((k) => stepList(op[k]));
+      const stepList = (id) => { const f = findStep(id); return f && !always.has(f.item.id) ? f.checklist : null; };
+      const hits = (own(STEP_REFS, op.op) || []).map((k) => stepList(op[k]));
       if (im) hits.push(stepList(im.stepId));
       if (op.sectionId !== undefined) { const f = findSection(op.sectionId); hits.push(f && f.checklist); }
       if (op.op === 'addSection' || op.op === 'resetChecks' || LIST_OPS.includes(op.op) || META_OPS.includes(op.op)) hits.push(target(op));
@@ -680,7 +697,7 @@
     // opts.only は、変更できる手順と操作を限る時の { steps: [手順の ID]（省略時は限らない）, ops: [操作名], fields: [変えてよい手順の欄], edits: [使ってよい画像の編集],
     // own: この指示より前からある図形を変えない }（fields・edits・own は省略できる。docs/spec-ai-panel.md 4・5 章）
     function blockedReason(op) {
-      const ids = (STEP_REFS[op.op] || []).map((k) => real(op[k]));
+      const ids = (own(STEP_REFS, op.op) || []).map((k) => real(op[k]));
       const im = IMAGE_REF_OPS.includes(op.op) ? findImage(str(op.imageId)) : null;
       if (im) ids.push(im.stepId);
       if (opts.only) {
@@ -826,7 +843,7 @@
           if (b.checklist.type === 'todo' && a.checklist.type !== 'todo' && str(a.item.caution).trim()) { reject(i, op, NO_TODO_CAUTION); return; }
           const joined = joinCaution(str(b.item.caution), str(a.item.caution));
           const carried = b.checklist.type !== 'todo' && joined.trim() !== str(b.item.caution).trim(); // ToDo 型の注意は画面に表示しないため、一覧に書かない
-          b.item.caution = joined;
+          if (joined !== str(b.item.caution)) b.item.caution = joined; // 注意が増えない時は、手順を変えない
           recs.set(b.item.id, (recs.get(b.item.id) || []).concat(moved));
           const t = had.get(b.item.id), u = had.get(a.item.id) || {};
           had.set(b.item.id, { edits: t.edits || u.edits, fulls: t.fulls || u.fulls });
@@ -882,7 +899,7 @@
           rec.aiEdit = r.edit;
           const st = findStep(f.stepId);
           add(st && st.checklist, { kind: 'editImage', stepId: f.stepId, imageId: rec.id,
-            label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), `の画像を編集（${imageEditLabel(r.edit) || 'この指示の前の画像に戻す'}）`] });
+            label: [...(st ? stepLabel(st.checklist, st.item) : ['手順']), ...imageEditParts(r.edit)] });
           return;
         }
         case 'addImage': {
@@ -1085,7 +1102,7 @@
           const keys = Object.keys(r.fields).filter((k) => cov[k] !== r.fields[k]);
           if (!keys.length && c.coverPage) return;
           c.coverPage = Object.assign(cov, r.fields);
-          add(c, { kind: 'updateCover', checklistId: c.id, label: [where(c), `表紙を変更（${keys.length ? keys.join('・') : 'enabled'}）`] });
+          add(c, { kind: 'updateCover', checklistId: c.id, label: [where(c), `表紙を変更（${(keys.length ? keys : ['enabled']).map((k) => COVER_NAMES[k] || k).join('・')}）`] });
           return;
         }
         case 'addRevision':
@@ -1209,6 +1226,32 @@
     return null;
   }
 
+  // 移動の操作をした物（given）のうち、並び was から is で、実際に位置が変わった物。両方の並びにある物どうしの前後だけを比べる。
+  // 同じ位置への移動と、ほかの物を動かすだけで今の並びになる物は含めない（残した物だけを戻せば、元の並びになる）
+  function movedItems(was, is, given) {
+    const at = new Map(is.map((id, i) => [id, i]));
+    const list = was.filter((id) => at.has(id));
+    const out = new Set();
+    // 動かしていない物との前後が入れ替わった物
+    let max = -1;
+    for (const id of list) { if (!given.has(id)) max = Math.max(max, at.get(id)); else if (at.get(id) < max) out.add(id); }
+    let min = Infinity;
+    for (const id of list.slice().reverse()) { if (!given.has(id)) min = Math.min(min, at.get(id)); else if (at.get(id) > min) out.add(id); }
+    // 残りの動かした物どうしでは、順番を保っている物を、できるだけ多く残す（最長の増加する並び）
+    const rest = list.filter((id) => given.has(id) && !out.has(id));
+    const tails = []; // 長さ k + 1 の並びの、最後の物
+    const before = new Map();
+    for (const id of rest) {
+      let [lo, hi] = [0, tails.length];
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (at.get(tails[mid]) < at.get(id)) lo = mid + 1; else hi = mid; }
+      before.set(id, lo ? tails[lo - 1] : null);
+      tails[lo] = id;
+    }
+    const kept = new Set();
+    for (let id = tails.length ? tails[tails.length - 1] : null; id != null; id = before.get(id)) kept.add(id);
+    for (const id of rest) if (!kept.has(id)) out.add(id);
+    return out;
+  }
   // changes は、変更の並びか件数
   function summaryText(changes) {
     const n = Array.isArray(changes) ? changes.length : Number(changes) || 0;
@@ -1450,7 +1493,7 @@
   }
 
   return {
-    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsLabel,
+    LIMITS, COVER_PRESETS, outline, outlineState, outlinePart, PART_CHARS, applyOperations, summaryText, movedItems, stepNumbers, relabel, reasonText, short, shortTitle, imageEditsParts, shapeFieldText,
     dhashFromGray, hamming, findDuplicateImages, findDuplicateTexts, htmlToText,
     editPrompt, normalizeAnswer, RULES, IMAGE_RULES, normalizeImageEdit, SHAPE_TYPES,
     checkExpect, stampOf, IMAGE_DATA_RE, fingerprint, editedSince,

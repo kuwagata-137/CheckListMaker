@@ -11,7 +11,7 @@ const { execFileSync } = require('child_process');
 const JSZip = require('jszip');
 const HTMLtoDOCX = require('html-to-docx');
 const ExcelJS = require('exceljs');
-const { bootApp, waitFor, ROOT } = require('./harness');
+const { bootApp, waitFor, settle, ROOT } = require('./harness');
 const Ops = require('../checklist-ops.js');
 const { postProcessDocx } = require('../docx-postprocess');
 const { buildXlsxWorkbook } = require('../xlsx-export');
@@ -44,7 +44,7 @@ async function boot(t, { lists = seed(), id = null } = {}) {
     get: (x) => T.store.state.checklists.find((c) => c.id === x),
     cards: () => [...doc.querySelectorAll('.card')].map((e) => e.dataset.id).sort(),
     filter: (kind, value) => [...doc.querySelectorAll(`[data-action="home-${kind}"]`)].find((e) => e.querySelector('.nm').textContent === value).click(),
-    tick: () => new Promise((r) => setTimeout(r, 20)),
+    tick: () => settle(20),
   };
 }
 

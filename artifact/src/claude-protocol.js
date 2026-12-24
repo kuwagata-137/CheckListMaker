@@ -4,7 +4,10 @@
 // 返事は 1 行に 1 件の JSON。手順書を変える「操作」は checklist-ops.js が検証し、ここでは操作以外の「命令」（質問・画像を求める・対応できない）を扱う。
 //
 // 関数一覧
-//   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx), end(F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//                       run の戻り値 { feedback, again }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
+//                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
+//   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }
 //   split(operations)   操作と命令に分ける { edits: [操作], commands: [{ no（返事の中の番号）, cmd, command }], ask（質問。ない時は null） }
 //   rules(caps, { canAsk, answer })   使える命令の説明（依頼文に加える節）
@@ -56,7 +59,7 @@
   // 質問する場面は、具体的な条件と例で書く。「結果が大きく変わる時だけ」という書き方では、Claude は推測で編集した（16 章の試験）
   const ASK_RULES = [
     '- {"op":"ask","question":"質問（200 字まで）","options":[{"label":"選択肢（40 字まで）","detail":"選んだ時にすること（80 字まで。省略可）"},…]}',
-    '  編集の前に、利用者へ質問する。この返事では ask の 1 行だけを書き、操作と最後の行は書かない。質問は 1 つ、選択肢は 2〜4 個。質問できるのは、この返事の 1 回だけ。',
+    '  編集の前に、利用者へ質問する。この返事では ask の 1 行だけを書き、操作と最後の行は書かない。質問は 1 つ、選択肢は 2〜4 個。質問できるのは、1 つの指示につき 1 回だけ。操作を適用した後は、質問できない。',
     '  次のどちらかに当てはまる時は、推測で決めずに、必ず質問する。',
     '  (1) 手順・フェーズ・画像の削除、手順の統合、広い範囲の書き換えを頼まれ、その対象を、番号・名前・引用した文・画面で選んでいる手順のどれでも特定していない時。',
     '      例: 「古い手順を消して」 → どれが古い手順かは指示に書かれていない。旧システムの手順らしい物が見つかっても削除せず、候補の手順（番号と名前）を選択肢にして、どれを消すかを聞く。',
@@ -118,6 +121,7 @@
     check: (cmd) => (clip(cmd.request, LIMITS.cannotText) && clip(cmd.reason, LIMITS.cannotText) ? '' : 'request（要望）と reason（理由）を書いてください'),
     run: async (cmd, F) => {
       const x = { request: clip(cmd.request, LIMITS.cannotText), reason: clip(cmd.reason, LIMITS.cannotText), alternative: clip(cmd.alternative, LIMITS.cannotText) };
+      if (cmd.outside === true) x.outside = true; // 選んだ範囲の外の変更が必要なため（claude-range.js の prompt）
       const list = F.result.cannot;
       if (list.length < LIMITS.cannot && !list.some((y) => y.request === x.request)) list.push(x);
       return {};
@@ -153,6 +157,27 @@
   };
   const unavailable = (name, cap, { part = false } = {}) => (cap && !cap.ok && cap.reason !== 'none' ? (part ? UNAVAILABLE_PART : UNAVAILABLE)[name] || '' : '');
 
+  // ---- 画像の中身を見せるか（docs/spec-ai-panel.md 2.2） ------------------------------------
+  // 画像の編集を頼んでいると読める指示（この時だけ、画像そのものを Claude に添付する。2.2）
+  const IMAGE_WORDS = /画像|写真|スクショ|スクリーンショット|図形|矢印|四角|枠|囲|丸|×印|バツ|印を|モザイク|ぼかし|隠し|隠す|トリミング|切り抜|切り取|吹き出し|番号を(?:付|つけ|振|ふ|入れ|置)|[①-⑳]|注釈|マーク|強調|目立|マスクし|黒塗/;
+  // 画像と関係のない言い回し。ここに合う所を除いてから、上の言葉を探す。「丸ごと削除して」で画像も送ると、依頼が 2 回になるためである。
+  // 画像の指示を見落とす方が困るため、画像の指示にも使う言い方（周囲・チェックマーク・強調・矢印ボタンなど）は入れない
+  // 範囲・番号・印・枠組みは、どちらにも使うため、後に続く言葉まで見て、文章の指示と分かる時だけ除く
+  const TALK = '(?:手順|説明|時|場合|作業|方法|ルール|こと|よう|と書|と記)'; // 「受付番号を付ける手順」「社印を押す所の説明」「実印をもらうと書いて」
+  const NOT_IMAGE = new RegExp([
+    '丸(?:ごと|々|投げ|暗記|一日|め[るてた])', '枠組み?(?!み?[をがにでは]?(?:付|つけ|描|かい|入れ|囲|示|足|引))', '(?:予算|時間|採用|募集|予約|定員|申込|申し込み)枠', '雰囲気', '矢印キー', '切り取り線(?!を?(?:付け|つけ|描い|入れ|引い)て)',
+    '(?:印刷|適用|業務|担当|影響|権限|責任)範囲', '手順[ 　]*[0-9０-９]+[ 　]*(?:[〜～~-]|から)[ 　]*[0-9０-９]+[ 　]*の?範囲',
+    '範囲(?![^。、\\n]{0,8}(?:拡大|残|消|塗|赤|青|黄|黒|目立|見え|ぼか|隠|付け|つけ|描|切|示|マスク))(?=[^。、\\n]{0,12}(?:書|追記|記載|説明|選|まとめ))',
+    '隠し(?:ファイル|フォルダー?|シート)', '(?:ブック|ベンチ|トレード)マーク', 'マーク(?:ダウン|シート|アップ)',
+    `(?:認|社|実|角|受領|検|訂正|割|公|職|代表者?|銀行)印を(?=(?:押|捺|もら|受け|取|用意|準備|依頼)[^。、\\nを]{0,10}${TALK})`,
+    `(?:手順|申請|受付|受注|発注|注文|伝票|請求書?|社員|職員|顧客|会員|電話|郵便|口座|管理|文書|契約|整理|部品|製品|品|型)番号を(?=(?:付け|つけ|振|ふ|入れ|置)[^。、\\nを]{0,10}${TALK})`,
+    // フェーズ名の頭の番号（「④のフェーズ」「④の旧システムのフェーズ」「④ 旧システムでの申請」）。「①を置いて」「①、②を付けて」は、画像の番号
+    '[①-⑳](?:[ 　]*[と・、〜～-][ 　]*[①-⑳])*(?![をにはが])(?=[^。、\\nをに①-⑳]{0,30}(?:フェーズ|セクション)|[ 　]*の?手順)', '(?:フェーズ|セクション)[ 　]*[「『]?[①-⑳]',
+    '[①-⑳][ 　]+(?!(?:付け|つけ|置い|振っ|描い)て)(?=[^ 　をにはがのと、。\\n])',
+  ].join('|'), 'g');
+  const COLORED = /(?:赤|青|黄|緑|黒|白|紫|オレンジ|太|細|点線)[いのく色]{0,2}枠組/; // 「赤い枠組みにして」は、画像の枠
+  const aboutImages = (text) => COLORED.test(text) || IMAGE_WORDS.test(text.replace(NOT_IMAGE, ' '));
+
   // ---- データを囲む（6-10） ------------------------------------------------------------
   function fence(mark, name, text) {
     const body = String(text == null ? '' : text);
@@ -160,5 +185,5 @@
     return `----- ${name} ここから（区切り記号 ${mark}） -----\n${body.split(mark).join('')}\n----- ${name} ここまで（区切り記号 ${mark}） -----`;
   }
 
-  return { LIMITS, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
+  return { LIMITS, aboutImages, register, filters, split, usable, rules, readAsk, readArea, areaText, errorLine, fence, unavailable, clip, commandOf: (op) => table.get(op) || null };
 });

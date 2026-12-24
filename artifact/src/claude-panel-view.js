@@ -36,6 +36,9 @@
   .cp-errors { font-size: 0.85rem; }
   .cp-changes, .cp-findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .cp-changes > li, .cp-findings > li { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+  /* 件数の多い一覧。見えていない行の配置と描画は、見える時まで行わない（見た目は変わらない）。高さの 86px・120px は、まだ配置していない行の見込み */
+  .cp-changes.is-long > li { content-visibility: auto; contain-intrinsic-size: auto 86px; }
+  .cc-more.is-long > .cc-unit { content-visibility: auto; contain-intrinsic-size: auto 120px; }
   .cp-changes > li.is-undone .cp-label-line { text-decoration: line-through; color: var(--muted); }
   .cp-acts { display: flex; flex-wrap: wrap; gap: 6px; }
   .cp-rejected, .cp-report { margin: 0; padding-left: 1.3em; font-size: 0.86rem; overflow-wrap: anywhere; }
@@ -74,6 +77,9 @@
   .cp-panel select, .cp-panel textarea { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); }
   .cp-panel textarea { min-height: 72px; max-height: 40vh; resize: vertical; }
   .cp-check { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
+  .cp-dedupe-row { flex-wrap: wrap; row-gap: 0; }
+  .cp-dedupe-row:has(:disabled) { color: var(--muted); }
+  #cp-dedupe-why { flex: 1 0 100%; padding-left: 26px; }
   .cp-att { display: grid; gap: 6px; }
   .cp-att-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .cp-att-list li { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; }
@@ -94,8 +100,13 @@
   .ck-names td:nth-child(2), .ck-names td:nth-child(3) { width: 50%; }
   .ck-rules > summary { cursor: pointer; margin-bottom: 8px; }
   .modal.ck-dialog { max-width: 820px; max-height: 88vh; display: flex; flex-direction: column; }
+  #cr-title:focus, .cr-dialog li:focus { outline: none; }
+  .cr-dialog li:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .modal .ck-saved { color: var(--text); font-weight: 600; margin: 8px 0 0; }
   .ck-dialog .cp-errors { color: var(--danger); margin: 8px 0 0; }
   .ck-scroll { overflow: auto; min-height: 90px; border: 1px solid var(--border); border-radius: 8px; }
+  .ck-loading { padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }
+  .ck-loading > p { margin: 0; }
   .ck-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
   .ck-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; white-space: nowrap; padding: 7px 9px; }
   .ck-table td { padding: 6px 9px; border-top: 1px solid var(--border); vertical-align: middle; }
@@ -105,12 +116,52 @@
   .ck-table .btn { white-space: nowrap; }
   .ck-source { white-space: nowrap; color: var(--muted); }
   .ck-space { flex: 1; }
-  /* 処理中と回答を待つ間は、入力の部分を隠し、処理の状況と［止める］だけを残す（docs/design-ai-editing.md 15 章の 1） */
-  .cp-panel.is-busy .cp-form, .cp-panel.is-busy .cp-send, .cp-panel.is-busy .cp-foot > .cp-msg { display: none; }
-  .cp-panel.is-busy .cp-status { padding-bottom: 12px; padding-top: 12px; }
+  /* 処理中と回答を待つ間は、処理の状況・［止める］・［指示内容］の欄だけを残す。続けて打った文字を、次の指示の書きかけとして受け取るため、
+     欄は隠さず、作り直さない（docs/design-ai-editing.md 15 章の 1） */
+  /* 上から、処理の状況・送れない理由・［指示内容］の欄・［止める］と送るボタンの行。［止める］は、処理が終わった後の行で、［添付資料追加］と［Claudeに送る］の
+     間の何もない所にあたる位置に置く。終わる瞬間に押しても、代わりに現れたチェックやボタンを押さないようにするため（時間では止めない） */
+  .cp-panel.is-busy .cp-foot { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; column-gap: 10px; flex: none; overflow: visible; }
+  .cp-panel.is-busy .cp-status:not([hidden]) { display: contents; }
+  .cp-panel.is-busy .cp-status > :not(.btn) { margin-top: 6px; }
+  .cp-panel.is-busy .cp-spin { margin-left: 14px; }
+  .cp-panel.is-busy .cp-status-text { grid-column: 2 / 4; }
+  .cp-panel.is-busy .cp-status.is-waiting .cp-status-text { grid-column: 1 / -1; margin-left: 14px; }
+  .cp-panel.is-busy .cp-time { grid-column: 4; justify-self: end; margin-right: 14px; }
+  .cp-panel.is-busy .cp-foot > .cp-msg, .cp-panel.is-busy .cp-form { grid-column: 1 / -1; }
+  .cp-panel.is-busy .cp-form { padding: 5px 14px 0; overflow: visible; }
+  .cp-panel.is-busy .cp-status > .btn { grid-column: 3; grid-row: 4; margin: -6px 26px 0 0; } /* 26px: ［修正を指示する］は［Claudeに送る］より幅が広い */
+  .cp-panel.is-busy .cp-send { grid-column: 4; grid-row: 4; padding: 6px 14px 12px 0; }
+  .cp-panel.is-busy .cp-form > :not(#cp-instr-row), .cp-panel.is-busy #cp-instr-row > :not(.cp-label):not(#cp-instr), .cp-panel.is-busy .cp-send .btn:not(.primary) { display: none; }
+  .cp-panel.is-busy #cp-instr-row > .cp-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cp-panel.is-busy.is-busy #cp-instr { display: block; height: auto !important; min-height: 36px; max-height: 82px; padding-block: 6px; resize: none; field-sizing: content; }
   .cp-panel.is-revise .cp-target-row { display: none; }
+  .cp-panel.is-range .cp-foot { max-height: none; } /* 範囲の一覧がある時も、［案を比べてから反映する］とボタンが見えるようにする。履歴は 90px 残る */
+  .cp-rejected li { white-space: pre-line; }
+  /* --cp-h: 指示欄の高さ。一番上の案内が見えている時は、その分だけ低い。低い時は、範囲の一覧（2 行の範囲 1 件が切れない 54px まで）・行の間・指示内容・履歴を少しずつ低くし、チェックとボタンを画面の中に残す */
+  .cp-panel.is-range:not(.is-empty) { --cp-h: calc(100vh - var(--list-top, 0px)); }
+  .cp-panel.is-range:not(.is-empty) .crv-list { max-height: min(max(96px, calc(100vh - 860px)), max(54px, calc(var(--cp-h) - 540px))); }
+  .cp-panel.is-range:not(.is-empty) .crv-box:has(~ .crv-away:not([hidden])) .crv-list { max-height: min(max(96px, calc(100vh - 890px)), max(54px, calc(var(--cp-h) - 564px))); }
+  .cp-panel.is-range:not(.is-empty) .cp-form { gap: clamp(4px, calc(var(--cp-h) - 640px), 6px); padding-top: clamp(4px, calc(var(--cp-h) - 640px), 10px); }
+  .cp-panel.is-range:not(.is-empty) textarea { min-height: clamp(50px, calc(var(--cp-h) - 590px), 72px); padding-block: clamp(4px, calc(var(--cp-h) - 640px), 7px); }
+  .cp-panel.is-range:not(.is-empty) .cp-log { min-height: clamp(80px, calc(var(--cp-h) - 570px), 90px); }
   .cp-panel.is-empty .cp-foot { max-height: none; flex: none; }
   .cp-panel.is-empty .cp-log { min-height: 0; }
+  .cp-panel.is-empty.is-range .cp-foot { flex: 0 1 auto; } /* 低い画面では、入力の部分の中で送り、［Claudeに送る］を画面の外に出さない */
+  /* 一番上の案内が 2 つ出て、指示欄がとても低い時: ボタンの行を 1 行にし、履歴を縮め、入力の部分の中で送る。［Claudeに送る］を画面の外に出さない */
+  .cp-panel { container: cp-panel / size; }
+  @container cp-panel (max-height: 560px) { .cp-panel.is-range:not(.is-empty):not(.is-busy) .cp-log { min-height: 116px; } } /* 断った時の赤い文 2 行と、その下のボタンが見える高さ */
+  @container cp-panel (max-height: 400px) {
+    .cp-panel .cp-head { padding-block: 6px; }
+    .cp-panel .ck-bar { flex-wrap: nowrap; gap: 4px; padding: 5px 10px; }
+    .cp-panel .ck-bar .btn { padding: 3px 6px; font-size: 0.75rem; }
+    .cp-panel.cp-panel.cp-panel .cp-log { min-height: 44px; padding-block: 6px; }
+    .cp-panel.is-empty.is-empty.is-empty .cp-log { min-height: 0; }
+    .cp-panel.cp-panel:not(.is-busy) .cp-foot { flex: 0 1 auto; max-height: none; }
+    .cp-panel.cp-panel:not(.is-busy) .cp-form { gap: 4px; padding-top: 6px; }
+    .cp-panel.cp-panel.cp-panel .cp-target-row > .cp-note { display: none; }
+    .cp-panel.cp-panel.cp-panel textarea { min-height: 44px; padding-block: 4px; }
+    .cp-panel .cp-send { padding-bottom: 8px; }
+  }
   .cc-card { border: 1px solid var(--border-strong); border-left: 4px solid var(--primary); border-radius: 9px; padding: 9px 12px; display: grid; gap: 7px; overflow-wrap: anywhere; }
   .cc-card > * { min-width: 0; }
   .cc-card:focus { outline: none; }
@@ -124,8 +175,9 @@
   .cc-option small { display: block; color: var(--muted); }
   .cc-option input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; padding: 5px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); }
   .cc-delete { color: var(--danger); font-weight: 700; }
+  .cc-loss { font-weight: 700; }
   .cp-acts > .cp-errors { flex: 1 0 100%; margin: 0; }
-  .cc-option input[type=text] { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
+  .cc-option input[type=text], .cc-card > .cc-rest, .cc-card > div:not(.cp-acts, .cc-more) > .btn { scroll-margin-bottom: 110px; } /* 下端に残すボタンの行に隠れないようにする */
   .cc-list { margin: 0; padding-left: 1.3em; font-size: 0.88rem; display: grid; gap: 3px; }
   .cc-rest { justify-self: start; }
   .cc-more { display: grid; gap: 10px; }
@@ -158,6 +210,35 @@
     for (const kid of kids) if (kid != null) e.append(kid);
     return e;
   }
+  // AI の窓を開いている間、フォーカスとキーの操作を、窓の中だけにする（窓の字や余白を押した後も、後ろの手順書を編集できないようにする）。
+  // home(): 窓の外へ出たフォーカスを戻す要素。onKey(e): 窓のキー操作。窓を消すと、終わる
+  function keepInside(overlay, { home, onKey = () => {} }) {
+    const dialog = overlay.querySelector('[role="dialog"]');
+    dialog.tabIndex = -1; // 窓の字や余白を押した時に、フォーカスを窓の中に残す
+    dialog.style.outline = 'none';
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) e.preventDefault(); });
+    overlay.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // 編集画面のキー操作を働かせない
+      if (e.isComposing) return;
+      if (e.key !== 'Tab') { onKey(e); return; }
+      // ラジオボタンは、選んでいる 1 つだけに止まる。1 つも選んでいない時は、最初の 1 つに止まる
+      const radios = [...dialog.querySelectorAll('input[type="radio"]')];
+      const stopsAt = (x) => x.type !== 'radio' || x.checked || !radios.some((y) => y.name === x.name && y.checked) && x === (document.activeElement.name === x.name ? document.activeElement : radios.find((y) => y.name === x.name));
+      const stops = [...dialog.querySelectorAll('button, select, textarea, input, a[href], [tabindex="0"]')].filter((x) => stopsAt(x) && !x.disabled && !x.closest('[hidden]'));
+      const at = stops.indexOf(document.activeElement);
+      e.preventDefault();
+      if (stops.length) stops[at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+    });
+    // 表示し直して、フォーカスのある要素がなくなった時など
+    const away = (node) => !overlay.contains(node) && [...document.querySelectorAll('.modal-overlay')].pop() === overlay;
+    const watch = (e) => {
+      if (!overlay.isConnected) { for (const type of ['focusin', 'keydown']) document.removeEventListener(type, watch, true); return; }
+      if (!away(e.type === 'focusin' ? e.target : document.activeElement)) return;
+      if (e.type === 'keydown') { e.preventDefault(); e.stopPropagation(); }
+      home().focus();
+    };
+    for (const type of ['focusin', 'keydown']) document.addEventListener(type, watch, true);
+  }
   const button = (text, onclick, attrs) => el('button', Object.assign({ class: 'btn', type: 'button', text, onclick }, attrs));
 
   // ---- 指示欄の骨組み ----------------------------------------------------------------
@@ -173,6 +254,7 @@
       instr: el('textarea', { id: 'cp-instr' }),
       revise: el('input', { type: 'checkbox', id: 'cp-revise-mode' }),
       dedupe: el('input', { type: 'checkbox', id: 'cp-dedupe' }),
+      dedupeWhy: el('small', { class: 'cp-note', id: 'cp-dedupe-why', hidden: true }), // 整理を使えない理由
       sendBtn: button('Claudeに送る', null, { class: 'btn primary', title: 'Ctrl+Enter でも送れます' }),
       stopBtn: button('止める'),
       spin: el('span', { class: 'cp-spin', 'aria-hidden': 'true' }),
@@ -181,11 +263,12 @@
       msg: el('p', { class: 'cp-msg', role: 'status', hidden: true }),
     };
     u.reviseRow = el('label', { class: 'cp-check cp-revise-row', hidden: true }, u.revise, '前回の結果への修正指示として送る');
-    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する');
+    u.reviseNote = el('p', { class: 'cp-note', id: 'cp-revise-note', hidden: true }); // 前回選んだ範囲だけを直す時の知らせ
+    u.dedupeRow = el('label', { class: 'cp-check cp-dedupe-row', title: 'チェックを付けている時は、指示内容が空欄でも送れます（重複の整理だけを行います）' }, u.dedupe, '重複した画像と説明を整理する', u.dedupeWhy);
     u.status = el('div', { class: 'cp-status', hidden: true }, u.spin, u.statusText, u.time, u.stopBtn);
     u.form = el('div', { class: 'cp-form' },
       el('div', { class: 'cp-row cp-target-row' }, el('label', { class: 'cp-label', for: 'cp-target', text: '対象' }), u.target, u.selNote),
-      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.instr, u.reviseRow, u.dedupeRow),
+      el('div', { class: 'cp-row', id: 'cp-instr-row' }, u.instrLabel, u.reviseNote, u.instr, u.reviseRow, u.dedupeRow),
       attachments.box);
     const foot = el('div', { class: 'cp-foot' }, u.status, u.msg, u.form, el('div', { class: 'cp-send' }, attachments.addBtn, u.sendBtn));
     u.root = el('aside', { class: 'cp-panel', id: 'cp-panel', 'aria-labelledby': 'cp-title', hidden: true },
@@ -194,6 +277,7 @@
   }
   const emptyNote = () => el('div', { class: 'cp-empty' },
     el('p', { text: '指示を送ると、Claude が手順書を変更します。手順を削除する時と、変更が 20 件以上の時は、反映の前に確認を表示します。変更した箇所は、手順ごとに確認して元に戻せます。' }),
+    el('p', { text: '文章の一部を選ぶか、画像の［範囲を指示に加える］を押すと、そこだけを直せます。' }),
     el('p', { text: '例: 添付した議事メモの内容を、各手順の本文に反映してください。' }),
     el('p', { text: '例: 表紙の作成者を総務課にして、改訂履歴に「第2版」を追加してください。' }));
 
@@ -213,9 +297,10 @@
     return el('div', { class: 'cp-side-text' }, el('span', { text: label }), box);
   }
   function diffNode(entry, unit, act, gone) {
-    const rows = window.CLMChangeRows.describe(entry.request, unit.id).filter((r) => !(gone && r.removed && gone.has(r.stepId)));
+    const rows = window.CLMChangeRows.describe(entry.request, unit.id).filter((r) => !(gone && r.removed && gone.has(r.stepId || r.sectionId)));
     return el('div', { class: 'cp-diff' }, ...rows.map((r) => {
-      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, r.list) : null, `${r.title}の${r.field}`));
+      const row = el('div', { class: 'cp-diff-row' }, el('span', { class: 'cp-diff-head' }, r.list && act.where ? act.where(entry, ((gone || !r.removed) && act.listIdOf(r.stepId)) || r.list) : null, r.field ? `${r.title}の${r.field}` : r.title));
+      if (!r.field) return row; // 見出しだけで分かる変更（フェーズの追加・削除）
       if (r.note) row.append(el('p', { class: 'cp-note', text: r.note }));
       else if (r.images) {
         row.append(sideImages('変更前', r.images.before, r.full.before, act), sideImages('変更後', r.images.after, r.full.after, act),
@@ -228,6 +313,7 @@
       return row;
     }), ...(rows.length ? [] : [el('p', { class: 'cp-note', text: '変更前と同じ内容です。' })]));
   }
+  const LONG = 50; // 行がこの件数を超える変更の一覧は、見えている行だけを配置する
   function changeNode(entry, unit, act) {
     const undone = entry.undone.has(unit.id);
     const open = entry.openUnits.has(unit.id);
@@ -238,7 +324,10 @@
     if (unit.keys.length && !undone) acts.append(button('元に戻す', () => act.undo(entry, [unit.id])));
     if (undone) acts.append(el('span', { class: 'cp-note', text: '元に戻しました。' }));
     const failed = entry.unitErrors.get(unit.id);
-    return el('li', { class: undone ? 'is-undone' : null }, ...unit.labels.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
+    // 1 行を 1 件とする。行の数は、一番上の件数と同じ（claude-approval.js の rowsOf）。分けて戻せない変更は、1 つの枠に 2 行以上ある
+    const rows = entry.result && entry.result.rows && entry.result.rows.get(unit.id);
+    const texts = rows ? rows.map(window.CLMApproval.rowText) : unit.labels;
+    return el('li', { class: undone ? 'is-undone' : null }, ...texts.map((t) => el('p', { class: 'cp-label-line', text: t })), acts,
       failed ? el('p', { class: 'cp-errors', text: failed }) : null, open ? diffNode(entry, unit, act) : null);
   }
 
@@ -272,7 +361,7 @@
   }
   function requestNodes(entry, act) {
     const kids = [];
-    if (entry.request && entry.request.units.length) kids.push(el('ol', { class: 'cp-changes' }, ...entry.request.units.map((x) => changeNode(entry, x, act))));
+    if (entry.request && entry.request.units.length) kids.push(el('ol', { class: `cp-changes${entry.request.units.length > LONG ? ' is-long' : ''}` }, ...entry.request.units.map((x) => changeNode(entry, x, act))));
     if (entry.rejected.length) kids.push(el('p', { class: 'cp-note', text: '受け付けなかった操作:' }), el('ul', { class: 'cp-rejected' }, ...entry.rejected.map((x) => el('li', { text: x }))));
     if (entry.report) kids.push(reportNode(entry.report));
     const acts = el('div', { class: 'cp-acts cp-result-actions' });
@@ -285,25 +374,34 @@
   // 結果の補足。利用者が知っておくこと（枠の確認、反映しなかった変更、使えない働き）
   const notesNode = (entry) => entry.notes.map((t) => el('p', { class: 'cp-note cp-extra', text: t }));
   // 対応できなかった要望のカード（結果の下に置く）
-  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x) })))
+  const cannotNodes = (entry, act) => entry.cannot.map((x) => act.targeted(entry, window.CLMCards.cannot(x, { busy: act.busy(), onRequest: () => act.alternative(entry, x), wider: act.wider(entry, x), stop: act.missing(entry) })))
     .concat(entry.cannotNote ? [el('p', { class: 'cp-errors', text: entry.cannotNote })] : []);
   // entry: { title, target, target, files, state（busy・done）, notice, summary, elapsed, message, isError, request, undone, openUnits, unitErrors, rejected, report, created, findings,
-  //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文） } と、CLMKnowledgeView の項目
+  //   alert（一部だけを反映した理由）, skipped（待つ間に利用者が編集したため、反映しなかった変更の件数の文）, notes（結果の補足の文）, question（質問と回答）, card（回答を待っているカード）, cannot（対応できなかった要望）, cannotNote（記録できなかった時の文）,
+  //   sentNote（選んだ文が変わったため、場所だけを送った時の文）, outside（範囲の外の変更を断った時の { text, places, asked }） } と、CLMKnowledgeView の項目
   function entryNode(entry, act) {
     const ask = el('div', { class: 'cp-ask' }, el('p', { class: 'cp-ask-text', text: entry.title }), el('p', { class: 'cp-note', text: `対象: ${entry.target}` }),
-      entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null);
+      entry.files.length ? el('p', { class: 'cp-note', text: `添付資料: ${entry.files.join('、')}` }) : null,
+      entry.sentNote ? el('p', { class: 'cp-note', text: entry.sentNote }) : null);
     const result = el('div', { class: 'cp-result', hidden: entry.state === 'busy' });
-    if (entry.notice) result.append(el('p', { class: 'cp-notice', text: entry.notice }));
+    const notice = entry.notice ? el('p', { class: 'cp-notice', text: entry.notice }) : '';
+    if (!entry.outside) result.append(notice);
+    else { // 何も反映しなかった時は、その理由を先頭に書く
+      const { text, places, asked, first } = entry.outside;
+      const wider = act.wider(entry, entry.outside);
+      result.append(first ? '' : notice, el('p', { class: 'cp-msg is-error cp-outside', text }),
+        el('div', { class: 'cp-acts' }, asked ? el('span', { class: 'cp-note', text: '対象を変えて依頼しました。' }) : wider && act.missing(entry) ? el('span', { class: 'cp-note', text: act.missing(entry) }) : wider ? button(wider.label, wider.run, { 'data-claude-send': true, disabled: act.busy() }) : null), ...(places ? [el('p', { class: 'cp-note', text: places })] : []), first ? notice : ''); // ボタンは、低い画面でも見えるよう、場所の一覧の前に置く
+    }
     if (entry.notice && act.away(entry)) result.append(el('p', { class: 'cp-note cp-target-note', text: `対象: ${entry.target}` })); // 別の手順書を開いている時
+    if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
     if (entry.alert) result.append(el('p', { class: 'cp-msg is-error', text: entry.alert })); // 一覧の下に隠れないよう、結果の上に置く
     if (entry.skipped) result.append(el('p', { class: 'cp-msg is-error cp-skipped', text: entry.skipped }));
     if (entry.summary) result.append(el('p', { class: 'cp-summary', text: entry.summary }));
     result.append(...notesNode(entry));
     if (entry.elapsed) result.append(el('p', { class: 'cp-note cp-elapsed', text: `処理時間 ${entry.elapsed}` }));
     result.append(...(entry.findings ? findingsNodes(entry, act) : requestNodes(entry, act)), ...act.knowledgeNodes(entry));
-    if (entry.message) result.append(el('p', { class: `cp-msg${entry.isError ? ' is-error' : ''}`, text: entry.message }));
     return el('div', { class: 'cp-entry' }, ask, entry.question ? el('p', { class: 'cp-note cp-answer', text: window.CLMCards.answerText(entry.question) }) : null, entry.card || null, result, ...cannotNodes(entry, act));
   }
 
-  window.CLMPanelView = { el, injectCss, build, emptyNote, entryNode, diffNode };
+  window.CLMPanelView = { keepInside, el, injectCss, build, emptyNote, entryNode, diffNode };
 })();
