@@ -655,8 +655,9 @@ CH.m03 = async () => {
   // 手順の各部
   await open();
   await openList('交通費を精算する手順');
-  await scrollEl(step('m-i4'), 140);
+  await scrollEl(step('m-i4'), 260);
   await click(`${step('m-i4')} .rb-body`);
+  await ev((sel) => window.scrollBy(0, document.querySelector(sel).getBoundingClientRect().top - 190), `${step('m-i4')} .detail-no`); // 押すと位置が動くため、見出しの行が隠れない位置へ戻す
   await page.mouse.move(5, 790);
   await sleep(200);
   await shot('m03_step', { clip: step('m-i4'), pad: 22, maxH: 540,
@@ -1130,13 +1131,9 @@ CH.m10 = async () => {
 };
 
 // ---- 第11章 データの保存と受け渡し ----
-CH.m11 = async () => {
-  await open();
-  await ev(() => { window.__test__.askJsonImportMode(3); });
-  await sleep(400);
-  await shot('m11_jsonmode', { clip: '.modal', pad: 0 });
-
-  // Claude 版の［Claudeに指示する］（11.7）。Claude の返事は、架空の議事メモに合わせて作った見本を返す身代わりを使う
+// Claude 版の画面で、見本の手順書を開く。Claude の返事は、__mnlAnswers に積んだ物を返す身代わりを使う
+const ARTIFACT_SRC = path.join(ROOT, 'artifact', 'src');
+async function openClaude() {
   await open();
   await openList('交通費を精算する手順');
   await ev(() => {
@@ -1150,11 +1147,30 @@ CH.m11 = async () => {
     const knowledge = {};
     window.storageAPI = Object.assign(window.storageAPI || {}, { knowledgeGet: async (name) => knowledge[name] || null, knowledgeSave: async (name, record) => { knowledge[name] = record; } });
   });
-  const SRC = path.join(ROOT, 'artifact', 'src');
   const { DXTM, PANEL } = require(path.join(ROOT, 'tools', 'build-artifact.js'));
-  for (const f of DXTM) await page.addScriptTag({ path: path.join(SRC, 'dxtm', f) });
-  for (const f of PANEL) await page.addScriptTag({ path: path.join(SRC, f) });
+  for (const f of DXTM) await page.addScriptTag({ path: path.join(ARTIFACT_SRC, 'dxtm', f) });
+  for (const f of PANEL) await page.addScriptTag({ path: path.join(ARTIFACT_SRC, f) });
   await page.waitForFunction(() => { const b = document.getElementById('tb-claude'); return b && !b.hidden; });
+}
+// 指示を書いて送る。answers は、Claude の返事（1 行に 1 件の操作）
+async function sendClaude(text, ...answers) {
+  await ev((list) => {
+    window.__mnlAnswers.push(...list.map((a) => a.map((x) => JSON.stringify(x)).join('\n')));
+    document.getElementById('cp-dedupe').checked = false;
+  }, answers);
+  await click('#cp-instr');
+  await type(text);
+  await click({ sel: '.cp-send .btn.primary' });
+}
+
+CH.m11 = async () => {
+  await open();
+  await ev(() => { window.__test__.askJsonImportMode(3); });
+  await sleep(400);
+  await shot('m11_jsonmode', { clip: '.modal', pad: 0 });
+
+  // Claude 版の［Claudeに指示する］（11.7）。Claude の返事は、架空の議事メモに合わせて作った見本を返す身代わりを使う
+  await openClaude();
   await shot('btn_claude', { clip: '#tb-claude', pad: 3 });
   await click('#tb-claude');
   await sleep(300);
@@ -1282,6 +1298,7 @@ CH.m11 = async () => {
   await ev(() => {
     document.querySelector('.cp-foot').hidden = true;
     document.querySelectorAll('.cp-entry:not(:last-child)').forEach((e) => { e.hidden = true; });
+    document.querySelector('.cp-entry:last-child .cp-changes').hidden = true; // 適用ルールの一覧まで、画面に入れるため
     document.querySelector('.cp-log').scrollTop = 0;
   });
   await sleep(300);
@@ -1305,6 +1322,124 @@ CH.m11 = async () => {
     ],
   });
 
+  // 文と画像の範囲を選んで指示する
+  await openClaude();
+  await click('#tb-claude');
+  await click('.tsb-card[data-item="m-i4"]');
+  await sleep(300);
+  await click({ sel: `${step('m-i4')} [data-range-image]` });
+  await page.waitForFunction(() => { const i = document.querySelector('.crv-stage img'); return i && i.naturalWidth && !i.parentNode.hidden; });
+  const area = await ev(() => { const r = document.querySelector('.crv-stage img').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; });
+  const spot = (x, y) => [area[0] + area[2] * x, area[1] + area[3] * y];
+  await page.mouse.move(...spot(0.08, 0.275));
+  await page.mouse.down();
+  await page.mouse.move(...spot(0.625, 0.435), { steps: 5 });
+  await page.mouse.up();
+  await sleep(200);
+  await shot('m11_claude_area', { clip: '.crv-dialog', pad: 0,
+    anno: [
+      { box: '.crv-stage i', n: 1, pad: 3, at: 'r' },
+      { box: { sel: '.crv-dialog .btn.primary' }, n: 2, pad: 2, at: 'l' },
+    ] });
+  await click({ sel: '.crv-dialog .btn.primary' });
+  await sleep(300);
+  await scrollEl(`${step('m-i4')} .rb`, 420);
+  await ev(() => {
+    const li = document.querySelector('li.step[data-item="m-i4"] .rb-body li:nth-child(2)');
+    li.closest('[contenteditable]').focus();
+    window.getSelection().selectAllChildren(li);
+  });
+  await page.waitForFunction(() => document.querySelector('.crv-add'));
+  await sleep(200);
+  await shot('m11_claude_range', {
+    anno: [
+      { box: '.crv-add', n: 1, pad: 2, at: 'r' },
+      { box: { sel: `${step('m-i4')} [data-range-image]` }, n: 2, pad: 2, at: 't', bdy: -8 },
+      { box: '#cp-target', n: 3, pad: 2, at: 'tl' },
+      { box: '.crv-box', n: 4, pad: 2, at: 'l' },
+    ] });
+
+  // 手順書へ反映する前の確認
+  await openClaude();
+  await click('#tb-claude');
+  await sendClaude('申請番号を控える手順はなくして、手順 5 のメモに書いてください。', [
+    { op: 'updateStep', stepId: 'm-i5', note: '申請した後に表示される申請番号を控える。' },
+    { op: 'deleteStep', stepId: 'm-i6' },
+    { done: true, summary: '手順 6 の内容を手順 5 のメモへ移し、手順 6 を削除します。' },
+  ]);
+  await page.waitForFunction(() => document.querySelector('.cc-card.is-delete, .cc-card'));
+  await sleep(400);
+  await shot('m11_claude_confirm', { clip: '.cc-card', pad: 10,
+    anno: [
+      { box: '.cc-card .cc-list', n: 1, pad: 2, at: 'tr' },
+      { box: { sel: '.cc-card .btn', text: 'すべて反映する' }, n: 2, pad: 2, at: 'tl' },
+      { box: { sel: '.cc-card .btn', text: '削除以外を反映する' }, n: 3, pad: 2, at: 'tr' },
+      { box: { sel: '.cc-card .btn', text: '反映しない' }, n: 4, pad: 2, at: 'r' },
+    ] });
+
+  // 編集案を比べる窓
+  await openClaude();
+  await click('#tb-claude');
+  await ev(() => { const o = [...document.querySelectorAll('.cp-check')].find((x) => x.textContent.includes('案を比べてから反映する')).querySelector('input'); if (!o.checked) o.click(); });
+  const plan = (place, no, title, ...operations) => ({ op: 'plan', place, plan: no, title, operations });
+  await sendClaude('手順 4 の注意と手順 5 のメモを、新入社員にも伝わる書き方に直してください。', [
+    plan('p1', 1, '短くまとめる', { op: 'updateStep', stepId: 'm-i4', caution: '申請した後は、金額を直せません。領収書と同じ金額か確かめてください。' }),
+    plan('p1', 2, '理由と対処を書く', { op: 'updateStep', stepId: 'm-i4', caution: '申請した後は、金額を直せません。間違えた時は、承認者に差し戻しを頼む必要があります。領収書と同じ金額か確かめてください。' }),
+    plan('p2', 1, '確かめ方を書く', { op: 'updateStep', stepId: 'm-i5', note: '承認者の欄に、自分の上長の名前が表示されているか確かめる。' }),
+    plan('p2', 2, '違った時の対処も書く', { op: 'updateStep', stepId: 'm-i5', note: '承認者の欄に、自分の上長の名前が表示されているか確かめる。違う時は、申請せずに総務課へ連絡する。' }),
+    { done: true, summary: '注意とメモの案を作りました。' },
+  ]);
+  await page.waitForFunction(() => document.querySelector('.cc-offer'));
+  await click({ sel: '.cc-offer .btn', text: '編集案を比べる' });
+  await page.waitForFunction(() => document.querySelector('.cmp-dialog'));
+  await sleep(400);
+  await shot('m11_claude_compare', { clip: '.cmp-dialog', pad: 0,
+    anno: [
+      { box: '.cmp-card.is-now', n: 1, pad: 2, at: 'tr' },
+      { box: '.cmp-card[data-no="1"]', n: 2, pad: 2, at: 'tr' },
+      { box: { sel: '.cmp-acts .btn', text: 'すべて反映しない' }, n: 3, pad: 2, at: 't' },
+      { box: { sel: '.cmp-acts .btn', text: '反映しない', i: 1 }, n: 4, pad: 2, at: 't' },
+      { box: { sel: '.cmp-acts .btn', text: '別の案を作る' }, n: 5, pad: 2, at: 't' },
+      { box: '.cmp-acts .btn.primary', n: 6, pad: 2, at: 't' },
+    ] });
+
+  // 手本の手順書の窓
+  await openClaude();
+  await click('#tb-claude');
+  await ev(() => { const x = document.getElementById('cp-example'); x.value = [...x.options].find((o) => o.textContent.includes('登録・外す')).value; x.dispatchEvent(new Event('change', { bubbles: true })); });
+  await page.waitForFunction(() => { const x = document.querySelector('.cx-dialog select'); return x && !x.disabled && x.options.length; });
+  await ev(() => { const x = document.querySelector('.cx-dialog select'); x.selectedIndex = [...x.options].findIndex((o) => o.textContent.includes('新しいパソコン')); x.dispatchEvent(new Event('change', { bubbles: true })); });
+  await click({ sel: '.cx-dialog .btn', text: '手本に登録' });
+  await page.waitForFunction(() => document.querySelector('.cx-list li'));
+  await sleep(300);
+  await shot('m11_claude_examples', { clip: '.cx-dialog', pad: 0,
+    anno: [
+      { box: '.cx-list li .btn', n: 1, pad: 2, at: 'l' },
+      { box: '#cx-query', n: 2, pad: 2, at: 'r' },
+      { box: { sel: '.cx-dialog .btn', text: '手本に登録' }, n: 3, pad: 2, at: 'l' },
+    ] });
+  await click({ sel: '.cx-dialog .btn', text: '閉じる' });
+
+  // 指示を登録する窓
+  await click({ sel: '.cp-panel .btn', text: '登録・編集…' });
+  await page.waitForFunction(() => document.querySelector('.cs-dialog'));
+  await click({ sel: '.cs-dialog .btn', text: '＋ 続けて行う指示を追加' });
+  await click('#cs-name');
+  await type('受付手順の仕上げ');
+  await click('#cs-step-0');
+  await type('手順の内容を「〜する」の形にそろえてください。');
+  await click('#cs-step-1');
+  await type('操作を間違えやすい手順に、注意を書いてください。');
+  await sleep(300);
+  await shot('m11_claude_shortcut', { clip: '.cs-dialog', pad: 0,
+    anno: [
+      { box: '#cs-name', n: 1, pad: 2, at: 'r' },
+      { box: ['#cs-target', '#cs-example'], n: 2, pad: 2, at: 'r' },
+      { box: ['#cs-step-0', '#cs-step-1'], n: 3, pad: 2, at: 'r' },
+      { box: { sel: '.cs-dialog .btn', text: '＋ 続けて行う指示を追加' }, n: 4, pad: 2, at: 'tl' },
+      { box: { sel: '.cs-dialog .btn.primary' }, n: 5, pad: 2, at: 'l' },
+    ] });
+
   // 同時に開いた時に、保存を止めた通知（11.1。デスクトップ版と Claude 版で同じ表示）
   await open();
   await ev(() => { window.__test__.showSaveConflict({ latestJson: '' }); });
@@ -1326,7 +1461,7 @@ CH.m11 = async () => {
     window.claude = { use: async (name) => (name === 'desktop' ? desktop : null) };
   });
   await page.addScriptTag({ path: path.join(ROOT, 'data-files.js') });
-  await page.addScriptTag({ path: path.join(SRC, 'artifact-boot.js') });
+  await page.addScriptTag({ path: path.join(ARTIFACT_SRC, 'artifact-boot.js') });
   await ev(() => { window.__mnlLoad = window.storageAPI.load(); });
   await page.waitForFunction(() => document.querySelector('.artifact-access-box'));
   await sleep(300);
