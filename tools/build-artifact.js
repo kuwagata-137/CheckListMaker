@@ -35,8 +35,8 @@ const PANEL = [
   'claude-memory.js', 'claude-dictionary.js', 'claude-learning.js', 'claude-records.js', 'claude-knowledge.js',
   'claude-range.js', 'claude-job.js', 'claude-changes.js', 'claude-approval.js', 'claude-protocol.js', 'claude-verify.js', 'claude-flow.js', 'claude-result-text.js',
   'claude-change-rows.js', 'claude-plans.js', 'claude-flow-plans.js', 'claude-flow-range.js', 'claude-flow-make.js', 'claude-review.js', 'claude-step-edit.js',
-  'claude-images.js', 'claude-sandbox.js', 'claude-figure.js', 'claude-compose.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-compare.js', 'claude-cards.js', 'claude-requests.js',
-  'claude-range-view.js', 'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel-plans.js', 'claude-panel-range.js', 'claude-panel.js',
+  'claude-images.js', 'claude-sandbox.js', 'claude-figure.js', 'claude-compose.js', 'claude-attachments.js', 'claude-panel-view.js', 'claude-compare.js', 'claude-cards.js', 'claude-requests.js', 'claude-copy.js', 'claude-examples.js', 'claude-flow-examples.js', 'claude-shortcuts.js',
+  'claude-range-view.js', 'claude-knowledge-view.js', 'claude-knowledge-editor.js', 'claude-panel-plans.js', 'claude-panel-range.js', 'claude-panel-examples.js', 'claude-panel-shortcuts.js', 'claude-panel.js',
 ];
 
 function replaceOnce(text, find, repl, label) {

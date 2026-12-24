@@ -15,7 +15,7 @@
 //   assertRanges(ranges)             範囲の配列でない時は例外（渡し忘れた時に、制限なしで動かないようにする）
 //   prompt(ranges, checklists, { only, fence, textOf })   依頼文の「選んだ範囲」の節。only: 変更できる場所を、範囲の中だけに限る時（既定）。
 //                                    fence(name, text)（データを囲む）と textOf(html)（本文の文字。rangeTools.text）は必ず渡す
-  //   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly, whole, denied }), texts, denied, spots(ranges, checklists)（選んだ画像の今の位置）, imageKey, copy() }。下書き 1 つにつき 1 つ作る。
+  //   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly, whole, later, denied, missing }), texts, denied, spots(ranges, checklists)（選んだ画像の今の位置）, imageKey, copy() }。下書き 1 つにつき 1 つ作る。
   //                                    範囲ごとの置き換えを記録し、範囲の今の位置と文字は、その記録から決める（結果の HTML から推し量らない）。空にした範囲へ後から文を入れる時は、空にした操作を除いて、記録からやり直す。
   //                                    texts(ranges, checklists) は、範囲ごとの今の文字 [{ range, now }]（元の内容が変わっていて決められない時の now は null）。
   //                                    denied(log, operations, lines, undrawn) は、cut を通った操作のうち、手順書の側で受け付けなかった物（lines）と、画像を作れなかった物（undrawn: [{ op, imageId, made, why }]）を log に書き入れる。
@@ -520,7 +520,8 @@
     // partly: 範囲の外の変更があっても、残りの操作を返す（描いた画像の位置を直す時だけ）
     // later: 同じ返事の操作を分けて入れる途中。範囲の文が消えるだけになるか（'loss'）は、呼ぶ側が、返事の終わりに調べる
     // whole: 1 件でも断る時は、呼ぶ側がすべてを断る（プログラムの結果）。元と同じ内容の操作は、断る理由に数えない
-    async function cut(operations, ranges, checklists, { partly = false, whole = false, later = false, denied = [] } = {}) {
+    // missing: 同じ返事に、ほかの検査で断った操作がある（手本の写しなど）
+    async function cut(operations, ranges, checklists, { partly = false, whole = false, later = false, denied = [], missing = false } = {}) {
       const fields = openFields(ranges, checklists);
       const full = [...fields.values()].flatMap((x) => x.spans).filter((s) => s.end > s.start); // 文のある範囲
       const rejected = [];
@@ -563,7 +564,7 @@
       }
       // 範囲の外の変更が 1 件でもある返事と、断った操作があって範囲の文が消えるだけになる返事は、何も入れない。
       // 「この文を注意の欄に移して」のような指示で、消す操作だけが入り、文が失われるのを防ぐため
-      const held = partly ? '' : outside.length ? 'outside' : !later && others.length && full.some((s) => s.end <= s.start) ? 'loss' : '';
+      const held = partly ? '' : outside.length ? 'outside' : !later && (others.length || missing) && full.some((s) => s.end <= s.start) ? 'loss' : '';
       if (held) return { operations: [], rejected, refused: operations.slice(), held, outside, log: log.map((x) => Object.assign(x, { was: x.ok, ok: false })) };
       const steps = new Map();
       for (const [key, x] of fields) {

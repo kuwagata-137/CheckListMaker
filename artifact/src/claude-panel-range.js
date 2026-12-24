@@ -10,6 +10,7 @@
 //       note()           「対象」の下の補足。範囲があるのに、対象が「選んだ範囲」でない時
 //       request()        送る時に、依頼へ加える範囲。元の内容が変わった範囲がある時は refuse（送らない理由）
 //       count()          加えた範囲の数
+//       ranges()         今の対象で Claude に伝える範囲（表示だけに使う。元の内容が変わったかは調べない）
 (function () {
   'use strict';
   const TEXT = {
@@ -59,6 +60,7 @@
       dedupeOff: () => (view.target.value === 'range' ? TEXT.dedupe : ''),
       note: () => (!rv.list().length || view.target.value === 'range' ? '' : used().length ? TEXT.wider : TEXT.unused),
       count: () => rv.list().length,
+      ranges: used,
       request() {
         const restore = app().settleFocus(); // 入力中の欄を先に保存してから、元の内容が変わったかを調べる
         restore();

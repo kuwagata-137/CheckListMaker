@@ -21,6 +21,8 @@ const SHAPES = {
   表: (a, b, c) => `<table class="rb-table"><tbody><tr><td>${a}</td><td>${b}</td></tr><tr><td>${c}</td><td>末の欄</td></tr></tbody></table>`,
   改行: (...x) => `<p>${x.join('<br>')}</p>`,
 };
+// 手本の文。これを写した操作は、受け付けない（docs/design-ai-editing.md 10.4）
+const COPY = 'ガスの臭いがする時は窓を開けて換気し、火気を使わずに当直の責任者へ電話で連絡してください。';
 const item = (id, more) => Object.assign({ id, text: id, done: false, caution: '', note: '', time: '', images: [], body: '' }, more);
 const stepOf = (lists, id) => lists[0].sections[0].items.find((x) => x.id === id);
 
@@ -33,7 +35,7 @@ async function boot(t) {
   const caps = await win.CLMFlow.capabilities({ imageLimits: null });
   const read = (field, value) => (field === 'body' ? rangeTools.text(value) : value);
   // names の文を選び、replies の返事で 1 件の指示を進める。answer は確認への答え。戻り値の card は、確認のカードに渡した内容（出ない時は null）
-  async function order(names, replies, { shape = '段落', answer = 'all', compare = false, choose = null, limit = 'apply', ready = null, during = null } = {}) {
+  async function order(names, replies, { shape = '段落', answer = 'all', compare = false, choose = null, limit = 'apply', ready = null, during = null, example = false } = {}) {
     const T = (k) => TEXTS[k][2];
     const items = [item('a', { text: T('題'), caution: `${T('注')}。必ず`, body: rangeTools.canon(SHAPES[shape](T('甲'), T('乙'), T('丙'))) }), item('b', { note: `${T('メ上')}${T('メ下')}` }), item('c', { body: rangeTools.canon(`<p>前の文</p><p>${T('離')}</p>`) }), item('d', { note: '触らない' })];
     store.commit((s) => { s.checklists = [{ id: 'c1', title: '見本', type: 'template', createdAt: 1, updatedAt: 1, sections: [{ id: 's1', title: '準備', items }] }]; });
@@ -45,17 +47,18 @@ async function boot(t) {
       assert.ok(start >= 0, k);
       return { id: `r${i + 1}`, kind: 'text', checklistId: 'c1', stepId, field, start, end: start + quote.length, quote, value };
     });
+    const sample = example && win.CLMExamples.prepare({ example: { id: 'ex', title: '手本の手順書', sections: [{ id: 'es', title: '受付', items: [item('e1', { body: `<p>${COPY}</p>`, images: ['data:image/png;base64,iVBORw0KGgo='] })] }] }, checklists: lists(), scopeIds: ['c1'], checklistId: 'c1', texts: ['直してください。'], mark: 'M4RK' });
     let [sent, card, asks] = [0, null, 0];
     const prompts = [];
     const result = await win.CLMFlow.run({
-      jobs: [{ scope: { target: 'range', checklistIds: ['c1'], checklistId: 'c1', stepIds: [...new Set(ranges.map((r) => r.stepId))], selectedStepIds: [], label: '選んだ範囲' }, ranges, instruction: '直してください。', attachments: [], attachmentBlobs: [], attachedNames: [], dedupe: false }],
+      jobs: [{ scope: { target: 'range', checklistIds: ['c1'], checklistId: 'c1', stepIds: [...new Set(ranges.map((r) => r.stepId))], selectedStepIds: [], label: '選んだ範囲' }, ranges, example: sample || null, instruction: '直してください。', attachments: [], attachmentBlobs: [], attachedNames: [], dedupe: false }],
       bridge: aiBridge, lists: ['c1'], caps, limits: { retryDelay: 1 }, now: lists, textOf: rangeTools.text, draft: { ranges: win.CLMRange.limits('range', ranges) }, compare, ready,
       ask: async (prompt) => { prompts.push(prompt); if (during) during(sent, store); const a = replies[Math.min(sent, replies.length - 1)]; sent += 1; return { text: a, truncated: false }; },
       images: { prepare: async () => ({ blobs: [], ids: [], items: [] }), pixels: async () => null, encodeSheet: async () => null },
       ui: { ask: async () => ({ kind: 'auto' }), approve: async (info) => { asks += 1; card = info; return answer; }, limit: async () => { limit = limit === 'continue' ? 'apply' : limit; return limit; }, choose },
       common: { ops: win.CLMOps, attachmentSection: () => '', maxPromptBytes: 262144, today: '2026-12-23', editEdge: 1024, mark: 'M4RK' },
     });
-    const place = (id) => ({ no: 'abcd'.indexOf(id) + 1, text: stepOf(lists(), id).text, where: '' });
+    const place = (id) => (stepOf(lists(), id) ? { no: 'abcd'.indexOf(id) + 1, text: stepOf(lists(), id).text, where: '' } : null);
     const loss = card && card.loss;
     return { result, sent, asks, card, loss: loss && loss.items.map((x) => [x.range.id, x.now]), cannots: loss ? win.CLMResultText.cannotText(loss.cannots) : '', prompts, out: !!loss && loss.missed.some((x) => x.out), missed: loss ? win.CLMResultText.missedText(loss.missed, place, card.unitText) : '',
       of: (id) => stepOf(lists(), id), now: names.map((k) => read(TEXTS[k][1], stepOf(lists(), TEXTS[k][0])[TEXTS[k][1]])), body: () => rangeTools.text(stepOf(lists(), 'a').body) };
@@ -106,6 +109,40 @@ test('反映していない操作が残り、選んだ文が消える・減る�
       assert.ok(r.body().includes(A) && r.body().includes(B), `${name}: ［反映しない］では変えない`);
     }
   }
+});
+
+test('手本の写しで断った操作も、反映していない操作に数える: 選んだ文が消える時は確かめ、書き直して直った時は確かめない', async (t) => {
+  const { order } = await boot(t);
+  const WHY = '手本の文と同じ所が残っていたため、反映しませんでした（「ガスの臭いがする時は窓を開けて換気し、火気を使わずに当直の責…」）';
+  const at = (field, why = WHY) => `手順 1「交通費を申請する」の${field}（${why}）`;
+  const bad = put('r2', COPY);
+  // 名前: [選ぶ文, 返事, 消える・減る範囲（出ない時は null）, 反映しない変更, 送る回数]
+  const cases = {
+    '写しを外すと、消す操作だけになる返事は、何も入れずに書き直させる': [['甲', '乙'], [row(put('r1', ''), bad, DONE), row(put('r1', ''), put('r2', '電車の金額。'), DONE)], null, '', 2],
+    '書き直した返事で、消す操作だけを書く': [['甲', '乙'], [row(put('r1', ''), bad, DONE), row(put('r1', ''), DONE)], [['r1', '']], at('本文'), 2],
+    '消して切れた後に写し、書き直さない': [['甲', '乙'], [row(put('r1', '')), row(bad, DONE), row(DONE)], [['r1', '']], at('本文'), 3],
+    '消して切れた後に写し、2 回目も写す': [['甲', '乙'], [row(put('r1', '')), row(bad, DONE), row(bad, DONE)], [['r1', '']], at('本文'), 3],
+    '消して切れた後に写し、書き直して直る': [['甲', '乙'], [row(put('r1', '')), row(bad, DONE), row(put('r2', '電車の金額。'), DONE)], null, '', 3],
+    '欄の全体を写す': [['甲', '注'], [row(put('r1', '')), row(set('a', { caution: COPY }), DONE), row(DONE)], [['r1', '']], at('注意'), 3],
+    '手本の画像を写す': [['甲', '乙'], [row(put('r1', '')), row(put('r2', '電車の金額。'), { op: 'copyImage', imageId: 'e1#0', toStepId: 'a' }, DONE)], [['r1', '']], '画像のコピー（手本の手順と画像は写さないため、反映しませんでした）', 2],
+    '写しと、範囲の外の変更': [['甲', '乙'], [row(put('r1', '')), row(bad, set('d', { note: 'x' }), DONE), row(put('r1', ''), DONE)], [['r1', '']], `${at('本文')}、手順 4「d」のメモ（選んだ範囲の外）`, 3],
+  };
+  for (const [name, [names, replies, loss, missed, sent]] of Object.entries(cases)) {
+    const r = await order(names, replies, { example: true, answer: loss ? 'reject' : 'all' });
+    assert.deepEqual([clone(r.loss), r.missed, r.sent, r.result.ended], [loss, missed, sent, loss ? 'discarded' : 'applied'], name);
+    if (loss) assert.ok(r.body().includes(TEXTS.甲[2]), `${name}: ［反映しない］では変えない`);
+    assert.ok(!JSON.stringify(r.now).includes(COPY), name);
+  }
+  // 編集案の中の写しは、その案を使わずに作り直させる。直らない時は、残った案に注意を書く
+  const plan = (place, no, title, ...operations) => ({ op: 'plan', place, plan: no, title, operations });
+  let warns = null;
+  const choose = async ({ plans }) => { const list = plans.places(); warns = list.map((p) => plans.view(p.id).plans.map((x) => x.warn)); return Object.fromEntries(list.map((p) => [p.id, p.plans[0].no])); };
+  const first = row(plan('p1', 1, '消す', put('r1', '')), plan('p2', 1, '直す', put('r2', COPY)), DONE);
+  const left = await order(['甲', '離'], [first, DONE, DONE], { compare: true, choose, answer: 'reject', example: true });
+  assert.deepEqual([clone(warns), clone(left.loss)], [[['選んだ文が消えます。受け付けられない変更は含みません。']], [['r1', '']]]);
+  assert.match(left.missed, /手順 3「c」の本文（手本の文と同じ所/);
+  const good = await order(['甲', '離'], [first, row(plan('p2', 1, '直す', put('r2', '新しい文。')), DONE)], { compare: true, choose, answer: 'reject', example: true });
+  assert.deepEqual([clone(warns), clone(good.loss)], [[[''], ['']], null], '書き直して使える案になった時');
 });
 
 test('同じ欄に範囲が 2 つ以上ある時: 欄の全体を書いた返事は、範囲ごとに書き直させる。ふつうの指示が、書き直しの回数で失敗しない', async (t) => {
@@ -170,8 +207,9 @@ test('反映を待つ間に変更の一部が外れて、選んだ文が消え�
 test('無作為な返事の並び: 反映していない操作があるのに、知らせずに選んだ文が消えない。すべて反映した時は、余計に確かめない', async (t) => {
   const { order } = await boot(t);
   const [RUNS, SEED] = [Number(process.env.RUNS || 400), Number(process.env.SEED || 1)];
-  const seen = { lost: 0, cannot: 0, cards: 0, calm: 0, erased: 0, applied: 0, quiet: 0 };
-  for (let seed = SEED; seed < SEED + RUNS; seed++) {
+  const seen = { copied: 0, lost: 0, cannot: 0, cards: 0, calm: 0, erased: 0, applied: 0, quiet: 0 };
+  for (let seed = SEED; seed < SEED + RUNS * 1.5; seed++) { // 後の 3 分の 1 は、手本を選んでいて、手本の文を写すことがある
+    const example = seed >= SEED + RUNS;
     const pick = rng(seed * 977 + 5);
     const one = (list) => list[pick(list.length)];
     const names = [];
@@ -186,8 +224,9 @@ test('無作為な返事の並び: 反映していない操作があるのに、
       const [stepId, field, quote, short] = TEXTS[names[i]];
       const k = pick(10);
       const text = k < 5 ? '' : k < 7 ? short : `新${(made += 1)}の文。`;
-      if (k >= 7) words.set(text, i);
       const kind = k < 5 ? 'erase' : k < 7 ? 'short' : 'new';
+      if (example && !calm && pick(4) === 0) return [{ i, kind: 'cut', copy: true }, field === 'body' ? { op: 'replaceRange', range: `r${i + 1}`, html: `<b>${COPY}</b>` } : put(`r${i + 1}`, COPY)]; // 切れた物と同じく、反映しない
+      if (k >= 7) words.set(text, i);
       if (field !== 'body' && pick(6) === 0 && names.filter((n) => TEXTS[n][0] === stepId && TEXTS[n][1] === field).length === 1) {
         const rest = field === 'text' ? ['', ''] : field === 'caution' ? ['', '。必ず'] : names[i] === 'メ上' ? ['', TEXTS.メ下[2]] : [TEXTS.メ上[2], ''];
         if (field !== 'text' || text) return [{ i, kind }, set(stepId, { [field]: rest.join(text) })];
@@ -216,10 +255,12 @@ test('無作為な返事の並び: 反映していない操作があるのに、
       said.push(log);
       return rows.concat(DONE).join('\n');
     });
-    const r = await order(names, replies, { shape: one(Object.keys(SHAPES)), limit: one(['apply', 'continue', 'discard']) });
+    const r = await order(names, replies, { shape: one(Object.keys(SHAPES)), limit: one(['apply', 'continue', 'discard']), example });
     const used = said.slice(0, r.sent).concat(Array.from({ length: Math.max(0, r.sent - said.length) }, () => said[said.length - 1])).flat();
     const why = `種 ${seed}（${names}）\n${replies.slice(0, r.sent).join('\n--\n')}\n結果 ${r.result.ended} ${JSON.stringify(r.now)}\nカード ${JSON.stringify(r.loss)} ${r.missed}`;
     assert.equal(r.of('d') && r.of('d').note, '触らない', why);
+    assert.ok(!JSON.stringify(r.now).includes(COPY), why);
+    if (used.some((x) => x.copy)) seen.copied += 1;
     assert.doesNotMatch(String((r.result.error && r.result.error.name) || ''), /TypeError|ReferenceError/, why);
     // 反映した後の、範囲ごとの状態
     const state = names.map((k, i) => {

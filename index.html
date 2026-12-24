@@ -18269,15 +18269,15 @@
       const inRanges = (operations, ranges, more) => theGuard().cut(operations, ranges, ctx.state.checklists, more);
       const rangeImages = () => (limit ? theGuard().spots(limit, ctx.state.checklists) : []);
       // whole: 受け付けない操作が 1 件でもあれば、何も適用しない（プログラムの結果。docs/design-ai-editing.md 8 章）
-      // denied: 下書きに入れる前に、範囲の外の変更として断った物（claude-range.js の cut）
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, later = false, denied = [] } = {}) {
+      // denied: 下書きに入れる前に、範囲の外の変更として断った物（claude-range.js の cut）。missing: 同じ返事に、ほかの検査で断った操作がある（手本の写しなど）
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, later = false, denied = [], missing = false } = {}) {
         if (closed) throw stopError();
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
         const was = whole && within ? theGuard().copy() : null; // 何も適用しない時は、範囲の置き換えの記録も戻す
         const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], log: r.log || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
-          const kept = within ? await inRanges(operations, within, { partly, whole, later, denied }) : { operations, rejected: [], refused: [], held: '', outside: [] };
+          const kept = within ? await inRanges(operations, within, { partly, whole, later, denied, missing }) : { operations, rejected: [], refused: [], held: '', outside: [] };
           if (whole && kept.rejected.length) { guard = was || guard; return refused(kept); }
           const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, steps: [...mine], originOf, fullTitles: true });
           if (whole && r.rejected.length) { guard = was || guard; return refused(r); }

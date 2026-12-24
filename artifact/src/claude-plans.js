@@ -8,7 +8,7 @@
 //   check(command)        命令 plan の誤りの文。正しければ ''
 //   create({ open, now, lists, apply, ranges, here })  1 件の指示の案の入れ物を作る
 //     open({ from }) → 案を入れる下書き（aiBridge.openDraft の戻り値と同じ形）。lists() → 案の基準にする手順書（Claude に見せた内容）。渡した時は、案に関わる手順書だけを from に入れる。now() → 今の手順書の下書き（省略時は open）。apply(下書き, 操作) → 下書きの apply の戻り値
-//       refused に、適用しなかった操作を入れられる（その文を、比べる内容に並べないため）
+//       refused に、適用しなかった操作を入れられる（その文を、比べる内容に並べないため）。unusable に理由の文を入れると、その案を使わない
 //     ranges は、設計書 6 章の範囲の配列。here は、題を書かない手順書（開いている手順書）の ID か、それを返す関数。null の時は、いつも手順書の題を書く。list は、対象の手順書の ID（操作に ID がない時の対象）
 //     戻り値の関数:
 //       add(commands, { round })      命令 plan を加え、案ごとの下書きを作る { places: 件数, plans: 件数, errors: [表示文], failed: [使える案が 1 つもない場所の理由] }
@@ -395,6 +395,7 @@
     // 案を 1 つ、下書きに入れる。使えない時は理由を返す。spots: 変えてよい所（［別の案を作る］の時）
     async function fill(plan, place, good, spots) {
       const r = await apply(plan.draft, plan.operations);
+      if (r.unusable) return r.unusable;
       plan.drawn = r.drawn || [];
       plan.outside = r.held === 'outside'; // 範囲の外の変更を含むため、何も入れていない
       plan.notes = r.rejected || [];

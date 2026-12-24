@@ -50,11 +50,15 @@
       here: o.here || (scope.target === 'current' ? scope.checklistId : null),
       list: scope.checklistId || null,
       async apply(draft, operations) {
-        const screened = await sender.screen(operations, draft);
-        const { operations: edits, rejected, failed, denied, originalOf } = screened;
-        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null, denied });
+        const screened = await sender.screen(operations, draft, { part: {} });
+        const { operations: edits, rejected, held, failed, denied, originalOf } = screened;
+        if (held.length) { // 直させる操作がある案は、その分を抜いて見せずに、案を作り直させる
+          sender.record(null, operations, screened, draft);
+          return { rejected: [], refused: operations, unusable: held.join('、') };
+        }
+        const r = await sender.applyTo(draft, edits, { checklistId: (F.job.scope || {}).checklistId || null, attachments: F.job.attachmentBlobs || [], only: F.job.only || null, denied, missing: rejected.length > 0 });
         sender.record(r, operations, screened, draft);
-        if (r.held) { const x = { kind: r.held, reasons: r.rejected, outside: r.outside || [] }; heldNow.push(x); F.refused.push(x); }
+        if (r.held) { const x = { kind: r.held, reasons: r.rejected.concat(rejected), outside: r.outside || [] }; heldNow.push(x); F.refused.push(x); }
         const kept = new Set(r.held ? [] : edits.map(originalOf));
         return Object.assign({}, r, { rejected: rejected.concat(failed.map((x) => x.short), r.rejected), refused: operations.filter((x) => !kept.has(x)).concat((r.refused || []).map(originalOf)) });
       },

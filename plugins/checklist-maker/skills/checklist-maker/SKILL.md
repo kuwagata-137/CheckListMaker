@@ -1,13 +1,13 @@
 ---
 name: checklist-maker
-description: CheckListMaker（デスクトップアプリ）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（分類・表紙・所要時間・注意・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
+description: CheckListMaker（デスクトップ版と Claude 版）で開ける手順書・チェックリストのデータ（.checklist.json）を作成・編集するときに必ず使用するスキル。「手順書を作って」「作業マニュアルにして」「この作業をチェックリスト化して」「運用手順をまとめて」「CheckListMaker で読める形式にして」「Word/PDF で配れる手順書にして」などの依頼が来たら迷わずこのスキルを使うこと。フェーズ→手順への分解、JSON スキーマ（分類・表紙・所要時間・注意・リッチ本文・画像）、依存ゼロのバリデータ、ユーザーへの受け渡しと Word/Excel/PDF 出力までをカバーする。checklistmaker の MCP ツール（list_checklists・edit_checklist など）で起動中のアプリの手順書を直すとき、画像に枠や矢印を描き込むときも、このスキルを使う。
 ---
 
 # checklist-maker — CheckListMaker 用の手順書データを作る
 
 CheckListMaker は、手順書・チェックリストを作って **Word / PDF / Excel** に出力できる
-デスクトップアプリ（Electron）。操作しながらクリック連動でスクリーンショットを自動撮影する
-「録画」機能を持つのが特徴。データは端末から出ない。
+アプリ。デスクトップ版（Electron）と、claude.ai の中で開く Claude 版がある。操作しながらクリック連動でスクリーンショットを自動撮影する
+「録画」機能を持つのが特徴。デスクトップ版のデータは端末から出ない。
 
 このスキルは、**別のプロジェクトで作業している AI が、その作業内容から
 CheckListMaker で開ける手順書データを起こす**ためのもの。
@@ -19,7 +19,7 @@ CheckListMaker で開ける手順書データを起こす**ためのもの。
 | | |
 |---|---|
 | ✅ **できる** | CheckListMaker が読み込める **state JSON** を書く。既存 JSON に手順書を追記する |
-| ✅ MCP連携があればできる | 起動中のアプリの手順書を読み書きする。作業フォルダの中の画像ファイルを手順に追加する。画像に図形・モザイク・トリミングを加える。チェックを外す。印刷の設定を変え、印刷のページを画像で確かめる。Word・Excel・PDF・HTML・JSON に出力する |
+| ✅ MCP連携があればできる | 起動中のアプリの手順書を読み書きする。作業フォルダの中の画像ファイルを手順に追加する。画像に図形・モザイク・トリミングを加える。チェックを外す。印刷の設定を変え、印刷のページを画像で確かめる。Word・Excel・PDF・HTML・JSON・CSV に出力する |
 | ❌ できない | アプリを起動する／コマンドで呼び出す |
 | ❌ できない | MCP連携なしで `.docx` `.pdf` `.xlsx` を直接生成する（出力はアプリ内の保存ダイアログ経由） |
 | ❌ できない | スクリーンショットを撮る・新しい画像を作る（録画はユーザーが手元で実行する機能） |
@@ -79,7 +79,7 @@ CLI もライブラリ API も無いので、ツールが無ければ JSON が�
         "note": "補足（プレーンテキスト）",
         "time": "5",                 // 所要時間（分）を文字列で
         "images": [],                // AI は必ず空にする
-        "body": "<p>詳細。表も書ける</p>"   // 限定 HTML
+        "body": "<p>本文。表も書ける</p>"   // 限定 HTML
       }]
     }]
   }],
@@ -118,12 +118,13 @@ node <このスキル>/scripts/json-to-html.mjs path/to/output.checklist.json
 
 → **`references/export-and-limits.md`** の手順をそのまま伝える。最低限これは必ず言う:
 
-> - CheckListMaker のホーム画面「インポート」から、この **HTML** を選んでください。
+> - CheckListMaker の一覧の画面の「インポート」から、この **HTML** を選んでください。
 >   同じ ID のチェックリストがあれば更新、無ければ追加されるので、**既存のデータは消えません**。
-> - 画像は入れていません。上部バーの「キャプチャ撮影」で操作を撮って各手順に貼るか、
->   「画像インポート」でフォルダ内の画像をまとめて取り込むか、各手順の「🖼 画像」から貼れます。
-> - 仕上げはエディタの「ファイルで出力 ▾」から
->   「Word (.docx)」「Excel (.xlsx)」「PDF」（デスクトップ版のみ）。
+> - 画像は入れていません。メニューバーの「キャプチャ撮影」で操作を撮って各手順に貼るか、
+>   「画像インポート」でフォルダ内の画像をまとめて取り込むか、各手順の「画像を追加」から貼れます。
+> - 仕上げは編集画面の「ファイルで出力 ▾」から
+>   「Word (.docx)」「Excel (.xlsx)」「PDF」。
+>   Claude 版の「PDF」は、Windows にアプリとしてインストールし、パソコンのファイルを使う許可をした時に使えます。
 
 JSON を渡す場合は、取り込み時に **「追加・更新する」** を選ぶよう必ず添える
 （「すべて置き換える」を選ぶと既存データが消える）。
@@ -150,7 +151,7 @@ JSON を渡す場合は、取り込み時に **「追加・更新する」** を
 
 | パス | 内容 |
 |---|---|
-| `references/data-format.md` | JSON スキーマの全仕様（フィールド・型・制約・出典行） |
+| `references/data-format.md` | JSON スキーマの全仕様（フィールド・型・制約） |
 | `references/authoring-guide.md` | 手順書として良い中身の書き方（分解・文体・並び順・画像運用） |
 | `references/export-and-limits.md` | 受け渡し手順、Word/Excel/PDF 出力、既知の制約 |
 | `templates/minimal.checklist.json` | 1フェーズ・3手順・画像なしの最小例 |
@@ -193,7 +194,7 @@ JSON を渡す場合は、取り込み時に **「追加・更新する」** を
 CheckListMaker リポジトリの以下に対応する。仕様を疑ったらここを読むこと。
 
 - データモデル: `index.html` の `createItem` / `createSection` / `createCoverPage` /
-  `createChecklist`（1484〜1548行付近）
+  `createChecklist`
 - 本文サニタイズの allowlist: `index.html` の `RB_ALLOWED_TAGS`
 - JSON 取り込み（全置換）: `index.html` のファイル取り込みハンドラ
 - 画像参照形式: `storage.js` の `IMG_REF_PREFIX` / `IMG_FILE_RE`
@@ -201,5 +202,5 @@ CheckListMaker リポジトリの以下に対応する。仕様を疑ったら�
   `docs/spec-claude-edition-mcp.md`
 - Word 出力: `index.html` の `renderDocxView` ＋ `docx-postprocess.js`
 - Excel 出力: `xlsx-export.js`、`docs/spec-3-A-xlsx-csv.md`
-  （CSV は `buildCsvText` / `saveCsvViaElectron` が実装済みだが UI から呼ばれていない）
+  （CSV は `buildCsvText`。画面にボタンはなく、MCP連携の `export_checklist` だけで出力できる）
 - 実物大の手順書データ: `docs/templates/exe作成手順.checklist.json`（1.5MB）

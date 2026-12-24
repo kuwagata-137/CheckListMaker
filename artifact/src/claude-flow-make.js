@@ -394,10 +394,11 @@
         return failed(lib().sandbox.errorText(r.error));
       }
       if (!r.operations.length) { runFails += 1; if (!again) settle([mine], false); Object.assign(entry, { ok: false, same: again, why: NO_CHANGE }); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
-      const s = await S.screen(r.operations);
-      const refused = s.rejected.map((x) => (typeof x === 'string' ? x : (x.labels || []).join('、'))).concat(s.failed.map((x) => x.text)).map((x) => Protocol.plain(x, 500));
+      const s = await S.screen(r.operations, F.draft, { part: {} });
+      const copied = s.rejected.concat(s.held); // 手本を写した操作がある時も、プログラムの変更を 1 件も入れない
+      const refused = copied.concat(s.failed.map((x) => x.text)).map((x) => Protocol.plain(x, 500));
       const listed = (list, reasons = [], log = null) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`, reasons, log || r.operations.map((op) => ({ op })));
-      if (refused.length && !s.denied.length) return listed(refused);
+      if (refused.length && !s.denied.length) return listed(refused, copied);
       const applied = await ctx.apply(s.operations, { whole: true, denied: s.denied });
       if (!applied) return { stop: true };
       if (applied.held) { F.record(applied, r.operations, s); return { held: applied }; } // 選んだ範囲の外の変更がある。Claude が書いた操作と同じに扱う（claude-flow.js の hold）

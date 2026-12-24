@@ -161,7 +161,7 @@ function buildHtml(state) {
 </head>
 <body>
 ${body}
-<p class="hint">このファイルは CheckListMaker に取り込めます（ホーム画面の「インポート」）。
+<p class="hint">このファイルは CheckListMaker に取り込めます（一覧の画面の「インポート」）。
 同じ ID のチェックリストがあれば更新、無ければ追加されるため、既存のデータは消えません。
 なお、このページ自体は閲覧専用です（編集は CheckListMaker で行ってください）。</p>
 <script type="application/json" id="clm-data">${dataJson}</script>
@@ -200,4 +200,4 @@ if (!state || !Array.isArray(state.checklists) || state.checklists.length === 0)
 const out = output || join(dirname(input), basename(input, extname(input)) + '.html');
 writeFileSync(out, buildHtml(state), 'utf8');
 console.log(`${out} を書き出しました（チェックリスト ${state.checklists.length} 件）。`);
-console.log('CheckListMaker のホーム画面「インポート」から取り込めます（既存データはマージされます）。');
+console.log('CheckListMaker の一覧の画面の「インポート」から取り込めます（既存データはマージされます）。');

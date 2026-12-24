@@ -47,7 +47,7 @@ state
 | `id` | string | **必須** | 全体でユニーク。任意の文字列（アプリは `crypto.randomUUID()` を使う） |
 | `title` | string | **必須** | 手順書のタイトル。ファイル名や Excel のシート名にも使われる |
 | `type` | string | **必須** | `"template"` または `"todo"`。**手順書は必ず `"template"`** |
-| `category` | string | 任意 | 分類（部署や業務の名前。例 `"総務"`）。1冊に1つ。ホーム画面の一覧の絞り込みに使う。前後の空白は取り除かれる。空文字は「分類なし」。v1.3.0 から |
+| `category` | string | 任意 | 分類（部署や業務の名前。例 `"総務"`）。1冊に1つ。一覧の画面の絞り込みに使う。前後の空白は取り除かれる。空文字は「分類なし」。v1.3.0 から |
 | `sections` | array | **必須** | 1件以上。空配列だとアプリが空セクションを1つ補う |
 | `createdAt` / `updatedAt` | number | 任意 | epoch ミリ秒 |
 | `coverPage` | object | 任意 | 表紙。`type: "template"` のときだけ描画される |
@@ -57,7 +57,7 @@ state
 
 ### `type` の違いは見た目だけではない
 
-`"todo"` にすると、**`caution`（注意）・`time`（所要時間）・`note`（メモ）・`body`（詳細）が
+`"todo"` にすると、**`caution`（注意）・`time`（所要時間）・`note`（メモ）・`body`（本文）が
 Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxView` /
 `buildXlsxSheetData` にある `isTemplate` 判定）。表紙も出ない。
 手順書を作る目的なら `"template"` 以外にしてはいけない。
@@ -99,7 +99,7 @@ Word / Excel のどの出力にも載らない**（`index.html` の `renderDocxV
 | `note` | string | 任意 | 補足メモ。**プレーンテキスト**。Word では「（メモ）〜」の段落になる。改行 `\n` はその位置で行が変わる |
 | `time` | string | 任意 | 所要時間（分）を**文字列**で。例 `"5"`。`parseInt` で合計される |
 | `images` | array | 任意 | 画像。後述 |
-| `body` | string | 任意 | 詳細本文。**サニタイズ済み HTML**。表や箇条書きが書ける |
+| `body` | string | 任意 | 本文。**サニタイズ済み HTML**。表や箇条書きが書ける |
 | `imageEdits` | array | 非推奨 | `images` と同じ長さの並行配列（注釈編集の元データ） |
 | `imagesFull` | array | 非推奨 | `images` と同じ長さの並行配列（原寸画像） |
 
@@ -116,7 +116,7 @@ P BR STRONG B EM I U S STRIKE SPAN UL OL LI TABLE THEAD TBODY TR TH TD DIV
 - 表は `<table><thead><tr><th>…</th></tr></thead><tbody><tr><td>…</td></tr></tbody></table>`
 - `<span style="...">` の色・文字サイズは通る（色は `#RRGGBB` / `rgb()` / 色名）
 
-`body` は Excel では `htmlToPlainText()` でプレーンテキスト化されて「詳細」列に入る
+`body` は Excel では `htmlToPlainText()` でプレーンテキスト化されて「本文」列に入る
 （表のセル間はタブ、ブロック要素は改行になる）。Word には HTML のまま渡り、表は罫線付きで出る。
 
 ### `text` と `caution` と `note` と `body` の使い分け
@@ -126,7 +126,7 @@ P BR STRONG B EM I U S STRIKE SPAN UL OL LI TABLE THEAD TBODY TR TH TD DIV
 | `text` | 「何をするか」1動作を1行で | プレーンテキスト |
 | `caution` | 取り消せない操作、事故や大きなやり直しにつながる点 | プレーンテキスト |
 | `note` | 短い補足・用語説明 | プレーンテキスト |
-| `body` | 手順の詳細、設定値の表、選択肢の一覧 | 限定 HTML |
+| `body` | 本文。詳しい説明、設定値の表、選択肢の一覧 | 限定 HTML |
 
 ### `images[]`
 
@@ -189,7 +189,7 @@ centered | left-top | top-band | side-band | framed | hero | logo-top | split | 
 | **state JSON** | 取り込み時に **「追加・更新する」／「すべて置き換える」** を選ばせる | AI が書くのはこれ |
 | **`clm-data` を持つ HTML** | **同一 `id` なら更新、無ければ追加**（マージ・確認なし） | **AI はこれも出せる**。`scripts/json-to-html.mjs` |
 | 共有 URL | `#share=<base64>` を開くと取り込む | **画像は落ちる** |
-| 録画セッションフォルダ | 取り込みウィザードから | `<Pictures>/CheckListMaker/…` 配下のみ |
+| 録画セッションフォルダ | 画像の取り込み画面から | `<Pictures>/CheckListMaker/…` 配下のみ |
 
 HTML 取り込みは `parseChecklistFromHtml` が `DOMParser` で
 `id="clm-data"` の `<script type="application/json">` を1つ探すだけなので、

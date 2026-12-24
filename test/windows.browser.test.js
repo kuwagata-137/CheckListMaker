@@ -37,6 +37,11 @@ const dialogBy = (app, how) => app.evaluate((h) => { // 確認・入力の窓は
   b.addEventListener('click', () => { const T = window.__test__; if (h === 'json') T.askJsonImportMode(3); else if (h === 'color') T.ocdOpen({ current: '#ff0000', onOK() {} }); else T.appDialog(Object.assign({ message: '確認', cancel: 'キャンセル' }, h === 'input' ? { input: { value: '' } } : h === 'danger' ? { danger: true } : {})); });
   document.body.appendChild(b);
 }, how);
+// 手本がないまま、手本を使う指示を送る。［手本を選ぶ］が出る
+const askExample = async (app) => { await panel(app); await app.evaluate(() => { const x = document.getElementById('cp-instr'); x.value = '手本にそろえて'; x.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.cp-send .btn.primary').click(); }); };
+// 登録した指示を n 件、記録に入れる
+const keepShortcuts = (app, n) => app.evaluate((k) => window.storageAPI.knowledgeSave('claude_shortcuts', { entries: Array.from({ length: k }, (_, i) => ({ id: `s${i}`, name: `指示${i}`, target: 'checklist', steps: [`直す${i}`], example: null })) }), n);
+const slowSave = (app) => app.evaluate(() => { const f = window.storageAPI.knowledgeSave; window.storageAPI.knowledgeSave = async (...a) => { await new Promise((r) => setTimeout(r, 400)); return f.apply(window.storageAPI, a); }; });
 const IMAGE = (ids) => `#app .item[data-item="${ids[0]}"] [data-action="edit-image"]`;
 // fn: 窓を作る関数。open: 開くボタン。kind: 窓の見分け方。ends: Enter で閉じてよい窓（最初に選ばれているボタンが、閉じるか決める）
 const WINDOWS = {
@@ -59,6 +64,9 @@ const WINDOWS = {
   名寄せ辞書: { fn: 'claude-knowledge-editor.js', prep: ({ app }) => panel(app), open: () => cp('名寄せ辞書'), kind: '.ck-names' },
   Claudeメモリ: { fn: 'claude-knowledge-editor.js', prep: ({ app }) => panel(app), open: () => cp('Claudeメモリ'), kind: '.ck-memory' },
   対応できなかった要望: { fn: 'claude-requests.js', prep: ({ app }) => panel(app), open: () => cp('対応できなかった要望'), kind: '.cr-dialog' },
+  手本の手順書: { fn: 'claude-examples.js', open: () => '.cp-gate .btn:has-text("手本を選ぶ")', kind: '.cx-dialog', prep: ({ app }) => askExample(app) },
+  登録した指示: { fn: 'claude-shortcuts.js', prep: ({ app }) => panel(app), open: () => '.cs-edit', kind: '.cs-dialog' },
+  登録した指示の一覧: { fn: 'claude-shortcuts.js', prep: async ({ app }) => { await panel(app); await keepShortcuts(app, 2); }, open: () => '.cs-edit', kind: '.cs-list' },
   画像の範囲: { fn: 'claude-range-view.js', prep: ({ app }) => panel(app), open: () => '[data-range-image]', kind: '.crv-dialog' },
   編集案を比べる: { fn: 'claude-compare.js', kind: '.cmp-dialog', open: () => '.cc-offer .btn.primary',
     prep: async ({ app, ids }) => {
@@ -273,6 +281,144 @@ winTest('対応できなかった要望: 記録を消した後の Enter で、�
   assert.deepEqual(await now(), [0, 'H3', '対応できなかった要望'], '記録がなくなると、見出しへ移る');
   await page.keyboard.press('Enter');
   assert.equal(await app.evaluate(() => document.querySelectorAll('.modal-overlay').length), 1);
+});
+
+// ---- 手本の手順書・登録した指示 ----
+winTest('登録した指示: 保存の間に打った字が残る。欄に入力先がある時は窓の中を描き直さず、［キャンセル］は［一覧に戻る］になる', {}, async ({ app, page }) => {
+  await panel(app);
+  await keepShortcuts(app, 1);
+  await slowSave(app);
+  await app.click('.cs-edit');
+  await app.click('.cs-list button:has-text("直す")');
+  const said = () => app.evaluate(() => document.querySelector('.cs-said').textContent);
+  const acts = () => app.evaluate(() => [...document.querySelectorAll('.cs-dialog .modal-actions .btn')].map((x) => x.textContent));
+  await app.evaluate(() => { window.__area = document.getElementById('cs-step-0'); });
+  await app.click('#cs-step-0');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('abc');
+  await app.click('.cs-dialog .btn.primary');
+  await app.click('#cs-step-0'); // 保存の間に、欄へ戻る
+  await page.keyboard.press('Control+End');
+  await until(async () => (await said()) === '保存しました。', '保存しました。');
+  assert.deepEqual(await acts(), ['一覧に戻る', '保存する']);
+  await page.keyboard.type('d');
+  assert.deepEqual([await said(), await acts()], ['', ['キャンセル', '保存する']], '保存した後に変えた');
+  await app.click('.cs-dialog .btn.primary');
+  await app.click('#cs-step-0');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('efg');
+  await until(async () => /まだ保存していません/.test(await said()), '保存の間に打った時');
+  await page.keyboard.type('h');
+  assert.deepEqual(await app.evaluate(() => [window.__area === document.activeElement, window.__area.value]), [true, '直す0abcdefgh'], '欄を作り直さず、1 字も失わない');
+  await app.focus('.cs-dialog .btn.primary');
+  await page.keyboard.press('Enter');
+  await app.waitForSelector('.cs-list');
+  assert.deepEqual(await app.evaluate(async () => [document.activeElement.tagName, (await window.storageAPI.knowledgeGet('claude_shortcuts')).entries[0].steps]), ['LI', ['直す0abcdefgh']], '入力先は、保存した指示の行');
+  for (const key of ['Enter', 'Space']) await page.keyboard.press(key);
+  assert.equal(await app.evaluate(() => !!document.querySelector('.cs-list')), true, '続けて押しても、窓は閉じず、開き直さない');
+  // 閉じた後
+  await app.focus('.cs-dialog .btn.primary');
+  await page.keyboard.press('Enter');
+  for (const key of ['Enter', 'Space']) { await page.keyboard.press(key); await wait(60); }
+  assert.deepEqual(await app.evaluate(() => [document.querySelectorAll('.modal-overlay').length, document.activeElement === document.body]), [0, true], '閉じた後の Enter・Space で開き直さない');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  assert.equal(await app.evaluate(() => document.activeElement.textContent), '登録・編集…', 'Tab の続きの位置は、開いたボタン');
+});
+winTest('登録した指示: 指示を足し、順番を変え、外しても、打った欄を作り直さない。文字の控えも残る。窓を閉じると控えを消す', {}, async ({ app, page }) => {
+  await panel(app);
+  await app.click('.cs-edit');
+  await app.waitForSelector('#cs-step-0');
+  assert.equal(await app.evaluate(() => document.activeElement.id), 'cs-title', '読み込みの後に、入力先を移さない');
+  const kept = () => app.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('clm.draft.')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).entries).map((e) => `${e.place}: ${e.text}`)));
+  await app.click('#cs-name');
+  await page.keyboard.type('namae');
+  await app.click('#cs-step-0');
+  await page.keyboard.type('hitotsume');
+  await app.evaluate(() => { window.__one = document.getElementById('cs-step-0'); });
+  await app.click('.cs-more .btn');
+  await page.keyboard.type('futatsume');
+  await app.click('.cs-form button:has-text("上へ移動"):not([disabled])');
+  await app.click('.cs-more .btn');
+  await page.keyboard.type('mittsume');
+  assert.deepEqual(await app.evaluate(() => [...document.querySelectorAll('.cs-dialog textarea')].map((x) => [x.id, x.value])), [['cs-step-0', 'futatsume'], ['cs-step-1', 'hitotsume'], ['cs-step-2', 'mittsume']]);
+  assert.equal(await app.evaluate(() => window.__one === document.getElementById('cs-step-1')), true);
+  await app.evaluate(() => window.__clmApp.store.commit((s) => { s.checklists[0].title = '別の題'; })); // 保存が済むと、なくなった欄の控えが消える
+  await wait(900);
+  assert.deepEqual((await kept()).map((x) => x.replace(/^.*の「(.+?)」: /, '$1: ')).sort(), ['ボタンの名前: namae', '指示 1: futatsume', '指示 2: hitotsume', '指示 3: mittsume'].sort(), JSON.stringify(await kept()));
+  await app.click('.cs-form button:has-text("外す") >> nth=2');
+  await app.click('.cs-dialog .btn:has-text("キャンセル")');
+  await app.evaluate(() => window.__clmApp.store.commit((s) => { s.checklists[0].title = '元の題'; }));
+  await until(async () => !(await kept()).length, '控えを消す');
+});
+winTest('登録した指示: 削除と並べ替えの後に続けて押した Enter で、次の指示を消さない', {}, async ({ app, page }) => {
+  await panel(app);
+  await keepShortcuts(app, 3);
+  await app.click('.cs-edit');
+  await app.waitForSelector('.cs-list');
+  const now = () => app.evaluate(() => [[...document.querySelectorAll('.cs-list b')].map((x) => x.textContent).join(), document.activeElement.tagName, document.activeElement.textContent.slice(0, 5)]);
+  await app.focus('.cs-list button:has-text("下へ移動")');
+  await page.keyboard.press('Enter');
+  await wait(200);
+  assert.deepEqual(await now(), ['指示1,指示0,指示2', 'BUTTON', '下へ移動'], '続けて動かせるように、同じボタンに戻す');
+  await page.keyboard.press('Enter');
+  await wait(200);
+  assert.deepEqual(await now(), ['指示1,指示2,指示0', 'LI', '指示0直す'], '動かせなくなると、行へ移る');
+  await app.focus('.cs-list button:has-text("削除")');
+  await page.keyboard.press('Enter');
+  await app.focus('.cs-list .btn.danger');
+  await page.keyboard.press('Enter');
+  await wait(200);
+  assert.deepEqual(await now(), ['指示2,指示0', 'LI', '指示2直す']);
+  for (const key of ['Enter', 'Space', 'Enter']) { await page.keyboard.press(key); await wait(100); }
+  assert.deepEqual(await now(), ['指示2,指示0', 'LI', '指示2直す']);
+});
+winTest('手本の手順書: 検索の欄で Enter を押し続けても、登録は 1 冊だけ。保存の間に打った字は消えない。外した後の Enter で、次の手本を外さない', {}, async ({ app, page }) => {
+  await app.evaluate(() => window.__clmApp.store.commit((s) => { const [one] = s.checklists; for (const n of [1, 2]) s.checklists.push(Object.assign(JSON.parse(JSON.stringify(one)), { id: `m${n}`, title: `見本${n}` })); }));
+  await askExample(app);
+  await app.click('.cp-gate .btn:has-text("手本を選ぶ")');
+  await until(() => app.evaluate(() => !document.getElementById('cx-query').disabled), '読み込み');
+  assert.equal(await app.evaluate(() => document.activeElement.id), 'cx-title', '読み込みの後に、入力先を移さない');
+  const now = () => app.evaluate(() => [document.querySelectorAll('.cx-list li').length, document.activeElement.id || document.activeElement.tagName, document.getElementById('cx-query').value]);
+  await app.click('#cx-query');
+  await page.keyboard.type('見本1');
+  for (let i = 0; i < 15; i += 1) { await page.keyboard.down('Enter'); await wait(20); }
+  await page.keyboard.up('Enter');
+  await until(async () => (await now())[0] === 1, '登録');
+  await page.keyboard.type('見本');
+  await wait(100);
+  assert.deepEqual(await now(), [1, 'cx-query', '見本'], '登録し終えた語は消し、続けて打てる');
+  for (let i = 0; i < 15; i += 1) { await page.keyboard.down('Enter'); await wait(20); }
+  await page.keyboard.up('Enter');
+  await until(async () => (await now())[0] === 2, '2 冊目');
+  await slowSave(app);
+  await page.keyboard.type('月次');
+  await page.keyboard.press('Enter');
+  await wait(100);
+  await page.keyboard.type('X'); // 保存の間に打つ
+  await until(async () => (await now())[0] === 3, '3 冊目');
+  await page.keyboard.type('Y');
+  assert.deepEqual(await now(), [3, 'cx-query', '月次XY'], '保存の間に打った字がある時は、語を消さない');
+  await app.focus('.cx-list button');
+  await page.keyboard.press('Enter');
+  await until(async () => (await now())[0] === 2, '外す');
+  for (const key of ['Enter', 'Space', 'Enter']) { await page.keyboard.press(key); await wait(100); }
+  assert.deepEqual((await now()).slice(0, 2), [2, 'LI']);
+});
+winTest('手本の確かめと、書きかけの知らせが消えても、打っている［指示内容］の欄は動かない。欄を離れてから、場所を詰める', {}, async ({ app, page }) => {
+  await askExample(app);
+  const at = () => app.evaluate(() => { const r = document.getElementById('cp-instr').getBoundingClientRect(); const g = document.querySelector('.cp-gate'); return [Math.round(r.top), g.hidden, g.style.visibility]; });
+  await app.click('#cp-instr');
+  await page.keyboard.press('Control+Home');
+  const [top, , ] = await at();
+  assert.deepEqual((await at()).slice(1), [false, '']);
+  await page.keyboard.press('Delete');
+  await page.keyboard.type('abc');
+  await wait(500);
+  assert.deepEqual(await at(), [top, false, 'hidden'], '指示が変わったため、見えなくする。欄は動かない');
+  await app.evaluate(() => document.activeElement.blur());
+  await until(async () => (await at())[1], '場所を詰める');
+  assert.deepEqual((await at()).slice(1), [true, '']);
 });
 
 // ---- 通知と、［止める］の場所 ----

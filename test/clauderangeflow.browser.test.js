@@ -463,31 +463,39 @@ browserTest('範囲と、手順別AI編集・確認・上限: ボタンの編集
   await t.page.close();
 });
 
-browserTest('範囲の行の配置: 1366×768 で、一覧・整理・比較のチェック・入力欄・ボタンが同時に見える。多い時は一覧の中で送る', async (s) => {
+browserTest('範囲の行の配置: 1366×768 で、対象・一覧・入力欄・［Claudeに送る］・［添付資料追加］が同時に見え、残りは入力の部分の中で送って見える。多い時は一覧の中で送る', async (s) => {
   const t = await start(s);
   const inside = () => t.run(() => {
     const f = document.querySelector('.cp-form').getBoundingClientRect();
     const box = (q) => document.querySelector(q).getBoundingClientRect();
-    return [...['#cp-target', '.crv-list', '#cp-instr', '#cp-dedupe', '#cp-dedupe-why', '#cp-compare'].map((q) => box(q).top >= f.top - 1 && box(q).bottom <= f.bottom + 1), box('.cp-send').bottom <= window.innerHeight, document.querySelector('.cp-form').scrollHeight <= document.querySelector('.cp-form').clientHeight + 1];
+    const form = document.querySelector('.cp-form');
+    const seen = (q) => { const b = box(q); return b.top >= f.top - 1 && b.bottom <= f.bottom + 1; };
+    form.scrollTop = 0;
+    const out = [...['#cp-target', '.crv-list', '#cp-example', '#cp-instr'].map(seen), box('.cp-send').bottom <= window.innerHeight && box('.cp-send').top >= f.bottom - 1];
+    out.push([...document.querySelectorAll('.cs-buttons .btn')].filter((b) => !b.hidden).every((b) => { const r = b.getBoundingClientRect(); return r.top >= f.bottom - 1 && r.bottom <= box('.cp-send').top + 1; })); // 「登録した指示」は、送らなくても見える
+    // 「手本」の行が加わったため、残りは、入力の部分の中で送る（docs/design-ai-editing.md 10.3）
+    for (const q of ['#cp-dedupe', '#cp-dedupe-why', '#cp-compare']) { document.querySelector(q).scrollIntoView({ block: 'nearest' }); out.push(seen(q)); }
+    form.scrollTop = 0;
+    return out;
   });
   for (const w of ['往復', '付ける', '片道', '払った', '合計']) await t.pick('.rb-body', w);
   assert.equal((await t.chips()).length, 5);
-  assert.deepEqual(await inside(), Array(8).fill(true), '履歴が空の時');
+  assert.deepEqual(await inside(), Array(9).fill(true), '履歴が空の時');
   const list = await t.run(() => { const b = document.querySelector('.crv-list'); const r = [...b.children].pop().getBoundingClientRect(); return [b.scrollHeight > b.clientHeight, r.bottom <= b.getBoundingClientRect().bottom + 1]; });
   assert.deepEqual(list, [true, true], '一覧の中で送り、加えた範囲を見せる');
   await t.show('c');
   assert.equal(await t.run(() => document.querySelector('.crv-away').offsetHeight > 0), true);
   await t.run(() => { document.scrollingElement.scrollTop = 0; }); // 上の案内も見えている時
-  assert.deepEqual(await inside(), Array(8).fill(true), '表示中の手順を変更しない知らせがある時');
+  assert.deepEqual(await inside(), Array(9).fill(true), '表示中の手順を変更しない知らせがある時');
   await t.show('a');
   await t.order('直して', row(put('r1', '行き帰り'), DONE));
   await t.idle();
   for (const w of ['付ける', '片道', '払った', '合計']) await t.pick('.rb-body', w);
   assert.equal(await t.run(() => window.scrollY), 0, '一番上の案内が見えている');
-  assert.deepEqual(await inside(), Array(8).fill(true), '履歴がある時');
+  assert.deepEqual(await inside(), Array(9).fill(true), '履歴がある時');
   assert.equal(await t.run(() => { const [l, r] = [document.querySelector('.crv-list'), document.querySelector('.crv-list > li:last-child')].map((x) => x.getBoundingClientRect()); return r.top >= l.top - 1 && r.bottom <= l.bottom + 1; }), true, '一覧が低くなっても、最後に加えた範囲が見える');
   await t.show('c');
-  assert.deepEqual(await inside(), Array(8).fill(true), '履歴と、表示中の手順を変更しない知らせがある時');
+  assert.deepEqual(await inside(), Array(9).fill(true), '履歴と、表示中の手順を変更しない知らせがある時');
   await t.show('a');
   assert.ok(await t.run(() => document.querySelector('.cp-log').clientHeight) >= 80);
   await realClick(t.page, () => document.querySelector('.crv-list .cp-x'));

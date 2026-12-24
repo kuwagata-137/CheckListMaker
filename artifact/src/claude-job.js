@@ -989,7 +989,10 @@
 
     // 重複の整理（12.7）は、指示の処理の前に、決まった手順で行う
     if (useDedupe) {
-      const d = await runDedupe(o, scopeIds, defaultId);
+      // 手本の手順書は、整理しない（docs/design-ai-editing.md 10.3）
+      const example = o.example && o.example.id;
+      const others = example && sc.target === 'all' ? (((await o.bridge.getMany(undefined, { stepIds: [] })) || {}).checklists || []).map((c) => c.id).filter((id) => id !== example) : null;
+      const d = await runDedupe(o, others ? () => others : scopeIds, defaultId);
       if (d.none) {
         if (dedupeOnly) { res.noDuplicates = true; return res; }
       } else {
@@ -1115,10 +1118,10 @@
           };
           // whole: プログラムの結果。受け付けない操作があれば何も適用されないため、その理由は結果に入れない（Claude に直させる）。
           // 変えた手順は多いことがあるため、続きの依頼の「手順書」には加えない
-          // denied: 下書きに入れる前に、選んだ範囲の外の変更として断った物
+          // denied: 下書きに入れる前に、選んだ範囲の外の変更として断った物。missing: 同じ返事に、手本の写しの検査で外した操作がある
           // later: 同じ返事の操作を分けて入れる途中。文が消えるだけになるかは、返事の終わりに調べる（claude-flow.js の handle）
-          const applyAll = async (operations, { whole = false, denied = null, later = false } = {}) => {
-            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || [], Object.assign({}, whole && { whole }, denied && { denied }, later && { later }));
+          const applyAll = async (operations, { whole = false, denied = null, later = false, missing = false } = {}) => {
+            const r = await applyBatch(o, res, operations, snap, defaultId(), o.attachmentBlobs || [], Object.assign({}, whole && { whole }, denied && { denied }, later && { later }, missing && { missing }));
             if (!r || (whole && r.rejected.length)) return r;
             res.changes.push(...r.changes);
             res.rejected.push(...r.rejected);

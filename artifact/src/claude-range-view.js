@@ -38,7 +38,7 @@
   const START = { x: 30, y: 30, w: 40, h: 40 }; // キーボードで囲む時の、初めの範囲
   const MIN = 1; // 囲む範囲の最小（画像の幅・高さの %）
   const STYLE = `
-  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; max-height: max(132px, calc(100vh - 860px)); overflow-y: auto; } /* 3 件までは、すべて見える。多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
+  .crv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; max-height: max(96px, calc(100vh - 860px)); overflow-y: auto; } /* 「手本」と「登録した指示」の行があるため、2 件分の高さにし、多い時は、一覧の中で送る。縦に長い画面では、もっと見せる */
   .crv-list[hidden] { display: none; }
   .crv-box { grid-column: 1 / -1; display: grid; gap: 5px; min-width: 0; }
   .crv-box[hidden], .crv-head[hidden] { display: none; }
