@@ -504,7 +504,7 @@ async function scrollEl(sel, y = 150, o = {}) {
     const els = [...document.querySelectorAll(a.sel)].filter((e) => !a.text || e.textContent.includes(a.text));
     const el = els[a.i || 0];
     if (!el) throw new Error('見つかりません: ' + a.sel + (a.text ? ' / ' + a.text : ''));
-    // 編集画面は、手順一覧で選んだ 1 件だけを表示する（v1.2.0）。撮る物のある行を先に押す
+    // 撮る物のある行を先に押して、表示中の手順にする
     const item = el.closest('#app .item'), sec = el.closest('#app .section');
     if (item) document.querySelector(`#thumbs .tsb-card[data-item="${item.dataset.item}"]`).click();
     else if (sec) document.querySelector(`#thumbs .tsb-phase-head[data-section="${sec.dataset.section}"]`).click();
@@ -668,16 +668,16 @@ CH.m03 = async () => {
       { box: `${step('m-i4')} .step-time`, n: 4, pad: 2, at: 'b' },
       { box: [`${step('m-i4')} [data-action="move-item-up"]`, `${step('m-i4')} [data-action="delete-item"]`], n: 5, pad: 2, at: 'tr' },
       { box: `${step('m-i4')} .rb`, n: 6, pad: 2, at: 'l', bdx: -8 },
-      { box: `${step('m-i4')} .step-note-input`, n: 7, pad: 2, at: 'l', bdx: -8 },
+      { box: `${step('m-i4')} .step-note-input`, n: 7, pad: 2, at: 'r' },
       { box: `${step('m-i4')} .item-images`, n: 8, pad: 2, at: 'l' },
-      { box: `${step('m-i4')} .step-caution-input`, n: 9, pad: 2, at: 'l', bdx: -8 },
+      { box: `${step('m-i4')} .step-caution-input`, n: 9, pad: 2, at: 'r' },
     ] });
   // フェーズの見出し
   await scrollEl('.section', 160);
   await shot('m03_phase', { clip: { sel: '.section-head', i: 0 }, pad: 22,
     anno: [
       { box: { sel: '.section-head .section-title', i: 0 }, n: 1, pad: 2, at: 'l', bdx: -8 },
-      { box: { sel: '.section-head .section-progress', i: 0 }, n: 2, pad: 2, at: 'r', bdx: -20 },
+      { box: { sel: '.section-head .section-progress', i: 0 }, n: 2, pad: 2, at: 't', bdy: -8 },
       { box: { sel: '.section-head [data-action="play-section"]', i: 0 }, n: 3, pad: 2, at: 't', bdy: -8 },
       { box: { sel: '.section-head [data-action="add-item-btn"]', i: 0 }, n: 4, pad: 2, at: 't', bdy: -8 },
       { box: { sel: '.section-head [data-action="delete-section"]', i: 0 }, n: 5, pad: 2, at: 't', bdy: -8 },
@@ -715,7 +715,7 @@ CH.m03 = async () => {
       { box: '#thumbs .tsb-resizer', n: 5, pad: 0, at: 'b', bdy: -330 },
       { box: '#thumbs .tsb-summary', n: 2, pad: -2, at: 'r', bdx: -14 },
     ] });
-  // サムネイルを付けた表示
+  // 画像を隠した表示
   await click('[data-action="toggle-thumb-images"]');
   await shot('m03_thumbs_images', { clip: { c: [0, 0, 345, 800] }, pad: 0,
     anno: [{ box: '#thumbs .tsb-view', n: 1, pad: 1, at: 'b' }] });
