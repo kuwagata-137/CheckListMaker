@@ -556,3 +556,30 @@ browserTest('画像に書けなかった時・書いた図形を取り消した�
   }
   assert.deepEqual(s.errors, []);
 });
+
+browserTest('同じ画像に囲みが 2 つある時は、別の囲みを描けても、断った編集を直ったと数えない。選んだ文が消える前に確かめる', async (s) => {
+  const rect = (x, y) => ({ op: 'editImage', imageId: 'a#0', add: [{ type: 'rect', x, y, w: 5, h: 5 }] });
+  const wrong = { op: 'editImage', imageId: 'a#0', add: [{ type: 'nai', x: 50, y: 50, w: 5, h: 5 }] };
+  const cases = {
+    '囲みの外を断った後に、別の囲みに描く': [row(put('', 'r1'), rect(88, 5)), row(put('', 'r1'), rect(12, 12), DONE)],
+    '誤った種類の図形の後に、別の囲みに描く': [row(put('', 'r1')), row(wrong), row(rect(12, 12), DONE)],
+  };
+  for (const [name, replies] of Object.entries(cases)) {
+    const t = await start(s);
+    await sentence(t);
+    await t.circle('a', 0, { x: 40, y: 40, w: 40, h: 40 });
+    await t.circle('a', 0, { x: 5, y: 5, w: 20, h: 20 });
+    const before = (await t.state()).json;
+    await t.order('この文を直して、画像に入れて', ...replies, row(DONE), row(DONE));
+    await t.card('.cc-approval');
+    const texts = await cardText(t);
+    assert.equal(texts[0], `選んだ文「${SENTENCE}」が消えます。`, name);
+    assert.match(texts[1], /反映しない変更: .*画像/, name);
+    assert.equal((await t.state()).json, before, name);
+    await t.press('反映しない', '.cc-approval');
+    await wait(t, 1);
+    assert.equal((await t.state()).json, before, name);
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});
