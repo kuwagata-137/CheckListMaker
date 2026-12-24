@@ -354,7 +354,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | `images/<uuid>.<拡張子>` | `{ mime, n, c0, addedAt }`。addedAt は加えた時刻（6.4）。画像の base64 を、同じ決まりで分けた 1 つ目 |
 | `chunks/<uuid>.<拡張子>~<k>` | 2 つ目以降 |
 
-- データベースの権限は `rules: [{ path: "", read: "owner", write: "owner" }]`（所有者だけが読み書きする）。
+- データベースの権限は、保存先（`meta`・`checklists`・`chunks`・`images`・`drafts`・`locks`・`safe`・`writes`・`windows`）ごとに、読み書きとも `owner`（所有者だけ）にする。保存先を増やした時は、権限も追加する。
 - 保存は、前回保存した内容と比べて、変わった手順書だけを書く。削除した手順書の件は消す。
 - 使っていない画像は、6.4 の決まりで消す。画像の件が 1000 を超える時は消さない。
 - データベースを使えない時（サインインしていないなど）は、画面の上に「データを保存できません。claude.ai にサインインしてから開き直してください。」を表示し、localStorage で続ける。
@@ -590,6 +590,7 @@ Claude 版のページは、画面の撮影とクリック・キーの検知が�
 ### 11.5 試験と確かめていないこと
 
 - ページの処理は、Node の試験で、偽のプログラム（同じ JSON を返す）につないで、クリック・ダブルクリック・右クリック・文字入力・キー操作・ドラッグ・1枚撮影・連打・取り込みへ進む・✕ の確認を確かめる。できたセッションフォルダを、デスクトップ版の `session.readSession` で読めることも確かめる（`test/recorder-claude.test.js`）。
+- 撮影から取り込みまでの流れは、結合試験（`test/recorder-flow.browser.test.js`、2026-12-24 追加）で確かめる。画面を別サイトの枠の中に入れ、枠の外に入力先がある状態で、［取り込みへ進む］・✕ の後の［取り込む］・［取り込まずに閉じる］の後の［画像インポート］の 3 通りを、手順書に入るまで動かす。パソコンの窓口と録画のプログラムは代わりの物のため、本物の Windows と claude.ai での流れは確かめていない。
 - `Recorder.cs` は、Linux の Mono のコンパイラで C# 5 の文法として通ることと、描き込み・切り出し・PNG の保存を確かめる（`test/fixtures/recorder/SelfTestMain.cs`。UI Automation は `UiaStub.cs` で代わりの型を置く）。
 - 録画ガジェットの見た目は、Mono で画面のない描画をして PNG にし（`test/fixtures/recorder/GadgetShot.cs`）、デスクトップ版のガジェットと並べ方・文言・色が同じことを目で確かめた。Windows の文字で描いた時の見た目は確かめていない。
 - 起動部の PowerShell のスクリプトは、Linux の PowerShell 7 で文法の誤りがないことと、保存した物の使い方（11.6）と、`Recorder.cs` のコンパイルに失敗した時に `fatal` の行を返すことを確かめた。Windows PowerShell 5.1 でコンパイルできて動くことは、自動チェックの Windows で確かめた（下の「確かめた事」）。
