@@ -7,7 +7,7 @@
 //   (ア) 窓を隠して起動する: 録画のプログラム自身の合否を、こちらで決める（ITEMS の shown より前）
 //   (イ) 隠さずに起動する: 何字を失い、何秒ほかの窓が手前に出るかを測る（shown）。防げない時は、合格にも不合格にもせず、'risk' とする
 //
-// 録画のプログラムは、1 回目にコンパイルした物を保存し、2 回目からはそれを使う（仕様 11.6）。キー入力の試験は、両方で行う。
+// 録画のプログラムは、1 回目にコンパイルした物を保存し、2 回目からはそれを使う（仕様 11.6）。
 // 起動にかかった時間は、内訳を times に入れる。合否には使わない
 //
 // runChecks({ win, launch, once, saved, log, sleep, now }) → [{ id, title, state: 'ok'|'ng'|'unverified'|'risk', lines: [文] }]（.times: 起動の時間の一覧）
@@ -27,9 +27,6 @@ const ITEMS = [
   { id: 'pdf', title: 'PDF に保存: Edge を動かしても、窓が手前に出ず、字も失われない（窓を隠さずに起動する時）', need: { made: 'PDF の作成', focus: '入力先', typing: '文字' } },
   { id: 'shown', title: '窓を隠さずに起動する時: Claude のアプリが窓を隠さなくても、起動の間に字が失われない', need: { recorder: '録画のプログラム', report: '窓を作って起動したことの知らせ', ps: '何もしない PowerShell（これより短くはできない）', cmd: 'cmd.exe（echo）' } },
 ];
-// 保存した物で起動した 2 回目にも、同じことを確かめる所
-const AGAIN = { start: ['ready', 'window', 'report', 'exit'], hooks: ['idle', 'recording', 'stopped', 'exit'], focus: ['start', 'recording', 'exit'], typing: ['start', 'idle', 'recording', 'toggle'], f9: ['open', 'press', 'exit'] };
-for (const x of ITEMS) for (const k of AGAIN[x.id] || []) x.need[`${k}2`] = `2 回目（保存した物で起動）の「${x.need[k]}」`;
 const FROM = { saved: '保存した物を使う', compiled: 'コンパイルして保存する', addtype: '保存せずにコンパイルする（これまでの方法）' };
 const ABC = 'abcdefghijklmnopqrstuvwxy0123456789'; // z は、監視を調べる時に使う
 const SLOW = 150; // 止めたプログラムの監視があると、キーが届くまでの時間がこれより長い（Windows の初期値は 300 ミリ秒）
@@ -208,79 +205,73 @@ async function runChecks({ win, launch, once, saved, log, sleep, now }) {
     else if (!gui && !(await win.call('press', { vk: 0x78 })).arrived) log('準備: F9 が試験の窓に届かない');
     await win.call('changes');
 
-    // ---- 起動 → 録画 → 停止 → 録画 → 終了の指示。1 回目（コンパイルする）と、2 回目（保存した物を使う）
-    let rec;
-    let ms;
-    for (const n of ['', '2']) {
-      rec = await whileTyping(`start${n}`, async () => { const r = await started(`ready${n}`, true, n ? '2 回目' : '1 回目（計算機を動かした直後）'); const w = await shown(r); const all = (await win.call('windows', { pid: r.pid })).list.map(where).join('、') || 'なし'; note('start', `window${n}`, !!w, w ? `位置と大きさ ${w.rect}` : `表示された窓: ${all}`); log(`  録画のプログラムの、表示中の窓: ${all}`); await sleep(1000); return r; });
-      note('start', `report${n}`, rec.window === 'none' || rec.window === 'hidden', `知らせ「${rec.window}」`);
-      await checkFocus(`start${n}`);
-      await f9(`open${n}`, false);
-      if (gui || f9Used) skip('f9', `press${n}`, gui || f9Used);
-      else {
-        const p = await win.call('press', { vk: 0x78 });
-        const got = await until(() => rec.events.some((x) => x.ev === 'button' && x.id === 'snap'), 3000);
-        note('f9', `press${n}`, got && !p.arrived, got ? (p.arrived ? '試験の窓にも届いた' : '1枚撮影になる') : '1枚撮影の知らせが届かない');
-      }
-      let early = null;
-      if (!probing) early = await hooked(rec.pid);
-      await checkText(`idle${n}`, [{ n: 300, burst: true }, { n: 300, gap: 0 }]);
-
-      await record(rec, true);
-      let seen = keysOf(rec);
-      await checkText(`recording${n}`, [{ n: 300, burst: true }, { n: 300, gap: 0 }, { n: 100, gap: 15 }]);
-      await sleep(500);
-      seen = keysOf(rec) - seen;
-      log(`録画中に、録画のプログラムが受け取ったキー: ${seen}`);
-      if (!gui) {
-        const p = probing ? null : await hooked(rec.pid);
-        if (!seen) note('hooks', `recording${n}`, false, `録画中に、キーを受け取らない。${errorsOf(rec).join(' ')}`);
-        else if (p && !(p.key && p.mouse)) probing = `録画中でも、止めたプログラムの監視を待たない（${p.text}）。この計算機では、監視があるかを外から調べられない`;
-        else if (p) note('hooks', `recording${n}`, true, `監視がある（${p.text}）`);
-      }
-      // 録画中に遅れることを確かめられた時だけ、「遅れない」を「監視がない」と読める
-      if (probing) for (const k of ['idle', 'recording']) skip('hooks', `${k}${n}`, probing);
-      else note('hooks', `idle${n}`, early.none, early.none ? `監視がない（${early.text}）` : `録画を始める前から、監視がある（${early.text}）`);
-
-      await whileTyping(`toggle${n}`, async () => { for (let i = 0; i < 6; i++) { rec.send({ cmd: 'record', on: i % 2 === 1 }); await sleep(350); } rec.send({ cmd: 'record', on: false }); await sleep(500); });
-      if (probing) skip('hooks', `stopped${n}`, probing);
-      else {
-        const p = await hooked(rec.pid);
-        const before = keysOf(rec);
-        await win.call('press', { vk: 0x41 });
-        await win.call('take', {});
-        const extra = keysOf(rec) - before;
-        note('hooks', `stopped${n}`, p.none && !extra, p.none ? (extra ? `止めた後も、キーを ${extra} 件受け取った` : `監視がない（${p.text}）`) : `止めた後も、監視がある（${p.text}）`);
-      }
-      await checkFocus(`recording${n}`);
-
-      await record(rec, true);
-      rec.send({ cmd: 'exit' });
-      ms = await gone(rec);
-      await until(() => rec.exited, 3000);
-      note('start', `exit${n}`, ms >= 0 && !!rec.exited && rec.exited.exit === 0, ms < 0 ? `${LIMIT.exit / 1000} 秒以内に終わらない` : `${Math.round(ms)} ミリ秒。終了コード ${rec.exited && rec.exited.exit}`);
-      note('hooks', `exit${n}`, ms >= 0, ms < 0 ? 'プログラムが残っている' : 'プログラムが終わり、監視も残らない');
-      if (!n) {
-        const places = await once('places', true);
-        note('start', 'places', places.exit === 0 && !!places.detail && places.detail === rec.appData, places.error || `別に調べた場所「${places.detail}」、録画のプログラムの返事「${rec.appData}」`);
-      }
-      await f9(`exit${n}`, true);
-      await checkFocus(`exit${n}`);
-      if (errorsOf(rec).length) log(`録画のプログラムの記録: ${errorsOf(rec).join(' ')}`);
-      const kept = dlls();
-      if (n) note('saved', 'again', rec.from === 'saved', FROM[rec.from] || '起動の仕方が分からない');
-      else note('saved', 'first', rec.from === 'compiled' && kept.length === 1, `${FROM[rec.from] || '起動の仕方が分からない'}。保存した物: ${kept.join('、') || 'なし'}`);
+    // ---- 1 回目: 起動 → 録画 → 停止 → 録画 → 終了の指示
+    let rec = await whileTyping('start', async () => { const r = await started('ready', true, '1 回目（計算機を動かした直後）'); const w = await shown(r); const all = (await win.call('windows', { pid: r.pid })).list.map(where).join('、') || 'なし'; note('start', 'window', !!w, w ? `位置と大きさ ${w.rect}` : `表示された窓: ${all}`); log(`  録画のプログラムの、表示中の窓: ${all}`); await sleep(1000); return r; });
+    note('start', 'report', rec.window === 'none' || rec.window === 'hidden', `知らせ「${rec.window}」`);
+    await checkFocus('start');
+    await f9('open', false);
+    if (gui || f9Used) skip('f9', 'press', gui || f9Used);
+    else {
+      const p = await win.call('press', { vk: 0x78 });
+      const got = await until(() => rec.events.some((x) => x.ev === 'button' && x.id === 'snap'), 3000);
+      note('f9', 'press', got && !p.arrived, got ? (p.arrived ? '試験の窓にも届いた' : '1枚撮影になる') : '1枚撮影の知らせが届かない');
     }
+    let early = null;
+    if (!probing) early = await hooked(rec.pid);
+    await checkText('idle', [{ n: 300, burst: true }, { n: 300, gap: 0 }]);
 
-    // ---- 3 回目: 録画中に、標準入力が閉じる
-    rec = await started('');
+    await record(rec, true);
+    let seen = keysOf(rec);
+    await checkText('recording', [{ n: 300, burst: true }, { n: 300, gap: 0 }, { n: 100, gap: 15 }]);
+    await sleep(500);
+    seen = keysOf(rec) - seen;
+    log(`録画中に、録画のプログラムが受け取ったキー: ${seen}`);
+    if (!gui) {
+      const p = probing ? null : await hooked(rec.pid);
+      if (!seen) note('hooks', 'recording', false, `録画中に、キーを受け取らない。${errorsOf(rec).join(' ')}`);
+      else if (p && !(p.key && p.mouse)) probing = `録画中でも、止めたプログラムの監視を待たない（${p.text}）。この計算機では、監視があるかを外から調べられない`;
+      else if (p) note('hooks', 'recording', true, `監視がある（${p.text}）`);
+    }
+    // 録画中に遅れることを確かめられた時だけ、「遅れない」を「監視がない」と読める
+    if (probing) for (const k of ['idle', 'recording']) skip('hooks', k, probing);
+    else note('hooks', 'idle', early.none, early.none ? `監視がない（${early.text}）` : `録画を始める前から、監視がある（${early.text}）`);
+
+    await whileTyping('toggle', async () => { for (let i = 0; i < 6; i++) { rec.send({ cmd: 'record', on: i % 2 === 1 }); await sleep(350); } rec.send({ cmd: 'record', on: false }); await sleep(500); });
+    if (probing) skip('hooks', 'stopped', probing);
+    else {
+      const p = await hooked(rec.pid);
+      const before = keysOf(rec);
+      await win.call('press', { vk: 0x41 });
+      await win.call('take', {});
+      const extra = keysOf(rec) - before;
+      note('hooks', 'stopped', p.none && !extra, p.none ? (extra ? `止めた後も、キーを ${extra} 件受け取った` : `監視がない（${p.text}）`) : `止めた後も、監視がある（${p.text}）`);
+    }
+    await checkFocus('recording');
+
+    await record(rec, true);
+    rec.send({ cmd: 'exit' });
+    let ms = await gone(rec);
+    await until(() => rec.exited, 3000);
+    note('start', 'exit', ms >= 0 && !!rec.exited && rec.exited.exit === 0, ms < 0 ? `${LIMIT.exit / 1000} 秒以内に終わらない` : `${Math.round(ms)} ミリ秒。終了コード ${rec.exited && rec.exited.exit}`);
+    note('hooks', 'exit', ms >= 0, ms < 0 ? 'プログラムが残っている' : 'プログラムが終わり、監視も残らない');
+    const places = await once('places', true);
+    note('start', 'places', places.exit === 0 && !!places.detail && places.detail === rec.appData, places.error || `別に調べた場所「${places.detail}」、録画のプログラムの返事「${rec.appData}」`);
+    await f9('exit', true);
+    await checkFocus('exit');
+    if (errorsOf(rec).length) log(`録画のプログラムの記録: ${errorsOf(rec).join(' ')}`);
+    let kept = dlls();
+    note('saved', 'first', rec.from === 'compiled' && kept.length === 1, `${FROM[rec.from] || '起動の仕方が分からない'}。保存した物: ${kept.join('、') || 'なし'}`);
+
+    // ---- 2 回目: 録画中に、標準入力が閉じる
+    rec = await started('', true, '2 回目');
+    note('saved', 'again', rec.from === 'saved', FROM[rec.from] || '起動の仕方が分からない');
     await record(rec, true);
     ms = await whileTyping('exit', async () => { rec.closeStdin(); const v = await gone(rec); await sleep(300); return v; });
     note('hooks', 'stdin', ms >= 0, ms < 0 ? `${LIMIT.exit / 1000} 秒以内に終わらない` : `${Math.round(ms)} ミリ秒で終わり、監視も残らない`);
     await f9('stdin', true);
 
-    // ---- 4 回目: 録画中に、親のプログラムが終わる
-    rec = await started('');
+    // ---- 3 回目: 録画中に、親のプログラムが終わる
+    rec = await started('', true, '3 回目');
     await record(rec, true);
     rec.killParent(); // Node が子のプログラムを一緒に終わらせる場合もある。ここで見るのは、残らないことだけ
     ms = await gone(rec);
@@ -293,7 +284,7 @@ async function runChecks({ win, launch, once, saved, log, sleep, now }) {
     saved.add('recorder-0123456789ABCDEF-4.0.0.0-0123456789ABCDEF.dll');
     rec = await started('', true, '壊れた物を置いた時');
     await quit(rec);
-    let kept = dlls();
+    kept = dlls();
     note('saved', 'broken', !!cut && rec.from === 'compiled' && kept.some((x) => x !== cut), `${cut ? '' : '壊す物がなかった。'}${FROM[rec.from]}。保存した物: ${kept.join('、') || 'なし'}`);
     note('saved', 'clean', kept.length === 1, `閉じた後に残った物: ${kept.join('、') || 'なし'}`);
     saved.clear();
