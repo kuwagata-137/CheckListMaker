@@ -18,42 +18,72 @@
 
   // この指示の間に反映していない操作 [{ out（範囲の外の変更か）, change: { op, stepId, fields }（場所。ない時は null）, why, text（文だけの時）, unit（利用者の編集で外れた変更） }]。
   // 範囲の外・ほかの理由で断った物、失敗した物、途中で切れて読めなかった物、取り消した返事にあって書き直した返事にない物を含む。
-  // 後の操作で直った物（同じ範囲・同じ画像を、後で書き直した物）と、元と同じ内容の物は除く。draft は、反映する下書きか、案の下書き
-  function missedOf(F, ranges, draft) {
+  // 後の操作で直った物（cured）と、元と同じ内容の物は除く。draft は、反映する下書きか、案の下書き
+  // only: 調べる記録（F.journal の要素）の集まり。省略した時は、すべて
+  function missedOf(F, ranges, draft, only = null) {
     const mine = draft.drafts || (draft === F.main ? [null] : [draft]);
     const plain = (v) => typeof v === 'string' && !!v.replace(/<[^>]*>|&nbsp;/g, '').trim();
     const rangeOf = (op) => ranges.find((r) => r.id === op.range);
-    // 操作が変える所 [{ key, text: 文があるか }]
-    function targets({ op, fields }) {
-      const r = rangeOf(op);
-      if (r) return [{ key: r.id, text: plain(op.text) || plain(op.html) }];
-      if (op.imageId) return [{ key: `image:${op.imageId}`, text: false }];
-      if (!op.stepId) return [];
-      return ranges.filter((x) => x.kind === 'text' && x.stepId === op.stepId && (fields ? fields.includes(x.field) : typeof op[x.field] === 'string')).map((x) => ({ key: x.id, text: plain(op[x.field]) }));
-    }
     const usable = (x) => (mine[0] === null ? !x.draft : !x.draft || mine.includes(x.draft));
-    const list = F.journal.map((x, no) => Object.assign({ no, at: x.op && typeof x.op === 'object' ? targets(x) : [] }, x));
+    const isRun = (x) => !!x.command && x.op.op === 'run';
+    // 操作の対象 [{ key, n: 数, value: 書いた文（文の操作だけ）, text: 文があるか }]。決められない時は null（直ったと数えない）。表は docs/design-ai-editing.md 6.1
+    function goalsOf(x) {
+      const { op, fields } = x;
+      if (!op || typeof op !== 'object') return null;
+      if (F.goals.has(op)) return F.goals.get(op) && [F.goals.get(op)];
+      if (x.goals !== undefined && !['replaceRange', 'updateStep'].includes(op.op)) return x.goals && x.goals.length ? x.goals : null;
+      if (op.op === 'run') return plain(op.title) ? [{ key: `run:${Protocol.clip(op.title, 60)}`, n: 1 }] : null;
+      // 途中で切れた行は、文があったか分からないため、あったとみなす
+      const write = (id, value) => ({ key: `文:${id}`, value, text: plain(value) || (!!x.broken && value === undefined) });
+      const r = rangeOf(op);
+      if (r) return r.kind === 'text' ? [write(r.id, op.text === undefined ? op.html : op.text)] : null;
+      if (op.op !== 'updateStep' || !op.stepId) return null;
+      const own = ranges.filter((y) => y.kind === 'text' && y.stepId === op.stepId && (fields ? fields.includes(y.field) : typeof op[y.field] === 'string')).map((y) => write(y.id, op[y.field]));
+      return own.length ? own : null;
+    }
+    const list = F.journal.map((x, no) => Object.assign({ no, goals: null }, x, { goals: goalsOf(x) }));
+    const groupOf = (x) => (x.batch ? `取り消し${x.batch}` : x.reply); // まとめて取り消した操作は、1 つの返事と同じに数える
+    const reflected = (x) => x.ok && !x.undone;
+    const bodyOf = (x) => (isRun(x) ? String(x.op.code || '').trim() : JSON.stringify(x.op));
+    // 後の成功で、反映していない操作が直ったか。同じ対象への、同じ内容の繰り返しでない成功だけを数える。迷う時は「直っていない」とする
     function cured(e) {
       const op = e.op && typeof e.op === 'object' ? e.op : {};
-      const later = list.filter((x) => x.ok && (e.dead || (usable(x) && x.no > e.no)));
-      const same = (x) => (op.op ? x.op.op === op.op || (e.broken && String(x.op.op).startsWith(op.op)) : true) && (!['run', 'figure'].includes(op.op) || (e.broken && !op.title) || x.op.title === op.title);
-      if (e.command || ['plan', 'cannot', 'run'].includes(op.op)) return later.some((x) => x.command && same(x) && (!op.place || x.op.place === op.place));
-      if (e.at.length) return e.at.every((t) => later.some((x) => x.op !== op && x.at.some((y) => y.key === t.key && (y.text || !t.text))));
-      if (['figure', 'compose'].includes(op.op) && !e.broken) return later.some((x) => F.parts.some((p) => p.same && p.same(op, x.op)));
-      if (e.broken) return later.some(same);
-      return plain(op.text) && later.some((x) => x.op.text === op.text); // 範囲の指定の誤りを直した物
+      const later = list.filter((x) => reflected(x) && (e.dead || (usable(x) && x.no > e.no)));
+      const before = e.dead ? [] : list.filter((x) => reflected(x) && usable(x) && x.no < e.no);
+      if (['plan', 'cannot'].includes(op.op)) return later.some((x) => x.command && x.op.op === op.op && (!op.place || x.op.place === op.place) && (op.op !== 'plan' || op.plan === undefined || x.op.plan === op.plan));
+      // 範囲の指定だけを直した時は、同じ文で見分ける
+      if (op.op === 'replaceRange' && op.range && !rangeOf(op)) return plain(op.text) && later.some((x) => x.op.text === op.text) && !before.some((x) => x.op.text === op.text);
+      // 文は、最後に書いた内容で決まる
+      const written = (g) => {
+        const at = (x) => (x.goals || []).find((y) => y.key === g.key);
+        const last = later.filter(at).pop();
+        return !!last && (at(last).text || !g.text) && !before.some((x) => at(x) && at(x).value === at(last).value);
+      };
+      // 図形・図・合成・まとめて編集は、後の返事の物だけを、数で比べる。同じ返事の物は、書き直しではない
+      const count = (rows, key) => rows.flatMap((x) => x.goals || []).filter((y) => y.key === key).reduce((n, y) => n + y.n, 0);
+      const done = later.filter((x) => (e.dead || x.reply > e.reply) && !before.some((y) => bodyOf(y) === bodyOf(x)));
+      const fresh = done.filter((x, i) => done.findIndex((y) => bodyOf(y) === bodyOf(x)) === i);
+      const enough = (g) => count(fresh, g.key) >= Math.max(g.n, count(list.filter((x) => !reflected(x) && !x.undone && !x.same && x.draft === e.draft && groupOf(x) === groupOf(e)), g.key));
+      // 取り消した返事の中で、同じ範囲を後で書き直していた文は、後の文だけを調べる
+      const passed = (g) => e.was && list.some((x) => x.was && x.no > e.no && groupOf(x) === groupOf(e) && (x.goals || []).some((y) => y.key === g.key));
+      const met = (goals) => goals.every((g) => ('text' in g ? passed(g) || written(g) : enough(g)));
+      if (!e.goals || (e.out && e.goals.some((g) => 'text' in g))) return false;
+      return met(e.goals) && (e.inner || []).every((x) => { const goals = x.same ? null : goalsOf(x); return !goals || met(goals); });
     }
     const out = [];
     for (const e of list) {
-      if (e.ok || e.same || (e.draft && !e.out && !e.dead && !mine.includes(e.draft))) continue;
-      const image = !!(e.op && e.op.imageId);
-      if (e.left ? !e.left(draft) : (!e.out || image || e.command) && cured(e)) continue;
+      if (e.ok || e.same || (only && !only.has(F.journal[e.no])) || (e.draft && !e.out && !e.dead && !mine.includes(e.draft)) || cured(e)) continue;
+      if (only) { // 後の返事で、同じ対象か同じ理由で、また断られた。その理由が結果に出る
+        const same = (x) => (e.goals ? !!x.goals && e.goals.every((g) => x.goals.some((y) => y.key === g.key)) : !!x.op && !!e.op && x.op.op === e.op.op && x.why === e.why);
+        if (list.some((x) => !x.ok && !x.same && x.reply > e.reply && x.line && same(x))) continue;
+      }
       const op = e.op && typeof e.op === 'object' ? e.op : {};
       const r = rangeOf(op);
       const fields = e.fields || (r && r.kind === 'text' ? [r.field] : op.op === 'updateStep' ? Object.keys(Range.FIELD_LABEL).filter((k) => typeof op[k] === 'string') : null);
       out.push({ out: !!e.out, change: op.op === 'cannot' ? null : { op: e.name || op.op, stepId: String((r && r.stepId) || e.stepId || op.stepId || op.imageId || '').replace(/#\d+$/, ''), fields: fields && fields.length ? fields : null, title: ['figure', 'run'].includes(op.op) ? Protocol.clip(op.title, 60) : '' }, why: e.why || TEXT.dropped });
     }
-    if (!out.some((x) => x.out) && F.result.cannot.some(Flow.tools.beyondWord)) out.push({ out: true, change: null, why: '' });
+    if (!only && !out.some((x) => x.out) && F.result.cannot.some(Flow.tools.beyondWord)) out.push({ out: true, change: null, why: '' });
+    if (only) return out;
     for (const u of F.dropped) if (u && typeof u === 'object') out.push({ out: false, change: null, unit: u, why: u.reason });
     if (F.result.partial) out.push({ out: false, change: null, text: TEXT.partial, why: '' });
     return out;
@@ -114,6 +144,8 @@
         const gone = items.filter((x) => Range.blank(x.now));
         return cannots.length && gone.length ? { items: gone, missed, cannots } : null;
       },
+      // 記録 entries に、まだ直っていない操作があるか（claude-flow.js の handle。断った理由を、結果に残すかを決める）
+      open: (entries) => !!limit && missedOf(F, limit, F.draft, new Set(entries)).length > 0,
       committed(r) { (r.lostIds || []).forEach((id) => lost.add(id)); },
       finish(r) {
         if (!lost.size || !['applied', 'nothing'].includes(r.ended)) return;

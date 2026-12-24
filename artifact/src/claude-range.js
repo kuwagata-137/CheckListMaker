@@ -15,11 +15,13 @@
 //   assertRanges(ranges)             範囲の配列でない時は例外（渡し忘れた時に、制限なしで動かないようにする）
 //   prompt(ranges, checklists, { only, fence, textOf })   依頼文の「選んだ範囲」の節。only: 変更できる場所を、範囲の中だけに限る時（既定）。
 //                                    fence(name, text)（データを囲む）と textOf(html)（本文の文字。rangeTools.text）は必ず渡す
-  //   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly, whole, denied }), texts, denied, spots(ranges, checklists)（選んだ画像の今の位置）, copy() }。下書き 1 つにつき 1 つ作る。
+  //   guard(tools)                     範囲の外の変更を外す部品 { cut(operations, ranges, checklists, { partly, whole, denied }), texts, denied, spots(ranges, checklists)（選んだ画像の今の位置）, imageKey, copy() }。下書き 1 つにつき 1 つ作る。
   //                                    範囲ごとの置き換えを記録し、範囲の今の位置と文字は、その記録から決める（結果の HTML から推し量らない）。空にした範囲へ後から文を入れる時は、空にした操作を除いて、記録からやり直す。
   //                                    texts(ranges, checklists) は、範囲ごとの今の文字 [{ range, now }]（元の内容が変わっていて決められない時の now は null）。
   //                                    denied(log, operations, lines, undrawn) は、cut を通った操作のうち、手順書の側で受け付けなかった物（lines）と、画像を作れなかった物（undrawn: [{ op, imageId, made, why }]）を log に書き入れる。
-  //                                    cut の戻り値は { operations, rejected: [理由], refused: [すべて断った操作], held, outside: [範囲の外の変更 { op, stepId, fields（updateStep の項目）, reason, areas（画像の範囲） }], drawn, log: [操作ごとの結果 { op, ok, why, out（範囲の外か）, same（元と同じか）, fields（その理由の項目） }] }。
+  //                                    cut の戻り値は { operations, rejected: [理由], refused: [すべて断った操作], held, outside: [範囲の外の変更 { op, stepId, fields（updateStep の項目）, reason, areas（画像の範囲） }], drawn, log: [操作ごとの結果 { op, ok, why, out（範囲の外か）, same（元と同じか）, fields（その理由の項目）, goals（画像の操作の対象 [{ key, n }]。決められない時は null）, line（断った理由の文）, was（取り消す前は受け付けていたか） }] }。後の操作で直ったかを、goals で見分ける（6.3）。
+  //                                    cut の later: 返事の操作を分けて入れる途中。held の 'loss' を調べない
+  //                                    imageKey(imageId, ranges, checklists) は、位置が変わっても同じ画像を指す名前
 //                                    held: 何も入れずに返した理由。'outside'（範囲の外の変更がある）・'loss'（断った操作があり、範囲の文が消えるだけになる）・''（入れてよい）
 //                                    denied: 下書きに入れる前に、範囲の外の変更として断った物（図・合成。outside と同じ形）。ほかの操作の理由と合わせて 1 か所で判定する
 //   keepUnits(request, unitIds, ranges, checklists, here)   反映の直前に、無効になった範囲の手順の変更を外す { unitIds, lost: [表示文], lostIds: [範囲の ID], dropped: [外した変更] }
@@ -381,7 +383,38 @@
       return { why, wrote, out };
     }
 
-    // 画像の編集。囲んだ範囲から出る図形とモザイクを除く。戻り値 { op（残す操作。ない時は null）, why: [理由], out: [理由のうち、範囲の外の変更の物] }
+    // 画像の編集 1 つ分の対象 { key, n }。後の操作で直ったかを、囲みごとに見分けるために使う（claude-flow-range.js の missedOf）。
+    // 図形とモザイクは、囲んだ範囲と種類ごとに数える。図形の変更と削除は、画像と図形の ID で見分ける。at は、囲んだ範囲の ID か、画像の呼び名。pic は、画像の呼び名（imageKey）
+    const goalOf = (kind, item, at, pic) => ({ key: ['update', 'remove'].includes(kind) ? `${kind}:${pic}:${isObj(item) ? item.id : item}` : `${kind}@${at}`, n: 1 });
+    // 図形の種類などが誤っていて、大きさを調べられない時の対象。書かれた数から位置が分かる時だけ、最も近い範囲の物とする。分からない時は null（直ったと数えない）
+    function goalsOf(op, areas, pic) {
+      const mean = (list) => (list.length && list.every(Number.isFinite) ? list.reduce((a, b) => a + b, 0) / list.length : null);
+      const center = (o) => {
+        const points = Array.isArray(o.points) ? o.points.map((p) => (Array.isArray(p) ? p : isObj(p) ? [p.x, p.y] : [])) : null;
+        const axis = (i, k, size) => (points ? mean(points.map((p) => p[i])) : [`${k}1`, `${k}2`].some((name) => name in o) ? mean([o[`${k}1`], o[`${k}2`]]) : Number.isFinite(o[k]) ? o[k] + (Number.isFinite(o[size]) ? o[size] / 2 : 0) : null);
+        const [x, y] = [axis(0, 'x', 'w'), axis(1, 'y', 'h')];
+        return x === null || y === null ? null : [x, y];
+      };
+      const near = (o) => {
+        if (areas.length === 1) return areas[0][0];
+        const c = isObj(o) ? center(o) : null;
+        const away = ([, r]) => Math.hypot(c[0] - r.x - r.w / 2, c[1] - r.y - r.h / 2);
+        return c && areas.length ? areas.reduce((a, b) => (away(b) < away(a) ? b : a))[0] : null;
+      };
+      const out = [];
+      for (const kind of ['add', 'update', 'remove', 'mosaic']) {
+        if (op[kind] === undefined) continue;
+        if (!Array.isArray(op[kind])) return null;
+        for (const item of op[kind]) {
+          const at = ['update', 'remove'].includes(kind) ? '' : near(item);
+          if (at === null) return null;
+          out.push(goalOf(kind, item, at, pic));
+        }
+      }
+      return out.length ? out : null;
+    }
+
+    // 画像の編集。囲んだ範囲から出る図形とモザイクを除く。戻り値 { op（残す操作。ない時は null）, why: [理由], out: [理由のうち、範囲の外の変更の物], lost: [why と同じ順の、断った図形の対象], kept: [残した図形の対象] }
     async function editImage(op, ranges, checklists) {
       const own = [];
       let stale = false;
@@ -391,18 +424,21 @@
         if (!p) { stale = stale || String(op.imageId).startsWith(`${r.stepId}#`); continue; }
         if (`${r.stepId}#${p.index}` === op.imageId) { own.push(r); hit = p; }
       }
-      if (!hit) return { op: null, why: [stale ? TEXT.changed : TEXT.outside], out: [] };
+      if (!hit) return { op: null, why: [stale ? TEXT.changed : TEXT.outside], out: [], lost: [], kept: [] };
       const why = [];
+      const lost = []; // why と同じ順の、断った図形の対象
       const all = own.map((r) => r.id);
+      const pic = imageKey(op.imageId, ranges, checklists);
       const far = new Set(); // 外した図形に最も近い範囲。断った後に、その範囲の中へ描き直したかを見分ける
-      const past = (error) => ({ op: null, why: why.concat(error), out: why.slice(), far: [...far] }); // out: 理由のうち、範囲の外の変更を外した物
+      const past = (error) => ({ op: null, why: why.concat(error), out: why.slice(), far: [...far], lost: lost.concat([goalsOf(left, own.map((r) => [r.id, r.rect]), pic)]), kept: [] }); // out: 理由のうち、範囲の外の変更を外した物
+      const never = (name) => lost.push([{ key: `${name}:${op.imageId}`, n: Infinity }]); // 範囲の中だけではできないため、後の操作で直ったと数えない
       const left = Object.assign({}, op);
-      if (left.clear) { why.push('図形とペン・マーカーの線をすべて削除する操作（clear）は、範囲の外も変わるため、行いませんでした'); all.forEach((id) => far.add(id)); }
-      if (left.crop) { why.push('トリミングは、範囲の外も変わるため、行いませんでした'); all.forEach((id) => far.add(id)); }
+      if (left.clear) { why.push('図形とペン・マーカーの線をすべて削除する操作（clear）は、範囲の外も変わるため、行いませんでした'); never('clear'); all.forEach((id) => far.add(id)); }
+      if (left.crop) { why.push('トリミングは、範囲の外も変わるため、行いませんでした'); never('crop'); all.forEach((id) => far.add(id)); }
       delete left.clear;
       delete left.crop;
       const size = (o) => ['add', 'update', 'remove', 'mosaic'].reduce((n, k) => n + (Array.isArray(o[k]) ? o[k].length : 0), 0);
-      if (!size(left)) return { op: why.length ? null : left, why, out: why, far: [...far], near: all }; // 描き直しで元に戻すだけの時など
+      if (!size(left)) return { op: why.length ? null : left, why, out: why, far: [...far], near: all, lost, kept: [] }; // 描き直しで元に戻すだけの時など
       const holds = ({ rect: r }, box) => box.x >= r.x - MARGIN && box.y >= r.y - MARGIN && box.x + box.w <= r.x + r.w + MARGIN && box.y + box.h <= r.y + r.h + MARGIN;
       const inside = (box) => own.some((r) => holds(r, box));
       const gap = ({ rect: r }, box) => Math.hypot(box.x + box.w / 2 - r.x - r.w / 2, box.y + box.h / 2 - r.y - r.h / 2);
@@ -411,6 +447,8 @@
       const drop = { add: '図形 # つは、囲んだ範囲の外に出るため、描きませんでした', update: '図形 # つは、囲んだ範囲の外にあるか、外に出るため、変更しませんでした',
         remove: '図形 # つは、囲んだ範囲の外にあるため、削除しませんでした', mosaic: 'モザイク # か所は、囲んだ範囲の外に出るため、付けませんでした' };
       const out = {};
+      const away = { add: [], update: [], remove: [], mosaic: [] }; // 外した図形の対象
+      let kept = [];
       // 外した後に残る操作を、もう一度、最後の状態で確かめる（外した操作と残す操作が、同じ図形を変えることがあるため）
       for (let again = true; again && size(left);) {
         again = false;
@@ -418,10 +456,13 @@
         try { b = await tools.boxes(hit.f.item, hit.index, left); } catch (e) { b = { error: `画像「${op.imageId}」を編集できませんでした: ${(e && e.message) || e}` }; }
         if (b.error) return past(b.error);
         near = new Set();
+        kept = [];
         for (const k of Object.keys(drop)) {
           if (!Array.isArray(left[k])) continue;
           const keep = left[k].filter((_, i) => b[k][i].every(inside));
           for (const [i, boxes] of b[k].entries()) {
+            const over = boxes.find((box) => !inside(box));
+            (over ? away[k] : kept).push(goalOf(k, left[k][i], nearest(over || boxes[boxes.length - 1]), pic));
             if (boxes.every(inside)) own.filter((r) => boxes.some((box) => holds(r, box))).forEach((r) => near.add(r.id));
             else boxes.filter((box) => !inside(box)).forEach((box) => far.add(nearest(box)));
           }
@@ -431,8 +472,8 @@
           if (keep.length) left[k] = keep; else delete left[k];
         }
       }
-      for (const k of Object.keys(drop)) if (out[k]) why.push(drop[k].replace('#', String(out[k])));
-      return { op: size(left) ? left : null, why, out: why, far: [...far], near: [...near] };
+      for (const k of Object.keys(drop)) if (out[k]) { why.push(drop[k].replace('#', String(out[k]))); lost.push(away[k]); }
+      return { op: size(left) ? left : null, why, out: why, far: [...far], near: [...near], lost, kept };
     }
 
     // 画像の範囲の呼び方。同じ手順の画像を 2 枚以上か、同じ画像を 2 か所以上選んだ時だけ、区別する名前を返す
@@ -454,6 +495,15 @@
       if (op.op === 'addImage' && kind === 'compose') return now.some((p) => p.stepId === op.stepId && p.index + 1 === op.index) ? '' : TEXT.beside;
       return TEXT.outside;
     }
+    // 画像の呼び名。前に画像が加わって ID（手順の ID#位置）が変わっても、同じ画像を指す。選んだ画像は、編集しても変わらない。ほかの画像は、絵が変わると別の呼び名になる。見つからない時は null
+    function imageKey(imageId, ranges, checklists) {
+      const own = ranges.find((r) => { const p = r.kind === 'image' && place(r, checklists); return !!p && `${r.stepId}#${p.index}` === imageId; });
+      if (own) return `選んだ画像:${own.stepId}#${own.index}`;
+      const [, id, n] = /^(.*)#(\d+)$/.exec(String(imageId || '')) || [];
+      const f = id && stepIn(checklists, id);
+      const src = f && (f.item.images || [])[n];
+      return src ? `画像:${src}` : null;
+    }
     // この下書きで作った画像か。下書きで変わる画像は、選んだ画像か、そのすぐ後ろに追加した画像だけのため、選んだ画像でない draft: は、追加した画像。選んだ画像の位置が 1 つでも分からない時は、選んだ画像かもしれないため、含めない
     function ownImage(imageId, ranges, checklists) {
       const now = spots(ranges, checklists);
@@ -464,25 +514,26 @@
     }
     // 操作の並びから、範囲の外の変更を外す。文章の変更は、欄の全体を書いた updateStep に直す。checklists は、下書きの今の手順書
     // partly: 範囲の外の変更があっても、残りの操作を返す（描いた画像の位置を直す時だけ）
+    // later: 同じ返事の操作を分けて入れる途中。範囲の文が消えるだけになるか（'loss'）は、呼ぶ側が、返事の終わりに調べる
     // whole: 1 件でも断る時は、呼ぶ側がすべてを断る（プログラムの結果）。元と同じ内容の操作は、断る理由に数えない
-    async function cut(operations, ranges, checklists, { partly = false, whole = false, denied = [] } = {}) {
+    async function cut(operations, ranges, checklists, { partly = false, whole = false, later = false, denied = [] } = {}) {
       const fields = openFields(ranges, checklists);
       const full = [...fields.values()].flatMap((x) => x.spans).filter((s) => s.end > s.start); // 文のある範囲
       const rejected = [];
       const images = [];
       const drawn = []; // 受け付けた画像の編集 [{ imageId, areas: 描いた範囲の ID }]
       const refused = [];
-      const outside = denied.map(({ source, left, ...x }) => x); // 範囲の外の変更
+      const outside = denied.map(({ source, ...x }) => x); // 範囲の外の変更
       const others = []; // ほかの理由（元と同じ物は除く）
       rejected.push(...denied.map((x) => x.reason));
       // 操作ごとの結果 { op, ok（受け付けたか）, why（受け付けなかった理由）, out（範囲の外の変更か）, same（元と同じか）, fields（範囲の外の項目） }
-      const log = denied.map((x) => ({ op: x.source || null, ok: false, why: x.why, out: true, same: false, fields: null, name: x.op, stepId: x.stepId, left: x.left }));
-      const refuse = (i, op, why, { out = why === TEXT.outside || why === TEXT.beside, fields = null, keys = fields, areas = null } = {}) => {
+      const log = denied.map((x) => ({ op: x.source || null, line: x.reason, ok: false, why: x.why, out: true, same: false, fields: null, name: x.op, stepId: x.stepId }));
+      const refuse = (i, op, why, { out = why === TEXT.outside || why === TEXT.beside, fields = null, keys = fields, areas = null, goals = null } = {}) => {
         if (whole && why === TEXT.same) return;
         const name = flat((tools.made && isObj(op) && tools.made(op)) || (isObj(op) && op.op)).slice(0, 40) || '不明';
         const line = `${i + 1} 件目（${name}）: ${why}`;
         rejected.push(line);
-        log.push({ op, ok: false, why, out, same: why === TEXT.same, fields: keys });
+        log.push({ op, line, ok: false, why, out, same: why === TEXT.same, fields: keys, goals });
         if (out) outside.push({ op: name, stepId: String(op.stepId || op.imageId || '').replace(/#\d+$/, ''), fields, reason: line, ...(areas && areas.length ? { areas: areas.map((id) => ({ id, name: areaName(id, ranges) })) } : null) }); else if (why !== TEXT.same) others.push(line);
       };
       for (const [i, op] of (Array.isArray(operations) ? operations : []).entries()) {
@@ -494,20 +545,22 @@
           const r = updateStep(op, fields, checklists);
           r.why.forEach((keys, why) => refuse(i, op, why, { out: why === TEXT.outside, fields: r.out, keys }));
           if (r.wrote.length) log.push({ op, ok: true, fields: r.wrote }); else refused.push(op);
-        } else if (op.op === 'editImage' && ownImage(op.imageId, ranges, checklists)) { images.push(op); log.push({ op, ok: true }); }
+        } else if (op.op === 'editImage' && ownImage(op.imageId, ranges, checklists)) { const pic = imageKey(op.imageId, ranges, checklists); images.push(op); log.push({ op, ok: true, goals: goalsOf(op, [[pic, null]], pic) }); }
         else if (op.op === 'editImage') {
           const r = await editImage(op, ranges, checklists);
-          r.why.forEach((why) => refuse(i, op, why, { out: why === TEXT.outside || r.out.includes(why), areas: r.far }));
-          if (r.op) { images.push(r.op); drawn.push({ imageId: op.imageId, areas: r.near }); log.push({ op, ok: true }); } else refused.push(op);
+          r.why.forEach((why, k) => refuse(i, op, why, { out: why === TEXT.outside || r.out.includes(why), areas: r.far, goals: r.lost[k] }));
+          if (r.op) { images.push(r.op); drawn.push({ imageId: op.imageId, areas: r.near }); log.push({ op, ok: true, goals: r.kept }); } else refused.push(op);
         } else {
           const why = imageOp(op, ranges, checklists);
-          if (why) { refuse(i, op, why); refused.push(op); } else { images.push(op); log.push({ op, ok: true }); }
+          const key = op.op === 'removeImage' ? imageKey(op.imageId, ranges, checklists) : null; // 図と合成の対象は、画像を作る時に決める（claude-flow-make.js）
+          const goals = key && [{ key: `removeImage@${key}`, n: 1 }];
+          if (why) { refuse(i, op, why, { goals }); refused.push(op); } else { images.push(op); log.push({ op, ok: true, goals }); }
         }
       }
       // 範囲の外の変更が 1 件でもある返事と、断った操作があって範囲の文が消えるだけになる返事は、何も入れない。
       // 「この文を注意の欄に移して」のような指示で、消す操作だけが入り、文が失われるのを防ぐため
-      const held = partly ? '' : outside.length ? 'outside' : others.length && full.some((s) => s.end <= s.start) ? 'loss' : '';
-      if (held) return { operations: [], rejected, refused: operations.slice(), held, outside, log: log.map((x) => Object.assign(x, { ok: false })) };
+      const held = partly ? '' : outside.length ? 'outside' : !later && others.length && full.some((s) => s.end <= s.start) ? 'loss' : '';
+      if (held) return { operations: [], rejected, refused: operations.slice(), held, outside, log: log.map((x) => Object.assign(x, { was: x.ok, ok: false })) };
       const steps = new Map();
       for (const [key, x] of fields) {
         if (!x.changed) continue;
@@ -522,17 +575,19 @@
     // 範囲ごとの、今の文字 [{ range, now }]。結果の HTML から推し量らず、範囲ごとの置き換えの記録から決める。元の内容が変わっていて決められない時の now は null
     const texts = (ranges, checklists) => ranges.filter((x) => x.kind === 'text').map((range) => { const p = place(range, checklists); return { range, now: p && read(range.field, p.w.value).slice(p.w.start, p.w.end) }; });
     function denied(log, operations, lines, undrawn = []) {
-      const mark = (test, why) => { for (const x of log) if (x.ok && test(x.op)) Object.assign(x, { ok: false, why }); };
+      const mark = (test, why) => { for (const x of log) if (x.ok && test(x.op)) Object.assign(x, { ok: false, why, line: now }); };
+      let now = '';
       for (const line of lines) {
+        now = line;
         const [, no, why] = /^(\d+) 件目（[^）]*）: ([^]*)$/.exec(line) || [];
         const op = operations[no - 1];
         if (!op) continue;
-        if (op.op === 'updateStep') { for (const x of log) if (x.ok && ['updateStep', 'replaceRange'].includes(x.op.op) && (x.stepId || x.op.stepId) === op.stepId) Object.assign(x, { ok: false, why }); } else mark((y) => y === op || (op.op === 'editImage' && y.op === 'editImage' && y.imageId === op.imageId), why);
+        if (op.op === 'updateStep') { for (const x of log) if (x.ok && ['updateStep', 'replaceRange'].includes(x.op.op) && (x.stepId || x.op.stepId) === op.stepId) Object.assign(x, { ok: false, why, line }); } else mark((y) => y === op || (op.op === 'editImage' && y.op === 'editImage' && y.imageId === op.imageId), why);
       }
-      for (const d of undrawn) mark((y) => y.op === d.op && (d.made ? tools.madeOf(y) === d.made : y.imageId === d.imageId), d.why);
+      for (const d of undrawn) { now = d.line || ''; mark((y) => y.op === d.op && (d.made ? tools.madeOf(y) === d.made : y.imageId === d.imageId), d.why); }
       return log;
     }
-    return { cut, texts, denied, spots, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)]), logs) };
+    return { cut, texts, denied, spots, imageKey, copy: () => guard(tools, [...at].map(([k, v]) => [k, Object.assign({}, v)]), logs) };
   }
 
   // ---- 反映の直前の確かめ（基準 7-3） -------------------------------------------------------

@@ -498,3 +498,57 @@ browserTest('案の比較: 図と合成の案でも［別の案を作る］で�
   assert.equal(a.images.length, 2);
   assert.equal((await t.state()).drafts, false);
 });
+
+// ---- 1 つの返事に、まとめて編集（run）と操作がある時は、書いた順に行う（8 章） ----
+const setNote = (stepId, note) => ({ op: 'updateStep', stepId, note });
+const APPEND = 'return data.checklists[0].sections[0].steps.map((x) => ({ op: "updateStep", stepId: x.id, note: (x.note || "") + "計" }));';
+browserTest('書いた順: 前の操作 → 計算 → 後の操作の順に行う。計算が失敗しても、後の操作は受け付け、失敗を結果に書く', async (s) => {
+  for (const [name, ops, notes, failed] of [
+    ['計算の前だけ', [setNote('a', '前'), run(APPEND)], ['前計', '計', '計', '計'], false],
+    ['計算の後だけ', [run(APPEND), setNote('a', '後')], ['後', '計', '計', '計'], false],
+    ['前と後', [setNote('a', '前'), setNote('b', '前'), run(APPEND), setNote('b', '後')], ['前計', '後', '計', '計'], false],
+    ['計算の失敗', [setNote('a', '前'), run('return nai;'), setNote('b', '後')], ['前', '後', '', ''], true],
+  ]) {
+    const t = await begin(s);
+    await t.send('直して', row(...ops, DONE), ...Array(3).fill(row(DONE)));
+    const text = await t.idle();
+    assert.deepEqual((await t.items()).map((x) => x.note), notes, `${name}: ${text}`);
+    assert.equal(/「一括の書き換え」は、まとめて編集できませんでした。/.test(text), failed, `${name}: ${text}`);
+    await t.page.close();
+  }
+  assert.deepEqual(s.errors, []);
+});
+
+browserTest('書いた順: 計算で画像の位置や手順が変わっても、後の操作は、返事に書いた画像と、名前を付けて追加した手順に行う', async (s) => {
+  const rect = (imageId) => ({ op: 'editImage', imageId, add: [{ type: 'rect', x: 50, y: 50, w: 12, h: 10 }] });
+  // 手順 a の画像を 2 枚にする。1 枚目は a、2 枚目は b の画像
+  const two = async () => { const t = await begin(s); await t.run(() => window.__test__.store.commit((x) => { const [a, b] = x.checklists[0].sections[0].items; for (const k of ['images', 'imagesFull', 'imageEdits']) a[k] = a[k].concat(b[k]); })); return t; };
+  const approve = async (t) => { // 画像の削除は、反映の前に確かめることがある
+    await t.page.waitForFunction(() => document.querySelector('.cc-approval') || (document.querySelector('.cp-status').hidden && document.querySelector('.cp-entry')));
+    if (await t.run(() => !!document.querySelector('.cc-approval'))) await t.press('反映する', '.cc-approval');
+  };
+  let t = await two();
+  await t.send('1 枚目を消して、2 枚目に枠を付けて', row(run('return [{ op: "removeImage", imageId: "a#0" }];'), rect('a#1'), DONE), ...Array(3).fill(ok('a#0')));
+  await approve(t);
+  let text = await t.idle();
+  let a = await step(t, 'a');
+  assert.equal(a.images.length, 1, text);
+  assert.equal(a.imageEdits[0].objects.length, 1, `残った画像に枠が付く: ${text}`);
+  await t.page.close();
+  // 消した画像を指す後の操作は、別の画像に行わず、断る
+  t = await two();
+  await t.send('1 枚目を消して', row(run('return [{ op: "removeImage", imageId: "a#0" }];'), rect('a#0'), DONE), ...Array(3).fill(row(DONE)));
+  await approve(t);
+  text = await t.idle();
+  a = await step(t, 'a');
+  assert.deepEqual([a.images.length, a.imageEdits.filter(Boolean).length], [1, 0], `残った画像には描かない: ${text}`);
+  assert.match(text, /受け付けなかった操作/);
+  await t.page.close();
+  // 計算の前に名前（ref）を付けて追加した手順を、計算の後に直す
+  t = await begin(s);
+  await t.send('手順を足して', row({ op: 'addStep', sectionId: 's1', afterStepId: 'd', text: '確かめる', ref: 'new1' }, run(APPEND), setNote('new1', '後'), DONE), ...Array(3).fill(row(DONE)));
+  text = await t.idle();
+  assert.deepEqual((await t.items()).map((x) => [x.text, x.note]).pop(), ['確かめる', '後'], text);
+  await t.page.close();
+  assert.deepEqual(s.errors, []);
+});

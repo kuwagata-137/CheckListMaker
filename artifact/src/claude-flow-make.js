@@ -57,6 +57,7 @@
   // 反映の前の確認に書く、短い理由（WHY の最初の文）
   const shortWhy = (why, fix) => (WHY[why] ? WHY[why].split('。')[0].replace('{V}', fix ? '直せませんでした' : '作れませんでした') : 'この画面では使えません');
   const RUN_TITLE = '計算と書き換え';
+  const NO_CHANGE = '変更する所が見つかりませんでした';
   const NAMES = { figure: '図', compose: '合成した画像' };
   // まとめて編集で受け付けなかった理由。書いた操作を受け付けなかった時と同じ文にし、同じ文は 1 回だけ、2 つまで書く
   function whyText(reasons) {
@@ -90,12 +91,14 @@
   // ---- 命令の説明 -------------------------------------------------------------------------
   Protocol.register({
     op: 'run',
+    inOrder: true, // 同じ返事の操作と、書いた順に行う（claude-flow.js の handle）
     cap: 'run',
     rule: () => ['- {"op":"run","title":"プログラムですること（40 字まで）","code":"const out = []; …; return out;"}',
       '  JavaScript のプログラムで、まとめて編集する。計算（時間の合計・日付・番号の付け直し）と、同じ規則に沿う多くの手順（目安は 10 件以上）の書き換えに使う。文章の言い回しを考える書き換えと、数件の変更には使わず、操作を書く。',
       '  code は関数の中身（20KB まで）。変数 data = { today, checklistId, selectedStepIds, checklists }（checklists は「手順書」の JSON と同じ形で、対象の全体）を読み、操作の配列を return する。返せるのは、上の「操作」のうち addImage を除いた物だけ。変わる手順の操作だけを返す。',
       '  使えるのは、JavaScript の標準の計算・文字列・日付・正規表現だけ。通信・画面・保存の機能はない。3 秒で止まる。body は HTML のため、タグを壊さないように書き換える。',
-      '  1 件でも正しくない操作があれば、全部を適用せず、誤りを次の依頼で伝える。成功すると、件数と見本を次の依頼で伝える。1 つの返事に run は 1 つだけ書く。'].join('\n'),
+      '  1 件でも正しくない操作があれば、全部を適用せず、誤りを次の依頼で伝える。成功すると、件数と見本を次の依頼で伝える。1 つの返事に run は 1 つだけ書く。',
+      '  同じ返事の操作と run は、書いた順に行う。data は、run より前に書いた操作を反映した後の内容になる。run が誤りの時も、後に書いた操作は反映する。'].join('\n'),
     check: (cmd) => (typeof cmd.code === 'string' && cmd.code.trim() ? '' : 'code に、プログラムを書いてください'),
     run: (cmd, F, ctx, entry) => F.make.run(cmd, F, ctx, entry),
   });
@@ -166,7 +169,8 @@
     const seen = new Set(); // Claude に渡した図の元の SVG。見ていない図を、想像で書き直させないため
     const asked = new Set(); // look で求めた画像
     const done = []; // 実行して適用したプログラム { title, count, code }
-    let lost = []; // 直していない誤り { kind, place（直す画像の ID か、追加する手順の ID）, title, fix（直す指示か）, why（WHY の名前）, uses（合成の仕方と使う画像）, maybe（後で、ほかの物が作れた）, reasons（まとめて編集で受け付けなかった理由）, turn（同じ題の何回目か。1 回目は書かない）, code }
+    let made = []; // 作れた図と合成の操作（JSON）。同じ物をもう一度作った時は、前の誤りを直した事にしない
+    let lost = []; // 直していない誤り { kind, place（直す画像の ID か、追加する手順の ID）, title, fix（直す指示か）, why（WHY の名前）, uses（合成の仕方と使う画像）, maybe（後で、ほかの物が作れた）, reasons（まとめて編集で受け付けなかった理由）, turn（同じ題の何回目か。1 回目は書かない）, code, round（返事の番号） }
     let runFails = 0;
     let byHand = false; // まとめて編集できなかった後に、Claude が操作を 1 件ずつ書いた
     let hints = []; // 案の中で作れなかった理由。案の説明（利用者に見せる）には短く書くため、Claude には次の依頼で伝える
@@ -263,7 +267,7 @@
         if (r.error.kind === 'start') { blockCap('compose'); throw wrong('off', 'この画面では画像を合成できません', { later: true }); }
         throw wrong(r.error.kind === 'image' ? 'image' : 'layout', r.error.message);
       }
-      const made = { kind: 'compose', title: '', svg: '', data: r.dataUrl, how: howText(spec), spec, refs, note: r.notes.join('\n') };
+      const made = { kind: 'compose', title: '', svg: '', data: r.dataUrl, how: howText(spec), spec, refs, round: F.replies, note: r.notes.join('\n') };
       if (imageId) return { operation: { op: 'remakeImage', imageId, [MADE]: made } };
       const to = limit ? spot.stepId : idOf(stepId) || stepOf(ids[0]);
       const places = ids.filter((x) => stepOf(x) === to).map((x) => Number(x.slice(to.length + 1)) + 1).filter(Number.isInteger);
@@ -276,13 +280,14 @@
     function settle(list, ok) {
       const rest = new Set(list);
       const take = (x) => { lost = lost.filter((y) => y !== x); };
-      const pair = (test) => { for (const w of rest) { const x = lost.find((y) => y.kind === w.kind && test(y, w)); if (x) { take(x); rest.delete(w); } } };
+      const pair = (test) => { for (const w of rest) { const x = lost.find((y) => y.kind === w.kind && y.round !== w.round && test(y, w)); if (x) { take(x); rest.delete(w); } } };
       const same = (x, w) => x.kind === w.kind && !!x.place && x.place === w.place; // 同じ画像を直す物か、同じ手順に追加する物
       const titled = (x, w) => !!x.title && x.title === w.title;
       pair((x, w) => same(x, w) && titled(x, w));
       // 題が違っても、同じ所の誤りと、後の返事の物の数が合う時は、その書き直しとみなす
       for (const w of [...rest]) {
-        const [old, now] = [lost.filter((x) => same(x, w)), [...rest].filter((x) => same(x, w))];
+        const [old, now] = [lost.filter((x) => x.round !== w.round && same(x, w)), // 同じ返事の物は、書き直しではない
+          [...rest].filter((x) => same(x, w))];
         if (old.length && old.length <= now.length) { old.forEach(take); now.slice(0, old.length).forEach((x) => rest.delete(x)); }
       }
       pair((x, w) => (x.kind === 'run' || x.why === 'step') && titled(x, w)); // 場所がない物は、題で見分ける
@@ -292,8 +297,15 @@
       if (ok) for (const w of rest) if (!w.fix) for (const x of lost) if (x.kind === w.kind) x.maybe = true;
     }
     const usesOf = (spec) => JSON.stringify([spec.kind, lib().compose.imageIds(spec).sort()]); // 合成の仕方と、使う画像
-    // 断った合成と同じ物を、下書き（draft）の中に作ってあるか
-    const madeIn = (draft, uses) => [...F.drawn].some(([ref, d]) => d.made && d.made.kind === 'compose' && usesOf(d.made.spec) === uses && !!draft.imageIdOf(ref));
+    // 図と合成の対象 { key, n }。後の操作で直ったかを見分ける（claude-flow-range.js の missedOf）。図と合成の作り直しは、直す画像。新しい合成は、合成の仕方と使う画像。
+    // 画像は、位置が変わっても同じ物を指す名前で書く。決められない時と、範囲を選んでいない時は null
+    function goalOf(draft, op) {
+      if (!limit || !draft.imageKey) return null;
+      const fix = idOf(op.imageId);
+      const ids = fix ? [fix] : op.op === 'compose' ? lib().compose.imageIds(op) : [];
+      const keys = ids.map((id) => draft.imageKey(id));
+      return keys.length && keys.every(Boolean) ? { key: JSON.stringify([op.op, fix ? '作り直し' : op.kind, ...keys.sort()]), n: 1 } : null;
+    }
     async function convert(S, draft, operations) {
       const out = { operations: [], failed: [], notes: [], denied: [], from: new Map() };
       const edited = new Set(); // 前の行で変えた画像
@@ -312,6 +324,8 @@
         const title = clip(op.title, LIMITS.title) || (fix && kind === 'figure' && (draft.figureOf(op.imageId) || {}).title) || '';
         const uses = kind === 'compose' && !fix ? usesOf(op) : '';
         const ref = idOf(op.imageId) ? refAt(draft, op.imageId, kind) : null;
+        const round = F.replies;
+        F.goals.set(op, goalOf(draft, op));
         try {
           if (o.signal && o.signal.aborted) throw Job.cancelError();
           if (caps[kind].reason === 'range') throw wrong('range', `選んだ範囲の文章だけを変更するため、${kind} は使えません`);
@@ -322,15 +336,17 @@
           out.operations.push(r.operation);
           out.from.set(r.operation, op);
           if (r.tell) out.notes.push(r.tell);
-          settled.push({ kind, place, title, fix, uses });
+          const text = JSON.stringify(op);
+          if (!made.includes(text)) settled.push({ kind, place, title, fix, uses, round });
+          made.push(text);
         } catch (e) {
           if (!e || !e.make) throw e;
           if (e.why === 'range') { // 選んだ範囲の外の変更。結果とカードの文は、ほかの操作と同じに、断った場所から作る
-            out.denied.push({ op: kind === 'figure' && fix ? 'figureFix' : kind, stepId: stepOf(place), fields: null, uses, ref, why: e.message, reason: `${i + 1} 件目（${kind}）: ${e.message}`, source: op, ...(uses && { left: (at) => !madeIn(at, uses) }) });
+            out.denied.push({ op: kind === 'figure' && fix ? 'figureFix' : kind, stepId: stepOf(place), fields: null, uses, ref, why: e.message, reason: `${i + 1} 件目（${kind}）: ${e.message}`, round, source: op });
             continue;
           }
-          const mine = !ref && !o.compare && !e.blocked ? { kind, place, title, fix, uses, why: e.why } : null;
-          out.failed.push({ op, name: kind === 'figure' && fix ? 'figureFix' : kind, stepId: stepOf(place), reason: shortWhy(e.why, fix), ...(mine && { left: () => lost.includes(mine) }), text: `${kind}${title ? `「${title}」` : ''}: 誤り — ${e.message}`, later: !!e.later, ref, why: e.message, short: missedTexts([{ kind, title, fix, why: e.why }])[0] });
+          const mine = !ref && !o.compare && !e.blocked ? { kind, place, title, fix, uses, round, why: e.why } : null;
+          out.failed.push({ op, name: kind === 'figure' && fix ? 'figureFix' : kind, stepId: stepOf(place), reason: shortWhy(e.why, fix), text: `${kind}${title ? `「${title}」` : ''}: 誤り — ${e.message}`, later: !!e.later, ref, why: e.message, short: missedTexts([{ kind, title, fix, why: e.why }])[0] });
           // 前に作った画像を直せなかった時は、その画像が残る。案の時は、案の説明に理由を書く。使えない画面の時は、使えない働きの文を表示する
           if (o.compare) hints.push(Protocol.plain(out.failed[out.failed.length - 1].text, 500));
           if (mine) failed.push(mine);
@@ -349,21 +365,23 @@
     async function run(cmd, S, ctx, entry) {
       const named = clip(cmd.title, LIMITS.title);
       const title = named || RUN_TITLE;
-      const mine = { kind: 'run', place: '', title: named, fix: false, code: cmd.code.trim() };
+      const mine = { kind: 'run', place: '', title: named, fix: false, code: cmd.code.trim(), round: F.replies };
       const earlier = done.filter((x) => named && x.title === title); // 同じ題で、前に適用した分
       const mark = (o.common || {}).mark;
       const name = `プログラム「${title}」`;
       // text には、手順書の文字や、プログラムが書いた文字が入るため、区切り記号で囲む
-      const failed = (text, reasons = []) => {
+      const again = done.some((x) => x.code === mine.code); // 適用した計算の繰り返し。成功しても、間にあった誤りを直した事にはならない
+      // inner: 受け付けなかった操作の記録。同じ題のまとめて編集が後で成功しても、その操作の対象が残っていれば、直ったと数えない
+      const failed = (text, reasons = [], inner = null) => {
         runFails += 1;
-        settle([mine], false);
+        if (!again) settle([mine], false);
         // 適用したプログラムを、そのままもう一度書いた時は、前の結果だけを見せる。別のプログラムの時は、何回目が失敗したかを書く
-        const again = earlier.some((x) => x.code === mine.code);
         const failure = Object.assign({}, mine, { why: 'run', reasons }, earlier.length ? { turn: earlier.length + 1 } : null);
         if (!again) lost.push(failure);
-        Object.assign(entry, { ok: false, same: again, why: reasons.length ? lib().texts.rejection(reasons[0]) : '計算に誤りがありました', left: () => lost.includes(failure) });
-        const beside = F.alongside ? `同じ返事のほかの操作による変更 ${F.alongside} 件は、下書きに入っています（もう一度書かないでください）。` : '';
-        return { stuck: true, again: true, feedback: `${name}: 誤り\n${Protocol.fence(mark, '誤りの内容', text)}\nこのプログラムの変更は、1 件も入っていません。${beside}${runFails > limits.fixes ? 'この指示では、もう run を使えません。操作を 1 件ずつ書いてください。' : 'プログラムを直し、同じ title で、もう一度書いてください。'}` };
+        Object.assign(entry, { ok: false, same: again, inner, why: reasons.length ? lib().texts.rejection(reasons[0]) : '計算に誤りがありました' });
+        const spent = runFails > limits.fixes;
+        const beside = () => (F.alongside ? `同じ返事のほかの操作による変更 ${F.alongside} 件は、下書きに入っています（もう一度書かないでください）。` : '');
+        return { stuck: true, again: true, feedback: () => `${name}: 誤り\n${Protocol.fence(mark, '誤りの内容', text)}\nこのプログラムの変更は、1 件も入っていません。${beside()}${spent ? 'この指示では、もう run を使えません。操作を 1 件ずつ書いてください。' : 'プログラムを直し、同じ title で、もう一度書いてください。'}` };
       };
       S.progress({ phase: 'edit', label: TEXT.run });
       const before = await read();
@@ -375,28 +393,28 @@
         if (r.error.kind === 'start') { blockCap('run'); Object.assign(entry, { ok: false, why: 'この画面では使えません' }); return { again: true, feedback: TEXT.noRun }; }
         return failed(lib().sandbox.errorText(r.error));
       }
-      if (!r.operations.length) { runFails += 1; settle([mine], false); Object.assign(entry, { ok: false, why: '変更する所が見つかりませんでした' }); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
+      if (!r.operations.length) { runFails += 1; if (!again) settle([mine], false); Object.assign(entry, { ok: false, same: again, why: NO_CHANGE }); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
       const s = await S.screen(r.operations);
       const refused = s.rejected.map((x) => (typeof x === 'string' ? x : (x.labels || []).join('、'))).concat(s.failed.map((x) => x.text)).map((x) => Protocol.plain(x, 500));
-      const listed = (list, reasons = []) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`, reasons);
+      const listed = (list, reasons = [], log = null) => failed(`次の操作を受け付けませんでした。\n${list.slice(0, LIMITS.reasons).join('\n')}${list.length > LIMITS.reasons ? `\nほか ${list.length - LIMITS.reasons} 件` : ''}`, reasons, log || r.operations.map((op) => ({ op })));
       if (refused.length && !s.denied.length) return listed(refused);
       const applied = await ctx.apply(s.operations, { whole: true, denied: s.denied });
       if (!applied) return { stop: true };
       if (applied.held) { F.record(applied, r.operations, s); return { held: applied }; } // 選んだ範囲の外の変更がある。Claude が書いた操作と同じに扱う（claude-flow.js の hold）
-      if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected.map((x) => Protocol.plain(x, 500)), applied.rejected);
+      if (applied.rejected.length && !applied.changes.length) return listed(applied.rejected.map((x) => Protocol.plain(x, 500)), applied.rejected, applied.log);
       F.record(applied, r.operations, s);
-      settle([mine], true);
-      if (!applied.changes.length) { runFails += 1; return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
+      if (!applied.changes.length) { runFails += 1; if (!again) settle([mine], false); Object.assign(entry, { ok: false, same: again, why: NO_CHANGE }); return { stuck: true, again: true, feedback: `${name}: ${TEXT.empty}` }; }
+      if (!again) settle([mine], true);
       runFails = 0;
       for (const c of applied.changes) c.program = title;
       for (const d of applied.drawn || []) Flow.tools.noteDrawn(F, d);
       done.push({ title, count: applied.changes.length, code: mine.code });
-      return { again: true, changed: applied.changes.length, feedback: [`${name}: 受け付けました（${applied.changes.length} 件を変更）。変更の見本です。`,
+      return { again: true, changed: applied.changes.length, moves: applied.moves, feedback: [`${name}: 受け付けました（${applied.changes.length} 件を変更）。変更の見本です。`,
         Protocol.fence(mark, '変更の見本', sampleText(before, await read())),
         '見本が指示どおりで、ほかに編集がない時は、{"done":true,"whole":true,"summary":"…"} だけを書いて終わってください。違う所がある時は、違う所だけを直す操作か run を書いてください（終わった変更を繰り返さない）。'].join('\n') };
     }
     // ran: 適用した物と同じプログラムか。繰り返しは、使う回数の上限で断った時も、反映していない操作に数えない
-    F.make = { run, ran: (cmd) => typeof cmd.code === 'string' && done.some((x) => x.code === cmd.code.trim()) };
+    F.make = { run, goalOf: (op) => (['figure', 'compose'].includes(op.op) ? goalOf(F.draft, op) : null), ran: (cmd) => typeof cmd.code === 'string' && done.some((x) => x.code === cmd.code.trim()) };
 
     // 直せるように渡す、図の元の SVG。look で求めた図・選んだ手順・表示中の手順の順に、合計の長さまで
     function sources() {
@@ -421,13 +439,11 @@
       caps, convert,
       // 断った時に、この働きの記録も、下書きと一緒に戻す（claude-flow.js の hold）。後から作れなかった物の記録は残す
       mark() {
-        const was = { lost: lost.slice(), done: done.length, byHand };
-        return () => { lost = was.lost.concat(lost.filter((x) => !was.lost.includes(x))); done.length = was.done; byHand = was.byHand; };
+        const was = { lost: lost.slice(), done: done.length, made: made.length, byHand };
+        return () => { lost = was.lost.concat(lost.filter((x) => !was.lost.includes(x))); done.length = was.done; made = made.slice(0, was.made); byHand = was.byHand; };
       },
-      // 同じ図・合成か（作り直しで直ったかを決める）。題か、使う画像で見分ける
-      same: (a, b) => a.op === b.op && (a.op === 'compose' ? usesOf(a) === usesOf(b) : clip(a.title, LIMITS.title) === clip(b.title, LIMITS.title) && (!!clip(a.title, LIMITS.title) || a.stepId === b.stepId)),
       // 断った合成 x を、後で、選んだ範囲の中に作って反映したか
-      remade: (x) => x.op === 'compose' && !!x.uses && [...F.drawn].some(([ref, d]) => F.reflected.has(ref) && d.made && d.made.kind === 'compose' && usesOf(d.made.spec) === x.uses),
+      remade: (x) => x.op === 'compose' && !!x.uses && [...F.drawn].some(([ref, d]) => F.reflected.has(ref) && d.made && d.made.kind === 'compose' && d.made.round > x.round && usesOf(d.made.spec) === x.uses),
       reply(S, { edits, commands }) {
         for (const { cmd } of commands) if (cmd.op === 'look') for (const x of Array.isArray(cmd.images) ? cmd.images : [cmd.imageId || cmd.id]) asked.add(idOf(isObj(x) ? x.id : x));
         const denied = commands.filter(({ cmd }) => cmd.op === 'run' && caps.run.reason === 'range').map(({ cmd }) => ({ op: 'run', stepId: '', fields: null, source: cmd, why: '', reason: `run「${clip(cmd.title, LIMITS.title) || RUN_TITLE}」: 選んだ範囲の文章だけを変更するため、run は使えません` }));

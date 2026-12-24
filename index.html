@@ -12486,12 +12486,12 @@
       const entries = new Map(); // 欄 → { kind, …, text, base（打つ前の内容）, seq（確定した内容の保存の番号。確定する前は null）, el }
       let release = null; // この画面が開いている印（鍵）を外す関数
       const put = { dirty: false, busy: 0, timer: 0, at: 0 }; // 手順書の保存先に書く時の状態
+      let written = true; // 最後の控えを書けたか
       const FIELDS = { text: '手順の内容', note: 'メモ', caution: '注意', time: '所要時間', body: '本文', section: 'フェーズ名', title: 'タイトル' };
       const WINDOWS = '.modal-overlay, .ie-overlay, .player-overlay, #cp-panel';
       const TYPED = 'textarea:not([readonly]), input[type="text"], input:not([type]), [contenteditable="true"]';
       const NOT_KEPT = '.rp-find, .rp-to, .iw-find, .iw-repl, .rb-size-in, .ocd-hx'; // 検索・置換と、大きさ・色の番号
       const ids = new WeakMap();
-      let written = true; // 最後の控えを書けたか
       let count = 0;
       const plain = (e) => (e.field === 'body' ? htmlToPlainText(sanitizeBodyHtml(e.text)) : e.text);
       const same = (e, a, b) => (e.field === 'body' ? sanitizeBodyHtml(a) === sanitizeBodyHtml(b) : a === b || (!a.trim() && !b.trim()));
@@ -12570,12 +12570,12 @@
         const rest = put.at + 200 - Date.now();
         if (rest > 0 && !now) { put.timer = setTimeout(send, rest); return; }
         Object.assign(put, { busy: put.busy + 1, dirty: false, at: Date.now() });
+        const text = record();
         let work;
         try { work = Promise.resolve(remote.draftPut(id, text)); } catch (e) { work = Promise.reject(e); }
         work.then(() => true, (e) => { console.error('文字の控えを書けませんでした:', e); return false; }).then((ok) => { written = ok; put.busy -= 1; send(); });
       }
       const locks = (() => { try { return navigator.locks && navigator.locks.request ? navigator.locks : null; } catch (_) { return null; } })();
-        const text = record();
       // 控えがある間だけ、この画面が開いている印を持つ。ほかの窓が、打っている途中の控えを「閉じた画面の物」と間違えないため
       function hold(need) {
         if (!locks || !local || need === !!release) return;
@@ -17752,6 +17752,11 @@
         const shift = failedAdds.filter((f) => f.stepId === a.stepId && f.index < a.index).length;
         ch.imageId = `${a.stepId}#${a.index - shift}`;
       }
+      if (failedAdds.length && r.moves) for (const [id, to] of r.moves.images) {
+        const [, stepId, at] = /^(.*)#(\d+)$/.exec(to || '') || [];
+        const lost = failedAdds.filter((f) => f.stepId === stepId);
+        if (lost.length) r.moves.images.set(id, lost.some((f) => f.imageId === id) ? null : `${stepId}#${at - lost.filter((f) => f.index < at).length}`);
+      }
       return drawn;
     }
     // 指示で合成して反映した画像（保存した参照）→ 使った画像の参照（並べ替えて、つないだ文字）。合成し直しと、前の画像の削除を、1 つの変更にまとめるため。
@@ -18099,14 +18104,14 @@
       const rangeImages = () => (limit ? theGuard().spots(limit, ctx.state.checklists) : []);
       // whole: 受け付けない操作が 1 件でもあれば、何も適用しない（プログラムの結果。docs/design-ai-editing.md 8 章）
       // denied: 下書きに入れる前に、範囲の外の変更として断った物（claude-range.js の cut）
-      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, denied = [] } = {}) {
+      async function applyNow(operations, { checklistId = null, attachments = null, only = null, ranges = null, partly = false, whole = false, later = false, denied = [] } = {}) {
         if (closed) throw stopError();
         if (ranges) window.CLMRange.assertRanges(ranges);
         const within = limit || ranges;
         const was = whole && within ? theGuard().copy() : null; // 何も適用しない時は、範囲の置き換えの記録も戻す
         const refused = (r) => ({ changes: [], rejected: r.rejected, refused: r.refused || [], held: r.held || '', outside: r.outside || [], log: r.log || [], reasons: r.reasons, created: [], deleted: [], summary: '', undoId: null, updatedAt: {}, drawn: [] });
         try {
-          const kept = within ? await inRanges(operations, within, { partly, whole, denied }) : { operations, rejected: [], refused: [], held: '', outside: [] };
+          const kept = within ? await inRanges(operations, within, { partly, whole, later, denied }) : { operations, rejected: [], refused: [], held: '', outside: [] };
           if (whole && kept.rejected.length) { guard = was || guard; return refused(kept); }
           const r = ops.applyOperations(ctx.state, kept.operations, { sanitizeBody: sanitizeBodyHtml, newId: uid, today: todayIso(), checklistId, only, lists: allowed, steps: [...mine], originOf, fullTitles: true });
           if (whole && r.rejected.length) { guard = was || guard; return refused(r); }
@@ -18163,7 +18168,7 @@
           changes = changes.concat(r.changes).filter((c) => !replaced.has(c));
           if (allowed) allowed.push(...r.created);
           shown = null;
-          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {},
+          return { changes: r.changes, rejected: kept.rejected.concat(r.rejected), refused: kept.refused, held: kept.held, outside: kept.outside, areas: (kept.drawn || []).filter((x) => r.changes.some((c) => c.kind === 'editImage' && c.imageId === x.imageId)).flatMap((x) => x.areas), log: within ? guard.denied(kept.log, kept.operations, r.rejected, r.undrawn) : [], reasons: r.reasons, created: r.created, deleted: r.deleted, summary: ops.summaryText(r.changes), undoId: null, updatedAt: {}, moves: r.moves,
             drawn: drawn.filter((d) => !d.restored).map(({ ref, from, stepId, area, edit, made, figureGone }) => Object.assign({ ref, from, stepId, area, edit }, made && { made }, figureGone && { figureGone })) };
         } finally {
           making.clear();
@@ -18307,7 +18312,7 @@
           return run;
         },
         texts: (ranges) => (guard ? guard.texts(ranges, ctx.state.checklists) : ranges.map((range) => ({ range, now: range.quote }))), // 範囲ごとの今の文字（置き換えの記録から決める）
-        imageIdOf, rangeImages, preview, rebase, mark, back, commit, stepIds: () => [...mine],
+        imageIdOf, rangeImages, imageKey: (imageId) => (limit ? theGuard().imageKey(imageId, limit, ctx.state.checklists) : null), preview, rebase, mark, back, commit, stepIds: () => [...mine],
         dispose() {
           closed = true;
           making.clear();

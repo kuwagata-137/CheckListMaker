@@ -5,8 +5,9 @@
 //
 // 関数一覧
 //   register(command)   命令 { op, cap, rule(caps), check(cmd, F), run(cmd, F, ctx), end(F, ctx) } を登録する（14.10）。同じ op は入れ替える
+//                       inOrder: true の命令（まとめて編集）は、同じ返事の操作と、書いた順に行う。ほかの命令は、操作の後に行う
 //                       edit: true の命令（図・合成）は、操作の並びの中に残し、下書きに適用する直前に、画像の追加に替える（claude-flow-make.js）
-//                       run の戻り値 { feedback, again, stuck（直させる誤りがある）, stop（処理を続けられない） }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
+//                       run の戻り値 { feedback（文か、文を返す関数。返事の処理が終わる時に呼ぶ）, moves（適用で変わった画像の ID と、手順に付けた名前。下書きの apply の戻り値）, again, stuck（直させる誤りがある）, stop（処理を続けられない） }。end は省略でき、1 回の返事の命令をすべて受け取った後に 1 回呼ぶ。
 //                       end の戻り値 { feedback, again（直させる誤りがある）, ok（受け取った物がある）, stop（この指示の送信を終える） }
 //   aboutImages(text)   指示が、画像のことを書いているか（画像の中身を見せるかを決める）
 //   filters             操作を下書きに適用する前に検査する関数の並び。fn(operations, F) → { operations, rejected: [文] }

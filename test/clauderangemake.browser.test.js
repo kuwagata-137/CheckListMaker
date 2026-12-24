@@ -93,7 +93,7 @@ browserTest('作れなかった図・合成・まとめて編集があり、選�
   assert.deepEqual(s.errors, []);
 });
 
-browserTest('作れなかった物を後の返事で作り直した時は、確かめずに反映する。画像を描けなかった時は、確かめる', async (s) => {
+browserTest('作れなかった物を後の返事で作り直した時は、確かめずに反映する', async (s) => {
   const good = run('計算', 'return [{ op: "replaceRange", range: "r1", text: "" }];');
   const oks = row({ image: 'a#1', ok: true }, { done: true });
   for (const [name, replies, body, images] of [
@@ -109,13 +109,51 @@ browserTest('作れなかった物を後の返事で作り直した時は、確�
     assert.equal((await t.step('a')).images.length, images, name);
     await t.page.close();
   }
-  const { t, before } = await begin(s);
-  await t.run(() => { HTMLCanvasElement.prototype.toDataURL = () => { throw new Error('描画の失敗'); }; HTMLCanvasElement.prototype.toBlob = (f) => f(null); });
-  await t.order('この文を、画像に書いて消して', row(erase, { op: 'editImage', imageId: 'a#0', add: [{ type: 'text', x: 50, y: 50, text: '合計' }] }, DONE), row(DONE));
-  await t.card('.cc-approval');
-  const text = (await cardText(t)).join('\n');
-  assert.ok(text.includes(`選んだ文「${SENTENCE}」が消えます。`) && text.includes('反映しない変更: 手順 1「申請する」の画像の編集'), text);
-  assert.equal((await t.state()).json, before);
+  assert.deepEqual(s.errors, []);
+});
+
+// 画像を作る関数が例外を投げた時と、中身のない画像を返した時（canvas が大きすぎる時など）
+const BREAKS = {
+  例外: () => { HTMLCanvasElement.prototype.toDataURL = () => { throw new Error('描画の失敗'); }; HTMLCanvasElement.prototype.toBlob = (f) => f(null); },
+  空の画像: () => { HTMLCanvasElement.prototype.toDataURL = () => 'data:,'; HTMLCanvasElement.prototype.toBlob = (f) => f(null); },
+  中身のない画像: () => { HTMLCanvasElement.prototype.toDataURL = (type) => `data:${type};base64,`; HTMLCanvasElement.prototype.toBlob = (f) => f(null); },
+  '縮める時だけ空の画像': () => { const real = HTMLCanvasElement.prototype.toDataURL; let n = 0; HTMLCanvasElement.prototype.toDataURL = function (...a) { n += 1; return n === 1 ? real.apply(this, a) : 'data:,'; }; },
+};
+browserTest('画像を描けないか、空の画像になった時は、反映していない操作として確かめ、手順の画像を空にしない。待たせたままにしない', async (s) => {
+  for (const [how, breaking] of Object.entries(BREAKS)) {
+    for (const [kind, op, missed] of [['編集', { op: 'editImage', imageId: 'a#0', add: [{ type: 'text', x: 50, y: 50, text: '合計' }] }, '手順 1「申請する」の画像の編集'], ['合成', compose(), '画像の合成'], ['図', figure({ imageId: 'a#0' }), '図の変更']]) {
+      const { t, before } = await begin(s);
+      await t.run(breaking);
+      await t.order('この文を、画像に書いて消して', ...Array(4).fill(row(erase, op, DONE)));
+      await t.card('.cc-approval');
+      const text = (await cardText(t)).join('\n');
+      assert.ok(text.includes(`選んだ文「${SENTENCE}」が消えます。`) && text.includes('反映しない変更: ') && text.includes(missed), `${how} ${kind}: ${text}`);
+      assert.equal((await t.state()).json, before, `${how} ${kind}`);
+      await t.press(ONLY, '.cc-approval');
+      await wait(t, 1);
+      const a = await t.step('a');
+      assert.equal(a.body, REST);
+      assert.deepEqual([a.images, a.imagesFull], [JSON.parse(before)[0].sections[0].items[0].images, JSON.parse(before)[0].sections[0].items[0].imagesFull], `${how} ${kind}: 画像は元のまま`);
+      assert.ok(await t.run(() => document.querySelector('.cp-status').hidden));
+      await t.page.close();
+    }
+  }
+  // 画像を取り込む・縮める関数も、失敗として終える
+  const { t } = await begin(s, { image: false });
+  const got = await t.run(async () => {
+    const A = window.__test__;
+    const url = Object.assign(document.createElement('canvas'), { width: 3000, height: 20 }).toDataURL('image/png');
+    const real = HTMLCanvasElement.prototype.toDataURL;
+    const out = [];
+    for (const f of [() => { throw new Error('描画の失敗'); }, () => 'data:,', () => '']) {
+      HTMLCanvasElement.prototype.toDataURL = f;
+      out.push(await Promise.race([A.storeImagePair(url).then(() => '保存した', () => '失敗'), new Promise((r) => setTimeout(() => r('終わらない'), 2000))]));
+    }
+    HTMLCanvasElement.prototype.toDataURL = real;
+    out.push(await A.storeImagePair('data:,').then(() => '保存した', () => '失敗'));
+    return out;
+  });
+  assert.deepEqual(got, ['失敗', '失敗', '失敗', '失敗']);
   await t.page.close();
   assert.deepEqual(s.errors, []);
 });
