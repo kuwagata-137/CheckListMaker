@@ -2144,7 +2144,7 @@
       const owned = () => !!st.field && st.field === document.activeElement;
       const USER_EVENT = /^(?:key|mouse|pointer|touch|click|dblclick|auxclick|contextmenu|drag|drop|paste|cut|copy|wheel)/;
       const byUser = () => { const e = window.event; return !!e && e.isTrusted && USER_EVENT.test(e.type); };
-      const blocked = (el) => away() || (owned() && el !== st.field && !byUser());
+      const blocked = (el) => !byUser() && (away() || (owned() && el !== st.field)); // 利用者が押した時は、枠の外にいた後でも、押した所へ移す
       const resumeAt = (el) => { el.focus({ preventScroll: true }); el.blur(); st.resume = el; };
       const typed = (e) => { const f = fieldOf(e.target); if (f) { st.field = f; st.at = Date.now(); } };
       const listen = (type, fn) => window.addEventListener(type, (e) => { if (e.isTrusted) fn(e); }, true);
@@ -2200,7 +2200,7 @@
       }
       for (const proto of [window.HTMLInputElement.prototype, window.HTMLTextAreaElement.prototype]) {
         const select = proto.select;
-        proto.select = function () { if (!away() && !(owned() && !byUser())) select.call(this); };
+        proto.select = function () { if (byUser() || !(away() || owned())) select.call(this); };
       }
       if (framed) { const focus = window.focus; window.focus = () => { if (!away()) focus.call(window); }; }
       // dialog 要素は、開くと中の部品へ入力先が移る。移してはいけない間は、開く間だけ inert にする
@@ -17320,8 +17320,9 @@
           const existing = M.findChecklist(store.state, checklist.id);
           store.commit((s) => { M.mergeChecklistsInto(s, { checklists: [checklist] }); revealInHome([checklist]); });
           const done = existing ? `「${checklist.title}」を更新しました。` : `「${checklist.title}」を追加しました。`;
-          if (CLMInput.left()) { showToast(done, { keep: true, action: { label: '開く', run: () => goEditor(checklist.id) } }); return; }
-          appAlert(done);
+          // ファイルを選ぶ窓から戻った直後のため、枠の外は見ない（この画面の欄で打っている時だけ、開かずに通知にする）
+          if (CLMInput.owned()) { showToast(done, { keep: true, action: { label: '開く', run: () => goEditor(checklist.id) } }); return; }
+          if (CLMInput.left()) showToast(done); else appAlert(done);
           goEditor(checklist.id);
           return;
         }
