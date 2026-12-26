@@ -1,0 +1,2 @@
+# 試験はソースを改行で区切って読むため、Windows でも LF で取り出す
+* text=auto eol=lf

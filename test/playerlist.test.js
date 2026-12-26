@@ -194,7 +194,7 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     key('Escape');
   });
 
-  await t.test('最後の未実施の手順が済むと、途中の手順でも作業の結果を表示する。済んだ手順の見直しでは、次へ進む', () => {
+  await t.test('最後の未実施の手順が済むと、途中の手順でも作業の結果を表示する。済んだ手順の見直しでは、次へ進む', async () => {
     const id = make('template', [['', 'a', 'b', 'c', 'd']]);
     const ended = () => !!$('.pl-summary');
     T.openPlayer(id);
@@ -229,7 +229,10 @@ test('player — 手順一覧（v1.3.0 4-3・4-4）', async (t) => {
     assert.match(counter(), /手順 3 \/ 4/, '手順 3 は、未実施に戻っている');
     key(' ');
     assert.ok(ended());
-    $('[data-pl="again"]').click(); // すべて完了している時は、初めから見直す
+    $('[data-pl="again"]').click(); // すべて完了している時は、尋ねてから初めから見直す
+    await waitFor(() => doc.querySelector('.app-dialog-choices'), { label: '完了の印を外すかの確認' }); // v1.3.2
+    doc.querySelector('.app-dialog-choices [data-dlg="b1"]').click(); // 印を付けたまま見る
+    await waitFor(() => !$('.pl-summary'), { label: '最初の手順' });
     for (const n of [1, 2, 3, 4]) { assert.match(counter(), new RegExp(`手順 ${n} / 4`)); key(' '); }
     assert.ok(ended());
     key('Escape');

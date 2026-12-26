@@ -195,7 +195,7 @@ test('artifact-boot: アプリとしてインストールした画面では、�
   const t = await app.api();
   const w = app.window;
   assert.equal(w.storageAPI.kind, 'files');
-  assert.equal(w.storageAPI.dir, desktopDir);
+  assert.equal(path.normalize(w.storageAPI.dir), path.normalize(desktopDir)); // Windows では区切りが違う
   const c = w.__clmApp.M.findChecklist(w.__clmApp.store.state, 'd1');
   assert.ok(c, 'デスクトップ版の手順書を読む');
   assert.equal(c.sections[0].items[0].images[0], ref);

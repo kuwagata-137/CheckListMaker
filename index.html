@@ -303,6 +303,7 @@
   .first-ways .mode-card:first-child { border: 2px solid var(--primary); padding: 17px; }
   .first-ways .mode-card:disabled { opacity: 0.45; cursor: default; }
   .first-ways .mode-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  @media (max-width: 760px) { #topbar .badge { display: none; } } /* 検索欄と重なるため（v1.3.2） */
   @media (max-width: 760px) { .first-ways { grid-template-columns: minmax(0, 1fr); } }
   .card:first-child { border-top: 0; }
   .card:hover { background: color-mix(in srgb, var(--primary) 5%, transparent); }
@@ -574,7 +575,7 @@
     background: var(--surface); color: var(--primary); font: inherit; font-size: 0.8rem; line-height: 1; white-space: nowrap; cursor: pointer; opacity: 0; transition: opacity 0.12s ease;
   }
   :is(.item-gap, .sec-gap):is(:hover, :focus-within) > :is(.item-gap-line, .sec-gap-line, .item-add, .sec-add) { opacity: 1; }
-  :is(.item-add, .sec-add):hover { background: var(--primary); color: #fff; }
+  :is(.item-add, .sec-add):hover { background: var(--primary); color: var(--primary-text); }
   .sec-add-tail { display: block; width: 100%; height: 40px; margin-top: 12px; border-radius: var(--radius); border: 1px dashed var(--border-strong); background: transparent; color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
   .sec-add-tail:is(:hover, :focus-visible) { color: var(--primary); border-color: var(--primary); }
   .grip { color: var(--muted); cursor: grab; user-select: none; line-height: 1; padding: 4px 0; }
@@ -676,6 +677,11 @@
     display: none;
   }
   .thumb-wrap:hover .thumb-del { display: block; }
+  /* ［画像を編集］（v1.3.2）。小さい画像では、マウスを置いた時だけ表示する */
+  .thumb-edit { position: absolute; left: 2px; bottom: 2px; display: none; padding: 1px 6px; font: inherit; font-size: 0.7rem; color: var(--primary); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 7px; cursor: pointer; }
+  .thumb-wrap:hover .thumb-edit { display: block; }
+  .item-images.is-large .thumb-ops { display: flex; gap: 6px; align-self: flex-end; }
+  .item-images.is-large .thumb-edit { display: block; position: static; padding: 3px 10px; font-size: 0.8rem; background: transparent; }
   .add-image {
     font: inherit;
     font-size: 0.85rem;
@@ -714,7 +720,7 @@
   /* Claude 版の［範囲を指示に加える］がある時は、画像の上の行の左に置く（v1.3.0） */
   .item-images.is-large .thumb-wrap:has(> [data-range-image]) { display: grid; grid-template-columns: auto auto; justify-content: space-between; }
   .thumb-wrap > [data-range-image] { order: -2; justify-self: start; padding: 3px 10px; font-size: 0.8rem; font-weight: 400; }
-  .item-images.is-large .thumb-wrap:has(> [data-range-image]) > .thumb-del { order: -1; justify-self: end; }
+  .item-images.is-large .thumb-wrap:has(> [data-range-image]) > .thumb-ops { order: -1; justify-self: end; }
   .item-images.is-large .thumb-wrap:has(> [data-range-image]) > .thumb { grid-column: 1 / -1; }
 
   /* ---- 画像ペイントエディタ ---- */
@@ -1294,7 +1300,7 @@
   .iw-seq { font-weight: 600; color: var(--muted); min-width: 1.6em; }
   .iw-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .iw-seg button { font: inherit; font-size: 0.78rem; padding: 3px 8px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
-  .iw-seg button.active { background: var(--primary); color: #fff; }
+  .iw-seg button.active { background: var(--primary); color: var(--primary-text); }
   .iw-seg button:disabled { opacity: 0.4; cursor: default; }
   .iw-tools { margin-left: auto; display: inline-flex; gap: 4px; flex-wrap: wrap; }
   .iw-tools button { font: inherit; font-size: 0.8rem; padding: 3px 7px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; }
@@ -1322,7 +1328,7 @@
     font: inherit; font-size: 0.83rem; padding: 5px 12px;
     border: 0; background: var(--bg); color: var(--muted); cursor: pointer;
   }
-  .iw-mode button.active { background: var(--primary); color: #fff; font-weight: 600; }
+  .iw-mode button.active { background: var(--primary); color: var(--primary-text); font-weight: 600; }
   .iw-hint { color: var(--muted); font-size: 0.78rem; }
   .modal p.iw-ready { margin: 12px 0 0; font-weight: 600; color: var(--text); }
   .modal-overlay.is-loading { animation: loading-in 0.15s ease-in; } /* すぐ終わる時に、ちらつかせない。入力は、開いた時から止める */
@@ -1359,7 +1365,7 @@
   .ip-slot:hover .bar { background: color-mix(in srgb, var(--primary) 55%, transparent); }
   .ip-slot.active { color: var(--primary); font-weight: 700; width: 82px; }
   .ip-slot.active .bar { background: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent); }
-  .ip-slot.active .lb { background: var(--primary); color: #fff; border-radius: 999px; padding: 1px 8px; }
+  .ip-slot.active .lb { background: var(--primary); color: var(--primary-text); border-radius: 999px; padding: 1px 8px; }
 
   .iw-sessions { display: grid; gap: 8px; max-height: 60vh; overflow-y: auto; }
   .iw-session { text-align: left; font: inherit; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: inherit; cursor: pointer; }
@@ -1484,7 +1490,7 @@
   .detail-nav .detail-view button { border-radius: 0; }
   .detail-nav .detail-view button:first-child { border-radius: 8px 0 0 8px; }
   .detail-nav .detail-view button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
-  .detail-nav .detail-view button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  .detail-nav .detail-view button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--primary-text); font-weight: 600; }
   .is-one .detail-nav .detail-key { display: none; }
   .detail-key, .detail-progress { color: var(--muted); font-size: 0.82rem; }
   .detail-nav button {
@@ -2787,16 +2793,21 @@
     function tidyChecklist(checklist) {
       const c = checklist;
       if (!c || typeof c !== 'object') return c;
+      // 文字の欄が文字でないと、画面を描けない（v1.3.2）。数値は文字に直し、ほかは空にする
+      const fixText = (o, ...keys) => { for (const k of keys) if (o[k] != null && typeof o[k] !== 'string') o[k] = typeof o[k] === 'number' ? String(o[k]) : ''; };
       const fixId = (o) => { if (typeof o.id !== 'string' || !SAFE_ID_RE.test(o.id)) o.id = uid(); };
       fixId(c);
+      fixText(c, 'title');
       if (c.type !== MODES.TEMPLATE && c.type !== MODES.TODO) c.type = MODES.TODO;
       if (c.category !== undefined) c.category = cleanCategory(c.category);
       c.sections = (Array.isArray(c.sections) ? c.sections : []).filter((s) => s && typeof s === 'object');
       for (const s of c.sections) {
         fixId(s);
+        fixText(s, 'title');
         s.items = (Array.isArray(s.items) ? s.items : []).filter((it) => it && typeof it === 'object');
         for (const it of s.items) {
           fixId(it);
+          fixText(it, 'text', 'note', 'body', 'time');
           if (it.caution !== undefined && typeof it.caution !== 'string') delete it.caution;
           if (!Array.isArray(it.images)) {
             if (it.images !== undefined || it.imagesFull || it.imageEdits) it.images = [];
@@ -2824,9 +2835,17 @@
         if (cp.logo && !isSafeDataImage(cp.logo)) cp.logo = '';
         if (cp.accent && !/^#[0-9A-Fa-f]{3,8}$/.test(cp.accent)) delete cp.accent;
         if (cp.preset && !/^[a-z0-9-]+$/i.test(cp.preset)) delete cp.preset;
-        (Array.isArray(cp.revisions) ? cp.revisions : []).forEach((r) => { if (r && typeof r === 'object') fixId(r); });
+        if (cp.revisions !== undefined) cp.revisions = (Array.isArray(cp.revisions) ? cp.revisions : []).filter((r) => r && typeof r === 'object');
+        for (const r of cp.revisions || []) { fixId(r); fixText(r, 'version', 'date', 'author', 'note'); }
+        fixText(cp, 'title', 'subtitle', 'author', 'date', 'version', 'docNumber');
       }
       return c;
+    }
+    // 1 つのファイルに同じ ID の手順書がある時は、2 冊目から新しい ID を付ける（v1.3.2。そのままでは、先の 1 冊が消える）
+    function splitSameIds(list) {
+      const seen = new Set();
+      for (const c of list) { if (seen.has(c.id)) c.id = uid(); seen.add(c.id); }
+      return list;
     }
     // 取り込んだ state を既存へマージする。同一 id は置換、無ければ末尾へ追加。
     // settings は既存を保持する（取り込み側のテーマ設定で上書きしない）。
@@ -3002,7 +3021,12 @@
     }
     // 所要時間(分)の合計。数値解釈できない time は 0 とみなす
     function sumMinutes(items) {
-      return items.reduce((a, i) => a + (parseInt(i.time, 10) || 0), 0);
+      return Math.round(items.reduce((a, i) => a + minutesOf(i.time), 0) * 100) / 100;
+    }
+    // 所要時間（分）。小数と全角の数字も読む。読めない時は 0（v1.3.2）
+    function minutesOf(time) {
+      const n = parseFloat(String(time == null ? '' : time).normalize('NFKC'));
+      return n > 0 && n < Infinity ? n : 0;
     }
     function toggleItem(checklist, sectionId, itemId) {
       const s = findSection(checklist, sectionId);
@@ -3017,6 +3041,11 @@
     }
     function resetChecklist(checklist) {
       checklist.sections.forEach((s) => s.items.forEach((i) => (i.done = false)));
+      return touch(checklist);
+    }
+    function uncheckItems(checklist, ids) {
+      const set = new Set(ids);
+      checklist.sections.forEach((s) => s.items.forEach((i) => { if (set.has(i.id)) i.done = false; }));
       return touch(checklist);
     }
     function clearCompleted(checklist) {
@@ -3147,10 +3176,10 @@
     // app 側から M.xxx で参照する名前空間
     const M = {
       MODES, createItem, createSection, createRevision, createCoverPage, createChecklist, createInitialState,
-      findChecklist, progress, sumMinutes, addChecklist, mergeChecklistsInto,
+      findChecklist, progress, sumMinutes, minutesOf, addChecklist, splitSameIds, mergeChecklistsInto,
       removeChecklist, duplicateChecklist,
       renameChecklist, setCategory, addSection, renameSection, removeSection, addItem, addBlankItem,
-      setItemField, editItem, toggleItem, removeItem, removeItems, resetChecklist, clearCompleted,
+      setItemField, editItem, toggleItem, removeItem, removeItems, resetChecklist, uncheckItems, clearCompleted,
       moveItem, moveItems, duplicateItems, nearPlace, moveSection, mergeItemUp, mergeItemInto, mergeTimeValue,
       addItemImage, replaceItemImage, removeItemImage, copyItemImage,
     };
@@ -3754,8 +3783,8 @@
         checklists: [clone(checklist)],
         settings: clone(store.state.settings || { theme: 'auto' }),
       };
-      // 埋め込みJSON内の "</" を退避し、スクリプト要素が途中で閉じないようにする。
-      const dataJson = JSON.stringify(state).replace(/<\//g, '<\\/');
+      // 埋め込みJSON内の "<" をすべて退避する。閉じタグで途中で閉じるほか、コメントの始まりと script の開始タグが両方あると閉じなくなるため（v1.3.2。ここに実際の文字を書くと、この script も閉じなくなる）。
+      const dataJson = JSON.stringify(state).replace(/</g, '\\u003c');
       const styleCss = (document.querySelector('style') || {}).textContent || '';
       const appJs = (__selfScript && __selfScript.textContent) || '';
       const title = checklist.title || 'チェックリスト';
@@ -3813,6 +3842,11 @@
       });
     }
     // 本アプリが出力した HTML から、埋め込みチェックリストを取り出す。
+    function parseJsonFile(text) {
+      try { return JSON.parse(text); } catch (_) {
+        throw new Error('JSON ファイルとして読み取れませんでした。ファイルが途中で切れているか、内容が壊れています。');
+      }
+    }
     function parseChecklistFromHtml(text) {
       const doc = new DOMParser().parseFromString(text, 'text/html');
       const node = doc.getElementById('clm-data');
@@ -5822,7 +5856,7 @@
       ].join('');
       const add = [
         tbButton('add-step-here', `${stepWord}を追加`,
-          `左の一覧で選択中の${stepWord}のすぐ下に、新しい${stepWord}を追加します（Ctrl+Enter）。${secWord}を選択中の時は、その${secWord}の先頭に追加します。開いた直後は、最後に追加します`, TB_ICONS.addStep),
+          `選択中の${stepWord}（画面の外にある時は、見えている${stepWord}）のすぐ下に、新しい${stepWord}を追加します（Ctrl+Enter）。${secWord}を選択中の時は、その${secWord}の先頭に追加します。開いた直後は、最後に追加します`, TB_ICONS.addStep),
         tbButton('add-section-here', `${secWord}を追加`,
           `左の一覧で選択中の${secWord}（選択中の${stepWord}がある${secWord}）のすぐ下に、新しい${secWord}を追加します。開いた直後は、最後に追加します`, TB_ICONS.addSection),
         '<span class="tb-sep" aria-hidden="true"></span>',
@@ -5903,8 +5937,12 @@
                  alt="添付画像 ${idx + 1}" draggable="true"
                  data-action="edit-image" data-section="${sectionId}"
                  data-item="${item.id}" data-index="${idx}" title="クリックで編集／別の手順へドラッグでコピー" />
-            <button class="thumb-del" title="画像を削除" data-action="delete-image"
-                    data-section="${sectionId}" data-item="${item.id}" data-index="${idx}">画像を削除</button>
+            <span class="thumb-ops">
+              <button type="button" class="thumb-edit" data-action="edit-image" aria-label="画像 ${idx + 1} を編集"
+                      data-section="${sectionId}" data-item="${item.id}" data-index="${idx}">画像を編集</button>
+              <button class="thumb-del" title="画像を削除" data-action="delete-image"
+                      data-section="${sectionId}" data-item="${item.id}" data-index="${idx}">画像を削除</button>
+            </span>
           </span>`
         )
         .join('');
@@ -6001,7 +6039,7 @@
       return {
         text: items.filter((it) => !String(it.text || '').trim()).map((it) => it.id),
         image: items.filter((it) => !(Array.isArray(it.images) && it.images.length)).map((it) => it.id),
-        time: items.filter((it) => !(parseInt(it.time, 10) > 0)).map((it) => it.id),
+        time: items.filter((it) => !M.minutesOf(it.time)).map((it) => it.id),
       };
     }
     const detailTargets = new Map(); // チェックリストの id → 表示している物。保存しない
@@ -6174,6 +6212,28 @@
       const last = lastCaret && lastCaret.el.isConnected && lastCaret.el.closest('#app .item'); // 指示欄などへ移った後も、入力していた手順を基準にする
       if (last && caretKept(lastCaret.el, lastCaret.at) && spotSeen(screenBox(lastCaret.el, lastCaret.at))) return last;
       return [...app.querySelectorAll('.item')].find((el) => spotSeen(screenBox(el, null))) || null;
+    }
+    // 手順の、画面に見えている高さ（px）。見えていない時は負の数
+    const seenHeight = (el) => {
+      const box = screenBox(el, null);
+      return { seen: Math.min(box.bottom, window.innerHeight) - Math.max(box.top, document.getElementById('topbar').getBoundingClientRect().bottom), height: box.bottom - box.top };
+    };
+    const wellSeen = (el) => { const { seen, height } = seenHeight(el); return seen >= Math.min(80, height / 2); };
+    const outOfView = (el) => seenHeight(el).seen < 0;
+    // 表示中の手順（v1.3.2。docs/spec-v1.3.2.md 1 章）。最後に使った手順が見えていない時は、いちばん大きく見えている手順。なければ null
+    function shownItem() {
+      const open = app.querySelector('.item.is-open');
+      if (!showsAll() || (open && wellSeen(open))) return open;
+      let best = null, most = 0;
+      for (const el of app.querySelectorAll('.item')) { const { seen } = seenHeight(el); if (seen > most) { most = seen; best = el; } }
+      return best;
+    }
+    // ［手順を追加］［フェーズを追加］の基準。基準の手順が完全に画面の外にある時だけ、表示中の手順にする
+    function seenAddBase(base) {
+      if (!base || !showsAll()) return base;
+      const el = app.querySelector(base.item ? `.item[data-item="${CSS.escape(base.item)}"]` : `.section[data-section="${CSS.escape(base.section)}"]`);
+      const now = el && outOfView(el) && shownItem();
+      return now ? { item: now.dataset.item } : base;
     }
     function noteDetailSpot() {
       const open = spotItem();
@@ -6649,7 +6709,7 @@
             text: (it.text || '').trim(),
             image: imgs.length ? imgs[0] : null,
             done: !!it.done,
-            time: checklist.type === MODES.TEMPLATE ? parseInt(it.time, 10) || 0 : 0,
+            time: checklist.type === MODES.TEMPLATE ? M.minutesOf(it.time) : 0,
           };
         }),
       }));
@@ -8450,7 +8510,7 @@
         if (!ed) return;
         const cd = e.clipboardData; if (!cd) return;
         const html = cd.getData('text/html');
-        const text = cd.getData('text/plain');
+        const text = cd.getData('text/plain').replace(/[\v\f]/g, '\n');
         if (html && /<table/i.test(html)) { e.preventDefault(); document.execCommand('insertHTML', false, sanitizeBodyHtml(html)); rbCommitEditor(ed); }
         else if (text && /\t/.test(text) && /\n/.test(text)) { e.preventDefault(); document.execCommand('insertHTML', false, rbTsvToTable(text)); rbCommitEditor(ed); }
         else if (text) { e.preventDefault(); document.execCommand('insertText', false, text); }
@@ -9500,6 +9560,7 @@
           <button class="btn primary" data-iw-import type="button">取り込む</button>
         </div>
       `);
+      overlay.addEventListener('input', () => { overlay.dataset.typed = '1'; }); // Esc で閉じる前に確認する（v1.3.2）
       overlay.querySelector('.modal').classList.add('import-wiz');
       const listEl = overlay.querySelector('.iw-list');
 
@@ -9881,7 +9942,7 @@
         const r = results[i] || {};
         count[playerStatus(st, r)] += 1;
         seconds += Number(r.seconds) || 0;
-        stdSeconds += (parseInt(st.item.time, 10) || 0) * 60;
+        stdSeconds += M.minutesOf(st.item.time) * 60;
       });
       return { total: steps.length, done: count.done, skipped: count.skip, pending: count.pending, seconds, stdSeconds };
     }
@@ -9912,7 +9973,7 @@
         caution: cautionOf(checklist, st.item),
         body: playerBodyHtml(checklist, st.item),
         note: st.item.note || '',
-        stdMin: parseInt(st.item.time, 10) || 0,
+        stdMin: M.minutesOf(st.item.time),
         seconds: (results && results[idx] && Number(results[idx].seconds)) || 0,
         image: null,
         imageIndex: imgIndex + 1,
@@ -10106,6 +10167,22 @@
     // プレイヤー本体。checklistId（＋任意で sectionId）を受けて全画面オーバーレイを開く。
     // opts.gadget: true なら開いてすぐガイド小窓モード（3-R6）に入る。
     let activePlayer = null; // 開いている作業中の画面。1 つだけにする
+    // すべて完了している手順書の作業を始める時に、完了の印を外すかを尋ねる（v1.3.2。docs/spec-v1.3.2.md 2 章）。戻り値は、キャンセルの時 false
+    async function askRestart(checklist, steps) {
+      const word = stepWordOf(checklist);
+      const how = await appDialog({ message: `${steps.length}件の${word}は、すべて完了しています。`, buttons: [
+        { value: 'reset', label: '完了の印を外して始める', cls: 'primary' },
+        { value: 'keep', label: '印を付けたまま見る' },
+        { value: null, label: 'キャンセル', dismiss: true },
+      ] });
+      if (how === 'reset') store.commit((s) => M.uncheckItems(M.findChecklist(s, checklist.id), steps.map((st) => st.item.id)));
+      return !!how;
+    }
+    function startWork(checklist, sectionId = null, opts = {}) {
+      const steps = playerSteps(checklist, sectionId);
+      if (!steps.length || steps.some((st) => !st.item.done)) return openPlayer(checklist.id, sectionId, opts);
+      return askRestart(checklist, steps).then((go) => (go && M.findChecklist(store.state, checklist.id) ? openPlayer(checklist.id, sectionId, opts) : undefined));
+    }
     function openPlayer(checklistId, sectionId = null, opts = {}) {
       let checklist = M.findChecklist(store.state, checklistId);
       const steps = playerSteps(checklist, sectionId);
@@ -10426,7 +10503,7 @@
         const shot = shotHtml();
         const body = playerBodyHtml(checklist, item);
         const caution = cautionOf(checklist, item);
-        const stdMin = parseInt(item.time, 10) || 0;
+        const stdMin = M.minutesOf(item.time);
         return `
           <div class="pl-top">
             <span class="pl-list">${escapeHtml(checklist.title)}</span>
@@ -10459,7 +10536,8 @@
             ${canGuide ? '<button class="btn" data-pl="guide" type="button" title="常時最前面の小窓に切り替えて、作業しながら進める">🧭 小窓に切替</button>' : ''}
             <div class="pl-hints">
               <span><kbd>Space</kbd> 完了して次へ</span>
-              <span><kbd>←</kbd><kbd>→</kbd> 移動</span>
+              <span><kbd>←</kbd> 戻る</span>
+              <span><kbd>→</kbd> スキップ</span>
               <span><kbd>Esc</kbd> 終了</span>
               <span class="in-steps"><kbd>↑</kbd><kbd>↓</kbd> ${word}を選ぶ</span>
               <span class="in-steps"><kbd>Enter</kbd> 選んだ${word}へ移る</span>
@@ -10474,7 +10552,7 @@
         const rows = steps
           .map((st, i) => {
             const r = results[i];
-            const stdSec = (parseInt(st.item.time, 10) || 0) * 60;
+            const stdSec = M.minutesOf(st.item.time) * 60;
             const over = stdSec > 0 && r.seconds > stdSec;
             const name = { done: '完了', skip: 'スキップ', pending: '未実施' }[states[i]];
             return `<tr>
@@ -10607,8 +10685,10 @@
         }
         else if (op === 'zoom') zoomImage(e.detail === 0);
         else if (op === 'again') {
-          initRun();
-          renderPlayer();
+          const run = () => { refreshSteps(); initRun(); renderPlayer(); };
+          refreshSteps();
+          if (steps.some((st) => !st.item.done)) run();
+          else askRestart(checklist, steps).then((go) => { if (go && overlay.isConnected) run(); });
         }
       });
       renderPlayer();
@@ -11865,6 +11945,18 @@
       });
       box.focus({ preventScroll: true });
     }
+    // Esc で、いちばん上の窓だけを閉じる（v1.3.2）。先に別の処理が Esc を使った時（一覧や確認の窓を閉じた時など）は閉じない。
+    // 画像編集は、描いた物を失わないよう、自分で処理する。Claude 版の窓は entered にないため、対象にならない
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.repeat) return;
+      const top = [...document.querySelectorAll('.modal-overlay')].pop();
+      const button = top && entered.has(top) && !top.querySelector('.img-editor') && top.querySelector('[data-close]');
+      if (!button) return;
+      e.preventDefault();
+      if (document.getElementById('rb-palette')) { rbClosePalette(); return; }
+      if (!top.dataset.typed) { button.click(); return; }
+      appConfirm('入力した内容を破棄して、閉じますか？').then((ok) => { if (ok && top.isConnected) button.click(); });
+    });
     // 窓の中の、入力先のある部品がなくなった時など、入力先が窓の後ろへ出ていたら、次のキーで窓へ戻す
     window.addEventListener('keydown', (e) => {
       const top = [...document.querySelectorAll('.modal-overlay')].pop();
@@ -11891,7 +11983,7 @@
       const overlay = buildModal(`<p class="loading-text" role="status">${escapeHtml(text)}</p>
         <div class="modal-actions"><button class="btn" data-close type="button">キャンセル</button></div>`);
       overlay.classList.add('is-loading');
-      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(overlay); });
+      overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeModal(overlay); } });
       let got = null;
       try {
         const value = await load();
@@ -12035,13 +12127,15 @@
       const cl0 = M.findChecklist(store.state, checklistId);
       if (!cl0) return;
       // 表紙が無ければ初回作成（有効状態）
-      if (!cl0.coverPage) {
+      const isNew = !cl0.coverPage;
+      if (isNew) {
         store.commit((s) => {
           const c = M.findChecklist(s, checklistId);
           c.coverPage = M.createCoverPage();
           c.updatedAt = Date.now();
         });
       }
+      const opened = store.version;
       const fallbackTitle = M.findChecklist(store.state, checklistId).title;
       let draft = JSON.parse(JSON.stringify(M.findChecklist(store.state, checklistId).coverPage));
       const SWATCHES = [['#3b6ea5', '青'], ['#2f8f6b', '緑'], ['#2b3a67', '紺'], ['#5b6470', 'グレー'], ['#9b3b4a', '臙脂']];
@@ -12186,9 +12280,12 @@
 
       const onResize = () => scaleCoverStages(overlay);
       function close() {
+        const typing = document.activeElement && document.activeElement.closest('[data-rb-cover]');
+        if (typing && overlay.contains(typing) && coverRichCommit) coverRichCommit(typing); // Esc で閉じる時は、欄を離れていない（v1.3.2）
         coverRichCommit = null;
         window.removeEventListener('resize', onResize);
         closeModal(overlay);
+        if (isNew && store.version === opened) notifyDeleted('表紙を付けました'); // 見ただけのつもりで付いたことに気付けるように
       }
 
       overlay.addEventListener('click', (e) => {
@@ -12303,6 +12400,8 @@
         img.src = srcDataUrl;
       });
     }
+    // 画像ファイルとして保存できる形式（PNG・JPEG）にする。WebP などは JPEG に変える（v1.3.2。1 枚で取り込み全体が失敗するため）
+    const savableImage = (url) => (fileImages() && /^data:image\//.test(url) && !/^data:image\/(png|jpeg);base64,/.test(url) ? makeFullImage(url) : url);
     // 長辺 IMG_MAX_EDGE までリサイズし JPEG 圧縮した dataURL を返す。
     function compressImage(srcDataUrl, maxEdge = IMG_MAX_EDGE, quality = IMG_QUALITY) {
       return redrawImage(srcDataUrl, (img, w0, h0) => {
@@ -12367,6 +12466,7 @@
           M.addItemImage(M.findChecklist(s, c.id), sectionId, itemId, thumb, full)
         );
         restore();
+        return store.lastSaveOk !== false;
       } catch (err) {
         appAlert(/[ぁ-ん]/.test(err.message || '') ? err.message : `画像を追加できませんでした: ${reasonText(err)}`);
       }
@@ -13128,6 +13228,13 @@
       inp.click();
     }
 
+    // 文字の欄への貼り付けで、縦タブ・改ページを改行にする（v1.3.2。PowerPoint の段落内の改行など。四角い記号で表示されるため）
+    document.addEventListener('paste', (e) => {
+      const text = e.clipboardData && e.target.matches && e.target.matches('textarea') ? e.clipboardData.getData('text/plain') : '';
+      if (!/[\v\f]/.test(text)) return;
+      e.preventDefault();
+      document.execCommand('insertText', false, text.replace(/[\v\f]/g, '\n'));
+    });
     // クリップボードからの画像貼り付け。フォーカス中の手順/項目に添付する。
     document.addEventListener('paste', (e) => {
       const c = currentChecklist();
@@ -13144,19 +13251,36 @@
       if (!blob) return;
       const a = document.activeElement;
       let host = a && a.closest ? a.closest('.item') : null;
-      // 入力欄にカーソルがない時は、表示中の手順に貼る（v1.2.0）。確認の窓・画像編集・作業中は対象外
-      if (!host && (!a || a === document.body || (thumbsEl && thumbsEl.contains(a))) && !overlayOpen()) host = app.querySelector('.item.is-open');
+      // 入力欄にカーソルがない時と、その欄が画面の外にある時は、表示中の手順に貼る（v1.2.0・v1.3.2）。確認の窓・画像編集・作業中は対象外
+      const typing = !!host && (!showsAll() || spotSeen(screenBox(a)));
+      if (!typing && (host || !a || a === document.body || (thumbsEl && thumbsEl.contains(a))) && !overlayOpen()) {
+        host = shownItem();
+        if (!host) { e.preventDefault(); showToast(`${stepWordOf(c)}を押して選んでから、貼り付けてください。`); return; }
+      }
       if (!host) return; // 貼り付け先の手順が不明な場合は何もしない
       e.preventDefault();
-      addImageFromBlob(c, host.dataset.section, host.dataset.item, blob);
+      const id = host.dataset.item;
+      addImageFromBlob(c, host.dataset.section, id, blob).then((ok) => {
+        const now = ok && !typing && currentChecklist();
+        if (now && now.id === c.id) notifyDeleted(`${stepsName(now, [id])}に画像を追加しました`);
+      });
     });
 
     // エクスプローラ等からの画像ドラッグ＆ドロップ。ドロップ先の手順（.item）へ添付する。
     // 外部ファイル（dataTransfer.files 有り）のときだけ扱い、アイテム並び替えの内部 DnD とは干渉しない。
+    function nearestItem(y) {
+      let best = null, least = Infinity;
+      for (const el of app.querySelectorAll('.item')) {
+        const box = screenBox(el, null);
+        const far = Math.max(box.top - y, y - box.bottom, 0);
+        if (far < least) { least = far; best = el; }
+      }
+      return best;
+    }
     function dropTargetItem(e) {
       const t = e.target && e.target.closest ? e.target : null;
-      // 手順詳細の余白に落とした時は、表示中の手順に追加する（v1.2.0）
-      const el = t && (t.closest('.item, .tsb-card') || (app.contains(t) ? app.querySelector('.item.is-open') : null));
+      // 手順詳細の余白に落とした時は、表示中の手順に追加する（v1.2.0）。全件表示では、落とした高さに最も近い手順（v1.3.2）
+      const el = t && (t.closest('.item, .tsb-card') || (app.contains(t) ? (showsAll() ? nearestItem(e.clientY) : app.querySelector('.item.is-open')) : null));
       return el && el.dataset && el.dataset.section && el.dataset.item ? el : null;
     }
     function hasFiles(dt) {
@@ -16350,7 +16474,7 @@
           '消しゴムで消えるのは描いた注釈だけです（スクリーンショット本体は残ります）。',
         ]],
         ['モードの切り替え', [
-          '描画ツールは、もう一度押しても、そのツールのままです。続けて描けます。前後の画像へ移っても、同じツールで描けます。',
+          '描いた後も、同じツールで続けて描けます。使用中の描画ツールをもう一度押すと、［選択］に戻ります。前後の画像へ移っても、同じツールで描けます（移った直後の 1 回は、押してもそのツールのままです）。',
           '「選択」に戻るときは、「選択」ボタンを押すか、画像の何も無い所を右クリックします。',
           '「選択」と「ハンド」が既定のモードです。どちらかのときに何も無い所を右クリックすると、この2つが入れ替わります。',
           '描画ツールを使っている最中に右クリックすると、直前の既定モードへ戻ります（描きかけは取りやめ）。最初は「選択」に戻ります。',
@@ -16950,6 +17074,8 @@
         const t = detailTarget(c);
         if (!t.item) return;
         e.preventDefault();
+        const row = showsAll() && app.querySelector(`.item[data-item="${CSS.escape(t.item)}"]`);
+        if (row && !wellSeen(row)) { revealDetail(t); return; } // 見えていない手順は動かさず、表示する（v1.3.2）
         const to = M.nearPlace(c, t.item, key === 'arrowup' ? -1 : 1);
         if (!to) return;
         const inList = thumbsEl && thumbsEl.contains(document.activeElement);
@@ -17174,9 +17300,9 @@
         case 'record': case 'first-record': return toggleRecording();
         case 'first-images': return createFromImages(btn);
         case 'import-rec': return openImportPicker();
-        case 'play': return c && openPlayer(c.id);
-        case 'play-section': return c && openPlayer(c.id, sectionId);
-        case 'play-guide': return c && openPlayer(c.id, null, { gadget: true });
+        case 'play': return c && startWork(c);
+        case 'play-section': return c && startWork(c, sectionId);
+        case 'play-guide': return c && startWork(c, null, { gadget: true });
         case 'home': return goHome();
         case 'new': return openNewDialog();
         case 'open': return goEditor(id);
@@ -17184,7 +17310,7 @@
         case 'home-category': homeCategory = 'category' in btn.dataset ? btn.dataset.category : null; return refilterHome(btn);
         case 'home-show-all': homeType = ''; homeCategory = null; return refilterHome(app.querySelector('.home-type'));
         case 'category': return openCategoryDialog(id);
-        case 'resume': return openPlayer(id); // 未完了の最初の手順から始まる（playerStartIndex）
+        case 'resume': return startWork(M.findChecklist(store.state, id)); // 未完了の最初の手順から始まる（playerStartIndex）
         case 'open-hit': { // 検索結果：該当した手順（フェーズ名の時はフェーズ、表紙の時は表紙）を選んで編集画面を開く
           const want = itemId ? { item: itemId } : btn.dataset.cover ? { cover: true } : { section: sectionId };
           closeSearch();
@@ -17286,7 +17412,7 @@
           if (!c) return;
           const blank = M.createItem('');
           pendingFocusItem = blank.id; // 追加後にその入力欄へ
-          const base = addBase;
+          const base = seenAddBase(addBase);
           addBase = { item: blank.id }; // 続けて押したら、いま入れた手順のすぐ下に続く
           return store.commit((s) => {
             const cc = M.findChecklist(s, c.id);
@@ -17298,9 +17424,10 @@
         }
         case 'add-section-here': { // メニューバー「フェーズを追加」: 最後に入力した手順のフェーズのすぐ下（無ければ最後）
           if (!c) return;
+          const base = seenAddBase(addBase);
           return store.commit((s) => {
             const cc = M.findChecklist(s, c.id);
-            const at = addHerePosition(cc, addBase);
+            const at = addHerePosition(cc, base);
             const idx = at.found ? at.sectionIndex + 1 : cc.sections.length;
             M.addSection(cc, '', idx);
             const added = cc.sections[Math.min(idx, cc.sections.length - 1)];
@@ -17431,6 +17558,9 @@
           M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, el.dataset.action.slice(5), el.value)
         );
       } else if (el.matches('[data-action="edit-time"]')) {
+        const plain = el.value.normalize('NFKC').trim(); // 全角の数字を半角にする（v1.3.2）
+        if (plain !== el.value && /^[\d.]*$/.test(plain)) el.value = plain;
+        if (plain && Number.isNaN(parseFloat(plain))) showToast('所要時間は、分の数を数字で入力してください（例: 5）。', { type: 'error' });
         commitInPlace((s) =>
           M.setItemField(M.findChecklist(s, c.id), el.dataset.section, el.dataset.item, 'time', el.value)
         );
@@ -17496,7 +17626,7 @@
         const open = document.querySelector('.modal-overlay.is-loading');
         for (const cl of list) {
           if (!open.isConnected) return;
-          await absorbChecklistImages(cl, async (d) => { if (!open.isConnected) return d; const ref = await storeImage(d); if (ref !== d) made.push(ref); return ref; }); // 読み込んだファイルに、前からある画像の参照が書いてあることがある。それは消さない
+          await absorbChecklistImages(cl, async (d) => { if (!open.isConnected) return d; const ref = await storeImage(await savableImage(d)); if (ref !== d) made.push(ref); return ref; }); // 読み込んだファイルに、前からある画像の参照が書いてあることがある。それは消さない
         }
       };
       const giveUp = () => { dropImageRefs(made); showToast('取り込みを中止しました。手順書は変更していません。'); };
@@ -17523,12 +17653,13 @@
         }
         // JSON: 「追加・更新（マージ）」か「すべて置き換える」かをユーザーに選ばせる。
         // 仕様は docs/spec-json-merge-import.md 参照。
-        const data = JSON.parse(text);
+        const data = parseJsonFile(text);
         if (!data || !Array.isArray(data.checklists)) {
           throw new Error('JSON に checklists 配列が見つかりません');
         }
         data.checklists = data.checklists.filter((x) => x && typeof x === 'object');
         data.checklists.forEach(tidyChecklist);
+        M.splitSameIds(data.checklists);
         if (!(await whenAsked('JSON ファイルを読み込みました。取り込み方を選んでください。', '取り込み方を選ぶ', CLMInput.owned()))) return; // ファイルを選ぶ窓から戻った直後のため、枠の外は見ない
         const mode = await askJsonImportMode(data.checklists.length);
         if (!mode) return; // キャンセル
@@ -18765,7 +18896,7 @@
         }
       },
       // MCP の export_checklist（デスクトップ版だけ）。main に書き出させ、保存先を返す
-      async exportFile(checklistId, format, path) {
+      async exportFile(checklistId, format, path, overwrite) {
         if (!window.aiBridgeAPI || !window.aiBridgeAPI.writeExport) throw new Error('この画面ではファイルに出力できません。');
         if (format === 'pdf') {
           const c = await materializeChecklist(checklistOrThrow(checklistId));
@@ -18773,13 +18904,13 @@
             applyPrintPageStyle();
             const root = await fillPrintRoot(c);
             await waitForPrintImages(root);
-            return await window.aiBridgeAPI.writeExport({ format, title: sanitizeFilename(c.title || 'checklist'), path });
+            return await window.aiBridgeAPI.writeExport({ format, title: sanitizeFilename(c.title || 'checklist'), path, overwrite });
           } finally {
             clearPrintRoot();
           }
         }
         const payload = await aiBridge.exportPayload(checklistId, format);
-        return window.aiBridgeAPI.writeExport(Object.assign({ format, path }, payload));
+        return window.aiBridgeAPI.writeExport(Object.assign({ format, path, overwrite }, payload));
       },
       // ファイルの中身（JSON・HTML）を取り込む。同じ ID は更新、ない ID は追加（仕様 4.2 import_checklist）
       async importText(name, text) {
@@ -18787,11 +18918,12 @@
         let list;
         if (isHtml) list = [parseChecklistFromHtml(text)];
         else {
-          const data = JSON.parse(text);
+          const data = parseJsonFile(text);
           if (!data || !Array.isArray(data.checklists)) throw new Error('JSON に checklists 配列が見つかりません');
           list = data.checklists.filter((x) => x && typeof x === 'object').map(tidyChecklist);
+          M.splitSameIds(list);
         }
-        for (const cl of list) await absorbChecklistImages(cl);
+        for (const cl of list) await absorbChecklistImages(cl, async (d) => storeImage(await savableImage(d)));
         await CLMInput.quiet({ max: 10000 });
         const restore = settleFocus();
         let res = { added: 0, updated: 0 };
@@ -18875,7 +19007,7 @@
           delete r.undoId;
           return r;
         }
-        case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path);
+        case 'export_checklist': return aiBridge.exportFile(args.checklistId, args.format, args.path, args.overwrite);
         case 'import_checklist': return aiBridge.importText(args.name, args.text);
         case 'open_checklist': {
           const { title } = checklistOrThrow(args.checklistId);
@@ -18905,7 +19037,7 @@
       currentChecklist, resolveImageAsync, imageForView: resolveForOutput, shrinkImageDataUrl, renderTopbar: () => { topbarEditorKey = null; updateTopbar(); },
       overlayOpen, settleFocus, openImageZoom, whenAsked, inField: () => CLMInput.inField(),
       // 手順詳細に表示中の手順の id（フェーズや表紙を表示している時は null）
-      shownStepId: () => detailTarget(currentChecklist()).item || null,
+      shownStepId: () => { const el = currentChecklist() && shownItem(); return el ? el.dataset.item : null; },
       showStep(checklistId, stepId) {
         if (parseHash().name === 'editor' && parseHash().id === checklistId) selectThumb(stepId, {});
         else { openAt(checklistId, { item: stepId }); return; }

@@ -4,7 +4,7 @@
 import HTMLtoDOCX from 'html-to-docx';
 import ExcelJS from 'exceljs';
 import { PDFDocument } from 'pdf-lib';
-import { postProcessDocx } from '../../../docx-postprocess.js';
+import { postProcessDocx, cleanDocxInput } from '../../../docx-postprocess.js';
 import { buildXlsxWorkbook } from '../../../xlsx-export.js';
 
 const MM = 56.6929; // twip / mm（main.js の buildDocxBuffer と同じ）
@@ -21,7 +21,8 @@ const DOCX_OPTIONS = {
   lang: 'ja-JP',
 };
 
-async function docx(html, meta) {
+async function docx(rawHtml, rawMeta) {
+  const { html, meta } = cleanDocxInput(rawHtml, rawMeta);
   const out = await HTMLtoDOCX(html, null, DOCX_OPTIONS);
   const input = out instanceof Blob ? new Uint8Array(await out.arrayBuffer()) : out;
   const processed = await postProcessDocx(input, meta || {});

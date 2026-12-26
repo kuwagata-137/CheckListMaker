@@ -487,24 +487,26 @@
     }
 
     // from: 'main'（本体）・'bak'（本体がなく .bak がある）・'none'（どちらもない）・'broken'（本体が壊れているか、残った .bak が壊れている）
-    async function look(p) {
+    // valid は、読めた値が、そのファイルの中身として正しいかを答える（v1.3.2）
+    async function look(p, { valid = () => true } = {}) {
       let main = await readText(p);
       if (main === null && await readText(`${p}.bak`) !== null) { // 前の版は、.bak へ名前を変えてから本体を置く。その間かもしれない
         await sleep(60);
         main = await readText(p);
       }
       const value = main === null ? null : parse(main);
-      if (value) return { from: 'main', value, text: main };
+      if (value && valid(value)) return { from: 'main', value, text: main };
       const bak = await readText(`${p}.bak`);
       const old = bak === null ? null : parse(bak);
+      if (value && !(old && valid(old))) return { from: 'main', value, text: main }; // 控えからも戻せない時は、読めた物を使う
       if (main === null && old) return { from: 'bak', value: old, text: bak };
       if (main === null && bak === null) return { from: 'none', value: null, text: null };
       return { from: 'broken', main, bak, bakOk: !!old };
     }
     // 壊れた物を直す（鍵を取ってから呼ぶ）。壊れたファイルは名前を変えて残す。途中で止まっても、どちらかは読める順に行う
-    async function repair(p, hold, { rescue = () => ({ value: null, count: 0 }), onBroken } = {}) {
-      let r = await look(p);
-      for (let i = 0; r.from === 'broken' && i < 3; i++) { await sleep(80); r = await look(p); } // 前の版が書いている途中かもしれない
+    async function repair(p, hold, { rescue = () => ({ value: null, count: 0 }), onBroken, valid } = {}) {
+      let r = await look(p, { valid });
+      for (let i = 0; r.from === 'broken' && i < 3; i++) { await sleep(80); r = await look(p, { valid }); } // 前の版が書いている途中かもしれない
       if (r.from !== 'broken') { checkBase(p, r.from === 'main' ? r.text : null, hold); return r; }
       const found = rescue([r.main, r.bak]);
       const value = found.value || (r.bakOk ? parse(r.bak) : null);
@@ -524,7 +526,7 @@
     }
     async function read(p, opts) {
       await settle(p);
-      const r = await look(p);
+      const r = await look(p, opts);
       return r.from === 'broken' ? again(() => locked(p, (hold) => repair(p, hold, opts))) : r;
     }
     // old は、書く前の本体の文字（壊れていない時だけ）
@@ -554,7 +556,7 @@
       let knownText = null; // その内容。止まっていた窓が消して、控えから戻した時は、同じ内容で更新日時だけが変わる
       let tried = null; // 書けたかを確かめられなかった内容
       let broken = null;
-      const opts = { rescue: rescueState, onBroken: (b) => { broken = b; } };
+      const opts = { rescue: rescueState, valid: (v) => Array.isArray(v.checklists), onBroken: (b) => { broken = b; } };
       return {
         file,
         // 戻り値 { json（ない時は null）, broken（壊れていた時は { kept, count }） }

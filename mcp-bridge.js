@@ -34,8 +34,9 @@ function uniquePath(dir, base, ext, exists = fs.existsSync) {
 // 引数の path（省略可）と形式から、書き込む絶対パスを決める。誤りは例外。
 //  - path を省略: <documents>/CheckListMaker出力/<題>.<拡張子>（重なる時は番号を付ける）
 //  - path がフォルダ（末尾が区切り、または既にあるフォルダ）: そのフォルダに <題>.<拡張子>
-//  - path がファイル名: 拡張子が形式と違う時は、形式の拡張子を付け足す。既にあるファイルは上書きする
-function resolveExportPath({ format, title, requested, documentsDir, exists = fs.existsSync, isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } } }) {
+//  - path がファイル名: 拡張子が形式と違う時は、形式の拡張子を付け足す。既にあるファイルは、overwrite が true の時だけ上書きする。
+//    それ以外は番号を付ける（v1.3.2。docs/spec-v1.3.2.md 3 章）
+function resolveExportPath({ format, title, requested, documentsDir, overwrite = false, exists = fs.existsSync, isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } } }) {
   if (!EXPORT_FORMATS.includes(format)) throw new Error(`形式「${format}」には対応していません（${EXPORT_FORMATS.join('・')}）。`);
   const base = safeBaseName(title);
   if (requested == null || requested === '') {
@@ -45,14 +46,40 @@ function resolveExportPath({ format, title, requested, documentsDir, exists = fs
   if (!path.isAbsolute(req)) throw new Error('path は絶対パスで指定してください（例: C:\\Users\\…\\Documents\\手順書.docx）。');
   if (/[\\/]$/.test(req) || isDir(req)) return uniquePath(req, base, format, exists);
   const ext = path.extname(req).slice(1).toLowerCase();
-  return ext === format ? req : `${req}.${format}`;
+  const file = ext === format ? req : `${req}.${format}`;
+  if (overwrite === true || !exists(file)) return file;
+  return uniquePath(path.dirname(file), path.basename(file).slice(0, -(format.length + 1)), format, exists);
 }
 
 // ---- 書き込み（形式ごと） -----------------------------------------------------
 // builders: { docx(html, meta) → Buffer, xlsx(data) → Buffer, pdf(sender) → Buffer }
-async function writeExport({ payload, sender, documentsDir, builders, mkdir = fs.promises.mkdir, writeFile = fs.promises.writeFile }) {
+// 実際の場所（リンクをたどった先）。まだないファイルは、あるフォルダまでさかのぼって調べる
+function realPlace(p) {
+  try { return fs.realpathSync.native(p); } catch (_) {
+    const up = path.dirname(p);
+    return up === p ? p : path.join(realPlace(up), path.basename(p));
+  }
+}
+function isInside(child, parent) {
+  const fold = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? realPlace(p).toLowerCase() : realPlace(p));
+  const rel = path.relative(fold(parent), fold(child));
+  return !rel || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+// 別名で書いてから置き換える（途中で失敗しても、前の内容を残す）
+async function replaceFile(filePath, data) {
+  const temp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await fs.promises.writeFile(temp, data);
+    await fs.promises.rename(temp, filePath);
+  } catch (e) {
+    await fs.promises.unlink(temp).catch(() => {});
+    throw e;
+  }
+}
+async function writeExport({ payload, sender, documentsDir, dataDir = null, builders, mkdir = fs.promises.mkdir, writeFile = replaceFile }) {
   const p = payload || {};
-  const filePath = resolveExportPath({ format: p.format, title: p.title, requested: p.path, documentsDir });
+  const filePath = resolveExportPath({ format: p.format, title: p.title, requested: p.path, documentsDir, overwrite: p.overwrite });
+  if (dataDir && isInside(filePath, dataDir)) throw new Error('CheckListMaker のデータのフォルダには出力できません。別の場所を指定してください。');
   let data;
   switch (p.format) {
     case 'json':
@@ -145,7 +172,7 @@ function initMcpBridge({ app, ipcMain, getWindow, builders }) {
   });
   ipcMain.handle('ai:writeExport', async (e, payload) => {
     try {
-      return await writeExport({ payload, sender: e.sender, documentsDir: app.getPath('documents'), builders });
+      return await writeExport({ payload, sender: e.sender, documentsDir: app.getPath('documents'), dataDir: app.getPath('userData'), builders });
     } catch (err) {
       return { saved: false, error: String((err && err.message) || err) };
     }
@@ -168,16 +195,24 @@ function initMcpBridge({ app, ipcMain, getWindow, builders }) {
   }
 
   const { server, ready } = createServer({ token, forward });
+  let watch = null;
   ready.then((port) => {
-    try {
-      fs.mkdirSync(path.dirname(endpointFile), { recursive: true });
-      fs.writeFileSync(endpointFile, JSON.stringify({ port, token, pid: process.pid, version: app.getVersion() }), { encoding: 'utf8', mode: 0o600 });
-    } catch (err) {
-      console.error('MCP の接続情報を書き込めませんでした:', err);
-    }
+    const put = () => {
+      try {
+        fs.mkdirSync(path.dirname(endpointFile), { recursive: true });
+        fs.writeFileSync(endpointFile, JSON.stringify({ port, token, pid: process.pid, version: app.getVersion() }), { encoding: 'utf8', mode: 0o600 });
+      } catch (err) {
+        console.error('MCP の接続情報を書き込めませんでした:', err);
+      }
+    };
+    put();
+    // 後から開いた窓が閉じる時に消すため、なくなっていたら書き直す（v1.3.2）
+    watch = setInterval(() => { if (!fs.existsSync(endpointFile)) put(); }, 5000);
+    if (watch.unref) watch.unref();
   }).catch((err) => console.error('MCP の窓口を開けませんでした:', err));
 
   function close() {
+    clearInterval(watch);
     try {
       const cur = JSON.parse(fs.readFileSync(endpointFile, 'utf8'));
       if (cur && cur.pid === process.pid) fs.unlinkSync(endpointFile);
