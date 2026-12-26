@@ -33,9 +33,8 @@
      単体 HTML 書き出しの自己完結性
 5. **CI は `npm install` を使う**（`npm ci` ではない）。lockfile は環境差分を生む
    native 依存（uiohook-napi 等）があるため当面コミットしない。
-   Electron バイナリは `ELECTRON_SKIP_BINARY_DOWNLOAD=1` でダウンロードを省略する
-   （テストは Electron 本体を使わないため）。
-6. Node は **20 系**（Actions の LTS）で実行。`npm test` = `node --test test/`。
+   Electron 42 から、`npm install` は Electron 本体をダウンロードしない（テストは Electron 本体を使わない。v1.3.3）。
+6. Node は **24 系**で実行（Electron 45 に合わせる。v1.3.3。以前は 20 系）。`npm test` = `node --test test/`。
 7. **Windows の job は、録画のプログラムの試験だけを動かす**（2026-12-23）。job は `recorder-windows`、
    試験は `test/recorder-windows.test.js`。`npm install` をせず、上限は 5 分とする。ほかの環境では、
    この試験を省略する。確かめることと、確かめられない時の扱いは `spec-claude-edition-mcp.md` の 11.5 に書く。

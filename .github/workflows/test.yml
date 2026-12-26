@@ -13,14 +13,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20 # 通常は 2 分前後。終わらなくなった時に、6 時間（初期値）待たないようにする
-    env:
-      # テストは Electron 本体を使わないため、バイナリのダウンロードを省略する
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
       - name: 依存をインストール（lockfile 無しのため npm install）
         run: npm install --no-audit --no-fund
       - name: テスト実行
@@ -38,6 +35,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
       - name: 録画が、ほかのアプリのキー入力を妨げないことを確かめる
         run: node --test --test-reporter=spec test/recorder-windows.test.js

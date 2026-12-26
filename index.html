@@ -11143,7 +11143,7 @@
     }
     // -- DOM を測る道具 --
     // 本文の内部座標（zoom が掛かる前の px）で要素の位置・大きさを測る。zoom の中の
-    // getBoundingClientRect の座標系は Chromium の版で違う（M128 で標準化。Electron 31 は
+    // getBoundingClientRect の座標系は Chromium の版で違う（M128 で標準化。それより前は
     // 旧挙動）ため、既知の高さ 100px の物差しを先頭に差して unit を実測して割る。
     function printRuler(zoomWrap) {
       const ruler = document.createElement('div');
@@ -11153,7 +11153,7 @@
       const unit = rr.height / 100 || 1;
       const origin = rr.top; // 本文の先頭
       return {
-        unit, // getBoundingClientRect の 1 が内部座標の何 px か（Electron 31 は 1、M128 以降は zoom）
+        unit, // getBoundingClientRect の 1 が内部座標の何 px か（M128 より前は 1、以降は zoom）
         boxOf: (el) => {
           const r = el.getBoundingClientRect();
           return { top: (r.top - origin) / unit, bottom: (r.bottom - origin) / unit };
