@@ -746,7 +746,8 @@ CH.m04 = async () => {
   await shot('m04_images', { clip: `${step('m-i3')} .item-images`, pad: 22, maxH: 260,
     anno: [
       { box: `${step('m-i3')} img.thumb`, n: 1, pad: 2, at: 'tl', sw: 3 },
-      { box: `${step('m-i3')} .thumb-del`, n: 2, pad: 2, at: 'l', bdx: -10 },
+      { box: `${step('m-i3')} .thumb-edit`, n: 2, pad: 2, at: 'l', bdx: -10 },
+      { box: `${step('m-i3')} .thumb-del`, n: 3, pad: 2, at: 'r', bdx: 10 },
     ] });
   await shot('btn_image', { clip: `${step('m-i1')} .add-image`, pad: 6 }).catch(async () => {
     await scrollEl(step('m-i1'), 140);
