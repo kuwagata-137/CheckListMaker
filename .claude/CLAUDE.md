@@ -8,7 +8,7 @@
 
 | 物 | 場所 | 要点 |
 |---|---|---|
-| デスクトップ版 | `main.js`・`preload.js`・`index.html` ほか | Electron 31（Chromium 126）。インストーラは `npm run dist` で `dist/` に作る |
+| デスクトップ版 | `main.js`・`preload.js`・`index.html` ほか | Electron 45（Chromium 156）。インストーラは `npm run dist` で `dist/` に作る |
 | Claude 版 | `artifact/src/`（Claude 版だけの処理）、`tools/build-artifact.js` | デスクトップ版と同じ `index.html` から `npm run artifact` で `artifact/dist/` を作り、claude.ai の Artifact として公開する（仕様は `docs/spec-claude-edition-mcp.md`） |
 | 仕様書 | `docs/spec-*.md` | 機能ごとに 1 ファイル。決めたことと、ユーザーの指示の原文と、Claude の判断を書く |
 | 操作マニュアル | `マニュアル/`（原稿は `マニュアル/作成ツール/`） | `npm run manual:shoot` で画面を撮り、`npm run manual` で Word を作る（作り方は `docs/spec-manual.md`） |
@@ -20,7 +20,7 @@
 1. **ブランチ**: `main` から `claude/<内容>` のブランチを切る。まだマージしていない PR があり、追加の依頼がその PR の続きなら、同じブランチと PR に入れる。`main` に直接コミット・push しない。force push しない。
 2. **版**: 1 つの PR で、`package.json` の `version` を 1 段階だけ上げる（semver の 3 桁。ユーザーの言う「v1.01」は `1.0.1`）。同じ PR に追加の改修が入っても、上げ直さない。`package-lock.json` は Git で追跡していないが、手元の値を合わせる（先頭と `packages[""]` の 2 か所）。
 3. **仕様**: 実装の前に、決めたことを `docs/spec-*.md` に書く。業務の動きが変わる事柄だけをユーザーに聞き、ほかは Claude が決めて「Claude の判断」と書く。
-4. **実装と試験**: 試験を追加して流す（順番は下のとおり）。描画（配置・座標・印刷・PDF）は、jsdom の試験だけで済ませず、画面に表示しない Electron 31 で確かめる（手順はメモリ `verify-rendering-in-offscreen-electron.md`）。
+4. **実装と試験**: 試験を追加して流す（順番は下のとおり）。描画（配置・座標・印刷・PDF）は、jsdom の試験だけで済ませず、画面に表示しない Electron 45 で確かめる（手順はメモリ `verify-rendering-in-offscreen-electron.md`）。
    - **試験の順番**: ① 開発の途中は、変えた所に関係する単体試験だけを流す。② 開発が終わったら、結合試験の前に、`npm test` で全体を 1 回流す。③ 結合試験と総合試験を行う。④ 受入検査へ引き渡す。全体の試験は、PR ごと・役割ごとに繰り返さない（ユーザーの言葉 2026-12-24「単品テストは毎回関係箇所だけで実施して、結合テストの前に全体を試験するという流れが適切だと思います。」）。
    - **結合試験と総合試験**: 変えた機能が前後でつながる操作を、利用者の順番で最初から最後まで動かす（例: 撮影 → 取り込み先の選択 → 手順書への保存）。Claude 版は、claude.ai と同じ枠（iframe）の中に入れ、枠の外に入力先がある状態で動かす。引き渡しの報告には、通した操作と、確かめていない操作を書く。
 5. **マニュアル**: 画面の見た目・操作・メニューを変えた時は、原稿を直して撮り直し、Word を作り直す。Word のファイル名と表紙には版が入るため、版を上げた PR でも作り直し、前の版の .docx を消す。

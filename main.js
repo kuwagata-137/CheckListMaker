@@ -291,8 +291,14 @@ async function showMcpSettings() {
     cancelId: 2,
     noLink: true,
   });
-  if (response === 0) clipboard.writeText(cfg.desktop);
-  if (response === 1) clipboard.writeText(cfg.code);
+  const text = [cfg.desktop, cfg.code][response];
+  if (!text) return;
+  try {
+    await clipboard.writeText(text); // Electron 44 から Promise を返す
+  } catch (err) {
+    console.error('クリップボードにコピーできませんでした:', err);
+    dialog.showErrorBox('コピーできませんでした', 'もう一度［MCP連携設定］を開いて、コピーし直してください。');
+  }
 }
 
 // ── ウィンドウ生成 ──────────────────────────────────────────
