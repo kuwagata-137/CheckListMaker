@@ -310,4 +310,50 @@ async function postProcessDocx(buffer, meta) {
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { postProcessDocx };
+// ── 変換の前の点検（v1.3.2。docs/spec-v1.3.2.md 3 章）。デスクトップ版（main.js）と Claude 版（export-entry.js）で使う ──
+// XML で使えない文字。1 字でもあると、Word で開けないファイルになる
+const BAD_CHARS = /[\u0000-\u0008\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+// 画像の大きさ [幅, 高さ]。PNG・JPEG でない物と、大きさを読めない物は null。
+// html-to-docx に内蔵された処理は、細工した画像（ICNS など）で終わらなくなるため、渡す前に確かめる
+function imageSizeOf(base64) {
+  let bin;
+  try { bin = atob(base64); } catch (_) { return null; }
+  const at = (i) => bin.charCodeAt(i);
+  const u16 = (i) => at(i) * 256 + at(i + 1);
+  const found = (w, h) => (w > 0 && h > 0 ? [w, h] : null);
+  if (bin.startsWith('\x89PNG\r\n\x1a\n')) return bin.slice(12, 16) === 'IHDR' ? found(u16(16) * 65536 + u16(18), u16(20) * 65536 + u16(22)) : null;
+  if (!bin.startsWith('\xff\xd8\xff')) return null;
+  for (let i = 2; i + 9 <= bin.length;) {
+    if (at(i) !== 0xff) return null;
+    const mark = at(i + 1);
+    if (mark === 0xff) { i += 1; continue; } // 詰め物
+    if (mark >= 0xc0 && mark <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mark)) return found(u16(i + 7), u16(i + 5));
+    const size = u16(i + 2);
+    if (mark === 0xda || !(size >= 2)) return null;
+    i += 2 + size;
+  }
+  return null;
+}
+function cleanDocxInput(html, meta) {
+  const usable = (tag) => {
+    const m = /\ssrc\s*=\s*(["'])\s*data:([^"']*)\1/i.exec(tag);
+    if (!m) return true;
+    const comma = m[2].indexOf(',');
+    return /;base64$/i.test(m[2].slice(0, comma)) && !!imageSizeOf(m[2].slice(comma + 1).trim());
+  };
+  const cleanHtml = String(html == null ? '' : html).replace(BAD_CHARS, '')
+    .replace(/<[^>]*>|[\v\f]/g, (t) => {
+      if (t.length === 1) return '<br />';
+      const tag = t.replace(/[\v\f]/g, ' ');
+      return /^<img\s/i.test(tag) && !usable(tag) ? '（表示できない画像）' : tag;
+    });
+  const walk = (v) => {
+    if (typeof v === 'string') return v.replace(BAD_CHARS, '').replace(/[\v\f]/g, ' ');
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && Object.getPrototypeOf(v) === Object.prototype) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return { html: cleanHtml, meta: walk(meta || {}) };
+}
+
+module.exports = { postProcessDocx, cleanDocxInput, imageSizeOf };

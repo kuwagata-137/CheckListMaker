@@ -134,13 +134,14 @@ const TOOLS = [
   },
   {
     name: 'export_checklist',
-    description: '手順書をファイルに出力し、保存先を返します。format: json（画像を含み、CheckListMaker に取り込める）・html（1 ファイルで開ける手順書）・docx・xlsx・csv・pdf。path を省略すると「ドキュメント\\CheckListMaker出力\\<題>.<拡張子>」に保存します（同じ名前がある時は番号を付けます）。path にフォルダを指定すると、そのフォルダに保存します。',
+    description: '手順書をファイルに出力し、保存先を返します。format: json（画像を含み、CheckListMaker に取り込める）・html（1 ファイルで開ける手順書）・docx・xlsx・csv・pdf。path を省略すると「ドキュメント\\CheckListMaker出力\\<題>.<拡張子>」に保存します。path にフォルダを指定すると、そのフォルダに保存します。同じ名前のファイルがある時は番号を付けます。利用者が上書きを望んでいる時だけ overwrite を true にしてください。',
     inputSchema: {
       type: 'object',
       properties: {
         checklistId: { type: 'string' },
         format: { type: 'string', enum: ['json', 'html', 'docx', 'xlsx', 'csv', 'pdf'] },
         path: { type: 'string', description: '保存先の絶対パス（ファイルまたはフォルダ。省略可）' },
+        overwrite: { type: 'boolean', description: 'true の時は、path に指定した既にあるファイルを上書きする（元に戻せない）。省略時は番号を付ける' },
       },
       required: ['checklistId', 'format'],
       additionalProperties: false,

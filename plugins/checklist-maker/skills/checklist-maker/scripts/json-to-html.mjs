@@ -148,8 +148,8 @@ function renderChecklist(c) {
 function buildHtml(state) {
   const first = state.checklists[0];
   const title = (first && first.title) || 'チェックリスト';
-  // </ を退避してスクリプト要素が途中で閉じないようにする（index.html の buildStandaloneHtml と同じ）
-  const dataJson = JSON.stringify(state).replace(/<\//g, '<\\/');
+  // < をすべて退避して、スクリプト要素の終わりが変わらないようにする（index.html の buildStandaloneHtml と同じ）
+  const dataJson = JSON.stringify(state).replace(/</g, '\\u003c');
   const body = state.checklists.map(renderChecklist).join('\n<hr />\n');
   return `<!DOCTYPE html>
 <html lang="ja">

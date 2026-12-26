@@ -325,6 +325,12 @@ function createMainWindow() {
       backgroundThrottling: false,
     },
   });
+  // 画面は index.html だけを表示する。ほかのページへの移動と、新しい窓は許可しない（v1.3.2）
+  // 同じページの読み込み直し（index.html の clmReload）は許可する
+  const pageOf = (url) => String(url).split('#')[0];
+  const { webContents } = mainWin;
+  webContents.on('will-navigate', (e, url) => { if (pageOf(url) !== pageOf(webContents.getURL())) e.preventDefault(); });
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   winState.manage(mainWin); // resize / move / close で保存し、最大化状態も復元する
   // 閉じる前に、編集中の欄（手順名・メモ・本文など）を確定して保存を終える（v1.0.14・計画外）
   const win = mainWin;
@@ -1642,7 +1648,9 @@ function onMouseUp(e) {
 // ネイティブ保存ダイアログで書き出す。html-to-docx はネイティブ依存なしの純JS。
 // .docx の中身を作る（保存先は決めない）。saveDocx と MCP の export_checklist（mcp-bridge.js）で使う。
 // 失敗した時は例外（壊れた docx を作らない）。
-async function buildDocxBuffer(html, meta) {
+async function buildDocxBuffer(rawHtml, rawMeta) {
+  const { postProcessDocx, cleanDocxInput } = require('./docx-postprocess');
+  const { html, meta } = cleanDocxInput(rawHtml, rawMeta);
   let HTMLtoDOCX;
   try {
     HTMLtoDOCX = require('html-to-docx');
@@ -1677,7 +1685,6 @@ async function buildDocxBuffer(html, meta) {
     lang: 'ja-JP',
   });
   // 様式デザインへの後処理（見出しスタイル差し替え・表題/目次の注入・フッター等）。
-  const { postProcessDocx } = require('./docx-postprocess');
   return postProcessDocx(buffer, meta || {});
 }
 

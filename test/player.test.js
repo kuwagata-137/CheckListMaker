@@ -4,7 +4,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bootApp, PX_JPEG, PX_PNG } = require('./harness');
+const { bootApp, PX_JPEG, PX_PNG, waitFor } = require('./harness');
 
 // steps: [{done, time, text}] の略記からチェックリストを組む
 function buildChecklist(M, spec) {
@@ -133,7 +133,7 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
     assert.equal(doc.querySelector('.player-overlay'), null, 'リストに戻るで閉じる');
   });
 
-  await t.test('チェック済みから再開・完了済みは「完了」扱いで開始', () => {
+  await t.test('チェック済みから再開・完了済みは「完了」扱いで開始', async () => {
     const cur = M.findChecklist(store.state, c.id);
     cur.sections[0].items[0].done = true;
     cur.sections[0].items[1].done = false;
@@ -145,7 +145,9 @@ test('player — プレイヤーの DOM 動作（チェック同期・キーボ�
     assert.equal(stats[0], '2 / 2', '事前チェック分も完了に数える');
     // もう一度実行 → ステップ表示に戻る
     overlay.querySelector('[data-pl="again"]').click();
-    assert.match(overlay.textContent, /手順 1 \/ 2/, '全部チェック済みなら先頭から');
+    await waitFor(() => doc.querySelector('.app-dialog-choices'), { label: '完了の印を外すかの確認' }); // v1.3.2
+    doc.querySelector('.app-dialog-choices [data-dlg="b1"]').click(); // 印を付けたまま見る
+    await waitFor(() => /手順 1 \/ 2/.test(overlay.textContent), { label: '全部チェック済みなら先頭から' });
     key('Escape');
   });
 
