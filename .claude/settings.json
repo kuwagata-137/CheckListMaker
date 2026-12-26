@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dev-policy-gate.py\""
+            "command": "for p in python3 python py; do \"$p\" -c \"import sys; sys.exit(sys.version_info < (3,))\" </dev/null >/dev/null 2>&1 && exec \"$p\" -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/dev-policy-gate.py\"; done; exit 0"
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/progress-check.py\"",
+            "command": "for p in python3 python py; do \"$p\" -c \"import sys; sys.exit(sys.version_info < (3,))\" </dev/null >/dev/null 2>&1 && exec \"$p\" -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/progress-check.py\"; done; exit 0",
             "timeout": 15
           }
         ]
