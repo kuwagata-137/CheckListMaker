@@ -571,6 +571,20 @@ test('pdfout — ページの組み立て（composePrintPages）', async (t) => 
     assert.equal(sheets.count, 1 + 1 + layout.pages.length);
     assert.match(sheets.html, /pp-sheet pp-sheet-cover/);
   });
+  await t.test('表紙は、用紙に収まらない時だけ縮める（はみ出すと、表紙の次に白紙のページができる。v1.3.4）', async () => {
+    for (const [paper, orient, scale] of [['A4', 'portrait', 100], ['A4', 'portrait', 70], ['A3', 'portrait', 100], ['B4', 'portrait', 100]]) {
+      assert.equal(T.coverFitZoom(paper, orient, scale), 1, `${paper} ${orient} ${scale}% は今のまま`);
+    }
+    for (const [paper, orient, scale, w, h] of [['A4', 'landscape', 100, 297, 210], ['B5', 'portrait', 100, 182, 257], ['Letter', 'portrait', 100, 215.9, 279.4], ['A4', 'portrait', 130, 210, 297]]) {
+      const z = T.coverFitZoom(paper, orient, scale) * scale / 100;
+      assert.ok(794 * z < w * 96 / 25.4 && 1123 * z < h * 96 / 25.4, `${paper} ${orient} ${scale}% で収まる`);
+    }
+    const c = layoutFixture('template', { coverPage: { enabled: true, includeToc: true } });
+    const wide = await T.composePrintPages(c, { ...opts({ rows: 2, cols: 2 }), orient: 'landscape' });
+    assert.match(wide.coverHtml, /^<div class="print-cover"><div style="zoom:0\.\d+;/);
+    const tall = await T.composePrintPages(c, opts({ rows: 2, cols: 2 }));
+    assert.ok(!tall.coverHtml.includes('zoom:'));
+  });
 });
 
 test('pdfout — 印刷ボタン：ページを組んでから、PDF と同じ倍率を #print-root の zoom で掛ける', async (t) => {

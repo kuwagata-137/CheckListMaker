@@ -11519,6 +11519,21 @@
       const cuts = [t.top, ...paginateBreaks(printBreakBlocks(toc, meas.box), pageH, t.bottom, t.top), t.bottom];
       return cuts.slice(1).map((b, i) => [cuts[i] - t.top, b - t.top]);
     }
+    // 表紙（A4 縦の実寸 794×1123px）が用紙に収まらない時に掛ける倍率。収まる時は 1（縮めない）。
+    // はみ出した分で、表紙の次に白紙のページができるのを防ぐ（v1.3.4。docs/spec-pdf-output-scale.md「制約」）。
+    // 1px までの差は、mm から px に直した時の端数なので、収まるとみなす
+    function coverFitZoom(paper, orient, scale) {
+      const d = pdfPaperDims(paper, orient);
+      const s = clampPdfScale(scale) / 100;
+      const [w, h] = [d.w * PX_PER_MM, d.h * PX_PER_MM];
+      if (794 * s <= w + 1 && 1123 * s <= h + 1) return 1;
+      return Math.min((w - 1) / (794 * s), (h - 1) / (1123 * s));
+    }
+    function fitCoverHtml(coverHtml, zoom) {
+      if (!coverHtml || zoom === 1) return coverHtml;
+      return coverHtml.replace(/^<div class="print-cover">([\s\S]*)<\/div>$/, (_m, inner) =>
+        `<div class="print-cover"><div style="zoom:${zoom.toFixed(4)};width:794px;margin:0 auto">${inner}</div></div>`);
+    }
     // 印刷・PDF・印刷プレビューのページを組む。opts は { paper, orient, scale, grid }。
     // 戻り値 { accent, coverHtml, tocHtml, tocSegments, pages: [ページの HTML…], W, H }
     // （W・H は1ページの本文の幅・高さ。本文の内部座標＝倍率の zoom を掛ける前の px）
@@ -11579,7 +11594,7 @@
         // 目次は Chromium の改ページに任せるので、1ページの本文の高さは余裕を引かない値で数える
         const tocPageH = ((d.h - PRINT_PAGE_MARGIN_V_MM) * PX_PER_MM) / s;
         const tocSegments = parts.tocHtml ? measureTocSegments(meas, parts.tocHtml, W, tocPageH) : [];
-        return { accent: parts.accent, coverHtml: parts.coverHtml, tocHtml: parts.tocHtml, tocSegments, pages, W, H };
+        return { accent: parts.accent, coverHtml: fitCoverHtml(parts.coverHtml, coverFitZoom(opts.paper, opts.orient, opts.scale)), tocHtml: parts.tocHtml, tocSegments, pages, W, H };
       } finally {
         meas.remove();
       }
@@ -19100,7 +19115,7 @@
         showSaveConflict,
         // PDF出力の倍率・用紙・向き
         clampPdfScale, pdfPaperDims, pdfPageStyleCss, pdfOutSettings, setPdfOutSettings,
-        paginateBreaks, parsePdfPageRange, pdfPageRangeString,
+        coverFitZoom, paginateBreaks, parsePdfPageRange, pdfPageRangeString,
         // 目次の改ページ（v1.0.8 の規則）と印刷
         printBreakBlocks, printChecklist, printRuler,
         // 手順の配置：縦○段×横○列・ページの区切り（v1.0.9）
