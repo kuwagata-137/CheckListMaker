@@ -219,7 +219,7 @@ index.html の窓口（aiBridge）── Store（Ctrl+Z の履歴に 1 回分と
 | `get_image` | `imageId`、`maxEdge`（省略可） | 画像 1 枚（MCP の image として返す。長辺を `maxEdge`〔既定 1024px〕に縮める） |
 | `find_duplicates` | `checklistId`（省略するとすべての手順書） | 3.4 の重複の候補 |
 | `edit_checklist` | `checklistId`（既定の手順書。省略可）、`operations`、`summary` | 3.2 の変更案を適用し、変更の一覧と受け付けなかった操作を返す。手順書の作成・削除・表紙の変更も、この操作の一覧で行う。履歴に 1 回分として積むため、画面の Ctrl+Z で全部を戻せる |
-| `export_checklist` | `checklistId`、`format`（json・html・docx・xlsx・csv・pdf）、`path`（省略可） | ファイルに出力し、保存先を返す。`path` を省略した時は「ドキュメント\CheckListMaker出力\<題>.<拡張子>」。同じ名前のファイルがある時は「<題>(2).<拡張子>」のように番号を付ける |
+| `export_checklist` | `checklistId`、`format`（json・html・docx・xlsx・csv・pdf）、`path`・`overwrite`（省略可） | ファイルに出力し、保存先を返す。`path` を省略した時は「ドキュメント\CheckListMaker出力\<題>.<拡張子>」。同じ名前のファイルがある時は「<題>(2).<拡張子>」のように番号を付ける。`path` で指定した既にあるファイルは、`overwrite` が true の時だけ上書きする（v1.3.2） |
 | `import_checklist` | `path`（.json または .html） | ファイルの手順書を取り込む。同じ ID は更新、ない ID は追加する（HTML の取り込みと同じ） |
 | `open_checklist` | `checklistId` | 画面で、その手順書の編集画面を開く（変更した箇所を利用者に見せる時に使う） |
 | `get_page_image` | `checklistId`、`pages`（ページの番号の並び。1〜3 個。省略時は 1 ページ目）、`maxEdge`（省略時は 1568） | 印刷・PDF と同じページを組み、指定したページを PNG の画像で返す。全体のページ数も返す。仕上がりを Claude が目で確かめるため（MockImageMaker の `get_screen_image` にあたる） |
